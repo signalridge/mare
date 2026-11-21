@@ -90,9 +90,14 @@ function M:search(opts) end
 function M:search_items(opts) end
 
 --- Create a persisted fork snapshot of an active or saved session without changing the active session target or cancelling running turns.
----@param opts {before_item_id?: string, effort?: string, model?: string, name?: string, request_id?: string, session_id: string}
+---@param opts {before_item_id?: string, effort?: string, initiating_call_id?: string, last_completed_turns?: integer, model?: string, name?: string, request_id?: string, session_id: string}
 ---@return mare.Session
 function M:snapshot(opts) end
+
+--- Build a normalized SES-FORK context snapshot without switching or modifying the source session.
+---@param opts? {allow_memory?: boolean, before_item_id?: string, effort?: string, model?: string, session_id?: string}
+---@return {completed_turn_indices?: integer[], cwd?: string, effort?: string, leaf_id?: string, messages: table[], model?: string, name?: string, path?: string, persisted: boolean, session_id: string, source_count: integer}
+function M:snapshot_context(opts) end
 
 --- Trace ancestor and descendant session lineage under workspace policy.
 ---@param session_id string

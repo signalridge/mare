@@ -20,20 +20,33 @@ use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, json_to_lua_loss
 
 use approvals::origin_of;
 use inheritance::{apply_inheritance, validate_and_resolve_history_model};
-use runtime::{ChildEndMeta, ChildRuntimeArgs, parent_session_identity, spawn_child_thread};
+use runtime::{ChildEndMeta, ChildRuntimeArgs, current_session_scope, parent_session_identity, spawn_child_thread};
 
 pub use crate::approvals::child_events::{ChildApproval, ChildEvent, ChildEventsRx};
 
 /// The host that owns this VM, so `mare.subagent.spawn` can read the parent's permission preset.
 pub struct ParentHost(pub std::sync::Weak<Host>);
 pub struct ChildEvents(pub mpsc::UnboundedSender<ChildEvent>);
+struct ToolCeiling(Option<std::collections::HashSet<String>>);
+struct SessionScopeState {
+    active: crate::agent_tree::Scope,
+    draining: bool,
+}
+struct SessionScope(std::sync::Arc<std::sync::Mutex<SessionScopeState>>);
+
+struct SessionDrainGuard(std::sync::Arc<std::sync::Mutex<SessionScopeState>>);
+impl Drop for SessionDrainGuard {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().draining = false;
+    }
+}
 #[derive(Default)]
 struct ChildBindingMap {
-    by_id: std::collections::HashMap<u64, serde_json::Value>,
-    by_session: std::collections::HashMap<String, serde_json::Value>,
+    by_subagent: std::collections::HashMap<String, serde_json::Value>,
 }
 struct ChildBindings(std::sync::Mutex<ChildBindingMap>);
 static NEXT_CHILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+const DEFAULT_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ChildError {
@@ -56,12 +69,13 @@ pub struct AgentHandle {
     events: AsyncMutex<mpsc::Receiver<TapEvent>>,
     result: watch::Receiver<Option<Result<serde_json::Value, ChildError>>>,
     cancel: CancellationToken,
+    cancel_scope: Option<crate::agent_tree::Scope>,
     steer: mpsc::Sender<(String, Option<String>)>,
 }
 
 impl UserData for AgentHandle {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("session_id", |_, this, ()| Ok(this.id.clone()));
+        m.add_method("subagent_id", |_, this, ()| Ok(this.id.clone()));
         m.add_method("info", |lua, this, ()| {
             json_to_lua_lossless_bounded(
                 lua,
@@ -98,7 +112,11 @@ impl UserData for AgentHandle {
             }
         });
         m.add_method("cancel", |_, this, ()| {
-            this.cancel.cancel();
+            if let Some(scope) = &this.cancel_scope {
+                scope.cancel_as("parent");
+            } else {
+                this.cancel.cancel();
+            }
             Ok(())
         });
         m.add_method("steer", |_, this, text: String| {
@@ -126,6 +144,9 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
 }
 
 fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(AgentHandle, AgentInfo)> {
+    if !spec.is_object() {
+        return Err(rt_err("spawn requires an options table"));
+    }
     if mare_shared::authority::restricted() {
         if let Some(obj) = spec.as_object_mut() {
             obj.insert("source".into(), serde_json::Value::String("peer".into()));
@@ -133,19 +154,45 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
             return Err(rt_err("spawn requires an options table"));
         }
     }
+    let inherited_tools = lua.app_data_ref::<ToolCeiling>().and_then(|ceiling| ceiling.0.clone());
+    if let Some(inherited) = inherited_tools {
+        let mut names = match spec.get(crate::frontend::TOOLS) {
+            None | Some(serde_json::Value::Null) => inherited.iter().cloned().collect::<Vec<_>>(),
+            Some(serde_json::Value::Array(values)) => values
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned).ok_or_else(|| rt_err("tools must contain strings")))
+                .collect::<mlua::Result<Vec<_>>>()?,
+            Some(_) => return Err(rt_err("tools must be an array")),
+        };
+        names.retain(|name| inherited.contains(name));
+        names.sort();
+        names.dedup();
+        spec[crate::frontend::TOOLS] = serde_json::json!(names);
+    }
     let prompt = spec
         .get("prompt")
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .ok_or_else(|| rt_err("spawn requires a string prompt"))?;
-    let registry = lua.app_data_ref::<AgentRegistry>().map(|r| r.clone()).unwrap_or_default();
+    let registry = registry(lua)?;
     let requested_name = spec.get("name").and_then(|v| v.as_str()).map(str::to_string);
     let name_reservation = registry.reserve_name(requested_name.as_deref()).map_err(rt_err)?;
-    let (scope, reservation) = lua
-        .app_data_ref::<crate::agent_tree::Scope>()
-        .ok_or_else(|| rt_err("agent tree unavailable"))?
-        .reserve()
-        .map_err(rt_err)?;
+    if let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())
+        && let Some(session) = host.service_table(crate::frontend::SESSION_SERVICE)
+        && session.get::<mlua::Function>("switching")?.call::<bool>(session.clone())?
+    {
+        return Err(rt_err("cannot start a subagent while the session is switching"));
+    }
+    let session_scope = lua.app_data_ref::<SessionScope>().ok_or_else(|| rt_err("agent tree unavailable"))?;
+    let scope = {
+        let state = session_scope.0.lock().unwrap();
+        if state.draining {
+            return Err(rt_err("agent_tree_closed"));
+        }
+        state.active.clone()
+    };
+    drop(session_scope);
+    let (scope, reservation) = scope.reserve().map_err(rt_err)?;
     let cwd = resolve_cwd(lua, &spec);
     let (parent_policy, config, carried) = apply_inheritance(lua, &mut spec)?;
     let history_model = validate_and_resolve_history_model(lua, &spec)?;
@@ -164,29 +211,25 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
         )?),
         _ => None,
     };
-    let transcript_id = transcript.as_ref().map(|t| t.id.clone());
-    if let (Some(parent), Some(id), Some(bindings)) =
-        (&parent_session, &transcript_id, lua.app_data_ref::<ChildBindings>())
-    {
+    let session_id = transcript.as_ref().map(|t| t.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if let (Some(parent), Some(bindings)) = (&parent_session, lua.app_data_ref::<ChildBindings>()) {
         let binding = serde_json::json!({
-            "child_session_id": id, "parent_session": parent.id, "parent_generation": parent.generation
+            "subagent_id": session_id, "parent_session_id": parent.id, "parent_generation": parent.generation
         });
         let mut guard = bindings.0.lock().unwrap();
-        guard.by_id.insert(child_id, binding.clone());
-        guard.by_session.insert(id.clone(), binding);
+        guard.by_subagent.insert(session_id.clone(), binding);
     }
 
-    let session_id = transcript_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let agent_id = format!("agent-{child_id}");
     let label = spec.get("label").or_else(|| spec.get("name")).and_then(|v| v.as_str()).map(str::to_string);
     let run_id = spec.get("run_id").and_then(|v| v.as_str()).map(str::to_string);
     let seq = spec.get("seq").and_then(|v| v.as_u64());
-    let mut origin = origin_of(child_id, &spec);
+    let mut origin = origin_of(child_id, &session_id, &spec);
     let task = origin.get("task").and_then(|v| v.as_str()).map(str::to_string);
     let parent_identity = parent_session.as_ref().map(|p| (p.id.clone(), p.generation.clone()));
     if let Some(tx) = &lifecycle {
         let _ = tx.send(ChildEvent::Start {
-            id: child_id,
+            subagent_id: session_id.clone(),
             agent_id: agent_id.clone(),
             name: requested_name.clone(),
             label: label.clone(),
@@ -194,15 +237,11 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
             seq,
             task: task.clone(),
             parent_session: parent_identity.clone(),
-            child_session_id: transcript_id.clone(),
         });
     }
     if let Some(parent) = &parent_session {
-        origin["parent_session"] = parent.id.clone().into();
+        origin["parent_session_id"] = parent.id.clone().into();
         origin["parent_generation"] = parent.generation.clone().into();
-    }
-    if let Some(id) = &transcript_id {
-        origin["child_session_id"] = id.clone().into();
     }
     let shares_rules = crate::approvals::shared_rule::shares_parent_rules(&spec);
     let parent_net_approver = mare_binding::netauth::approver(lua);
@@ -215,7 +254,7 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
     let (steer_tx, steer_rx) = mpsc::channel::<(String, Option<String>)>(crate::agent_registry::STEER_QUEUE_CAPACITY);
     let cancel = scope.cancel.clone();
     let entry_info = AgentInfo {
-        session_id: session_id.clone(),
+        subagent_id: session_id.clone(),
         name: requested_name.clone(),
         label: label.clone(),
         run_id: run_id.clone(),
@@ -231,8 +270,10 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
         name_reservation,
         AgentEntry {
             info: entry_info.clone(),
+            parent_generation: parent_session.as_ref().map(|p| p.generation.clone()),
             result_rx: res_rx.clone(),
             cancel: cancel.clone(),
+            cancel_scope: Some(scope.clone()),
             steer: steer_tx.clone(),
             collected: false,
         },
@@ -247,7 +288,7 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
         history_model,
         parent_policy,
         carried,
-        scope,
+        scope: scope.clone(),
         reservation,
         parent_net_approver,
         transcript,
@@ -268,7 +309,6 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
             run_id,
             seq,
             parent_session: parent_identity,
-            child_session_id: transcript_id,
         },
     })?;
     Ok((
@@ -278,6 +318,7 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
             events: AsyncMutex::new(ev_rx),
             result: res_rx,
             cancel,
+            cancel_scope: Some(scope),
             steer: steer_tx,
         },
         entry_info,
@@ -285,7 +326,11 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
 }
 
 fn registry(lua: &Lua) -> mlua::Result<AgentRegistry> {
-    lua.app_data_ref::<AgentRegistry>().map(|r| r.clone()).ok_or_else(|| rt_err("subagent registry unavailable"))
+    let registry = lua
+        .app_data_ref::<AgentRegistry>()
+        .map(|r| r.clone())
+        .ok_or_else(|| rt_err("subagent registry unavailable"))?;
+    Ok(registry.for_session(current_session_scope(lua)?))
 }
 
 const SUBAGENT_TABLE_KEY: &str = "mare.subagent_table";
@@ -300,19 +345,88 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     lua.set_app_data(ChildEvents(tx));
     lua.set_app_data(ChildBindings(std::sync::Mutex::new(ChildBindingMap::default())));
     lua.set_app_data(ChildEventsRx(std::sync::Mutex::new(Some(rx))));
+    let tool_ceiling = mare
+        .get::<Option<Table>>("args")?
+        .map(|args| args.get::<Option<Vec<String>>>("tool_ceiling"))
+        .transpose()?
+        .flatten();
+    lua.set_app_data(ToolCeiling(tool_ceiling.map(|names| names.into_iter().collect())));
+    let root = lua.app_data_ref::<crate::agent_tree::Scope>().ok_or_else(|| rt_err("agent tree unavailable"))?.clone();
+    lua.set_app_data(SessionScope(std::sync::Arc::new(std::sync::Mutex::new(SessionScopeState {
+        active: root.session_scope(),
+        draining: false,
+    }))));
     let t = lua.create_table()?;
     t.set("spawn", lua.create_function(spawn)?)?;
     t.set(
+        "tool_allowed",
+        lua.create_function(|lua, name: String| {
+            let ceiling = lua.app_data_ref::<ToolCeiling>().ok_or_else(|| rt_err("tool ceiling unavailable"))?;
+            Ok(ceiling.0.as_ref().is_none_or(|names| names.contains(&name)))
+        })?,
+    )?;
+    t.set(
+        "drain_session",
+        lua.create_async_function(|lua, ()| async move {
+            let (state, scope) = {
+                let shared =
+                    lua.app_data_ref::<SessionScope>().ok_or_else(|| rt_err("agent tree unavailable"))?.0.clone();
+                let mut state = shared.lock().unwrap();
+                if state.draining {
+                    return Err(rt_err("subagent session drain already in progress"));
+                }
+                state.draining = true;
+                let active = state.active.clone();
+                drop(state);
+                (shared, active)
+            };
+            let _guard = SessionDrainGuard(state.clone());
+            let timeout = lua
+                .app_data_ref::<ParentHost>()
+                .and_then(|p| p.0.upgrade())
+                .map(|host| host.shutdown_grace())
+                .unwrap_or(DEFAULT_DRAIN_TIMEOUT);
+            tokio::time::timeout(timeout, scope.drain_as("session_switch"))
+                .await
+                .map_err(|_| rt_err("subagents did not stop before the session switch"))?;
+            let forwarding = {
+                let rx = lua.app_data_ref::<ChildEventsRx>().ok_or_else(|| rt_err("child event queue unavailable"))?;
+                let rx = rx.0.lock().unwrap();
+                match rx.as_ref() {
+                    None => true,
+                    Some(pending) if pending.is_empty() => false,
+                    Some(_) => return Err(rt_err("child event forwarding has not started")),
+                }
+            };
+            if forwarding {
+                let tx =
+                    lua.app_data_ref::<ChildEvents>().ok_or_else(|| rt_err("child event queue unavailable"))?.0.clone();
+                let (done, wait) = tokio::sync::oneshot::channel();
+                tx.send(ChildEvent::Barrier(done)).map_err(|_| rt_err("child event forwarding stopped"))?;
+                tokio::time::timeout(timeout, wait)
+                    .await
+                    .map_err(|_| rt_err("child notifications did not drain before the session switch"))?
+                    .map_err(|_| rt_err("child event forwarding stopped"))?;
+            }
+            let root =
+                lua.app_data_ref::<crate::agent_tree::Scope>().ok_or_else(|| rt_err("agent tree unavailable"))?.clone();
+            state.lock().unwrap().active = root.session_scope();
+            Ok(())
+        })?,
+    )?;
+    t.set(
         "list",
         lua.create_function(|lua, ()| {
-            let list = lua.app_data_ref::<AgentRegistry>().map(|r| r.list()).unwrap_or_default();
+            let list = registry(lua)?.list();
             json_to_lua_lossless_bounded(lua, &serde_json::to_value(list).map_err(rt_err)?, HISTORY_LOSSLESS_MAX_NODES)
         })?,
     )?;
     t.set(
         "get",
-        lua.create_function(|lua, id: String| {
-            let item = lua.app_data_ref::<AgentRegistry>().and_then(|r| r.get(&id));
+        lua.create_function(|lua, id: Value| {
+            let Value::String(id) = id else { return Err(rt_err("subagent_id must be a string")) };
+            let id = id.to_str()?.to_owned();
+            let item = registry(lua)?.get(&id);
             match item {
                 Some(info) => json_to_lua_lossless_bounded(
                     lua,
@@ -352,14 +466,16 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // Only bindings minted by this host are eligible to join a live row to a transcript.
     t.set(
         "identity",
-        lua.create_function(|lua, id: Value| {
+        lua.create_function(|lua, id: String| {
+            let scope = current_session_scope(lua)?;
             let binding = lua.app_data_ref::<ChildBindings>().and_then(|b| {
                 let guard = b.0.lock().ok()?;
-                match id {
-                    Value::String(ref s) => guard.by_session.get(&*s.to_str().ok()?).cloned(),
-                    Value::Integer(n) if n >= 0 => guard.by_id.get(&(n as u64)).cloned(),
-                    _ => None,
-                }
+                let binding = guard.by_subagent.get(&id).cloned()?;
+                let (parent, generation) = scope.as_ref()?;
+                (binding.get("parent_session_id").and_then(serde_json::Value::as_str) == Some(parent.as_str())
+                    && binding.get("parent_generation").and_then(serde_json::Value::as_str)
+                        == Some(generation.as_str()))
+                .then_some(binding)
             });
             match binding {
                 Some(binding) => json_to_lua(lua, &binding),
@@ -398,7 +514,7 @@ mod tests {
             .create_userdata(AgentHandle {
                 id: "child-1".into(),
                 info: AgentInfo {
-                    session_id: "child-1".into(),
+                    subagent_id: "child-1".into(),
                     name: None,
                     label: None,
                     run_id: None,
@@ -413,6 +529,7 @@ mod tests {
                 events: AsyncMutex::new(events),
                 result: rx,
                 cancel: cancel.clone(),
+                cancel_scope: None,
                 steer,
             })
             .unwrap();
@@ -461,6 +578,7 @@ mod tests {
         let lua = Lua::new();
         let mare = lua.create_table().unwrap();
         lua.globals().set("mare", mare.clone()).unwrap();
+        lua.set_app_data(crate::agent_tree::Scope::root(&serde_json::json!({})).unwrap());
         install(&lua, &mare).unwrap();
 
         let reg = lua.app_data_ref::<AgentRegistry>().unwrap().clone();
@@ -472,7 +590,7 @@ mod tests {
             res,
             AgentEntry {
                 info: AgentInfo {
-                    session_id: "big-session-id".into(),
+                    subagent_id: "big-session-id".into(),
                     name: Some("big-child".into()),
                     label: None,
                     run_id: None,
@@ -484,8 +602,10 @@ mod tests {
                     ended_at_ms: None,
                     error: None,
                 },
+                parent_generation: None,
                 result_rx: res_rx,
                 cancel: CancellationToken::new(),
+                cancel_scope: None,
                 steer,
                 collected: false,
             },
@@ -496,17 +616,16 @@ mod tests {
         reg.mark_finished("big-session-id", AgentStatus::Completed, None);
         res_tx.send(Some(Ok(serde_json::json!({ "text": "big-ok", "messages": big_msgs, "usage": null })))).unwrap();
 
-        // Populate ChildBindings for both numeric child_id and session_id string.
+        // Bindings are only visible to their owning session, never by a numeric alias.
         {
             let bindings = lua.app_data_ref::<ChildBindings>().unwrap();
             let mut g = bindings.0.lock().unwrap();
             let b = serde_json::json!({
-                "child_session_id": "big-session-id",
-                "parent_session": "parent-1",
+                "subagent_id": "big-session-id",
+                "parent_session_id": "parent-1",
                 "parent_generation": "gen-1"
             });
-            g.by_id.insert(7, b.clone());
-            g.by_session.insert("big-session-id".into(), b);
+            g.by_subagent.insert("big-session-id".into(), b);
         }
 
         // Running child for zero-timeout check
@@ -517,7 +636,7 @@ mod tests {
             run_res,
             AgentEntry {
                 info: AgentInfo {
-                    session_id: "slow-session-id".into(),
+                    subagent_id: "slow-session-id".into(),
                     name: Some("slow-child".into()),
                     label: None,
                     run_id: None,
@@ -529,31 +648,26 @@ mod tests {
                     ended_at_ms: None,
                     error: None,
                 },
+                parent_generation: None,
                 result_rx: run_rx,
                 cancel: CancellationToken::new(),
+                cancel_scope: None,
                 steer: run_steer,
                 collected: false,
             },
         );
 
-        let (msg_len, usage_nil, id_by_str, id_by_num, zero_to, neg_err): (
-            usize,
-            bool,
-            String,
-            String,
-            bool,
-            String,
-        ) = lua
+        let (msg_len, usage_nil, id_by_str, id_by_num, zero_to, neg_err): (usize, bool, bool, bool, bool, String) = lua
             .load(
                 r#"
                 local w = mare.subagent.wait("big-child")
                 assert(w.text == "big-ok")
                 local by_s = mare.subagent.identity("big-session-id")
-                local by_n = mare.subagent.identity(7)
+                local numeric_ok = pcall(mare.subagent.identity, 7)
                 local z = mare.subagent.wait("slow-child", { timeout_ms = 0 })
                 local ok_neg, err_neg = pcall(mare.subagent.wait, "big-child", { timeout_ms = -1 })
                 assert(not ok_neg)
-                return #w.messages, w.usage == nil, by_s.child_session_id, by_n.child_session_id, z.timed_out, tostring(err_neg)
+                return #w.messages, w.usage == nil, by_s == nil, not numeric_ok, z.timed_out, tostring(err_neg)
                 "#,
             )
             .eval_async()
@@ -561,8 +675,7 @@ mod tests {
             .unwrap();
         assert_eq!(msg_len, 2_500);
         assert!(usage_nil);
-        assert_eq!(id_by_str, "big-session-id");
-        assert_eq!(id_by_num, "big-session-id");
+        assert!(id_by_str && id_by_num, "bindings cannot be inspected without an owning session");
         assert!(zero_to);
         assert!(neg_err.contains("timeout_ms"), "{neg_err}");
     }

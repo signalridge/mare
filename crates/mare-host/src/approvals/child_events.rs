@@ -6,8 +6,10 @@ use tokio::sync::{mpsc, oneshot};
 /// Lifecycle of child agents, sent to the parent host, which emits them as `agent/child-start`
 /// and `agent/child-end` (the status plugin reports `working` while any runs, SPEC §5.10).
 pub enum ChildEvent {
+    /// Confirms that all earlier child lifecycle notifications have reached the parent bus.
+    Barrier(oneshot::Sender<()>),
     Start {
-        id: u64,
+        subagent_id: String,
         agent_id: String,
         name: Option<String>,
         label: Option<String>,
@@ -15,10 +17,11 @@ pub enum ChildEvent {
         seq: Option<u64>,
         task: Option<String>,
         parent_session: Option<(String, String)>,
-        child_session_id: Option<String>,
     },
+    /// A replaceable progress snapshot for one child and parent session.
+    Progress { subagent_id: String, parent_session: Option<(String, String)>, progress: serde_json::Value },
     End {
-        id: u64,
+        subagent_id: String,
         agent_id: String,
         name: Option<String>,
         label: Option<String>,
@@ -27,7 +30,6 @@ pub enum ChildEvent {
         run_id: Option<String>,
         seq: Option<u64>,
         parent_session: Option<(String, String)>,
-        child_session_id: Option<String>,
         text: Option<String>,
         error: Option<String>,
         usage: Option<serde_json::Value>,

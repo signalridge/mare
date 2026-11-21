@@ -360,7 +360,17 @@ protocol_events! {
         on_error: Continue,
         doc: "Subagent run started.",
         host_emitted: "crates/mare-host/src/approvals/child.rs",
-        example: json!({"id": 1, "child_session_id": "child-1", "parent_session_id": "parent-1"}),
+        example: json!({"subagent_id": "child-1", "parent_session_id": "parent-1"}),
+    },
+    "subagent/progress" => SubagentProgress(events::SubagentProgress) {
+        mode: Emit,
+        delivery: Lossy,
+        ignorable: true,
+        retain: false,
+        on_error: Continue,
+        doc: "Latest coalesced progress snapshot for a subagent.",
+        host_emitted: "crates/mare-host/src/approvals/child.rs",
+        example: json!({"subagent_id": "child-1", "parent_session_id": "parent-1", "progress": {"state": "working"}}),
     },
     "subagent/completed" => SubagentCompleted(events::SubagentCompleted) {
         mode: Emit,
@@ -370,7 +380,7 @@ protocol_events! {
         on_error: Continue,
         doc: "Subagent run completed.",
         host_emitted: "crates/mare-host/src/approvals/child.rs",
-        example: json!({"id": 1, "status": "completed", "child_session_id": "child-1", "parent_session_id": "parent-1"}),
+        example: json!({"subagent_id": "child-1", "status": "completed", "parent_session_id": "parent-1"}),
     },
     "approval/requested" => ApprovalRequested(events::ApprovalRequested) {
         mode: Emit,
@@ -437,6 +447,7 @@ pub const EVENT_ITEM_STARTED: &str = "item/started";
 pub const EVENT_ITEM_DELTA: &str = "item/delta";
 pub const EVENT_ITEM_COMPLETED: &str = "item/completed";
 pub const EVENT_SUBAGENT_STARTED: &str = "subagent/started";
+pub const EVENT_SUBAGENT_PROGRESS: &str = "subagent/progress";
 pub const EVENT_SUBAGENT_COMPLETED: &str = "subagent/completed";
 
 /// Whether `name` is one of the static core protocol events in [`PROTOCOL_EVENTS`].
@@ -582,14 +593,15 @@ mod tests {
                     def.name
                 );
             }
-            let expected_delivery = if matches!(def.name, "notice" | "queue/changed" | "status/changed") {
-                EventDelivery::Lossy
-            } else {
-                EventDelivery::Required
-            };
+            let expected_delivery =
+                if matches!(def.name, "notice" | "queue/changed" | "status/changed" | "subagent/progress") {
+                    EventDelivery::Lossy
+                } else {
+                    EventDelivery::Required
+                };
             assert_eq!(def.delivery, expected_delivery, "{} delivery mismatch", def.name);
             assert_eq!(delivery_of(def.name), Some(expected_delivery));
-            let expected_ignorable = matches!(def.name, "item/delta" | "notice");
+            let expected_ignorable = matches!(def.name, "item/delta" | "notice" | "subagent/progress");
             assert_eq!(def.ignorable, expected_ignorable, "{} ignorable mismatch", def.name);
             assert_eq!(is_ignorable(def.name), expected_ignorable);
         }

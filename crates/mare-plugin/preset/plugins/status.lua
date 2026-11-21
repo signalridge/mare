@@ -376,14 +376,14 @@ return {
 			end, "status peer publication")
 		end
 		ctx:on("subagent/started", function(ev)
-			if type(ev) == "table" and ev.id then
-				children[ev.id] = ev.label or false
+			if type(ev) == "table" and ev.subagent_id then
+				children[ev.subagent_id] = ev.label or false
 				publish()
 			end
 		end)
 		ctx:on("subagent/completed", function(ev)
-			if type(ev) == "table" and ev.id then
-				children[ev.id] = nil
+			if type(ev) == "table" and ev.subagent_id then
+				children[ev.subagent_id] = nil
 				publish()
 			end
 		end)

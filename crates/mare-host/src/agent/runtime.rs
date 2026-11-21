@@ -20,6 +20,12 @@ pub(super) struct ParentSession {
     pub(super) children_dir: Option<String>,
 }
 
+pub(super) fn current_session_scope(lua: &Lua) -> mlua::Result<Option<(String, String)>> {
+    let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade()) else { return Ok(None) };
+    let Some(info) = host.session_info()? else { return Ok(None) };
+    Ok(Some((info.get("id")?, info.get("generation")?)))
+}
+
 pub(super) fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSession>> {
     let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade()) else { return Ok(None) };
     let Some(svc) = host.service_table("session") else { return Ok(None) };
@@ -55,7 +61,6 @@ pub(super) struct ChildEndMeta {
     pub(super) run_id: Option<String>,
     pub(super) seq: Option<u64>,
     pub(super) parent_session: Option<(String, String)>,
-    pub(super) child_session_id: Option<String>,
 }
 
 pub(super) struct ChildRuntimeArgs {
@@ -105,7 +110,7 @@ fn emit_child_end(
     registry.mark_finished(&meta.session_id, outcome.status, outcome.error.clone());
     if let Some(tx) = lifecycle {
         let _ = tx.send(ChildEvent::End {
-            id: meta.child_id,
+            subagent_id: meta.session_id,
             agent_id: meta.agent_id,
             name: meta.name,
             label: meta.label,
@@ -114,7 +119,6 @@ fn emit_child_end(
             run_id: meta.run_id,
             seq: meta.seq,
             parent_session: meta.parent_session,
-            child_session_id: meta.child_session_id,
             text: outcome.text,
             error: outcome.error,
             usage: outcome.usage,
@@ -151,7 +155,6 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
     let cleanup_scope = args.scope.clone();
     let transcript = args.transcript.map(|t| std::rc::Rc::new(std::cell::RefCell::new(t)));
     let cleanup_transcript = transcript.clone();
-    let cancel_after = args.cancel.clone();
     let mut res = local.block_on(
         &rt,
         run_child_host(ChildHostArgs {
@@ -173,10 +176,15 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
             approvals: args.lifecycle.clone(),
             child_id: args.meta.child_id,
             session_id: args.meta.session_id.clone(),
+            parent_session: args.meta.parent_session.clone(),
         }),
     );
-    let was_cancelled = cancel_after.is_cancelled();
-    local.block_on(&rt, cleanup_scope.drain());
+    let was_cancelled = matches!(res, Err(super::ChildError::Cancelled))
+        || res.as_ref().ok().is_some_and(|value| {
+            value.get("termination_reason").and_then(serde_json::Value::as_str) == Some("interrupted")
+                || value.get("error_kind").and_then(serde_json::Value::as_str) == Some("aborted")
+        });
+    local.block_on(&rt, cleanup_scope.drain_as("parent"));
     if let Some(t) = cleanup_transcript {
         let ok = res.as_ref().is_ok_and(|v| v.get("error").is_none_or(serde_json::Value::is_null));
         if let Err(e) = t.borrow_mut().close(ok)
@@ -227,6 +235,7 @@ struct ChildHostArgs {
     approvals: Option<mpsc::UnboundedSender<ChildEvent>>,
     child_id: u64,
     session_id: String,
+    parent_session: Option<(String, String)>,
 }
 
 async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, super::ChildError> {
@@ -251,7 +260,16 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
             child_args.insert(key.into(), value.clone());
         }
     }
+    if let Some(tools) = args.spec.get(crate::frontend::TOOLS).filter(|v| !v.is_null()) {
+        child_args.insert("tool_ceiling".into(), tools.clone());
+    }
     child_args.insert("no_session".into(), serde_json::Value::Bool(args.transcript.is_none()));
+    if let Some(transcript) = &args.transcript {
+        child_args
+            .insert("recorded_session_path".into(), transcript.borrow().path().to_string_lossy().to_string().into());
+    }
+    let cancel_scope = args.scope.clone();
+    let progress_id = args.session_id.clone();
     let startup = Host::new_child(
         HostOptions {
             cwd: args.cwd,
@@ -281,6 +299,8 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
     if let Ok(m) = host.lua().globals().get::<Table>("mare") {
         let _ = m.raw_set("agent_id", format!("agent-{}", args.child_id));
     }
+    let progress_tx = args.approvals.clone();
+    let progress_parent = args.parent_session.clone();
     // approvals bubble up to the parent (SPEC §5.9 part six)
     if let Some(tx) = args.approvals {
         // without the bridge nobody can answer: approvals stay `unavailable` (denied)
@@ -294,6 +314,15 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
         while let Some(rec) = ev_cursor.recv().await {
             match rec {
                 mare_kernel::CursorRecord::Event { event, .. } => {
+                    if event.name == "status/changed"
+                        && let Some(tx) = &progress_tx
+                    {
+                        let _ = tx.send(ChildEvent::Progress {
+                            subagent_id: progress_id.clone(),
+                            parent_session: progress_parent.clone(),
+                            progress: event.payload.clone(),
+                        });
+                    }
                     if ev_tx.send(event).await.is_err() {
                         break;
                     }
@@ -326,14 +355,24 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
     if let Some(hm) = args.history_model {
         opts.insert("history_model".to_string(), serde_json::Value::String(hm));
     }
+    if args.spec.get("_fork_origin").is_some()
+        && let Some(effort) = args.spec.get("_history_effort").and_then(serde_json::Value::as_str)
+    {
+        opts.insert("history_effort".to_string(), serde_json::Value::String(effort.to_string()));
+    }
     let opts = serde_json::Value::Object(opts);
+    let prompt = host.prompt(&args.prompt, opts);
+    tokio::pin!(prompt);
     let r = tokio::select! {
         biased;
         _ = args.cancel.cancelled() => {
-            let _ = host.abort().await;
+            let _ = host.abort_with_cause(&cancel_scope.cancel_reason()).await;
+            // Keep polling the in-flight prompt until it has persisted its interruption
+            // and run completion listeners before closing the child host/transcript.
+            let _ = tokio::time::timeout(host.shutdown_grace(), &mut prompt).await;
             Err(super::ChildError::Cancelled)
         },
-        r = host.prompt(&args.prompt, opts) => r.map_err(|e| super::ChildError::Failed(e.to_string())),
+        r = &mut prompt => r.map_err(|e| super::ChildError::Failed(e.to_string())),
     };
     steer_task.abort();
     let persist_error = host

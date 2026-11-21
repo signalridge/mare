@@ -83,6 +83,8 @@ pub struct MethodSpec {
     pub confined: bool,
     /// SPI method called synchronously (non-yielding) during a baseline snapshot cut.
     pub baseline: bool,
+    /// Lua-only history results use the existing larger, finite history conversion budget.
+    pub history_result: bool,
 }
 
 /// A callback a JSON caller can implement: its LuaLS function type, named parameters schema (mapped
@@ -190,6 +192,9 @@ impl MethodSpec {
             "scope": self.scope_name(), "parameters": self.wire_params(), "order": order,
             "result": self.result, "registration": self.registration, "optional": self.optional,
         });
+        if self.history_result {
+            entry["history_result"] = json!(true);
+        }
         if !self.remote_callbacks.is_empty() {
             let callbacks: serde_json::Map<String, Json> = self
                 .remote_callbacks
@@ -372,6 +377,7 @@ struct MethodAttrs {
     poisoned: Json,
     confined: Option<bool>,
     baseline: Option<bool>,
+    history_result: Option<bool>,
 }
 
 fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::Result<MethodSpec> {
@@ -436,6 +442,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     let optional = attrs.optional.unwrap_or(false);
     let confined = attrs.confined.unwrap_or(false);
     let baseline = attrs.baseline.unwrap_or(false);
+    let history_result = attrs.history_result.unwrap_or(false);
     if baseline && expose != Expose::Spi {
         return Err(error(service, format!("`{method}`: `baseline = true` requires `expose = \"spi\"`")));
     }
@@ -447,6 +454,12 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         value => mare_shared::lua::strict_lua_to_json(lua, value)?,
     };
     let typed = table.contains_key("params")? || table.contains_key("result")? || registration;
+    if history_result && (expose != Expose::Lua || !table.contains_key("result")? || registration) {
+        return Err(error(
+            service,
+            format!("`{method}`: `history_result = true` requires a typed Lua-only non-registration method"),
+        ));
+    }
     let declared_result = match table.get::<Value>("result")? {
         Value::Nil => None,
         value => Some(mare_shared::lua::strict_lua_to_json(lua, value)?),
@@ -592,6 +605,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         poisoned,
         confined,
         baseline,
+        history_result,
     })
 }
 

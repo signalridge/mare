@@ -1501,7 +1501,7 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 **六、目标 API 内容**（2026-11-15 用户全部采纳；MVP 阶段破坏兼容没有问题；完整清单见协调记录 review/api-semantics/fable-content.md 第 7 节）
 
 - **资源与寻址**：宿主 → 工作区（以规范化 `cwd` 寻址）→ 会话 → turn（一次提问到完成）→ step（一次模型请求）→ item（对外呈现的语义单元）。消息 item 的 `item_id` 是该消息记录的 id，在条目开始时预分配；工具调用 item 的 `item_id` 是它的 `call_id`（会话内唯一），带 `entry_id` 指向包含它的 assistant 消息记录，完成后带 `result_entry_id`。一条磁盘消息记录可以包含多个工具调用，item 与磁盘记录不是一一对应。日志控制记录（会话头、状态、leaf、名称、标签、归档、模型、tool_state、prune、compaction、custom）不是 item，只经 `session.entries` 读取。所有 id 写作 `<资源>_id`。资源对象上和参数里用同一个名字；契约 schema 里不出现名为 `id` 或 `handle` 的属性。契约方法声明 `scope = host | workspace | session`；RPC 的会话级方法一律必填 `session_id`，没有“当前会话”；`initialize` 返回预先打开的会话。`session.create / load / fork` 返回会话对象，不改变其他调用的目标；线上去掉 `generation`。Lua 侧仍以所在会话为隐含目标。
-- **事件**：见第 5.8.3 节。公开事件集合为 `turn/started|completed`、`step/started|completed`、`item/started|delta|completed`、`queue/changed`、`approval/requested|resolved`、`interaction/requested|resolved`、`status/changed`、`subagent/started|completed`；载荷不带整段历史，增量只发一次。直接改内核事件名，不另做投影层。
+- **事件**：见第 5.8.3 节。公开事件集合为 `turn/started|completed`、`step/started|completed`、`item/started|delta|completed`、`queue/changed`、`approval/requested|resolved`、`interaction/requested|resolved`、`status/changed`、`subagent/started|progress|completed`；载荷不带整段历史，增量只发一次。直接改内核事件名，不另做投影层。
 - **输入**：`agent.prompt {input, when_busy}`、`agent.steer {expected_turn_id}`、`agent.cancel {turn_id, mode}`、`agent.continue`、`agent.wait` 加三个队列方法（`list_queue` / `update_queued` / `delete_queued`）；删除 `prompt.try`、`follow_up`、`agent.halt`。队列项使用 `input_id`，有连接与会话归属，入队前完成内容校验，持久化成功才确认，`request_id` 指纹包含 delivery。
 - **结果与错误**：列表的元素数组一律叫 `data`，描述整个列表的字段可以与它并列。分页的列表返回 `{data, next_cursor?}`，参数是 `cursor?`（不透明字符串）和 `limit?`；`next_cursor` 缺省表示没有下一页；结果声明 `next_cursor` 当且仅当参数接受 `cursor` 和 `limit`。随使用时间无界增长的列表必须分页。整数位置一律写作参数 `offset`、结果 `next_offset?`，`cursor` 一词不用于整数。修改返回资源本身或 `{}`；不用 `ok` 标志，也不用同义的成功布尔值（`cancelled`、`killed`、`delivered`、`removed`、`stopped`）。`cancel`、`close`、`delete`、`registrations.release` 是幂等的：目标已经结束或已释放时同样返回成功；目标不存在是 `unknown_<资源>` 错误。契约方法不以 `nil, err` 返回错误，统一抛出第二部分的错误值（`busy`、`stale_session`、冲突与拒绝同样抛错返回，不塞入结果 `status`）。
 - **公开范围**：契约方法默认 `expose = "lua"`；提供者内部接口标 `spi`；对外公开的只有目标清单里的方法。契约方法和协议方法用同一个 `access`：`primary`（默认，只有 owner）、`peer`（owner 在 `peer.allow` 里写出完整操作名后 peer 可调）、`peer_default`（任何 peer 免授权）。`peer.allow` 只接受完整操作名和 `"events"`，没有通配。只读、交给 agent 的输入、修改会话内容、登记由调用方进程实现且只返回数据的内容、偏好设置，是 `peer`；在宿主上直接执行代码或进程、写宿主文件、改变安全边界（`options.set`、`permissions.set`、`approvals.set_policy`、`workspace.set_trust`）、往宿主进程加载代码（`plugins.reload`、`pkg.install/update/uninstall`）、凭据（`llm.login/logout`）、`commands.run`、登记会做决定或替换受信组件的内容（`services.register`、`providers.register`、`hooks.subscribe`），是 `primary`。`access` 只写在 `expose = both`（或 `remote`）的方法上。
@@ -1877,6 +1877,16 @@ end
 - **命令**：`/peers` 查看本机的会话，可以给某个会话发消息，或者订阅它的空闲通知（不用 `/sessions` 这个名字，免得和续接会话混淆）。
 - **事件**：`peer/message`、`peer/held`、`peer/released`，其他插件可以监听。
 - **子进程给自己所在的会话发消息**（照 Yazi：`yazi-dds/src/lib.rs:11-19` 把实例 id 写进子进程的 `YAZI_PID`，`ya pub` 默认发给它，`yazi-cli/src/args.rs:131-138`）：会话开了 peer socket 时，工具和 hook 的子进程环境里带 `MARE_PEER_SOCKET`（这个会话的 socket 路径）；`mare peer send [--to <socket 或会话名>] <文本>`（或从 stdin 读）不带 `--to` 时就发给它，走普通的 `peer.message`，**照样扣住等用户确认**，来源标成“本会话的子进程”；只能发消息，不能执行动作（Yazi 的 `dds-exec` 默认允许别的实例执行动作，`preset/plugins/dds.lua:19-33`，mare 不照）；没有这个变量时报错退出，不去猜别的会话；`mare peer send` 同时带上 `MARE_SESSION_ID`，接收方发现和自己的会话 id 一致时才标成“本会话的子进程”（这是自报，照样扣住）。
+
+### 5.11.1 子代理类型、继承与会话边界
+
+- 每个会话运行时的 `subagent` 服务维护一张带 owner 的类型表，内置 `explore`、`general`、`plan`；`register_type` 登记，`list_types` 返回按名称排序的独立副本。定义文件依次来自用户目录、显式额外目录和可信项目目录，后层覆盖前层；项目失去信任时撤回项目层。`--agent` 和子代理从同一张表选类型。工具允许集合是父级、类型和本次显式列表的交集，再减去类型禁止的工具；声明和实际执行都受该上限约束，沙箱与审批限制仍独立求交。
+- `subagent.start` 的 `fork` 缺省为 `none`；`all` 继承已提交的可见路径，正整数 N 继承最近 N 个已完成的用户回合。由模型工具发起时，还保留发起调用所在的当前未完成回合，并为该调用写入表明父会话仍在执行的固定结果；其他未完成调用沿用通用快照恢复规则。持久 `session.snapshot` 接受 `last_completed_turns` 与 `initiating_call_id`，`session.snapshot_context` 提供同一快照的规范化上下文。显式 `messages` 与非 `none` 的 fork 互斥。
+- 交付先创建并发布临时快照 X，验证其父会话和叶子后读取消息、附件与模型，再写入独立子会话 Y；对外只使用 Y 的 `subagent_id`。Y 注册成功后删除 X；若此时删除失败，保留 X 并告警，Y 仍为成功。Y 创建前失败则尝试删除 X，删除失败时在错误里给出 X 的 ID。
+- Y 在继承消息之前写 M5 记录 `custom.kind="session/fork-origin"`，`data` 包含 `source_session_id`、`source_leaf_id`，以及非空继承时指向 Y 最后一条继承消息的 `inherited_through_id`。子文件中的继承消息仍可直接读取，但全局搜索只按源会话索引它们；子文件只索引边界之后的新消息。源文件删除后，子文件中独立保存的内容仍可读取，原先仅由源会话索引的内容不再出现在全局搜索中。
+- 快照保留所选消息对应的已完成回合边界，规范化上下文以 `completed_turn_indices` 给出这些消息的一基序号；子 transcript 将边界绑定到自己生成的消息 ID。持久子代理继续 fork 时读取宿主持有的 transcript 的已提交前缀，并沿用同一个临时快照流程；其后代文件仍放在标准 `agents/<run>/` 目录中，靠记录的父会话 ID 表达层级。
+- 同一 Host 替换会话时先关闭旧会话子代理的准入，取消并等待其在途工作和完成通知，然后发布新会话；子代理的查询和控制只作用于所属父会话。不同 Host 切换显示焦点不取消彼此的工作，显式关闭 Host 才结束其子代理。
+- 子代理状态快照在一次短刷新内按 `subagent_id` 合并为最新一条 `subagent/progress`；完成、失败、取消、审批和用户输入仍分别传递。
 
 ### 5.12 多代理编排：`workflow` 插件（插件仓库；照 dsh 的 `workflow`、`workflow-ptc`、`tool-workflow`，脚本语言换成 Lua；终端界面照 Kimi）
 

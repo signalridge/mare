@@ -452,6 +452,7 @@ Defined in `types/mare/services/session.gen.lua`, `types/mare/services/session.l
 | `ctx.session:search(opts)` | Full-text and metadata search across persisted and live sessions in the active workspace. |
 | `ctx.session:search_items(opts)` | Search matching entries inside one session under workspace policy. |
 | `ctx.session:snapshot(opts)` | Create a persisted fork snapshot of an active or saved session without changing the active session target or cancelling running turns. |
+| `ctx.session:snapshot_context(opts)` | Build a normalized SES-FORK context snapshot without switching or modifying the source session. |
 | `ctx.session:trace(session_id)` | Trace ancestor and descendant session lineage under workspace policy. |
 | `ctx.session:trace_item(opts)` | Trace compaction surface and replacement links for one session entry. |
 | `ctx.session:unarchive(session_id)` | Restore an archived session (and its child agent sessions) by id, unique prefix, or path. |
@@ -519,8 +520,11 @@ Defined in `types/mare/services/subagent.gen.lua`.
 | | |
 |---|---|
 | `ctx.subagent:cancel(subagent_id)` | Request cancellation of a subagent and its descendants. |
+| `ctx.subagent:drain()` | Close admission and wait for the current session's subagents and completion notices. |
 | `ctx.subagent:get(subagent_id)` | Get a subagent by its subagent_id (or unique name). |
 | `ctx.subagent:list(opts)` | List subagents started in this host (optionally paginated by cursor and limit). |
+| `ctx.subagent:list_types()` | List current subagent type definitions in bytewise name order. |
+| `ctx.subagent:register_type(definition, opts)` | Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool lists are dense, nonempty-string arrays without duplicates. |
 | `ctx.subagent:start(opts)` | Start an isolated child subagent and return its subagent info. |
 | `ctx.subagent:steer(subagent_id, text)` | Deliver steering input to a running subagent. |
 | `ctx.subagent:wait(subagent_id, opts)` | Wait for a subagent to finish (non-consuming; timeout or cancellation does not cancel the child). |
@@ -565,6 +569,7 @@ Defined in `types/mare/services/agent.lua`.
 | `ctx.tools:command(def)` |  |
 | `ctx.tools:get(name)` |  |
 | `ctx.tools:list()` |  |
+| `ctx.tools:generation()` |  |
 | `ctx.tools:snippets(model)` | Prompt snippets for tools enabled for the given model, in registration order. |
 | `ctx.tools:definitions(model, names)` |  |
 | `ctx.tools:bind_declarations(declarations)` | Bind the declarations returned for this request. The tokens are opaque. |
@@ -1218,12 +1223,14 @@ Defined in `types/mare/subagent.lua`.
 | | |
 |---|---|
 | `mare.subagent.spawn(opts)` | Run an independent agent loop in a new VM + thread. Root config `agents.max_active` (default 16) bounds all live descendant threads, including startup/shutdown; `agents.max_depth` (default 4) bounds edges from the root (zero disables children). Descendants cannot override these limits. Admission errors contain `agent_capacity_limit`, `agent_depth_limit`, or `agent_tree_closed`. cancel() cancels this child and its descendants. Host shutdown closes admission and waits for all descendant cleanup; cancellation is cooperative, not forced OS-thread termination. The sub-agent's prompt (SPEC §5.5, its VM's agent layer): `persona` replaces the identity (interpolated), `sections` adds or shadows sections ({name, order, text, tag?, raw?, interpolate?, complete?}, text a string) for this sub-agent only, `system` is the whole prompt (verbatim). `params` are the sub-agent's model-parameter selections (its agent layer, above its config and below its own session): on the parent's current model it starts with the parent session's values, `effort` = `params.effort`, `params` wins. The parent's parameter rules (`mare.params{}`, `mare.model{ params = }`) reach it with their Lua functions. In a saved, writable parent session, the host creates and writes a child transcript and assigns its identity. This is a message transcript, not a recoverable tool-state journal: child mode retains its no durable-start/ack gate and no crash-recovery semantics. `run_id` and `seq` are optional grouping metadata, not binding credentials. An ephemeral or read-only parent does not record a child transcript. A direct tool call against an as-yet-unsaved writable parent fails; an ordinary agent turn saves the parent before it starts its tools. |
-| `mare.subagent.list()` | List all subagents spawned in this host. |
-| `mare.subagent.get(id)` | Get a subagent by child session_id or unique name. |
+| `mare.subagent.drain_session()` | Close admission for the current session and wait for its children and lifecycle events. |
+| `mare.subagent.tool_allowed(name)` | Whether the host's inherited tool ceiling permits this tool name. |
+| `mare.subagent.list()` | List subagents spawned by the current parent session. |
+| `mare.subagent.get(id)` | Get a subagent by subagent_id or unique name in the current parent session. |
 | `mare.subagent.wait(id, opts)` | Wait for a subagent to finish (non-consuming; timeout/cancel does not cancel the child). |
 | `mare.subagent.steer(id, text)` | Steer a running subagent. |
-| `mare.subagent.cancel(id)` | Cancel a subagent by session_id or name. |
-| `mare.subagent.identity(id)` | A host-owned binding, if the child has a transcript. For display association only. |
+| `mare.subagent.cancel(id)` | Cancel a subagent by subagent_id or name. |
+| `mare.subagent.identity(id)` | A host-owned binding in the current parent session. For display association only. |
 | `mare.subagent.uncarried(value)` | What of a config value would not reach a sub-agent's VM: "&lt;function site&gt;: &lt;reason&gt;" for each function inside it that can't be carried (it captures a userdata, a thread or a built-in the globals don't reach). `mare doctor` uses it for the parameter rules. |
 | `mare.subagent.take_rule(token)` | The sub-agent rule the parent's approval dialog showed and the user chose to remember, once, by the `rule_token` of its `pipeline/approval-decided` event (the permissions plugin persists it). |
 | `mare.subagent.rule_lift(call, info)` | In a sub-agent sharing its parent's permission configuration (the tools service calls it): lift the inherited ceiling for this allowed call when the parent's rules allow it too. |

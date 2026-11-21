@@ -5,8 +5,14 @@
 return {
 	name = "subagent",
 	provide = { "subagent" },
-	inject = { "tools", "task" },
+	inject = { "tools", "task", "bus" },
 	config_schema = {
+		extra_agent_dirs = {
+			type = "list",
+			items = { type = "string" },
+			default = {},
+			desc = "Additional agent definition directories; project-relative paths require trust.",
+		},
 		notify_inline_bytes = {
 			type = "integer",
 			default = 4096,
@@ -15,8 +21,184 @@ return {
 	},
 	apply = function(ctx, cfg)
 		local lib = require("mare_lib")
+		local types = require("subagent.types")(ctx, lib)
+		require("subagent.discovery")(ctx, cfg, types, lib)
+		local notices = {}
 		-- the optional agent service, read on each call (ck2-interface §14.4)
-		local svc = lib.followers(ctx, { "agent" })
+		local svc = lib.followers(ctx, { "agent", "session", "llm" })
+		-- Session files are host-only. This private worker is started in the plugin's
+		-- host context at apply time, like the jobs completion worker; only snapshot
+		-- preparation and cleanup run here. Child spawning stays in the caller's
+		-- execution context so its sandbox and permission ceiling are preserved.
+		local host_tx, host_rx = mare.task.channel()
+		ctx:spawn(function()
+			while true do
+				local work = host_rx:recv()
+				if not work then
+					break
+				end
+				local result = table.pack(pcall(work.run))
+				if work.reply then
+					work.reply:send(result)
+				elseif not result[1] or (result[2] == nil and result[3] ~= nil) then
+					mare.log("warn", tostring(result[1] and result[3] or result[2]))
+				end
+			end
+		end)
+		local function in_host(fn)
+			local tx, rx = mare.task.channel()
+			local close <close> = setmetatable({}, {
+				__close = function()
+					rx:close()
+				end,
+			})
+			if not host_tx:send({ run = fn, reply = tx }) then
+				lib.fail("unavailable", "subagent snapshot worker is unavailable")
+			end
+			local result = rx:recv()
+			if not result then
+				lib.fail("unavailable", "subagent snapshot worker stopped")
+			end
+			if not result[1] then
+				error(result[2], 0)
+			end
+			return table.unpack(result, 2, result.n)
+		end
+		-- Model choices are disclosed as step context, not embedded in a tool schema.
+		-- The visible disclosure state survives normal history replay and prevents
+		-- repeated reminders until the available catalog actually changes.
+		ctx:inject({ "agent", "llm" }, function(sub)
+			sub.agent:step_participant("subagent.models", function(previous)
+				local refs = mare.json.array()
+				for _, model in ipairs(sub.llm:list_models().data) do
+					if model.available and model.ready and type(model.ref) == "string" then
+						refs[#refs + 1] = model.ref
+					end
+				end
+				table.sort(refs)
+				if previous and mare.json.encode(previous.refs) == mare.json.encode(refs) then
+					return nil
+				end
+				local choices = #refs > 0 and table.concat(refs, ", ") or "none"
+				return {
+					state = { refs = refs },
+					disclosures = {
+						{
+							source = "subagent.models",
+							text = "<system-reminder>Available subagent models: " .. choices .. "</system-reminder>",
+						},
+					},
+				}
+			end, { output = "transaction", failure_policy = "defer" })
+		end)
+		local cli_name = mare.mode ~= "child" and mare.args and mare.args.agent or nil
+		local cli_owner, cli_error
+		if cli_name ~= nil then
+			local function cli_type()
+				local session = svc.session and svc.session:info()
+				if
+					not cli_owner
+					or not session
+					or cli_owner.id ~= session.id
+					or cli_owner.generation ~= session.generation
+				then
+					return nil, nil, false
+				end
+				if cli_error then
+					return nil, cli_error, true
+				end
+				local def = types.get(cli_name)
+				if not def then
+					return nil, "unknown subagent type: " .. tostring(cli_name), true
+				end
+				return def, nil, true
+			end
+			ctx:inject({ "policy" }, function(sub)
+				sub.policy:voter("request/ready", function()
+					local _, reason = cli_type()
+					if reason then
+						return { decision = "deny", reason = reason }
+					end
+				end)
+				sub.policy:voter("tool/before", function(call)
+					local def, reason, active = cli_type()
+					if not active then
+						return nil
+					end
+					local name = call and call.name
+					if
+						reason
+						or not name
+						or (def.tools ~= nil and not table.find(def.tools, name))
+						or table.find(def.disallowed_tools or {}, name)
+					then
+						return { decision = "deny", reason = reason or "Tool is outside the selected agent type" }
+					end
+				end)
+			end)
+			ctx:on("session/started", function(event)
+				local session = svc.session and svc.session:info()
+				cli_owner = session and { id = session.id, generation = session.generation } or nil
+				if event and event.resumed then
+					cli_error = "--agent cannot silently change a resumed session"
+					return
+				end
+				local def = types.get(cli_name)
+				if not def then
+					cli_error = "unknown subagent type: " .. tostring(cli_name)
+					return
+				end
+				local ok, err = pcall(function()
+					if not svc.llm then
+						error("llm service is unavailable")
+					end
+					if def.model and not mare.args.model then
+						svc.llm:set_model(def.model, { target = "session", save = false })
+					end
+					if def.effort and not mare.args.effort then
+						svc.llm:set_effort(def.effort, { target = "session", save = false })
+					end
+				end)
+				cli_error = not ok and tostring(err) or nil
+			end)
+			ctx:on("request/build", function(req, next)
+				local session = svc.session and svc.session:info()
+				if
+					not cli_owner
+					or not session
+					or cli_owner.id ~= session.id
+					or cli_owner.generation ~= session.generation
+				then
+					return next()
+				end
+				if cli_error then
+					lib.fail("invalid_arguments", cli_error)
+				end
+				local def = types.get(cli_name)
+				if not def then
+					lib.fail("subagent.unknown_type", "unknown subagent type: " .. tostring(cli_name))
+				end
+				if def.system ~= nil then
+					req.system = def.system
+				end
+				if def.tools ~= nil or #(def.disallowed_tools or {}) > 0 then
+					local allow, deny, filtered = {}, {}, {}
+					for _, name in ipairs(def.tools or {}) do
+						allow[name] = true
+					end
+					for _, name in ipairs(def.disallowed_tools or {}) do
+						deny[name] = true
+					end
+					for _, tool in ipairs(req.tools or {}) do
+						if (def.tools == nil or allow[tool.name]) and not deny[tool.name] then
+							filtered[#filtered + 1] = tool
+						end
+					end
+					req.tools = filtered
+				end
+				return next()
+			end)
+		end
 
 		local function fail_spawn(err)
 			local msg = tostring(err)
@@ -42,38 +224,228 @@ return {
 			end
 		end
 
-		local function to_service_record(record)
-			if type(record) ~= "table" then
-				return record
+		local function start_impl(opts, tool_context)
+			require_runtime()
+			local fork = opts.fork or "none"
+			if fork ~= "none" and fork ~= "all" and (math.type(fork) ~= "integer" or fork < 1) then
+				lib.fail("invalid_arguments", "fork must be none, all, or a positive integer")
 			end
-			local out = {}
-			for k, v in pairs(record) do
-				if k == "session_id" then
-					out.subagent_id = v
-				else
-					out[k] = v
+			if fork ~= "none" and opts.messages ~= nil then
+				lib.fail("invalid_arguments", "messages and a non-none fork cannot be combined")
+			end
+			local def = types.get(opts.type or "general")
+			if not def then
+				lib.fail("subagent.unknown_type", "unknown subagent type: " .. tostring(opts.type))
+			end
+			local resolved = lib.copy_deep(opts)
+			resolved.type = nil
+			resolved.fork = nil
+			for _, key in ipairs({ "system", "model", "effort" }) do
+				if resolved[key] == nil then
+					resolved[key] = def[key]
 				end
 			end
-			return out
+			local wanted, parent_names = resolved.tools, tool_context and tool_context.declared_tools
+			if parent_names == nil then
+				if not svc.llm then
+					lib.fail("unavailable", "llm service is required to resolve the parent tool ceiling")
+				end
+				local model = svc.llm:current()
+				local request = svc.llm:constrain_request({
+					model = model,
+					tools = ctx.tools:definitions(model),
+					purpose = "agent",
+					session_id = svc.session and svc.session:info().id or nil,
+				})
+				parent_names = {}
+				for _, tool in ipairs(request.tools or {}) do
+					parent_names[#parent_names + 1] = tool.name
+				end
+			end
+			local parent_type
+			if cli_name and cli_owner then
+				local current = svc.session and svc.session:info()
+				if current and current.id == cli_owner.id and current.generation == cli_owner.generation then
+					if cli_error then
+						lib.fail("invalid_arguments", cli_error)
+					end
+					parent_type = types.get(cli_name)
+					if not parent_type then
+						lib.fail("subagent.unknown_type", "unknown subagent type: " .. tostring(cli_name))
+					end
+				end
+			end
+			local denied, allow = {}, mare.json.array()
+			for _, name in ipairs(def.disallowed_tools or {}) do
+				denied[name] = true
+			end
+			for _, name in ipairs(parent_names) do
+				if
+					not denied[name]
+					and (not parent_type or parent_type.tools == nil or table.find(parent_type.tools, name))
+					and (not parent_type or not table.find(parent_type.disallowed_tools or {}, name))
+					and (def.tools == nil or table.find(def.tools, name))
+					and (wanted == nil or table.find(wanted, name))
+				then
+					allow[#allow + 1] = name
+				end
+			end
+			resolved.tools = allow
+			local snap, session, parent
+			local execution = mare.exec and mare.exec.current and mare.exec.current() or nil
+			local in_tool = execution ~= nil
+			local function cleanup_direct()
+				if not snap then
+					return true
+				end
+				local id = snap.session_id
+				local ok, err = pcall(session.delete, session, id)
+				if not ok then
+					return nil, "temporary snapshot " .. tostring(id) .. " could not be deleted: " .. tostring(err)
+				end
+				snap = nil
+				return true
+			end
+			local function cleanup()
+				if in_tool then
+					return in_host(cleanup_direct)
+				end
+				return cleanup_direct()
+			end
+			local cleanup_guard <close> = setmetatable({}, {
+				__close = function()
+					if in_tool and fork ~= "none" then
+						-- The caller can be cancelled while snapshot creation is still in
+						-- flight. Queue cleanup behind it, even if `snap` is not set yet.
+						if not host_tx:send({ run = cleanup_direct }) then
+							mare.log("warn", "subagent snapshot cleanup worker is unavailable")
+						end
+					else
+						local ok, err = cleanup_direct()
+						if not ok then
+							mare.log("warn", tostring(err))
+						end
+					end
+				end,
+			})
+			if fork ~= "none" then
+				session = svc.session
+				if not session then
+					lib.fail("unavailable", "session service is required to fork a subagent")
+				end
+				parent = session:info()
+				local options = { session_id = parent.id }
+				if type(fork) == "number" then
+					options.last_completed_turns = fork
+				end
+				if tool_context and tool_context.call_id then
+					options.initiating_call_id = tool_context.call_id
+				end
+				local function prepare()
+					snap = session:snapshot(options)
+					if snap.parent_session_id ~= parent.id then
+						lib.fail("invalid_arguments", "snapshot parent does not match the initiating session")
+					end
+					local context = session:snapshot_context({ session_id = snap.session_id, allow_memory = false })
+					if
+						not context.persisted
+						or context.session_id ~= snap.session_id
+						or context.leaf_id ~= snap.leaf_id
+					then
+						lib.fail("invalid_arguments", "temporary snapshot changed while preparing the child")
+					end
+					local current = session:info()
+					if current.id ~= parent.id or current.generation ~= parent.generation then
+						lib.fail("stale_session", "parent session changed while preparing the child")
+					end
+					resolved.messages = context.messages
+					resolved._history_turn_ends = context.completed_turn_indices
+					resolved._history_model = context.model
+					resolved._history_effort = context.effort
+					resolved._fork_origin = { source_session_id = parent.id, source_leaf_id = snap.source_leaf_id }
+				end
+				local prepared, prepare_err = pcall(function()
+					if in_tool then
+						return in_host(prepare)
+					end
+					return prepare()
+				end)
+				if not prepared then
+					local cleaned, cleanup_err = cleanup()
+					if not cleaned then
+						local message = tostring(prepare_err) .. "; " .. cleanup_err
+						snap = nil -- the error identifies the still-visible snapshot for manual cleanup
+						lib.fail("subagent.spawn_rejected", message)
+					end
+					-- Foreign domain errors cannot cross this service boundary; retain the core
+					-- meaning for a source with no readable persistent history.
+					if type(prepare_err) == "table" and prepare_err.code == "session.no_history" then
+						lib.fail("unavailable", prepare_err.message)
+					end
+					error(prepare_err, 0)
+				end
+			end
+			local cancel = tool_context and tool_context.cancel or (execution and execution.cancel)
+			local run_cancel = tool_context and tool_context.run_cancel
+			local cancelled = (cancel and cancel:is_cancelled()) or (run_cancel and run_cancel:is_cancelled())
+			local current = parent and session:info() or nil
+			if
+				cancelled
+				or (parent and (not current or current.id ~= parent.id or current.generation ~= parent.generation))
+			then
+				local cleaned, cleanup_err = cleanup()
+				if not cleaned then
+					snap = nil -- the error identifies the still-visible snapshot for manual cleanup
+					lib.fail("subagent.spawn_rejected", "subagent preparation stopped; " .. cleanup_err)
+				end
+				if cancelled then
+					lib.fail("cancelled", "subagent preparation was cancelled")
+				end
+				lib.fail("stale_session", "parent session changed while preparing the child")
+			end
+			local ok, handle_or_err = pcall(mare.subagent.spawn, resolved)
+			if not ok then
+				local cleaned, cleanup_err = cleanup()
+				if not cleaned then
+					lib.fail("subagent.spawn_rejected", tostring(handle_or_err) .. "; " .. cleanup_err)
+				end
+				fail_spawn(handle_or_err)
+			end
+			local cleaned, cleanup_err = cleanup()
+			if not cleaned then
+				mare.log("warn", tostring(cleanup_err))
+				-- Keep the already started child successful; the snapshot stays visible for cleanup.
+				snap = nil
+			end
+			return handle_or_err
 		end
 
 		lib.service(ctx, "subagent", {
 			start = function(_, _, opts)
-				require_runtime()
-				local ok, handle_or_err = pcall(mare.subagent.spawn, opts)
-				if not ok then
-					fail_spawn(handle_or_err)
-				end
+				local handle_or_err = start_impl(opts)
 				---@cast handle_or_err mare.SubagentHandle
-				return to_service_record(handle_or_err:info())
+				return handle_or_err:info()
+			end,
+			register_type = function(_, caller, definition, opts)
+				return types.register(caller, definition, opts)
+			end,
+			list_types = function()
+				return types.list()
+			end,
+			drain = function()
+				mare.subagent.drain_session()
+				local pending = {}
+				for _, rx in pairs(notices) do
+					pending[#pending + 1] = rx
+				end
+				for _, rx in ipairs(pending) do
+					rx:recv()
+				end
+				return {}
 			end,
 			list = function(_, _, opts)
 				local raw = (mare.subagent and mare.subagent.list and mare.subagent.list()) or {}
-				local all = {}
-				for i, item in ipairs(raw) do
-					all[i] = to_service_record(item)
-				end
-				return lib.paginate(all, opts)
+				return lib.paginate(raw, opts)
 			end,
 			get = function(_, _, subagent_id)
 				require_runtime()
@@ -81,7 +453,7 @@ return {
 				if not info then
 					lib.fail("subagent.unknown_subagent", "unknown subagent: " .. tostring(subagent_id))
 				end
-				return to_service_record(info)
+				return info
 			end,
 			wait = function(_, _, subagent_id, opts)
 				require_runtime()
@@ -100,7 +472,7 @@ return {
 					end
 					error(res, 0)
 				end
-				return to_service_record(res)
+				return res
 			end,
 			steer = function(_, _, subagent_id, text)
 				require_runtime()
@@ -181,25 +553,44 @@ return {
 				.. "By default it runs in the background and delivers a completion notice when finished; "
 				.. "set wait = true to block until it finishes. Use subagent_wait, subagent_steer, "
 				.. "subagent_cancel, and subagent_list to inspect or control running subagents.",
-			parameters = {
-				type = "object",
-				properties = {
-					prompt = { type = "string", description = "Task instructions for the subagent" },
-					description = { type = "string", description = "Short 3-5 word summary of the task" },
-					name = { type = "string", description = "Optional unique name for this subagent" },
-					cwd = { type = "string", description = "Optional working directory" },
-					model = { type = "string", description = "Optional model ref override" },
-					effort = { type = "string", description = "Optional reasoning effort override" },
-					tools = {
-						type = "array",
-						items = { type = "string" },
-						description = "Optional tool allowlist for the subagent",
+			parameters = function()
+				local names, choices = mare.json.array(), {}
+				for _, def in ipairs(types.list().data) do
+					names[#names + 1] = def.name
+					choices[#choices + 1] = def.name .. ": " .. (def.when_to_use or def.description)
+				end
+				return {
+					type = "object",
+					properties = {
+						prompt = { type = "string", description = "Task instructions for the subagent" },
+						type = {
+							type = "string",
+							enum = names,
+							description = "Registered type (default: general). " .. table.concat(choices, " "),
+						},
+						fork = {
+							oneOf = { { type = "string", enum = { "none", "all" } }, { type = "integer" } },
+							description = "none, all, or a positive number of completed parent turns",
+						},
+						description = { type = "string", description = "Short 3-5 word summary of the task" },
+						name = { type = "string", description = "Optional unique name for this subagent" },
+						cwd = { type = "string", description = "Optional working directory" },
+						model = { type = "string", description = "Optional model ref override" },
+						effort = { type = "string", description = "Optional reasoning effort override" },
+						tools = {
+							type = "array",
+							items = { type = "string" },
+							description = "Optional tool allowlist for the subagent",
+						},
+						system = { type = "string", description = "Optional system prompt override" },
+						wait = {
+							type = "boolean",
+							description = "Wait for completion before returning (default false)",
+						},
 					},
-					system = { type = "string", description = "Optional system prompt override" },
-					wait = { type = "boolean", description = "Wait for completion before returning (default false)" },
-				},
-				required = { "prompt" },
-			},
+					required = { "prompt" },
+				}
+			end,
 			summary = function(a)
 				local target = a.name or a.description or "task"
 				return ("Subagent(%s)"):format(mare.text.trunc_width(tostring(target), 40))
@@ -210,6 +601,8 @@ return {
 				end
 				local opts = {
 					prompt = a.prompt,
+					type = a.type,
+					fork = a.fork,
 					name = a.name,
 					label = a.name or a.description,
 					task = a.description,
@@ -219,12 +612,12 @@ return {
 					tools = a.tools,
 					system = a.system,
 				}
-				local ok, handle_or_err = pcall(mare.subagent.spawn, opts)
+				local ok, handle_or_err = pcall(start_impl, opts, t)
 				if not ok then
 					return { content = "failed to spawn subagent: " .. tostring(handle_or_err), is_error = true }
 				end
 				local handle = handle_or_err
-				local session_id = handle:session_id()
+				local session_id = handle:subagent_id()
 				local info = mare.subagent.get(session_id)
 				if a.wait == true then
 					local res = mare.subagent.wait(session_id, { cancel = t.cancel })
@@ -244,14 +637,22 @@ return {
 					return {
 						content = res.text or "",
 						details = {
-							session_id = session_id,
+							subagent_id = session_id,
 							name = info and info.name or nil,
 							status = res.status,
 							usage = res.usage,
 						},
 					}
 				end
-				ctx:spawn(function()
+				local notice_tx, notice_rx = mare.task.channel()
+				notices[session_id] = notice_rx
+				local spawned, spawn_err = pcall(ctx.spawn, ctx, function()
+					local completion <close> = setmetatable({}, {
+						__close = function()
+							notices[session_id] = nil
+							notice_tx:send(true)
+						end,
+					})
 					local wok, res = pcall(mare.subagent.wait, session_id)
 					if wok then
 						notify_completion(session_id, a.description or a.name, res, nil)
@@ -259,13 +660,17 @@ return {
 						notify_completion(session_id, a.description or a.name, nil, res)
 					end
 				end)
+				if not spawned then
+					notices[session_id] = nil
+					mare.log("warn", "subagent completion notice could not start: " .. tostring(spawn_err))
+				end
 				return {
 					content = ("Started subagent %s%s (status: running)."):format(
 						session_id,
 						a.name and (" (" .. a.name .. ")") or ""
 					),
 					details = {
-						session_id = session_id,
+						subagent_id = session_id,
 						name = a.name,
 						status = "running",
 					},
@@ -279,7 +684,7 @@ return {
 			parameters = {
 				type = "object",
 				properties = {
-					id = { type = "string", description = "Subagent session_id or unique name" },
+					id = { type = "string", description = "Subagent id or unique name" },
 					timeout_ms = { type = "integer", description = "Optional timeout in milliseconds" },
 				},
 				required = { "id" },
@@ -295,13 +700,13 @@ return {
 				end
 				if res.timed_out then
 					return {
-						content = ("Subagent %s is still %s (timed out)."):format(res.session_id, res.status),
+						content = ("Subagent %s is still %s (timed out)."):format(res.subagent_id, res.status),
 						details = res,
 					}
 				end
 				if res.status ~= "completed" then
 					return {
-						content = res.error or ("Subagent %s %s."):format(res.session_id, res.status),
+						content = res.error or ("Subagent %s %s."):format(res.subagent_id, res.status),
 						is_error = true,
 						details = res,
 					}
@@ -373,7 +778,7 @@ return {
 				for _, item in ipairs(list) do
 					local name = item.name and (" [" .. item.name .. "]") or ""
 					local task = item.task and (" — " .. mare.text.sanitize(item.task)) or ""
-					lines[#lines + 1] = ("%s%s %s%s"):format(item.session_id, name, item.status, task)
+					lines[#lines + 1] = ("%s%s %s%s"):format(item.subagent_id, name, item.status, task)
 				end
 				return { content = table.concat(lines, "\n"), details = { agents = list } }
 			end,

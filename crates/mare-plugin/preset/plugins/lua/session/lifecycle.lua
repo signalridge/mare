@@ -363,6 +363,7 @@ return function(D)
 			end
 			require("mare_lib").fail("busy", drain_err)
 		end
+		D.store.drain_subagents()
 		-- one writer per session (SPEC §3.6): take the lock first — `open` validates the file,
 		-- checks its format under the lock — and only then read. A file
 		-- locked elsewhere or damaged (a bad line that isn't a torn tail) is left untouched; the
@@ -616,6 +617,7 @@ return function(D)
 			end
 			require("mare_lib").fail("busy", drain_err)
 		end
+		D.store.drain_subagents()
 		if type(opts) == "table" and opts.close_entries then
 			lease.close_entries = opts.close_entries
 		end

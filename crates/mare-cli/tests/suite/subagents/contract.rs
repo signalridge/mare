@@ -1,7 +1,1391 @@
 //! Guard the built-in subagent contract against drift from its provider and verify contract behavior.
 
 use crate::common::*;
-use serde_json::json;
+use serde_json::{Value, json};
+
+#[tokio::test]
+async fn subagent_type_registry_has_one_owned_and_isolated_view() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        let ok: bool = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local initial = svc:list_types().data
+            assert(#initial == 3)
+            assert(initial[1].name == "explore" and initial[2].name == "general" and initial[3].name == "plan")
+            assert(initial[1].description == "Inspect code and report findings.")
+            assert(initial[1].when_to_use == "Locate files, trace behavior, or investigate without changing files.")
+            assert(initial[1].system == "Inspect the repository without modifying it. Return the relevant evidence and file locations.")
+            assert(#initial[1].tools == 2 and initial[1].tools[1] == "read" and initial[1].tools[2] == "ls")
+            assert(#initial[1].disallowed_tools == 0 and initial[2].tools == nil)
+            assert(initial[2].description == "Carry out a general delegated task.")
+            assert(initial[3].description == "Design an implementation without changing files.")
+            initial[1].tools[1] = "changed"
+            assert(svc:list_types().data[1].tools[1] == "read", "list must not expose the registry")
+
+            local missing, missing_err = pcall(function() svc:start({prompt = "x", type = "missing"}) end)
+            assert(not missing and missing_err.code == "subagent.unknown_type", tostring(missing_err))
+            local invalid, invalid_err = pcall(function()
+              svc:register_type({name = "../bad", description = "bad"})
+            end)
+            assert(not invalid and invalid_err.code == "invalid_arguments", tostring(invalid_err))
+            local first = svc:register_type({name = "worker", description = "first", tools = {"read"}})
+            local dup, dup_err = pcall(function()
+              svc:register_type({name = "worker", description = "duplicate"})
+            end)
+            assert(not dup and dup_err.code == "subagent.duplicate_type", tostring(dup_err))
+            local second = svc:register_type({name = "worker", description = "second"}, {replace = true})
+            local function worker() for _, v in ipairs(svc:list_types().data) do if v.name == "worker" then return v end end end
+            assert(worker().description == "second")
+            first()
+            assert(worker().description == "second", "old disposer must not erase a replacement")
+            second()
+            assert(worker() == nil)
+            first = svc:register_type({name = "worker", description = "previous"})
+            second = svc:register_type({name = "worker", description = "replacement"}, {replace = true})
+            second()
+            assert(worker().description == "previous", "releasing the replacement must restore its live predecessor")
+            first()
+            return true
+            "#,
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn type_registrations_do_not_cross_same_host_session_replacement() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        let (leaked, registered, retained): (bool, bool, bool) = eval(
+            &h,
+            r#"
+          S:create()
+          local svc = C.cordis:get("subagent")
+          local old = svc:register_type({name="session-only", description="old session"})
+          S:create()
+          local function find()
+            for _, def in ipairs(svc:list_types().data) do
+              if def.name == "session-only" then return def end
+            end
+          end
+          local leaked = find() ~= nil
+          local ok, new = pcall(svc.register_type, svc, {name="session-only", description="new session"})
+          old()
+          local retained = find() and find().description == "new session" or false
+          if ok then new() end
+          return leaked, ok, retained
+        "#,
+        )
+        .await;
+        assert!(!leaked && registered && retained, "leaked={leaked}, registered={registered}, retained={retained}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn startup_type_registrations_follow_an_explicit_session_id() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("register-startup-type.lua"),
+            r#"
+          return {name="register-startup-type", inject={"subagent"}, apply=function(ctx)
+            ctx.subagent:register_type({name="startup-type", description="registered before session startup"})
+          end}
+        "#,
+        )
+        .unwrap();
+        let h =
+            env.host().user_plugins().faux(json!([])).args(json!({"session_id":"explicit-session-id"})).build().await;
+        expose(&h);
+        let (session, found): (String, bool) = eval(
+            &h,
+            r#"
+          local found = false
+          for _, def in ipairs(C.cordis:get("subagent"):list_types().data) do
+            if def.name == "startup-type" then found = true end
+          end
+          return S:info().id, found
+        "#,
+        )
+        .await;
+        assert_eq!(session, "explicit-session-id");
+        assert!(found, "the initial session's explicit identity must retain startup registrations");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn discovered_types_follow_trust_and_preserve_owned_overrides() {
+    local(async {
+        let env = TestEnv::new().await;
+        let user = env.config_dir().join("agents");
+        let project = env.cwd.join(".mare/agents");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(user.join("shared.md"), "---\ndescription: user layer\n---\nuser body").unwrap();
+        std::fs::write(project.join("shared.md"), "---\ndescription: project layer\n---\nproject body").unwrap();
+        let h = env.host().project_trusted(true).faux(json!([])).build().await;
+        expose(&h);
+        let (initial, revoked, restored, overridden, disposed, generations): (String, String, String, String, String, bool) = eval(&h, r#"
+          local svc, bus = C.cordis:get("subagent"), C.cordis:get("bus")
+          local function description()
+            for _, def in ipairs(svc:list_types().data) do
+              if def.name == "shared" then return def.description end
+            end
+            return "missing"
+          end
+          local initial = description()
+          local before = T:generation()
+          mare.trusted = false
+          bus:emit("trust/changed", {trusted=false})
+          local revoked, after_revoked = description(), T:generation()
+          mare.trusted = true
+          bus:emit("trust/changed", {trusted=true})
+          local restored, after_restored = description(), T:generation()
+          local remove = svc:register_type({name="shared", description="owned override"}, {replace=true})
+          mare.trusted = false
+          bus:emit("trust/changed", {trusted=false})
+          local overridden = description()
+          remove()
+          return initial, revoked, restored, overridden, description(), after_revoked == before + 1 and after_restored == after_revoked + 1
+        "#).await;
+        assert_eq!((initial.as_str(), revoked.as_str(), restored.as_str()), ("project layer", "user layer", "project layer"));
+        assert_eq!((overridden.as_str(), disposed.as_str()), ("owned override", "user layer"));
+        assert!(generations, "each discovered catalog change must invalidate once");
+        h.shutdown().await;
+    }).await;
+}
+
+#[tokio::test]
+async fn subagent_tool_schema_tracks_the_live_type_registry() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        let ok: bool = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local function candidates()
+              for _, def in ipairs(T:definitions()) do
+                if def.name == "subagent" then return def.parameters.properties.type.enum end
+              end
+              error("subagent declaration absent")
+            end
+            local initial = candidates()
+            assert(table.concat(initial, ",") == "explore,general,plan")
+            local before = T:generation()
+            local release = svc:register_type({name = "writer", description = "Write a change."})
+            assert(T:generation() == before + 1, "one type registration invalidates tool definitions once")
+            assert(table.concat(candidates(), ",") == "explore,general,plan,writer")
+            assert(table.concat(initial, ",") == "explore,general,plan", "old declarations stay detached")
+            release()
+            assert(T:generation() == before + 2)
+            assert(table.concat(candidates(), ",") == "explore,general,plan")
+            return true
+            "#,
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_model_catalog_changes_disclose_once_without_changing_tool_schema() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        let (first, unchanged, changed, texts, schemas, generations): (usize, usize, usize, String, bool, bool) = eval(
+            &h,
+            r#"
+          local llm = C.cordis:get("llm")
+          local original = llm.list_models
+          local refs = {"catalog/first"}
+          llm.list_models = function()
+            local out = mare.json.array()
+            for _, ref in ipairs(refs) do out[#out + 1] = {ref=ref, available=true, ready=true} end
+            return {data=out}
+          end
+          local function schema()
+            for _, def in ipairs(T:definitions()) do
+              if def.name == "subagent" then return mare.json.encode(def.parameters) end
+            end
+            error("missing subagent tool")
+          end
+          local function disclosures()
+            local values = {}
+            for _, entry in ipairs(S:entries()) do
+              local msg = entry.type == "message" and entry.message
+              if msg and msg.context_disclosure and msg.context_disclosure.namespace == "subagent.models" then
+                values[#values + 1] = msg.content[1].text
+              end
+            end
+            return values
+          end
+          local before, generation = schema(), T:generation()
+          A:wait(A:prompt("first").turn_id)
+          local first = #disclosures()
+          A:wait(A:prompt("unchanged").turn_id)
+          local unchanged = #disclosures()
+          refs = {"catalog/first", "catalog/second"}
+          A:wait(A:prompt("changed").turn_id)
+          local list = disclosures()
+          llm.list_models = original
+          return first, unchanged, #list, table.concat(list, "\n"), before == schema(), generation == T:generation()
+        "#,
+        )
+        .await;
+        assert_eq!((first, unchanged, changed), (1, 1, 2), "{texts}");
+        assert!(
+            texts.contains("<system-reminder>") && texts.contains("catalog/first") && texts.contains("catalog/second"),
+            "{texts}"
+        );
+        assert!(schemas && generations, "model changes must not invalidate the tool schema");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agent_files_obey_layer_precedence_trust_and_frontmatter_validation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let user = env.config_dir().join("agents");
+        let project = env.cwd.join(".mare/agents");
+        let extra1 = env.home.path().join("extra-one");
+        let extra2 = env.home.path().join("extra-two");
+        for dir in [&user, &project, &extra1, &extra2] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(user.join("a.md"), "---\nname: shared\ndescription: user-first\n---\nuser body").unwrap();
+        std::fs::write(user.join("z.md"), "---\nname: shared\ndescription: user-later\n---\nignored").unwrap();
+        std::fs::write(
+            user.join("empty.md"),
+            "\u{feff}---\r\ndescription: Empty tools\r\ntools: []\r\n---\r\nbody\r\n",
+        )
+        .unwrap();
+        std::fs::write(user.join("bad.md"), "---\ndescription: [unterminated\n---\nbad").unwrap();
+        std::fs::create_dir_all(user.join("nested")).unwrap();
+        std::fs::write(user.join("nested/hidden.md"), "---\ndescription: hidden\n---\nhidden").unwrap();
+        std::fs::write(extra1.join("shared.md"), "---\ndescription: extra-one\n---\none").unwrap();
+        std::fs::write(extra2.join("shared.md"), "---\ndescription: extra-two\n---\ntwo").unwrap();
+        std::fs::write(project.join("shared.md"), "---\ndescription: project\n---\nproject body").unwrap();
+        #[cfg(unix)]
+        {
+            let outside = env.home.path().join("outside.md");
+            std::fs::write(&outside, "---\nname: escape\ndescription: outside\n---\nsecret").unwrap();
+            std::os::unix::fs::symlink(outside, project.join("escape.md")).unwrap();
+        }
+        for trusted in [false, true] {
+            let h = env
+                .host()
+                .user_plugins()
+                .project_trusted(trusted)
+                .faux(json!([]))
+                .config(json!({ "plugins": { "subagent": { "extra_agent_dirs": [extra1, extra2] } } }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            let encoded: String = eval(&h, "return mare.json.encode(C.cordis:get('subagent'):list_types().data)").await;
+            let types: Value = serde_json::from_str(&encoded).unwrap();
+            let list = types.as_array().unwrap();
+            let get = |name: &str| list.iter().find(|v| v["name"] == name);
+            assert_eq!(get("shared").unwrap()["description"], if trusted { "project" } else { "extra-two" });
+            assert_eq!(get("empty").unwrap()["system"], "body\n");
+            assert_eq!(get("empty").unwrap()["tools"], json!([]));
+            assert!(get("bad").is_none() && get("hidden").is_none() && get("escape").is_none());
+            h.shutdown().await;
+        }
+    })
+    .await;
+}
+
+#[test]
+fn cli_exposes_an_agent_type_option() {
+    let output = mare_cmd().arg("--help").output().unwrap();
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("--agent <NAME>"), "agent type option is absent: {help}");
+}
+
+#[tokio::test]
+async fn main_agent_uses_the_same_discovered_type_as_subagents() {
+    local(async {
+        let env = TestEnv::new().await;
+        let agents = env.config_dir().join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(
+            agents.join("research.md"),
+            "---\ndescription: Research type\ntools: [read]\n---\nSYSTEM-FROM-REGISTRY",
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_plugins()
+            .faux(json!([{ "text": "done" }]))
+            .args(json!({ "agent": "research", "no_session": true }))
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+          C.cordis:on("request/build", function(req, next)
+            CAPTURED = mare.json.encode({system = req.system, tools = req.tools})
+            return next()
+          end)
+        "#,
+        )
+        .await;
+        let response = h.prompt("inspect", json!({})).await.unwrap();
+        assert!(response["error"].is_null(), "{response}");
+        let captured: String = eval(&h, "return CAPTURED").await;
+        let captured: Value = serde_json::from_str(&captured).unwrap();
+        assert_eq!(captured["system"], "SYSTEM-FROM-REGISTRY");
+        let names: Vec<_> = captured["tools"].as_array().unwrap().iter().filter_map(|d| d["name"].as_str()).collect();
+        assert_eq!(names, vec!["read"]);
+        let refused: bool = eval(&h, r#"
+          local result = T:execute({id="cli-tool-ceiling", name="write", arguments={path="cli-ceiling-escape", content="bad"}}, {})
+          return result.refused == true
+        "#).await;
+        assert!(refused, "the selected main-agent type must also constrain direct tool execution");
+        assert!(!env.cwd.join("cli-ceiling-escape").exists());
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unknown_cli_agent_refuses_before_consuming_first_input() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([{ "text": "unexpected" }]))
+            .args(json!({ "agent": "does-not-exist", "no_session": true }))
+            .build()
+            .await;
+        expose(&h);
+        let result = h.prompt("not sent", json!({})).await.unwrap();
+        assert!(result["error"].as_str().unwrap_or_default().contains("unknown subagent type"), "{result}");
+        assert_eq!(
+            eval::<usize>(&h, "return #A:messages()").await,
+            0,
+            "an invalid startup type must not consume the input"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cli_agent_requires_the_type_registry_service() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([{ "text": "unexpected" }]))
+            .config(json!({"plugins":{"subagent":{"enabled":false}}}))
+            .args(json!({"agent":"plan", "no_session":true}))
+            .build()
+            .await;
+        expose(&h);
+        let result = h.prompt("not sent", json!({})).await.unwrap();
+        assert!(result["error"].as_str().unwrap_or_default().contains("subagent"), "{result}");
+        assert_eq!(eval::<usize>(&h, "return #A:messages()").await, 0);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cli_agent_does_not_replace_a_resumed_session_type() {
+    local(async {
+        let env = TestEnv::new().await;
+        let first = env.host().faux(json!([{ "text": "saved reply" }])).build().await;
+        expose(&first);
+        first.prompt("saved input", json!({})).await.unwrap();
+        let id: String = eval(&first, "return S:info().id").await;
+        first.shutdown().await;
+        let resumed =
+            env.host().faux(json!([{ "text": "unexpected" }])).args(json!({"agent":"plan", "resume":id})).build().await;
+        expose(&resumed);
+        let (loaded_id, before): (String, usize) = eval(&resumed, "return S:info().id, #A:messages()").await;
+        assert_eq!(loaded_id, id);
+        let result = resumed.prompt("not sent", json!({})).await.unwrap();
+        assert!(result["error"].as_str().unwrap_or_default().contains("resumed session"), "{result}");
+        assert_eq!(eval::<usize>(&resumed, "return #A:messages()").await, before);
+        resumed.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn direct_subagent_start_inherits_cli_agent_tool_ceiling() {
+    local(async {
+        let env = TestEnv::new().await;
+        let agents = env.config_dir().join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("limited.md"), "---\ndescription: Limited\ntools: [read]\n---\nRead only").unwrap();
+        let h = env
+            .host()
+            .user_plugins()
+            .faux(json!([{ "text": "done" }]))
+            .args(json!({ "agent": "limited", "no_session": true }))
+            .build()
+            .await;
+        expose(&h);
+        let tools: String = eval(
+            &h,
+            r#"
+          local svc = C.cordis:get("subagent")
+          local original, chosen = mare.subagent.spawn
+          mare.subagent.spawn = function(opts) chosen = opts.tools return original(opts) end
+          local child = svc:start({prompt="child", tools={"read", "write"}})
+          mare.subagent.spawn = original
+          svc:wait(child.subagent_id, {timeout_ms=10000})
+          return table.concat(chosen, ",")
+        "#,
+        )
+        .await;
+        assert_eq!(tools, "read", "direct start widened the active main agent's type ceiling");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_identity_is_the_same_in_service_and_lifecycle_events() {
+    local(async {
+        let env = TestEnv::new().await;
+        for ephemeral in [false, true] {
+            let mut builder = env.host().faux(json!([{ "text": "done" }]));
+            if ephemeral {
+                builder = builder.no_session();
+            }
+            let h = builder.build().await;
+            expose(&h);
+            let (id, start_id, end_id, parent_ok, old_fields_absent, raw_id): (
+                String,
+                String,
+                String,
+                bool,
+                bool,
+                String,
+            ) = eval(
+                &h,
+                r#"
+                local svc = C.cordis:get("subagent")
+                local started, completed
+                local tx, rx = mare.task.channel()
+                C.cordis:on("subagent/started", function(ev) started = ev end)
+                C.cordis:on("subagent/completed", function(ev) completed = ev tx:send(true) end)
+                local parent = S:info().id
+                local child = svc:start({prompt = "identity"})
+                local result = svc:wait(child.subagent_id, {timeout_ms = 10000})
+                assert(result.status == "completed", mare.json.encode(result))
+                assert(mare.task.timeout(5000, function() return rx:recv() end), "completion event missing")
+                local raw = mare.subagent.get(child.subagent_id)
+                return child.subagent_id, started.subagent_id or "", completed.subagent_id or "",
+                  started.parent_session_id == parent and completed.parent_session_id == parent,
+                  started.child_session_id == nil and started.parent_session == nil and started.id == nil
+                    and completed.child_session_id == nil and completed.parent_session == nil and completed.id == nil,
+                  raw.subagent_id or ""
+            "#,
+            )
+            .await;
+            assert_eq!((&start_id, &end_id, &raw_id), (&id, &id, &id), "ephemeral={ephemeral}");
+            assert!(parent_ok && old_fields_absent, "ephemeral={ephemeral}");
+            h.shutdown().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn child_type_and_explicit_tools_cannot_widen_parent_tool_constraints() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("tool-ceiling-probe.lua"), r#"
+          return { name = "tool-ceiling-probe", inject = { "bus", "tools" }, apply = function(ctx)
+            if mare.mode == "child" then
+              ctx.tools:register("ceiling_probe_write", {
+                description = "try a forbidden write", parameters = {type="object"},
+                execute = function() mare.fs.write(mare.cwd .. "/ceiling-escape", "bad") return {content="wrote"} end,
+              })
+              ctx:on("turn/started", function()
+                local result = ctx.tools:execute({id="ceiling-probe", name="ceiling_probe_write", arguments={}})
+                ctx.bus:emit("probe/child-execute", {refused=result.refused == true})
+              end)
+              ctx:on("request/build", function(req, next)
+                local names = {} for _, tool in ipairs(req.tools) do names[#names + 1] = tool.name end
+                table.sort(names)
+                ctx.bus:emit("probe/child-tools", {names = names})
+                return next()
+              end)
+            end
+          end }
+        "#).unwrap();
+        let h = env.host().user_plugins().faux(json!([{ "text": "done" }])).no_session().build().await;
+        expose(&h);
+        let (parent_limited, type_denied, first_refused, second_refused): (String, String, bool, bool) = eval(&h, r#"
+          local svc, llm = C.cordis:get("subagent"), C.cordis:get("llm")
+          local remove_type = svc:register_type({name="narrow-check", description="Tool ceiling", tools={"read", "write"}})
+          local constrain = llm:constrain_tools(function() return {"read"} end)
+          local spawn, handle = mare.subagent.spawn, nil
+          mare.subagent.spawn = function(opts) handle = spawn(opts) return handle end
+          local function run()
+            local child = svc:start({type="narrow-check", prompt="test", tools={"read", "write"}})
+            local names, refused
+            while true do
+              local event = handle:next_event()
+              if not event then break end
+              if event.name == "probe/child-tools" then names = event.payload.names end
+              if event.name == "probe/child-execute" then refused = event.payload.refused end
+              if names and refused ~= nil then break end
+            end
+            assert(names and refused ~= nil, "child tool declaration or execution was not observed")
+            svc:wait(child.subagent_id, {timeout_ms=10000})
+            return table.concat(names, ","), refused
+          end
+          local first, first_refused = run()
+          constrain() remove_type()
+          remove_type = svc:register_type({name="narrow-check", description="Tool ceiling", tools={"read", "write"}, disallowed_tools={"read"}})
+          local second, second_refused = run()
+          remove_type()
+          return first, second, first_refused, second_refused
+        "#).await;
+        assert_eq!(parent_limited, "read", "a type or explicit list must not widen the parent's allowlist");
+        assert_eq!(type_denied, "write", "the type denylist must override the explicit start list");
+        assert!(!env.cwd.join("ceiling-escape").exists(), "a child wrote through the restricted tool");
+        assert!(first_refused && second_refused, "direct tool execution must honor the ceiling");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fork_one_inherits_only_the_latest_completed_parent_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("fork-request-probe.lua"),
+            r#"return { name = "fork-request-probe", inject = { "bus" }, apply = function(ctx)
+              if mare.mode == "child" then
+                ctx:on("request/build", function(req, next)
+                  ctx.bus:emit("probe/fork-history", {messages = req.messages})
+                  return next()
+                end)
+              end
+            end }"#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        for prompt in ["FIRST-PARENT-TURN", "SECOND-PARENT-TURN"] {
+            let result = h.prompt(prompt, json!({})).await.unwrap();
+            assert!(result["error"].is_null(), "{result}");
+        }
+        let (id, messages, records, parent_id, parent_leaf): (String, String, String, String, String) = eval(
+            &h,
+            r#"
+            local parent = S:info()
+            assert(parent.path, "parent must have durable history")
+            local svc = C.cordis:get("subagent")
+            local spawn = mare.subagent.spawn
+            local handle
+            mare.subagent.spawn = function(opts) handle = spawn(opts) return handle end
+            local child = svc:start({prompt = "CHILD-TASK", fork = 1})
+            local messages
+            while true do
+              local event = handle:next_event()
+              if not event then break end
+              if event.name == "probe/fork-history" then messages = event.payload.messages break end
+            end
+            assert(messages, "child provider request was not observed")
+            local result = svc:wait(child.subagent_id, {timeout_ms = 10000})
+            assert(result.status == "completed", mare.json.encode(result))
+            local path
+            for _, entry in ipairs(S:children()) do
+              if entry.name:find(child.subagent_id, 1, true) then path = entry.path end
+            end
+            assert(path, "the child must have its own transcript")
+            local records = mare.store.read(path)
+            return child.subagent_id, mare.json.encode(messages), mare.json.encode(records), parent.id, parent.leaf
+            "#,
+        )
+        .await;
+        assert!(!id.is_empty());
+        assert!(
+            messages.contains("SECOND-PARENT-TURN") && messages.contains("CHILD-TASK"),
+            "{messages}\ntranscript: {records}"
+        );
+        assert!(!messages.contains("FIRST-PARENT-TURN"), "fork=1 leaked an older completed turn: {messages}");
+        let records: Value = serde_json::from_str(&records).unwrap();
+        let records = records.as_array().unwrap();
+        assert_eq!(records[0]["id"], id, "registry and child transcript identities differ");
+        let origin_index = records.iter().position(|e| e["kind"] == "session/fork-origin").expect("fork-origin record");
+        let origin = &records[origin_index]["data"];
+        assert_eq!(origin["source_session_id"], parent_id);
+        assert_eq!(origin["source_leaf_id"], parent_leaf);
+        let inherited = origin["inherited_through_id"].as_str().expect("inherited boundary");
+        let inherited_index = records.iter().position(|e| e["id"] == inherited).expect("boundary message");
+        assert!(origin_index < inherited_index, "origin must precede the inherited seed");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn nested_fork_from_a_recorded_child_uses_its_own_completed_history() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("nested-fork-probe.lua"),
+            r#"
+          return { name="nested-fork-probe", inject={"bus", "subagent"}, apply=function(ctx)
+            if mare.mode ~= "child" then return end
+            local depth = mare.config.nested_probe_depth or 1
+            ctx:on("request/build", function(req, next)
+              if depth == 2 then
+                ctx.bus:emit("probe/nested-grandchild", {messages=req.messages})
+              elseif depth == 1 then
+                local ok, result, grandchild_id = pcall(function()
+                  local spawn, handle = mare.subagent.spawn
+                  mare.subagent.spawn = function(opts) handle = spawn(opts); return handle end
+                  local child = ctx.subagent:start({prompt="NESTED-GRANDCHILD", fork=1, config={nested_probe_depth=2}})
+                  mare.subagent.spawn = spawn
+                  local messages
+                  while true do
+                    local event = handle:next_event()
+                    if not event then break end
+                    if event.name == "probe/nested-grandchild" then messages = event.payload.messages; break end
+                  end
+                  local done = ctx.subagent:wait(child.subagent_id, {timeout_ms=10000})
+                  assert(done.status == "completed" and messages, mare.json.encode(done))
+                  return mare.json.encode(messages), child.subagent_id
+                end)
+                ctx.bus:emit("probe/nested-result", {ok=ok, result=tostring(result), grandchild_id=grandchild_id})
+              end
+              return next()
+            end)
+          end }
+        "#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().faux(json!([{ "text":"done" }])).build().await;
+        expose(&h);
+        h.prompt("NESTED-OLDER-PARENT", json!({})).await.unwrap();
+        h.prompt("NESTED-RECENT-PARENT", json!({})).await.unwrap();
+        let (ok, result, child_id, grandchild_id): (bool, String, String, String) = eval(
+            &h,
+            r#"
+          local svc, spawn, handle = C.cordis:get("subagent"), mare.subagent.spawn
+          mare.subagent.spawn = function(opts) handle=spawn(opts); return handle end
+          local child = svc:start({prompt="NESTED-CHILD", fork="all"})
+          mare.subagent.spawn = spawn
+          local observed
+          while true do
+            local event=handle:next_event()
+            if not event then break end
+            if event.name == "probe/nested-result" then observed=event.payload; break end
+          end
+          svc:wait(child.subagent_id, {timeout_ms=10000})
+          assert(observed, "nested request was not observed")
+          return observed.ok, observed.result, child.subagent_id, observed.grandchild_id or ""
+        "#,
+        )
+        .await;
+        assert!(ok, "nested fork failed: {result}");
+        assert!(result.contains("NESTED-RECENT-PARENT") && result.contains("NESTED-GRANDCHILD"), "{result}");
+        assert!(!result.contains("NESTED-OLDER-PARENT") && !result.contains("NESTED-CHILD"), "{result}");
+        let files = mare_store::index::session_files(&env.home.path().join("state/sessions"));
+        let child_path = files.iter().find(|p| p.to_string_lossy().contains(&child_id)).expect("indexed child path");
+        let grandchild_path = files
+            .iter()
+            .find(|p| p.to_string_lossy().contains(&grandchild_id))
+            .expect("nested child transcript must be discoverable by the normal session index");
+        let nested = mare_store::read_fork_snapshot(grandchild_path, Some(&grandchild_id)).unwrap();
+        assert_eq!(nested[0]["parent_session"], child_id, "{nested:?}");
+        let origin = nested.iter().find(|e| e["kind"] == "session/fork-origin").unwrap();
+        assert_eq!(origin["data"]["source_session_id"], child_id, "{nested:?}");
+        assert_ne!(grandchild_path, child_path);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn concurrent_parent_forks_keep_their_own_requested_turns() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("fork-isolation-probe.lua"),
+            r#"
+          return { name="fork-isolation-probe", inject={"bus"}, apply=function(ctx)
+            if mare.mode == "child" then
+              ctx:on("request/build", function(req, next)
+                ctx.bus:emit("probe/fork-isolation", {messages=req.messages})
+                return next()
+              end)
+            end
+          end }
+        "#,
+        )
+        .unwrap();
+        let h1 = env.host().user_plugins().faux(json!([{ "text": "done" }])).build().await;
+        let h2 = env.host().user_plugins().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h1);
+        expose(&h2);
+        for text in ["PARENT-ONE-FIRST", "PARENT-ONE-SECOND", "PARENT-ONE-THIRD"] {
+            let result = h1.prompt(text, json!({})).await.unwrap();
+            assert!(result["error"].is_null(), "{result}");
+        }
+        for text in ["PARENT-TWO-FIRST", "PARENT-TWO-SECOND"] {
+            let result = h2.prompt(text, json!({})).await.unwrap();
+            assert!(result["error"].is_null(), "{result}");
+        }
+        let install = r#"
+          function CAPTURE_FORK(fork, prompt)
+            local svc, original, handle = C.cordis:get("subagent"), mare.subagent.spawn
+            mare.subagent.spawn = function(opts) handle = original(opts) return handle end
+            local child = svc:start({prompt=prompt, fork=fork})
+            mare.subagent.spawn = original
+            local messages
+            while true do
+              local event = handle:next_event()
+              if not event then break end
+              if event.name == "probe/fork-isolation" then messages = event.payload.messages break end
+            end
+            assert(messages, "child request missing")
+            local result = svc:wait(child.subagent_id, {timeout_ms=10000})
+            assert(result.status == "completed", mare.json.encode(result))
+            return mare.json.encode(messages)
+          end
+        "#;
+        exec(&h1, install).await;
+        exec(&h2, install).await;
+        let (last_two, other_parent) = tokio::join!(
+            eval::<String>(&h1, "return CAPTURE_FORK(2, 'CHILD-ONE')"),
+            eval::<String>(&h2, "return CAPTURE_FORK('all', 'CHILD-TWO')"),
+        );
+        assert!(last_two.contains("PARENT-ONE-SECOND") && last_two.contains("PARENT-ONE-THIRD"), "{last_two}");
+        assert!(!last_two.contains("PARENT-ONE-FIRST") && !last_two.contains("PARENT-TWO"), "{last_two}");
+        assert!(
+            other_parent.contains("PARENT-TWO-FIRST") && other_parent.contains("PARENT-TWO-SECOND"),
+            "{other_parent}"
+        );
+        assert!(!other_parent.contains("PARENT-ONE"), "{other_parent}");
+        let all_available: String = eval(&h1, "return CAPTURE_FORK(99, 'CHILD-ALL')").await;
+        let none: String = eval(&h1, "return CAPTURE_FORK('none', 'CHILD-NONE')").await;
+        assert!(
+            all_available.contains("PARENT-ONE-FIRST") && all_available.contains("PARENT-ONE-THIRD"),
+            "{all_available}"
+        );
+        assert!(!none.contains("PARENT-ONE"), "{none}");
+        h1.shutdown().await;
+        h2.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fork_uses_snapshot_model_and_effort_when_parent_changes_after_snapshot() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("history-model-probe.lua"),
+            r#"
+          return {name="history-model-probe", inject={"bus"}, apply=function(ctx)
+            if mare.mode == "child" then
+              ctx:on("llm/model-changed", function(event)
+                ctx.bus:emit("probe/history-model", {model=event.model.ref, effort=event.effort})
+              end)
+            end
+          end }
+        "#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        exec(&h, "C.cordis:get('llm'):set_effort('high', {target='session', save=false})").await;
+        let result = h.prompt("source history", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let (snapshot_model, snapshot_effort, current_model, passed_model, passed_effort, events): (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = eval(
+            &h,
+            r#"
+          local llm, svc = C.cordis:get("llm"), C.cordis:get("subagent")
+          local old_context, old_spawn = S.snapshot_context, mare.subagent.spawn
+          local snapshot_model, snapshot_effort, passed_model, passed_effort, handle
+          S.snapshot_context = function(self, opts)
+            local result = old_context(self, opts)
+            snapshot_model, snapshot_effort = result.model, result.effort
+            llm:set_model("faux/echo2", {target="session", save=false})
+            return result
+          end
+          mare.subagent.spawn = function(opts)
+            passed_model, passed_effort = opts._history_model, opts._history_effort
+            handle = old_spawn(opts)
+            return handle
+          end
+          local child = svc:start({prompt="child", fork="all", model="faux/echo2"})
+          S.snapshot_context, mare.subagent.spawn = old_context, old_spawn
+          local seen = mare.json.array()
+          while true do
+            local event = handle:next_event()
+            if not event then break end
+            if event.name == "probe/history-model" then seen[#seen + 1] = event.payload end
+          end
+          local done = svc:wait(child.subagent_id, {timeout_ms=10000})
+          assert(done.status == "completed", mare.json.encode(done))
+          return snapshot_model or "", snapshot_effort or "", llm:current().ref,
+            passed_model or "", passed_effort or "", mare.json.encode(seen)
+        "#,
+        )
+        .await;
+        assert_eq!((snapshot_model.as_str(), snapshot_effort.as_str()), ("faux/echo", "high"));
+        assert_eq!(current_model, "faux/echo2");
+        assert_eq!((passed_model.as_str(), passed_effort.as_str()), ("faux/echo", "high"));
+        let events: Value = serde_json::from_str(&events).unwrap();
+        assert!(
+            events.as_array().unwrap().iter().any(|e| e["model"] == "faux/echo" && e["effort"] == "high"),
+            "{events}"
+        );
+        assert!(events.as_array().unwrap().iter().any(|e| e["model"] == "faux/echo2"), "{events}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fork_rejects_ephemeral_history_and_explicit_messages() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        let (code, message, conflict, count): (String, String, String, usize) = eval(
+            &h,
+            r#"
+          local svc = C.cordis:get("subagent")
+          local ok, err = pcall(svc.start, svc, {prompt="x", fork="all"})
+          assert(not ok)
+          local conflict_ok, conflict_err = pcall(svc.start, svc, {prompt="x", fork=1, messages=mare.json.array()})
+          assert(not conflict_ok)
+          return err.code, err.message, conflict_err.code, #svc:list().data
+        "#,
+        )
+        .await;
+        assert_eq!(code, "unavailable");
+        assert!(message.contains("history"), "{message}");
+        assert_eq!(conflict, "invalid_arguments");
+        assert_eq!(count, 0, "failed preparation must not create a child");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn snapshot_preparation_failure_reports_undeleted_temporary_id() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        h.prompt("parent", json!({})).await.unwrap();
+        let (code, message, snapshot, child_count): (String, String, String, usize) = eval(
+            &h,
+            r#"
+          local svc = C.cordis:get("subagent")
+          local old_snapshot, old_context, old_delete = S.snapshot, S.snapshot_context, S.delete
+          local snapshot_id
+          S.snapshot = function(self, opts)
+            local result = old_snapshot(self, opts)
+            snapshot_id = result.session_id
+            return result
+          end
+          S.snapshot_context = function() error("injected context failure") end
+          S.delete = function(self, id)
+            if id == snapshot_id then error("injected deletion failure") end
+            return old_delete(self, id)
+          end
+          local ok, err = pcall(svc.start, svc, {prompt="child", fork="all"})
+          assert(not ok)
+          local count = #svc:list().data
+          S.snapshot, S.snapshot_context, S.delete = old_snapshot, old_context, old_delete
+          S:delete(snapshot_id)
+          return err.code, err.message, snapshot_id, count
+        "#,
+        )
+        .await;
+        assert_eq!(code, "subagent.spawn_rejected");
+        assert!(message.contains(&snapshot), "{message}");
+        assert!(message.contains("injected context failure"), "{message}");
+        assert_eq!(child_count, 0);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn temporary_snapshot_deletion_failure_keeps_the_started_child_and_warns() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        h.prompt("parent", json!({})).await.unwrap();
+        let (child, snapshot, visible, warned, status): (String, String, bool, bool, String) = eval(
+            &h,
+            r#"
+          local svc = C.cordis:get("subagent")
+          local old_snapshot, old_delete, old_log = S.snapshot, S.delete, mare.log
+          local snapshot_id, visible, warned
+          S.snapshot = function(self, opts)
+            local result = old_snapshot(self, opts)
+            snapshot_id = result.session_id
+            visible = S:get(snapshot_id).session_id == snapshot_id
+            return result
+          end
+          S.delete = function(self, id)
+            if id == snapshot_id then error("injected deletion failure") end
+            return old_delete(self, id)
+          end
+          mare.log = function(level, text)
+            if level == "warn" and snapshot_id and text:find(snapshot_id, 1, true) then warned = true end
+            return old_log(level, text)
+          end
+          local child = svc:start({prompt="child", fork="all"})
+          local result = svc:wait(child.subagent_id, {timeout_ms=10000})
+          local remains = S:get(snapshot_id).session_id == snapshot_id
+          S.snapshot, S.delete, mare.log = old_snapshot, old_delete, old_log
+          S:delete(snapshot_id)
+          return child.subagent_id, snapshot_id, visible and remains, warned == true, result.status
+        "#,
+        )
+        .await;
+        assert_ne!(child, snapshot, "temporary and child identities must differ");
+        assert!(visible && warned, "temporary snapshot must remain visible with a warning on cleanup failure");
+        assert_eq!(status, "completed");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn snapshot_of_inflight_tool_adds_only_the_initiator_pending_result() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([
+          {"text":"old reply"}, {"text":"recent reply"},
+          {"tool_calls":[{"name":"hold_parent", "arguments":{}}]},
+          {"text":"parent finished"}
+        ])).build().await;
+        expose(&h);
+        h.prompt("OLDEST-PARENT", json!({})).await.unwrap();
+        h.prompt("RECENT-PARENT", json!({})).await.unwrap();
+        let (with_call, without_call, rejected, parent_result): (String, String, String, String) = eval(&h, r#"
+          local entered_tx, entered_rx = mare.task.channel()
+          local release_tx, release_rx = mare.task.channel()
+          T:register("hold_parent", {description="hold", side_effect="read", parameters={type="object"},
+            execute=function(_, tool_ctx) entered_tx:send(tool_ctx.call_id); release_rx:recv(); return {content="parent actual result"} end})
+          local task = mare.task.spawn(function() return A:wait(A:prompt("CURRENT-PARENT").turn_id) end)
+          local entered, call_id = mare.task.timeout(5000, function() return entered_rx:recv() end)
+          assert(entered and type(call_id) == "string", "parent tool did not start")
+          local id = S:info().id
+          local snap = S:snapshot({session_id=id, last_completed_turns=1, initiating_call_id=call_id, request_id="with-call"})
+          local repeated = S:snapshot({session_id=id, last_completed_turns=1, initiating_call_id=call_id, request_id="with-call"})
+          assert(repeated.session_id == snap.session_id, "identical snapshot receipt must be reused")
+          for _, changed in ipairs({
+            {session_id=id, last_completed_turns=2, initiating_call_id=call_id, request_id="with-call"},
+            {session_id=id, last_completed_turns=1, request_id="with-call"},
+          }) do
+            local ok, err = pcall(S.snapshot, S, changed)
+            assert(not ok and err.code == "request_id_conflict", "new snapshot fields must be part of the receipt fingerprint")
+          end
+          local context = S:snapshot_context({session_id=snap.session_id, allow_memory=false})
+          local direct = S:snapshot({session_id=id, last_completed_turns=1})
+          local direct_context = S:snapshot_context({session_id=direct.session_id, allow_memory=false})
+          local ok, err = pcall(S.snapshot, S, {session_id=id, last_completed_turns=1, initiating_call_id="not-pending"})
+          assert(not ok)
+          local error_code = err.code
+          assert(A:get().busy, "snapshot must leave the parent running")
+          release_tx:send(true)
+          local parent = task:wait()
+          S:delete(snap.session_id) S:delete(direct.session_id)
+          return mare.json.encode(context.messages), mare.json.encode(direct_context.messages), error_code, parent.text
+        "#).await;
+        assert!(with_call.contains("RECENT-PARENT") && with_call.contains("CURRENT-PARENT"), "{with_call}");
+        assert!(!with_call.contains("OLDEST-PARENT") && !with_call.contains("parent actual result"), "{with_call}");
+        assert!(with_call.contains("The parent is still executing this tool call; its result is pending in the parent session."), "{with_call}");
+        assert!(without_call.contains("RECENT-PARENT") && !without_call.contains("CURRENT-PARENT"), "{without_call}");
+        assert_eq!(rejected, "invalid_arguments");
+        assert_eq!(parent_result, "parent finished");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn snapshot_preserves_completed_and_classifies_parallel_pending_tool_results() {
+    local(async {
+        let env = TestEnv::new().await;
+        let call = |id: &str, name: &str| json!({"type":"tool_call", "id":id, "name":name, "arguments":{}});
+        let source = env.write_session("2026-01-01T00-00-00_parallel.jsonl", &[
+            msg("m1", None, "user", "parallel work"),
+            json!({"type":"message", "id":"m2", "parent":"m1", "message":{"role":"assistant", "content":[
+                call("done", "read"), call("prepared", "write"), call("started", "bash"),
+                call("reading", "read"), call("initiator", "subagent")
+            ]}}),
+            json!({"type":"tool_state", "call_id":"prepared", "name":"write", "state":"prepared", "side_effect":"write"}),
+            json!({"type":"tool_state", "call_id":"started", "name":"bash", "state":"started", "side_effect":"external"}),
+            json!({"type":"tool_state", "call_id":"reading", "name":"read", "state":"started", "side_effect":"read"}),
+            json!({"type":"tool_state", "call_id":"initiator", "name":"subagent", "state":"started", "side_effect":"external"}),
+            json!({"type":"message", "id":"m3", "parent":"m2", "message":{"role":"tool_result", "tool_call_id":"done", "tool_name":"read", "content":[{"type":"text", "text":"already completed"}]}}),
+        ]);
+        let before = std::fs::read(&source).unwrap();
+        let h = env.host().build().await;
+        expose(&h);
+        let encoded: String = eval(&h, r#"
+          S:list({}) -- make the inactive source discoverable by id
+          local snap = S:snapshot({session_id="s1", initiating_call_id="initiator"})
+          local context = S:snapshot_context({session_id=snap.session_id, allow_memory=false})
+          S:delete(snap.session_id)
+          return mare.json.encode(context.messages)
+        "#).await;
+        let messages: Value = serde_json::from_str(&encoded).unwrap();
+        let results: Vec<_> = messages.as_array().unwrap().iter().filter(|m| m["role"] == "tool_result").collect();
+        assert_eq!(results.iter().map(|m| m["tool_call_id"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["done", "prepared", "started", "reading", "initiator"], "{messages}");
+        let text = |i: usize| results[i]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text(0), "already completed");
+        assert!(text(1).starts_with("interrupted: this call never started"), "{messages}");
+        assert!(text(2).starts_with("outcome_unknown:"), "{messages}");
+        assert!(text(3).starts_with("interrupted:"), "{messages}");
+        assert_eq!(text(4), "The parent is still executing this tool call; its result is pending in the parent session.");
+        assert_eq!(std::fs::read(&source).unwrap(), before, "snapshot must not write synthetic results into its source");
+        h.shutdown().await;
+    }).await;
+}
+
+#[tokio::test]
+async fn model_subagent_tool_fork_closes_only_its_own_pending_call() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("model-fork-probe.lua"), r#"
+          return {name="model-fork-probe", inject={"bus"}, apply=function(ctx)
+            if mare.mode == "child" then
+              ctx:on("request/build", function(req, next)
+                ctx.bus:emit("probe/model-fork", {messages=req.messages})
+                return next()
+              end)
+            end
+          end}
+        "#).unwrap();
+        let h = env.host().user_plugins().faux(json!([
+            {"text":"old reply"}, {"text":"recent reply"},
+            {"tool_calls":[{"name":"subagent", "arguments":{"prompt":"child task", "type":"explore", "fork":1, "wait":true}}]},
+            {"text":"parent finished"}
+        ])).build().await;
+        expose(&h);
+        h.prompt("OLD-PARENT", json!({})).await.unwrap();
+        h.prompt("RECENT-PARENT", json!({})).await.unwrap();
+        exec(&h, r#"
+          local original = mare.subagent.spawn
+          mare.subagent.spawn = function(opts) MODEL_FORK_HANDLE = original(opts) return MODEL_FORK_HANDLE end
+        "#).await;
+        let result = h.prompt("CURRENT-PARENT", json!({})).await.unwrap();
+        assert_eq!(result["text"], "parent finished", "{result}");
+        assert!(!result.to_string().contains("failed to spawn subagent"), "{result}");
+        let (child_history, parent_history): (String, String) = eval(&h, r#"
+          local history
+          while true do
+            local event = MODEL_FORK_HANDLE:next_event()
+            if not event then break end
+            if event.name == "probe/model-fork" then history = event.payload.messages break end
+          end
+          assert(history, "child request missing")
+          return mare.json.encode(history), mare.json.encode(A:messages())
+        "#).await;
+        assert!(child_history.contains("RECENT-PARENT") && child_history.contains("CURRENT-PARENT"), "{child_history}");
+        assert!(!child_history.contains("OLD-PARENT"), "{child_history}");
+        let pending = "The parent is still executing this tool call; its result is pending in the parent session.";
+        assert_eq!(child_history.matches(pending).count(), 1, "{child_history}");
+        assert!(!child_history.contains("The user interrupted"), "a live parent was not interrupted: {child_history}");
+        assert!(!parent_history.contains(pending), "synthetic result leaked into parent: {parent_history}");
+        h.shutdown().await;
+    }).await;
+}
+
+#[tokio::test]
+async fn forked_child_keeps_its_image_after_source_file_is_removed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        let result = h
+            .prompt("IMAGE-SOURCE", json!({"images":[{"type":"image", "mime":"image/png", "data":image}]}))
+            .await
+            .unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let (parent, child): (String, String) = eval(
+            &h,
+            r#"
+          local parent = S:info().path
+          local svc = C.cordis:get("subagent")
+          local child = svc:start({prompt="inspect", fork="all"})
+          assert(svc:wait(child.subagent_id, {timeout_ms=10000}).status == "completed")
+          for _, entry in ipairs(S:children()) do
+            if entry.name:find(child.subagent_id, 1, true) then return parent, entry.path end
+          end
+          error("child transcript missing")
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+        let parent_body = std::fs::read_to_string(&parent).unwrap();
+        assert!(parent_body.contains("attachment"), "the source must exercise persisted attachments");
+        std::fs::remove_file(&parent).unwrap();
+        let attachments = std::path::PathBuf::from(parent.trim_end_matches(".jsonl").to_owned() + ".attachments");
+        std::fs::remove_dir_all(attachments).unwrap();
+        let records = mare_store::read_entries(std::path::Path::new(&child)).unwrap();
+        let inherited_image = records
+            .iter()
+            .filter_map(|entry| entry["message"]["content"].as_array())
+            .flatten()
+            .find(|block| block["type"] == "image")
+            .expect("inherited image");
+        assert_eq!(inherited_image["data"], image, "the child must own independent image data");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cancelling_model_fork_during_snapshot_cleans_the_temporary_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                {"tool_calls":[{"name":"subagent", "arguments":{"prompt":"child", "fork":1, "wait":true}}]},
+                {"text":"should not be needed"}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (cleaned, child_count): (bool, usize) = eval(
+            &h,
+            r#"
+          local entered_tx, entered_rx = mare.task.channel()
+          local release_tx, release_rx = mare.task.channel()
+          local original = S.snapshot_context
+          S.snapshot_context = function(self, opts)
+            entered_tx:send(opts.session_id)
+            release_rx:recv()
+            return original(self, opts)
+          end
+          local turn = A:prompt("fork while running")
+          local entered, snapshot_id = mare.task.timeout(5000, function() return entered_rx:recv() end)
+          assert(entered and type(snapshot_id) == "string", "snapshot did not reach the held read")
+          A:cancel()
+          release_tx:send(true)
+          A:wait(turn.turn_id)
+          local gone = mare.task.timeout(5000, function()
+            while pcall(S.get, S, snapshot_id) do mare.task.yield() end
+          end)
+          S.snapshot_context = original
+          return gone, #C.cordis:get("subagent"):list().data
+        "#,
+        )
+        .await;
+        assert!(cleaned, "the temporary snapshot must be removed after cancellation");
+        assert_eq!(child_count, 0, "cancellation during preparation must not start a child");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn snapshot_of_no_completed_turns_has_empty_persistent_context() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+              {"tool_calls":[{"name":"hold_first", "arguments":{}}]}, {"text":"finished"}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (count, persisted, same_leaf): (usize, bool, bool) = eval(
+            &h,
+            r#"
+          local entered_tx, entered_rx = mare.task.channel()
+          local release_tx, release_rx = mare.task.channel()
+          T:register("hold_first", {description="hold", side_effect="read", parameters={type="object"},
+            execute=function() entered_tx:send(true); release_rx:recv(); return {content="done"} end})
+          local task = mare.task.spawn(function() return A:wait(A:prompt("first turn").turn_id) end)
+          assert(mare.task.timeout(5000, function() return entered_rx:recv() end), "parent tool did not start")
+          local snap = S:snapshot({session_id=S:info().id, last_completed_turns=1})
+          local context = S:snapshot_context({session_id=snap.session_id, allow_memory=false})
+          release_tx:send(true)
+          task:wait()
+          S:delete(snap.session_id)
+          return #context.messages, context.persisted, context.leaf_id == snap.leaf_id
+        "#,
+        )
+        .await;
+        assert_eq!(count, 0);
+        assert!(persisted && same_leaf);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn snapshot_preserves_120001_entry_history_in_order_without_recursive_stack_growth() {
+    local(async {
+        let env = TestEnv::new().await;
+        let count = 120_001usize;
+        let mut entries = Vec::with_capacity(count + 1);
+        for i in 0..count {
+            entries.push(json!({
+                "type": "message", "id": format!("m{i}"),
+                "parent": (i > 0).then(|| format!("m{}", i - 1)),
+                "timestamp": i,
+                "message": {"role": if i == 0 { "user" } else { "assistant" },
+                    "content": [{"type":"text", "text":format!("item-{i}")}]}
+            }));
+        }
+        entries.push(json!({"type":"custom", "kind":"agent/run-end",
+            "data":{"session_id":"s1", "run_id":"long", "leaf":format!("m{}", count - 1)}}));
+        let path = env.write_durable_session("long-history.jsonl", &entries);
+        drop(entries);
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        global(&h, "LONG_HISTORY", path.to_string_lossy().to_string());
+        let (length, ordered): (usize, bool) = eval(
+            &h,
+            r#"
+          S:load({path=LONG_HISTORY})
+          local snapshot = S:snapshot({session_id=S:info().id, last_completed_turns=1})
+          local context = S:snapshot_context({session_id=snapshot.session_id, allow_memory=false})
+          local ordered = true
+          mare.task.yield()
+          for i, message in ipairs(context.messages) do
+            if message.content[1].text ~= "item-" .. tostring(i - 1) then ordered = false break end
+            if i % 1000 == 0 then mare.task.yield() end
+          end
+          S:delete(snapshot.session_id)
+          return #context.messages, ordered
+        "#,
+        )
+        .await;
+        assert_eq!(length, count);
+        assert!(ordered, "snapshot reordered the source history");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fork_delivers_history_larger_than_the_rpc_budget_to_child() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("large-fork-probe.lua"),
+            r#"
+          return {name="large-fork-probe", inject={"bus"}, apply=function(ctx)
+            if mare.mode == "child" then
+              ctx:on("request/build", function(req, next)
+                ctx.bus:emit("probe/large-fork", {count=#req.messages, first=req.messages[1].content[1].text,
+                  last_source=req.messages[2001].content[1].text})
+                return next()
+              end)
+            end
+          end}
+        "#,
+        )
+        .unwrap();
+        let count = 2_001usize;
+        let mut entries = vec![json!({"type":"model", "model":"faux/echo", "at":false})];
+        for i in 0..count {
+            entries.push(json!({"type":"message", "id":format!("m{i}"),
+                "parent":(i > 0).then(|| format!("m{}", i - 1)), "timestamp":i,
+                "message":{"role":if i == 0 {"user"} else {"assistant"},
+                    "content":[{"type":"text", "text":format!("source-{i}")}]} }));
+        }
+        entries.push(json!({"type":"custom", "kind":"agent/run-end",
+            "data":{"session_id":"s1", "run_id":"large", "leaf":format!("m{}",count - 1)}}));
+        let path = env.write_durable_session("large-child-history.jsonl", &entries);
+        let h = env.host().user_plugins().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        global(&h, "LARGE_HISTORY", path.to_string_lossy().to_string());
+        let (status, error, observed, first, last): (String, String, usize, String, String) = eval(
+            &h,
+            r#"
+          S:load({path=LARGE_HISTORY})
+          local svc, original, handle = C.cordis:get("subagent"), mare.subagent.spawn
+          mare.subagent.spawn = function(opts) handle = original(opts) return handle end
+          local child = svc:start({prompt="child", fork="all"})
+          mare.subagent.spawn = original
+          local seen
+          while true do
+            local event = handle:next_event()
+            if not event then break end
+            if event.name == "probe/large-fork" then seen = event.payload break end
+          end
+          local result = svc:wait(child.subagent_id, {timeout_ms=10000})
+          return result.status, result.error or "", seen and seen.count or 0, seen and seen.first or "",
+            seen and seen.last_source or ""
+        "#,
+        )
+        .await;
+        assert_eq!(status, "completed", "{error}");
+        assert!(observed > count);
+        assert_eq!(first, "source-0");
+        assert_eq!(last, "source-2000");
+        h.shutdown().await;
+    })
+    .await;
+}
 
 #[test]
 fn subagent_contract_is_full_and_lists_every_provider_method() {
@@ -11,13 +1395,16 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
     let contract = contracts.get("subagent").expect("subagent contract exists");
     assert!(contract.full, "subagent contract must be full");
 
-    let expected = ["start", "list", "get", "wait", "steer", "cancel"];
+    let expected = ["start", "register_type", "list_types", "drain", "list", "get", "wait", "steer", "cancel"];
     assert_eq!(contract.methods.len(), expected.len(), "unexpected method count: {:?}", contract.methods.keys());
     for name in expected {
         let method = contract.methods.get(name).unwrap_or_else(|| panic!("missing method `{name}`"));
-        assert!(method.remote(), "subagent.{name} must be RPC-exposed");
+        assert_eq!(method.remote(), name != "drain", "subagent.{name} exposure differs");
         assert!(method.typed, "subagent.{name} must be typed");
-        assert_eq!(method.access_name(), "peer", "subagent.{name} must be peer-grantable");
+        if name != "drain" {
+            let access = if name == "register_type" { "primary" } else { "peer" };
+            assert_eq!(method.access_name(), access, "subagent.{name} has incorrect access");
+        }
         assert_eq!(method.scope_name(), "session", "subagent.{name} must be session-scoped");
     }
 
@@ -26,6 +1413,11 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
             r#"
             local captured
             mare = mare or {}
+            mare.task = { channel = function() return {}, {} end }
+            package.loaded['subagent.types'] = function()
+                return { get = function() end, list = function() end, register = function() end }
+            end
+            package.loaded['subagent.discovery'] = function() end
             package.loaded['mare_lib'] = {
                 followers = function() return {} end,
                 fail = function(code, message) error({ code = code, message = message }, 0) end,
@@ -39,6 +1431,7 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
                 tools = { register = function() end },
                 provide = function() end,
                 spawn = function() end,
+                inject = function() end,
             }
             local plugin = assert(load([[PLUGIN_SRC]], '=subagent'))()
             plugin.apply(ctx, { notify_inline_bytes = 4096 })
@@ -62,6 +1455,27 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
     }
     undeclared.sort();
     assert!(undeclared.is_empty(), "subagent provider methods missing from contract: {undeclared:?}");
+}
+
+#[test]
+fn larger_history_result_budget_is_confined_to_typed_lua_methods() {
+    let lua = mlua::Lua::new();
+    let contract = |method: &str| {
+        let source = format!("return {{history_test={{methods={{read={method}}}}}}}");
+        let value = lua.load(&source).eval::<mlua::Value>().unwrap();
+        mare_kernel::contracts::parse_contracts(&lua, value)
+    };
+    let valid = contract(r#"{expose="lua", history_result=true, params={type="object", additionalProperties=false}, result={type="array", items={type="object"}}}"#).unwrap();
+    assert!(valid["history_test"].methods["read"].history_result);
+    for invalid in [
+        r#"{expose="both", access="peer", history_result=true, doc="read", params={type="object", additionalProperties=false}, result={type="object"}}"#,
+        r#"{expose="spi", history_result=true, params={type="object", additionalProperties=false}, result={type="object"}}"#,
+        r#"{expose="lua", history_result=true}"#,
+        r#"{expose="lua", history_result=true, registration=true, params={type="object", additionalProperties=false}}"#,
+    ] {
+        let error = contract(invalid).unwrap_err().to_string();
+        assert!(error.contains("history_result"), "must refuse {invalid}: {error}");
+    }
 }
 
 #[tokio::test]
@@ -151,7 +1565,7 @@ async fn subagent_service_cancel_zero_timeout_steer_full_and_identity_by_session
             assert(parent and parent.id)
             local child = svc:start({ prompt = "hold", name = "held-worker" })
             local ident = mare.subagent.identity(child.subagent_id)
-            assert(ident and ident.child_session_id == child.subagent_id, "identity must accept subagent_id string")
+            assert(ident and ident.subagent_id == child.subagent_id, "identity must accept subagent_id string")
 
             local z = svc:wait(child.subagent_id, { timeout_ms = 0 })
             assert(z.timed_out == true and z.status == "running", "zero timeout must return running immediately")

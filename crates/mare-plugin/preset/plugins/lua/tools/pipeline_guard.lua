@@ -2,6 +2,7 @@
 -- part of the `tools` plugin (plugins/tools.lua), loaded by tools.pipeline.
 return function(D, projection)
 	local ctx = D.ctx
+	local tool_allowed = mare.subagent and mare.subagent.tool_allowed
 	local mare_lib = require("mare_lib")
 	local policy_binding = mare_lib.policy_binding
 	local clone = D.results.clone
@@ -103,6 +104,13 @@ return function(D, projection)
 	---   4. right before running, re-check hash, cwd, policy version and tool definition; any
 	---      change voids the approval and the call starts over at step 1 (at most 3 times).
 	local function guarded(call, opts, def, info, run_cancel, execution_id, session, route_desc, route_snapshot)
+		if tool_allowed and not tool_allowed(call.name) then
+			return {
+				content = "Tool call blocked by the inherited subagent tool ceiling",
+				is_error = true,
+				refused = true,
+			}
+		end
 		if registry[call.name] ~= def or not definition_current(def) then
 			return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
 		end

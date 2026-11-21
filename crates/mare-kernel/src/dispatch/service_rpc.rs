@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use mlua::{Function, Lua, Table, Thread, Value};
@@ -10,6 +11,16 @@ use serde_json::{Value as Json, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::{Kernel, ServiceContract};
+
+// A connection may hold registrations in several independent Host kernels, and release is
+// routed to all of them. Per-kernel counters would let one release remove another Host's entry.
+fn next_registration_id() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .expect("registration id space exhausted");
+    format!("registration-{id}")
+}
 
 #[derive(Default)]
 struct ExportCallState {
@@ -331,7 +342,8 @@ fn guard(
         )?;
     }
     if let Some(definition) = typed {
-        let (registration, response, meta) = (definition.spec.registration, definition.response.clone(), meta.clone());
+        let (registration, history_result, response, meta) =
+            (definition.spec.registration, definition.spec.history_result, definition.response.clone(), meta.clone());
         let result_schema = definition.spec.result.clone();
         let nullable = super::contracts::allows_null(&result_schema);
         let (service, method_name, errors) =
@@ -384,13 +396,18 @@ fn guard(
                         )),
                     };
                 }
-                let checked = mare_shared::lua::strict_lua_to_json(lua, value.clone())
+                let node_limit = if history_result {
+                    mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES
+                } else {
+                    mare_shared::lua::STRICT_JSON_MAX_NODES
+                };
+                let checked = mare_shared::lua::strict_lua_to_json_bounded(lua, value.clone(), node_limit)
                     .map_err(|e| e.to_string())
                     .and_then(|mut json| {
                         // an empty table is the container the result schema declares, and the
                         // caller gets the tables so marked
                         mare_shared::schema::shape_empty(&mut json, &result_schema);
-                        response.validate(&json!({"value": json}))?;
+                        response.validate_with_node_limit(&json!({"value": json}), node_limit)?;
                         mare_shared::lua::apply_shape(lua, &value, &json).map_err(|e| e.to_string())
                     });
                 match checked {
@@ -571,12 +588,7 @@ impl Kernel {
             let channel = self.st().callback_channels.get(&caller).cloned().ok_or_else(|| {
                 ServiceCallError::coded("unsupported", "this connection does not answer callback.call")
             })?;
-            let id = {
-                let mut state = self.st();
-                let id = format!("registration-{}", state.next_id);
-                state.next_id += 1;
-                id
-            };
+            let id = next_registration_id();
             // Decouple from `caller_cancel` once held so `dispose_ctx_inner` cancels this only
             // after `release_all` finishes running the registration's disposer.
             let token = CancellationToken::new();
@@ -746,13 +758,20 @@ impl Kernel {
                 .as_ref()
                 .and_then(|exports| exports.methods.get(method))
                 .ok_or_else(|| format!("method_not_found: `{name}.{method}` declares no result"))?;
-            (definition.response.clone(), definition.spec.result.clone())
+            (definition.response.clone(), definition.spec.result.clone(), definition.spec.history_result)
         };
-        let (response, result_schema) = response;
-        let mut json = mare_shared::lua::strict_lua_to_json(self.lua(), value)
+        let (response, result_schema, history_result) = response;
+        let node_limit = if history_result {
+            mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES
+        } else {
+            mare_shared::lua::STRICT_JSON_MAX_NODES
+        };
+        let mut json = mare_shared::lua::strict_lua_to_json_bounded(self.lua(), value, node_limit)
             .map_err(|e| format!("invalid_result: {name}.{method}: {e}"))?;
         mare_shared::schema::shape_empty(&mut json, &result_schema);
-        response.validate(&json!({"value": json})).map_err(|e| format!("invalid_result: {name}.{method}: {e}"))
+        response
+            .validate_with_node_limit(&json!({"value": json}), node_limit)
+            .map_err(|e| format!("invalid_result: {name}.{method}: {e}"))
     }
 
     async fn release_undelivered_registration(&self, plugin: &str, registration: bool, value: Value) {
@@ -852,11 +871,7 @@ impl Kernel {
         if !state.ctxs.get(&caller).is_some_and(|context| !context.disposed) {
             return Err(ServiceCallError::CallerDisposed);
         }
-        let id = id.unwrap_or_else(|| {
-            let id = format!("registration-{}", state.next_id);
-            state.next_id += 1;
-            id
-        });
+        let id = id.unwrap_or_else(next_registration_id);
         let context = state.ctxs.get_mut(&caller).expect("checked non-disposed caller above");
         context.registrations.insert(id.clone(), std::rc::Rc::new(tokio::sync::Mutex::new(Some(dispose))));
         Ok(id)

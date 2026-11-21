@@ -34,6 +34,8 @@ function ToolsService:command(def) end
 function ToolsService:get(name) end
 ---@return mare.ToolDef[]
 function ToolsService:list() end
+---@return integer
+function ToolsService:generation() end
 --- Prompt snippets for tools enabled for the given model, in registration order.
 ---@param model? mare.Model
 ---@return {name: string, snippet: string, guidelines?: string[]}[]

@@ -97,6 +97,13 @@ return {
 			cfg = cfg,
 			S = S,
 			disabled = disabled,
+			-- A recorded child has one host-owned writer. Its session plugin stays
+			-- ephemeral, but may read that writer's committed prefix for snapshots.
+			recorded_path = mare.mode == "child"
+					and not (mare.args and mare.args.no_session)
+					and mare.args
+					and mare.args.recorded_session_path
+				or nil,
 			dir = dir,
 			session = session,
 			warn_unsupported = warn_unsupported,
@@ -105,6 +112,7 @@ return {
 		D.follow = {
 			llm = require("mare_lib").follow(ctx, "llm"),
 			compact = require("mare_lib").follow(ctx, "compact"),
+			subagent = require("mare_lib").follow(ctx, "subagent"),
 			changes = require("mare_lib").follow(ctx, "changes"),
 		}
 		-- session/loaded, then the recovery of a pending initial handoff (session.transitions sets
@@ -118,7 +126,16 @@ return {
 		end
 		-- A resumed session may live under a different cwd's directory.
 		D.child_dir = function()
-			local path = S.path or S.planned
+			local recorded_path = type(D.recorded_path) == "string" and tostring(D.recorded_path) or nil
+			if recorded_path then
+				-- Keep descendants in the standard session/agents/run layout so the
+				-- existing index and search discovery find every generation.
+				local root = recorded_path:match("^(.*)[/\\]agents[/\\][^/\\]+[/\\][^/\\]+$")
+				if root then
+					return root
+				end
+			end
+			local path = S.path or recorded_path or S.planned
 			return path and path:match("^(.*)[/\\][^/\\]+$") or dir
 		end
 		-- Track and freeze active zero-copy baseline slices right before S.list is cleared or replaced.

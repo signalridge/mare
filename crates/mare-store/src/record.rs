@@ -36,6 +36,15 @@ record!(Compaction { id: String, first_kept: String });
 record!(Custom { kind: String, data: Value });
 record!(RunEndData { session_id: String, run_id: String, leaf: String });
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForkOriginData {
+    pub source_session_id: String,
+    pub source_leaf_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_through_id: Option<String>,
+}
+
 impl ToolState {
     pub fn is_started_for(&self, id: &str) -> bool {
         self.state.as_deref() == Some("started") && self.call_id.as_deref() == Some(id)
@@ -142,12 +151,24 @@ pub(crate) fn validation_enabled() -> bool {
 pub(crate) fn validate(value: &Value) -> Result<(), String> {
     let Some(kind) = CoreRecordType::of(value) else { return Ok(()) };
     kind.validate_fields(value)?;
-    // All other custom record kinds are owned by plugins and stay opaque.
+    // Other custom record kinds are owned by plugins and stay opaque.
     if kind == CoreRecordType::Custom && value.get("kind").and_then(Value::as_str) == Some("agent/run-end") {
         let data = value.get("data").ok_or_else(|| "data: missing field".to_string())?;
         serde_path_to_error::deserialize::<_, RunEndData>(data)
             .map(|_| ())
             .map_err(|error| format!("data.{}: {}", error.path(), error.inner()))?;
+    }
+    if kind == CoreRecordType::Custom && value.get("kind").and_then(Value::as_str) == Some("session/fork-origin") {
+        let data = value.get("data").ok_or_else(|| "data: missing field".to_string())?;
+        let origin: ForkOriginData = serde_path_to_error::deserialize(data)
+            .map_err(|error| format!("data.{}: {}", error.path(), error.inner()))?;
+        if origin.source_session_id.is_empty()
+            || origin.source_leaf_id.is_empty()
+            || origin.inherited_through_id.as_deref().is_some_and(str::is_empty)
+            || data.get("inherited_through_id").is_some_and(Value::is_null)
+        {
+            return Err("data: fork-origin identities must be nonempty strings".into());
+        }
     }
     Ok(())
 }

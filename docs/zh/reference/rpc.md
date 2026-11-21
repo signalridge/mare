@@ -1273,6 +1273,8 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
 | `effort` | `string` |  |  |
+| `initiating_call_id` | `string` |  |  |
+| `last_completed_turns` | `integer` |  |  |
 | `model` | `string` |  |  |
 | `name` | `string` |  |  |
 | `request_id` | `string` |  |  |
@@ -1503,6 +1505,32 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `data` | `object[]` | 是 |  |
 | `next_cursor` | `string` |  |  |
 
+#### `subagent.list_types`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `object[]` | 是 |  |
+
+#### `subagent.register_type`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `definition` | `object` | 是 |  |
+| `replace` | `boolean` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
+
 #### `subagent.start`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1510,6 +1538,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `config` | `object` |  |  |
 | `cwd` | `string` |  |  |
 | `effort` | `string` |  |  |
+| `fork` | `"none" \| "all" \| integer` |  |  |
 | `label` | `string` |  |  |
 | `messages` | `object[]` |  |  |
 | `model` | `string` |  |  |
@@ -1525,6 +1554,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `system` | `string` |  |  |
 | `task` | `string` |  |  |
 | `tools` | `string[]` |  |  |
+| `type` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
 
 结果:

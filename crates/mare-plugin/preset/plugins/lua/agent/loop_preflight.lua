@@ -141,12 +141,24 @@ return function(D)
 		if S.termination_reason == "interrupted" then
 			-- Codex: a model-visible marker, so the next turn knows the previous one was cut off
 			-- (calls that didn't finish already carry "Aborted" results)
+			local reason = A.cancel_reason or { source = "user" }
+			local root = reason
+			while type(root.cause) == "table" do
+				root = root.cause
+			end
+			local who = root.source == "host" and "The host shut down during"
+				or root.source == "session_switch" and "The parent session was replaced during"
+				or reason.source == "parent" and "The parent cancelled"
+				or "The user interrupted"
 			local m = text_msg(
 				"user",
-				"<turn_aborted>The user interrupted the previous turn. Anything not reported as done above did not complete.</turn_aborted>"
+				"<turn_aborted>"
+					.. who
+					.. " the previous turn. Anything not reported as done above did not complete.</turn_aborted>"
 			)
 			m.notification = true
 			m.turn_aborted = true
+			m.cancel_reason = reason
 			append(m)
 		end
 		if #A.pending_custom > 0 then

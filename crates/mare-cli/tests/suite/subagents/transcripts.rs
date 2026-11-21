@@ -184,19 +184,19 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
             r#"
             local names, identities, ended = {}, {}, {}
             C.cordis:on("subagent/started", function(ev)
-              identities[ev.id] = ev.child_session_id
+              identities[ev.subagent_id] = true
               for _, f in ipairs(S:children()) do
                 local head = mare.store.read(f.path)[1]
-                if head.id == ev.child_session_id then names[ev.id] = head.meta.task end
+                if head.id == ev.subagent_id then names[ev.subagent_id] = head.meta.task end
               end
             end)
             C.cordis:on("subagent/completed", function(ev)
-              assert(ev.child_session_id == identities[ev.id])
-              if names[ev.id] == "slow" then
+              assert(identities[ev.subagent_id])
+              if names[ev.subagent_id] == "slow" then
                 assert(mare.fs.read(CWD .. "/slow-released"), "slow finished without release")
               end
-              ended[#ended+1] = names[ev.id]
-              if names[ev.id] == "fast" then
+              ended[#ended+1] = names[ev.subagent_id]
+              if names[ev.subagent_id] == "fast" then
                 assert(mare.fs.write(CWD .. "/slow-release", "go"))
               end
             end)
@@ -367,7 +367,7 @@ async fn duplicate_child_session_identity_never_selects_a_transcript() {
             C.cordis:on("subagent/started", function(ev)
               for _, f in ipairs(S:children()) do
                 local head = mare.store.read(f.path)[1]
-                if head.id == ev.child_session_id then
+                if head.id == ev.subagent_id then
                   local path = f.path:gsub("[^/\\]+$", "999-duplicate.jsonl")
                   local fake = mare.store.open(path, {auxiliary=true})
                   fake:append(head, {sync=true})

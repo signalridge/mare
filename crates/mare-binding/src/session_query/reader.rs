@@ -9,6 +9,38 @@ use super::{
     CancelOnDrop, Corpus, INLINE_EVENT_LIMIT, Position, Read, clip, decode, digest, encode, parse_live, scope, text,
 };
 
+/// Identify the inherited seed by its host-owned fork-origin boundary. The messages remain
+/// readable in the child transcript, but belong to the source when constructing search documents.
+pub(super) fn inherited_prefix(entries: &[Value]) -> mlua::Result<Option<(usize, usize)>> {
+    let mut origin = None;
+    for (index, entry) in entries.iter().enumerate() {
+        if entry["type"] == "custom" && entry["kind"] == "session/fork-origin" {
+            if origin.is_some() {
+                return Err(super::coded_err("invalid_arguments", "duplicate session fork-origin record"));
+            }
+            let data = entry
+                .get("data")
+                .cloned()
+                .ok_or_else(|| super::coded_err("invalid_arguments", "missing fork-origin data"))?;
+            let parsed: mare_store::record::ForkOriginData = serde_json::from_value(data)
+                .map_err(|e| super::coded_err("invalid_arguments", format!("invalid fork-origin data: {e}")))?;
+            if parsed.source_session_id.is_empty() || parsed.source_leaf_id.is_empty() {
+                return Err(super::coded_err("invalid_arguments", "empty fork-origin source identity"));
+            }
+            origin = Some((index, parsed.inherited_through_id));
+        }
+    }
+    let Some((start, Some(boundary))) = origin else { return Ok(None) };
+    let mut matches = entries.iter().enumerate().filter(|(_, entry)| entry["id"].as_str() == Some(boundary.as_str()));
+    let Some((end, entry)) = matches.next() else {
+        return Err(super::coded_err("invalid_arguments", "fork-origin boundary is absent"));
+    };
+    if boundary.is_empty() || end <= start || entry["type"] != "message" || matches.next().is_some() {
+        return Err(super::coded_err("invalid_arguments", "invalid fork-origin boundary"));
+    }
+    Ok(Some((start, end)))
+}
+
 #[cfg(test)]
 pub(super) fn read(mut c: Corpus, args: Read) -> mlua::Result<Value> {
     read_projected(&mut c, args, &crate::projection::JsonProjector::default())

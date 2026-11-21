@@ -247,7 +247,10 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 				local session = S.svc.session
 				local owner = session and session.info and session:info().id or nil
 				ctx:spawn(function()
-					if owner and (not session or session:info().id ~= owner) then
+					if
+						owner
+						and (not session or session:info().id ~= owner or (session.switching and session:switching()))
+					then
 						return
 					end
 					local ok, res = pcall(compact.run, compact, ctx, args)

@@ -32,7 +32,7 @@ impl AgentStatus {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentInfo {
-    pub session_id: String,
+    pub subagent_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,7 +55,7 @@ pub struct AgentInfo {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentWaitResult {
-    pub session_id: String,
+    pub subagent_id: String,
     pub status: AgentStatus,
     pub timed_out: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -70,8 +70,10 @@ pub struct AgentWaitResult {
 
 pub(crate) struct AgentEntry {
     pub info: AgentInfo,
+    pub parent_generation: Option<String>,
     pub result_rx: watch::Receiver<Option<Result<serde_json::Value, crate::agent::ChildError>>>,
     pub cancel: CancellationToken,
+    pub cancel_scope: Option<crate::agent_tree::Scope>,
     pub steer: mpsc::Sender<(String, Option<String>)>,
     pub collected: bool,
 }
@@ -80,17 +82,19 @@ pub(crate) struct AgentEntry {
 struct RegistryInner {
     order: Vec<String>,
     entries: HashMap<String, AgentEntry>,
-    reserved_names: HashSet<String>,
+    reserved_names: HashSet<(Option<(String, String)>, String)>,
 }
 
 #[derive(Clone, Default)]
 pub struct AgentRegistry {
     inner: Arc<Mutex<RegistryInner>>,
+    scope: Option<(String, String)>,
+    scoped: bool,
 }
 
 pub(crate) struct NameReservation {
     registry: AgentRegistry,
-    name: Option<String>,
+    name: Option<(Option<(String, String)>, String)>,
 }
 
 impl Drop for NameReservation {
@@ -130,6 +134,23 @@ pub(crate) fn try_send_steer(
 }
 
 impl AgentRegistry {
+    pub(crate) fn for_session(&self, scope: Option<(String, String)>) -> Self {
+        Self { inner: self.inner.clone(), scope, scoped: true }
+    }
+
+    fn accepts(&self, entry: &AgentEntry) -> bool {
+        if !self.scoped {
+            return true;
+        }
+        match &self.scope {
+            Some((session, generation)) => {
+                entry.info.parent_session_id.as_deref() == Some(session)
+                    && entry.parent_generation.as_deref() == Some(generation)
+            }
+            None => entry.info.parent_session_id.is_none(),
+        }
+    }
+
     fn prune_locked(inner: &mut RegistryInner) {
         let finished_count = inner.entries.values().filter(|e| e.info.status != AgentStatus::Running).count();
         if finished_count <= MAX_ENTRIES {
@@ -167,15 +188,21 @@ impl AgentRegistry {
             return Ok(NameReservation { registry: self.clone(), name: None });
         };
         let mut inner = self.inner.lock().unwrap();
-        if inner.reserved_names.contains(name) || inner.entries.values().any(|e| e.info.name.as_deref() == Some(name)) {
+        if inner
+            .reserved_names
+            .iter()
+            .any(|(scope, reserved)| reserved == name && (!self.scoped || scope == &self.scope))
+            || inner.entries.values().any(|e| self.accepts(e) && e.info.name.as_deref() == Some(name))
+        {
             return Err(format!("duplicate subagent name: {name}"));
         }
-        inner.reserved_names.insert(name.to_string());
-        Ok(NameReservation { registry: self.clone(), name: Some(name.to_string()) })
+        let key = (self.scope.clone(), name.to_string());
+        inner.reserved_names.insert(key.clone());
+        Ok(NameReservation { registry: self.clone(), name: Some(key) })
     }
 
     pub(crate) fn insert(&self, mut reservation: NameReservation, entry: AgentEntry) {
-        let session_id = entry.info.session_id.clone();
+        let session_id = entry.info.subagent_id.clone();
         let mut inner = self.inner.lock().unwrap();
         if let Some(name) = reservation.name.take() {
             inner.reserved_names.remove(&name);
@@ -197,21 +224,29 @@ impl AgentRegistry {
         Self::prune_locked(&mut inner);
     }
 
-    fn resolve_id_locked<'a>(inner: &'a RegistryInner, session_id_or_name: &str) -> Option<&'a str> {
-        if inner.entries.contains_key(session_id_or_name) {
+    fn resolve_id_locked<'a>(&self, inner: &'a RegistryInner, session_id_or_name: &str) -> Option<&'a str> {
+        if inner.entries.get(session_id_or_name).is_some_and(|entry| self.accepts(entry)) {
             return inner.entries.get_key_value(session_id_or_name).map(|(k, _)| k.as_str());
         }
-        inner.entries.iter().find(|(_, e)| e.info.name.as_deref() == Some(session_id_or_name)).map(|(k, _)| k.as_str())
+        inner
+            .entries
+            .iter()
+            .find(|(_, e)| self.accepts(e) && e.info.name.as_deref() == Some(session_id_or_name))
+            .map(|(k, _)| k.as_str())
     }
 
     pub fn list(&self) -> Vec<AgentInfo> {
         let inner = self.inner.lock().unwrap();
-        inner.order.iter().filter_map(|id| inner.entries.get(id).map(|e| e.info.clone())).collect()
+        inner
+            .order
+            .iter()
+            .filter_map(|id| inner.entries.get(id).filter(|e| self.accepts(e)).map(|e| e.info.clone()))
+            .collect()
     }
 
     pub fn get(&self, id_or_name: &str) -> Option<AgentInfo> {
         let inner = self.inner.lock().unwrap();
-        let id = Self::resolve_id_locked(&inner, id_or_name)?;
+        let id = self.resolve_id_locked(&inner, id_or_name)?;
         inner.entries.get(id).map(|e| e.info.clone())
     }
 
@@ -223,7 +258,7 @@ impl AgentRegistry {
         let sender = {
             let inner = self.inner.lock().unwrap();
             let id =
-                Self::resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown subagent: {id_or_name}"))?;
+                self.resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown subagent: {id_or_name}"))?;
             let entry = &inner.entries[id];
             if entry.info.status != AgentStatus::Running {
                 return Ok(false);
@@ -235,11 +270,14 @@ impl AgentRegistry {
 
     pub fn cancel(&self, id_or_name: &str) -> Result<bool, String> {
         let inner = self.inner.lock().unwrap();
-        let id =
-            Self::resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown subagent: {id_or_name}"))?;
+        let id = self.resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown subagent: {id_or_name}"))?;
         let entry = &inner.entries[id];
         let was_running = entry.info.status == AgentStatus::Running && !entry.cancel.is_cancelled();
-        entry.cancel.cancel();
+        if let Some(scope) = &entry.cancel_scope {
+            scope.cancel_as("parent");
+        } else {
+            entry.cancel.cancel();
+        }
         Ok(was_running)
     }
 
@@ -251,7 +289,8 @@ impl AgentRegistry {
     ) -> Result<AgentWaitResult, String> {
         let (id, mut rx, agent_cancel) = {
             let inner = self.inner.lock().unwrap();
-            let id = Self::resolve_id_locked(&inner, id_or_name)
+            let id = self
+                .resolve_id_locked(&inner, id_or_name)
                 .ok_or_else(|| format!("unknown subagent: {id_or_name}"))?
                 .to_string();
             let entry = &inner.entries[&id];
@@ -333,7 +372,7 @@ impl AgentRegistry {
                     }
                 });
                 AgentWaitResult {
-                    session_id: id,
+                    subagent_id: id,
                     status,
                     timed_out: false,
                     text: value.get("text").and_then(|v| v.as_str()).map(str::to_string),
@@ -351,7 +390,7 @@ impl AgentRegistry {
                     }
                 });
                 AgentWaitResult {
-                    session_id: id,
+                    subagent_id: id,
                     status,
                     timed_out: false,
                     text: None,
@@ -366,7 +405,7 @@ impl AgentRegistry {
     fn timed_out_result(&self, id: &str) -> AgentWaitResult {
         let info = self.get(id);
         AgentWaitResult {
-            session_id: id.to_string(),
+            subagent_id: id.to_string(),
             status: info.as_ref().map(|i| i.status.clone()).unwrap_or(AgentStatus::Running),
             timed_out: true,
             text: None,
@@ -393,7 +432,7 @@ mod tests {
         let session_id = format!("child-{id_num}");
         let entry = AgentEntry {
             info: AgentInfo {
-                session_id,
+                subagent_id: session_id,
                 name: name.map(str::to_string),
                 label: name.map(str::to_string),
                 run_id: Some("run-1".into()),
@@ -405,8 +444,10 @@ mod tests {
                 ended_at_ms: None,
                 error: None,
             },
+            parent_generation: Some("gen-p".into()),
             result_rx: res_rx,
             cancel: CancellationToken::new(),
+            cancel_scope: None,
             steer: steer_tx,
             collected: false,
         };
@@ -423,8 +464,8 @@ mod tests {
         let (entry, _, _) = dummy_entry(1, Some("worker"));
         reg.insert(res2, entry);
         assert!(reg.reserve_name(Some("worker")).is_err());
-        assert_eq!(reg.get("worker").unwrap().session_id, "child-1");
-        assert_eq!(reg.get("child-1").unwrap().session_id, "child-1");
+        assert_eq!(reg.get("worker").unwrap().subagent_id, "child-1");
+        assert_eq!(reg.get("child-1").unwrap().subagent_id, "child-1");
         assert!(reg.get("1").is_none(), "numeric aliases must be removed");
         assert!(reg.get("agent-1").is_none(), "synthetic agent-N aliases must be removed");
     }

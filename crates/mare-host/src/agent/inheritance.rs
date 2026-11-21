@@ -202,6 +202,22 @@ pub(super) fn validate_and_resolve_history_model(lua: &Lua, spec: &serde_json::V
             .ok_or_else(|| rt_err("cannot identify the source model of forked history"))?;
         let svc =
             host.service_table("llm").ok_or_else(|| rt_err("cannot identify the source model of forked history"))?;
+        if spec.get("_fork_origin").is_some() {
+            if let Some(effort) = spec.get("_history_effort").filter(|value| !value.is_null())
+                && effort.as_str().is_none_or(str::is_empty)
+            {
+                return Err(rt_err("snapshot source effort must be a non-empty string"));
+            }
+            let source = spec
+                .get("_history_model")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| rt_err("cannot identify the snapshot's source model"))?;
+            let resolve: Function = svc.get("resolve")?;
+            let resolved: Option<Table> = resolve.call((svc, source))?;
+            let model = resolved.ok_or_else(|| rt_err("snapshot source model is unavailable"))?;
+            return Ok(Some(model.get::<String>("ref")?));
+        }
         let current: Function = svc.get("current")?;
         let model: Table = current.call(svc)?;
         Ok(Some(model.get::<String>("ref")?))

@@ -243,9 +243,30 @@ Subagent run started.
 
 ```json
 {
-  "id": 1,
-  "child_session_id": "child-1",
+  "subagent_id": "child-1",
   "parent_session_id": "parent-1"
+}
+```
+
+### `subagent/progress`
+
+Latest coalesced progress snapshot for a subagent.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `lossy` | 是 | 否 | `continue` |
+
+开放 JSON 载荷（字段由 provider/扩展定义）。
+
+**示例**
+
+```json
+{
+  "subagent_id": "child-1",
+  "parent_session_id": "parent-1",
+  "progress": {
+    "state": "working"
+  }
 }
 ```
 
@@ -263,9 +284,8 @@ Subagent run completed.
 
 ```json
 {
-  "id": 1,
+  "subagent_id": "child-1",
   "status": "completed",
-  "child_session_id": "child-1",
   "parent_session_id": "parent-1"
 }
 ```

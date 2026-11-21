@@ -842,6 +842,7 @@ fn c8_exhaustive_protocol_event_match_and_faux_roundtrip() {
             QueueChanged(_) => "queue/changed",
             Notice(_) => "notice",
             SubagentStarted(_) => "subagent/started",
+            SubagentProgress(_) => "subagent/progress",
             SubagentCompleted(_) => "subagent/completed",
             ApprovalRequested(_) => "approval/requested",
             ApprovalResolved(_) => "approval/resolved",

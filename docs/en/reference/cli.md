@@ -50,6 +50,8 @@ Options:
           Bidirectional JSON-RPC 2.0 over stdin/stdout (same as --mode rpc; `mare rpc schema`)
   -m, --model <MODEL>
           Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>
+          Use a registered agent type for the initial session
   -e, --effort <EFFORT>
           Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>
@@ -129,6 +131,7 @@ Commands:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -155,6 +158,7 @@ Usage: mare pkg sync [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -184,6 +188,7 @@ Arguments:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -209,6 +214,7 @@ Usage: mare pkg restore [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -235,6 +241,7 @@ Usage: mare pkg list [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -261,6 +268,7 @@ Usage: mare pkg clean [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -287,6 +295,7 @@ Usage: mare acp [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -317,6 +326,7 @@ Arguments:
 Options:
       --revoke
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -352,6 +362,7 @@ Commands:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -378,6 +389,7 @@ Usage: mare session new [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -408,6 +420,7 @@ Options:
       --limit <N>                    Maximum number of sessions to show
       --json                         Print JSON matching RPC `session.list`
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -437,6 +450,7 @@ Arguments:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -466,6 +480,7 @@ Arguments:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -495,6 +510,7 @@ Arguments:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -525,6 +541,7 @@ Arguments:
 Options:
       --yes                          Skip the interactive confirmation prompt (required when stdin is not a TTY)
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -551,6 +568,7 @@ Usage: mare runtime [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -577,6 +595,7 @@ Usage: mare init [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -605,6 +624,7 @@ Options:
       --dump                         The whole tree, refused definitions included (the default; kept for scripts)
       --json                         Print it as JSON
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -633,6 +653,7 @@ Options:
       --fix                          Safe fixes only: create missing directories, tighten permissions (0700 / 0600)
       --json                         Print the checks as one JSON document
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -664,6 +685,7 @@ Options:
       --with-api-key                 Read an API key from stdin: `printenv OPENAI_API_KEY | mare login openai --with-api-key`
       --device-auth                  ChatGPT: sign in with a device code (no browser here, e.g. over SSH)
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -693,6 +715,7 @@ Arguments:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -723,6 +746,7 @@ Commands:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -749,6 +773,7 @@ Usage: mare models refresh [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -778,6 +803,7 @@ Arguments:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -812,6 +838,7 @@ Commands:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -838,6 +865,7 @@ Usage: mare mcp list [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -867,6 +895,7 @@ Arguments:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -896,6 +925,7 @@ Arguments:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -925,6 +955,7 @@ Arguments:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -954,6 +985,7 @@ Arguments:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -984,6 +1016,7 @@ Commands:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -1014,6 +1047,7 @@ Arguments:
 Options:
       --to <TO>                      a session's socket path or registered name (default: $MARE_PEER_SOCKET)
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -1044,6 +1078,7 @@ Commands:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -1070,6 +1105,7 @@ Usage: mare rpc schema [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -1101,6 +1137,7 @@ Commands:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -1130,6 +1167,7 @@ Options:
       --deny-read <PATH>             Extra path that sandboxed commands must not read (repeatable; also `sandbox.deny_read`)
       --no-default-deny-read         Don't apply the built-in deny-read list (credentials, browser profiles)
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -1157,6 +1195,7 @@ Usage: mare sandbox status [OPTIONS]
 Options:
       --require-full                 Exit non-zero unless all sandbox isolation capabilities are fully enforced
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -1188,6 +1227,7 @@ Options:
   -f, --filter <PATTERN>             Only run test cases whose full name contains this substring
   -u, --update-snapshots             Update snapshot files directly instead of failing or writing .snap.new
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -1218,6 +1258,7 @@ Commands:
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
@@ -1247,6 +1288,8 @@ Options:
           Accept missing sandbox protection explicitly (e.g. fs_host_protect)
   -m, --model <MODEL>
           Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>
+          Use a registered agent type for the initial session
   -e, --effort <EFFORT>
           Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>

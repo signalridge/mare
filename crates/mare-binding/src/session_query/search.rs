@@ -376,6 +376,7 @@ fn collect_search_batch(
         if !record_logical_generation(&mut seen_logical, src.id.clone(), session_digest.clone())? {
             continue;
         }
+        let inherited = super::reader::inherited_prefix(&entries)?;
         for entry in &mut entries {
             projector.project_json(entry);
         }
@@ -394,6 +395,9 @@ fn collect_search_batch(
         for (seq, entry) in entries.iter().enumerate().skip(1) {
             if cancel.is_cancelled() {
                 return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
+            }
+            if entry["type"] == "message" && inherited.is_some_and(|(start, end)| seq > start && seq <= end) {
+                continue;
             }
             let surface = proj.surfaces[seq].as_str();
             if !validated.event_filters.accepts_with_surface(entry, seq, Some(surface))? {

@@ -1,5 +1,396 @@
 use super::*;
 
+#[tokio::test]
+async fn replacing_a_parent_session_drains_and_hides_its_subagents() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "a long running child response", "delay_ms": 1500 }])).build().await;
+        expose(&h);
+        let (leaked, visible, got, waited, steered, cancelled, status, notified): (
+            usize,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            String,
+            bool,
+        ) = eval(
+            &h,
+            r#"
+                S:create()
+                local svc = C.cordis:get("subagent")
+                local finished = {}
+                C.cordis:on("subagent/completed", function(ev) finished[ev.subagent_id] = true end)
+                local child = mare.subagent.spawn({prompt = "hold"})
+                local id = child:subagent_id()
+                assert(mare.subagent.get(id).status == "running")
+                S:create()
+                local listed = #svc:list().data
+                local visible = mare.subagent.get(id) ~= nil
+                local got = pcall(svc.get, svc, id)
+                local waited = pcall(svc.wait, svc, id, {timeout_ms = 0})
+                local steered = pcall(svc.steer, svc, id, "from another session")
+                local cancelled = pcall(svc.cancel, svc, id)
+                -- On the old implementation the explicit cancel above releases the long stream.
+                local ok, done = pcall(child.wait, child)
+                local status = ok and done.status or tostring(done)
+                return listed, visible, got, waited, steered, cancelled, status, finished[id] == true
+                "#,
+        )
+        .await;
+        assert_eq!(leaked, 0, "the new session must not list the old session's children");
+        assert!(!visible && !got && !waited && !steered && !cancelled, "old child was reachable after replacement");
+        assert!(status.contains("cancelled"), "session replacement must cancel and drain the child: {status}");
+        assert!(notified, "the child's completion notification must be drained before publication");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn parent_cancel_and_user_interrupt_keep_distinct_transcript_sources() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([{ "text": "a deliberately long response for cancellation", "delay_ms": 1500 }]))
+            .build()
+            .await;
+        expose(&h);
+        let (child_records, parent_records): (String, String) = eval(
+            &h,
+            r#"
+          local svc = C.cordis:get("subagent")
+          local child = mare.subagent.spawn({prompt="child work"})
+          local id = child:subagent_id()
+          local entered = false
+          while true do
+            local ev = child:next_event()
+            if not ev then break end
+            if ev.name == "step/started" then entered = true break end
+          end
+          assert(entered, "child did not reach its model step")
+          local path
+          for _, entry in ipairs(S:children()) do
+            if entry.name:find(id, 1, true) then path = entry.path end
+          end
+          assert(path, "child transcript missing")
+          svc:cancel(id)
+          pcall(child.wait, child)
+          local records = mare.store.read(path)
+
+          local step_tx, step_rx = mare.task.channel()
+          local release = C.cordis:on("step/started", function() step_tx:send(true) end)
+          local parent_task = mare.task.spawn(function() return A:wait(A:prompt("parent work").turn_id) end)
+          assert(mare.task.timeout(5000, function() return step_rx:recv() end), "parent did not reach its model step")
+          A:cancel()
+          parent_task:wait()
+          release()
+          return mare.json.encode(records), mare.json.encode(S:entries())
+        "#,
+        )
+        .await;
+        let child: Value = serde_json::from_str(&child_records).unwrap();
+        let parent: Value = serde_json::from_str(&parent_records).unwrap();
+        let cancellation = |value: &Value| {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|entry| entry.get("message"))
+                .find(|message| message["turn_aborted"] == true)
+                .cloned()
+        };
+        let child_cancel = cancellation(&child).unwrap_or_else(|| panic!("child interruption marker: {child_records}"));
+        let user_cancel = cancellation(&parent).unwrap_or_else(|| panic!("user interruption marker: {parent_records}"));
+        assert_eq!(child_cancel["cancel_reason"]["source"], "parent", "{child_cancel}");
+        assert_eq!(user_cancel["cancel_reason"]["source"], "user", "{user_cancel}");
+        assert!(!child_cancel.to_string().contains("The user interrupted"), "{child_cancel}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn host_shutdown_records_its_cancellation_in_the_child_transcript() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h =
+            env.host().faux(json!([{ "text": "a deliberately long child response", "delay_ms": 1500 }])).build().await;
+        expose(&h);
+        let path: String = eval(
+            &h,
+            r#"
+          local child = mare.subagent.spawn({prompt="child work"})
+          local id = child:subagent_id()
+          local entered = false
+          while true do
+            local ev = child:next_event()
+            if not ev then break end
+            if ev.name == "step/started" then entered = true break end
+          end
+          assert(entered, "child did not reach its model step")
+          for _, entry in ipairs(S:children()) do
+            if entry.name:find(id, 1, true) then return entry.path end
+          end
+          error("child transcript missing")
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+        let records = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+        let marker = records
+            .iter()
+            .filter_map(|entry| entry.get("message"))
+            .find(|message| message["turn_aborted"] == true)
+            .expect("child interruption marker");
+        let mut reason = &marker["cancel_reason"];
+        while reason.get("cause").is_some() {
+            reason = &reason["cause"];
+        }
+        assert_eq!(reason["source"], "host", "{marker}");
+        assert!(!marker.to_string().contains("The user interrupted"), "{marker}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selecting_another_host_does_not_cancel_sibling_host_children() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([{ "text": "a long response for a running child", "delay_ms": 1500 }]);
+        let h1 = env.host().faux(script.clone()).no_session().build().await;
+        let h2 = env.host().faux(script).no_session().build().await;
+        expose(&h1);
+        expose(&h2);
+        let manager = mare_host::manager::HostManager::new();
+        let s1 = manager.register_host(h1.clone(), None, true).await.unwrap();
+        let s2 = manager.register_host(h2.clone(), None, true).await.unwrap();
+        let start = r#"
+          CHILD = mare.subagent.spawn({prompt="work"})
+          while true do
+            local event = CHILD:next_event()
+            assert(event, "child ended before its first step")
+            if event.name == "step/started" then break end
+          end
+          return CHILD:subagent_id()
+        "#;
+        let id1: String = eval(&h1, start).await;
+        let id2: String = eval(&h2, start).await;
+        assert_ne!(id1, id2);
+        // Selecting another runtime for display is a lookup; neither host is closed.
+        assert_eq!(manager.session(&s2.session_id).unwrap().session_id, s2.session_id);
+        assert_eq!(manager.session(&s1.session_id).unwrap().session_id, s1.session_id);
+        assert_eq!(eval::<String>(&h1, "return CHILD:info().status").await, "running");
+        assert_eq!(eval::<String>(&h2, "return CHILD:info().status").await, "running");
+        manager.close_session(&s2.session_id).await.unwrap();
+        let cancelled2: String =
+            eval(&h2, "local ok, e = pcall(CHILD.wait, CHILD); return ok and 'completed' or tostring(e)").await;
+        assert!(cancelled2.contains("cancelled"), "{cancelled2}");
+        assert_eq!(eval::<String>(&h1, "return CHILD:info().status").await, "running");
+        manager.close_session(&s1.session_id).await.unwrap();
+        let cancelled1: String =
+            eval(&h1, "local ok, e = pcall(CHILD.wait, CHILD); return ok and 'completed' or tostring(e)").await;
+        assert!(cancelled1.contains("cancelled"), "{cancelled1}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn child_mcp_connections_close_independently_of_parent_and_sibling() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pid_log = env.home.path().join("mcp-pids.log");
+        let log = env.home.path().join("mcp-calls.log");
+        let release = env.cwd.join("release-sibling");
+        let fake = json!({ "log": log, "pid_log": pid_log, "tools": ["echo"] });
+        let spec = json!({ "name": "lifetime", "command": fake_mcp_bin(), "args": ["scripted", fake.to_string()] });
+        let spec_literal = serde_json::to_string(&spec.to_string()).unwrap();
+        let release_literal = serde_json::to_string(&release.to_string_lossy()).unwrap();
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("mcp-lifetime-probe.lua"),
+            format!(
+                r#"
+          return {{ name="mcp-lifetime-probe", inject={{"tools", "bus"}}, apply=function(ctx)
+            ctx.tools:register("mcp_lifetime_probe", {{description="exercise an independent MCP connection",
+              side_effect="read", parameters={{type="object"}}, execute=function()
+                local client = mare.mcp.connect(mare.json.decode({spec_literal}))
+                local cleanup <close> = setmetatable({{}}, {{__close=function() client:close() end}})
+                if mare.args.agent_label == "held" then
+                  ctx.bus:emit("probe/mcp-ready", {{}})
+                  while not mare.fs.exists({release_literal}) do mare.task.sleep(10) end
+                end
+                local result = client:call("echo", {{text=mare.args.agent_label or "unknown"}})
+                ctx.bus:emit("probe/mcp-result", {{text=mare.json.encode(result)}})
+                return {{content=mare.json.encode(result)}}
+              end}})
+          end }}
+        "#
+            ),
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_plugins()
+            .faux(json!([
+                {"tool_calls":[{"name":"mcp_lifetime_probe", "arguments":{}}]}, {"text":"done"}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "MCP_SPEC", mare_shared::lua::json_to_lua(h.lua(), &spec).unwrap());
+        exec(&h, "PARENT_MCP = mare.mcp.connect(MCP_SPEC)").await;
+        exec(
+            &h,
+            r#"
+          HELD = mare.subagent.spawn({prompt="held child", label="held"})
+          local ready = false
+          while true do
+            local event = HELD:next_event()
+            if not event then break end
+            if event.name == "probe/mcp-ready" then ready = true break end
+          end
+          assert(ready, "sibling did not open its MCP connection")
+        "#,
+        )
+        .await;
+        let read_pids =
+            || -> Vec<u32> { std::fs::read_to_string(&pid_log).unwrap().lines().map(|s| s.parse().unwrap()).collect() };
+        let original = read_pids();
+        assert_eq!(original.len(), 2, "parent and held child must own separate processes");
+        exec(
+            &h,
+            r#"
+          local fast = mare.subagent.spawn({prompt="fast child", label="fast"})
+          fast:wait()
+        "#,
+        )
+        .await;
+        let all = read_pids();
+        assert_eq!(all.len(), 3, "each Host must open its own MCP connection");
+        let fast_pid = *all.iter().find(|pid| !original.contains(pid)).unwrap();
+        wait_until(10, "finished child's MCP process to exit", || async { !pid_alive(fast_pid) }).await;
+        assert!(original.iter().all(|pid| pid_alive(*pid)), "parent and sibling connections must remain alive");
+        global(&h, "MCP_RELEASE", release.to_string_lossy().to_string());
+        let (parent_reply, sibling_reply): (String, String) = eval(
+            &h,
+            r#"
+          local parent = mare.json.encode(PARENT_MCP:call("echo", {text="parent-after-fast"}))
+          mare.fs.write(MCP_RELEASE, "go")
+          local sibling
+          while true do
+            local event = HELD:next_event()
+            if not event then break end
+            if event.name == "probe/mcp-result" then sibling = event.payload.text break end
+          end
+          assert(sibling, "sibling did not call MCP after the other child exited")
+          HELD:wait()
+          PARENT_MCP:close()
+          return parent, sibling
+        "#,
+        )
+        .await;
+        assert!(parent_reply.contains("parent-after-fast"), "{parent_reply}");
+        assert!(sibling_reply.contains("held"), "{sibling_reply}");
+        h.shutdown().await;
+        wait_until(10, "all MCP processes to exit", || async { all.iter().all(|pid| !pid_alive(*pid)) }).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn child_progress_coalesces_per_identity_without_losing_completion() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("burst-progress.lua"),
+            r#"
+          return { name="burst-progress", inject={"tools", "bus"}, apply=function(ctx)
+            ctx.tools:register("emit_progress_burst", {description="emit a status burst", side_effect="read",
+              parameters={type="object"}, execute=function()
+                for i=1,3 do
+                  ctx.bus:emit("status/changed", {state="working", message="BURST:" .. i, session={}, seq=i})
+                end
+                return {content="done"}
+              end})
+          end }
+        "#,
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_plugins()
+            .faux(json!([
+                {"tool_calls":[{"name":"emit_progress_burst", "arguments":{}}]}, {"text":"done"}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (id1, id2, updates, completions): (String, String, String, usize) = eval(
+            &h,
+            r#"
+          local seen, ends = mare.json.array(), {}
+          local tx, rx = mare.task.channel()
+          C.cordis:on("subagent/progress", function(event)
+            if type(event.progress) == "table" and (event.progress.message or ""):find("BURST:", 1, true) then
+              seen[#seen+1] = {id=event.subagent_id, message=event.progress.message}
+            end
+          end)
+          C.cordis:on("subagent/completed", function(event) ends[event.subagent_id] = true tx:send(true) end)
+          local a = mare.subagent.spawn({prompt="one"})
+          local b = mare.subagent.spawn({prompt="two"})
+          local id1, id2 = a:subagent_id(), b:subagent_id()
+          a:wait() b:wait()
+          assert(mare.task.timeout(5000, function() rx:recv(); rx:recv() end), "completion events missing")
+          return id1, id2, mare.json.encode(seen), (ends[id1] and 1 or 0) + (ends[id2] and 1 or 0)
+        "#,
+        )
+        .await;
+        let updates: Value = serde_json::from_str(&updates).unwrap();
+        let updates = updates.as_array().unwrap();
+        for id in [&id1, &id2] {
+            let child: Vec<_> = updates.iter().filter(|event| event["id"] == *id).collect();
+            assert_eq!(child.len(), 1, "progress must be coalesced separately per child: {updates:?}");
+            assert_eq!(child[0]["message"], "BURST:3");
+        }
+        assert_eq!(completions, 2, "terminal events must not be coalesced");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn child_runtime_failure_is_not_reported_as_a_cancellation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([{"error":"fixture failure", "retryable":false, "kind":"invalid_request"}]))
+            .build()
+            .await;
+        expose(&h);
+        let (status, error): (String, String) = eval(
+            &h,
+            r#"
+          local svc = C.cordis:get("subagent")
+          local child = svc:start({prompt="failure"})
+          local result = svc:wait(child.subagent_id, {timeout_ms=10000})
+          return result.status, result.error or ""
+        "#,
+        )
+        .await;
+        assert_eq!(status, "failed", "{error}");
+        assert!(error.contains("fixture failure"), "{error}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
 /// The writer is swapped to the kernel's /dev/full only in an isolated test process. The child
 /// is held at a real approval while its transcript fd is changed, so its next message hits ENOSPC.
 #[cfg(target_os = "linux")]

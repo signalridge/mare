@@ -7,6 +7,7 @@ use crate::Host;
 
 pub(crate) const AGENT_SERVICE: &str = "agent";
 pub(crate) const SESSION_SERVICE: &str = "session";
+pub(crate) const TOOLS: &str = "tools";
 
 #[derive(serde::Deserialize)]
 struct AgentStatusReply {
@@ -52,7 +53,7 @@ impl Host {
                     | "notify"
             ))
             || (service == SESSION_SERVICE && matches!(method, "new" | "load" | "fork" | "record"))
-            || service == "tools"
+            || service == TOOLS
         {
             mare_binding::exec_gate::check_unpoisoned(self.lua())?;
         }
@@ -111,6 +112,7 @@ impl Host {
                 "content",
                 "messages",
                 "history_model",
+                "history_effort",
                 "queue_only",
             ]
             .iter()
@@ -144,7 +146,15 @@ impl Host {
             if let Some(text) = input {
                 mv.push_back(Value::String(self.lua().create_string(text)?));
             }
-            let opts_val = mare_shared::lua::json_to_lua_lossless(self.lua(), &opts)?;
+            let opts_val = if opts.get("messages").is_some() {
+                mare_shared::lua::json_to_lua_lossless_bounded(
+                    self.lua(),
+                    &opts,
+                    mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES,
+                )?
+            } else {
+                mare_shared::lua::json_to_lua_lossless(self.lua(), &opts)?
+            };
             if let Some(ref cancel_token) = cancel
                 && let Value::Table(ref t) = opts_val
             {
@@ -271,6 +281,12 @@ impl Host {
 
     pub async fn abort(&self) -> Result<()> {
         self.abort_with_inputs().await.map(|_| ())
+    }
+
+    /// Cancel a child turn with the causal chain supplied by its owning agent tree.
+    pub(crate) async fn abort_with_cause(&self, cause: &serde_json::Value) -> Result<()> {
+        let reason = format!("mare.cancel-cause:{cause}");
+        self.call_agent("cancel", serde_json::json!({ "clear_queue": true, "reason": reason })).await.map(|_| ())
     }
 
     /// Return the complete durable inputs removed by cancellation.

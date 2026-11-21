@@ -1273,6 +1273,8 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
 | `effort` | `string` |  |  |
+| `initiating_call_id` | `string` |  |  |
+| `last_completed_turns` | `integer` |  |  |
 | `model` | `string` |  |  |
 | `name` | `string` |  |  |
 | `request_id` | `string` |  |  |
@@ -1503,6 +1505,32 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `data` | `object[]` | はい |  |
 | `next_cursor` | `string` |  |  |
 
+#### `subagent.list_types`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `object[]` | はい |  |
+
+#### `subagent.register_type`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `definition` | `object` | はい |  |
+| `replace` | `boolean` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
+
 #### `subagent.start`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -1510,6 +1538,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `config` | `object` |  |  |
 | `cwd` | `string` |  |  |
 | `effort` | `string` |  |  |
+| `fork` | `"none" \| "all" \| integer` |  |  |
 | `label` | `string` |  |  |
 | `messages` | `object[]` |  |  |
 | `model` | `string` |  |  |
@@ -1525,6 +1554,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `system` | `string` |  |  |
 | `task` | `string` |  |  |
 | `tools` | `string[]` |  |  |
+| `type` | `string` |  |  |
 | `session_id` | `string` | はい |  |
 
 結果:

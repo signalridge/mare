@@ -1,5 +1,5 @@
 use super::multiple_of::ExactMultipleOfKeyword;
-use super::{MAX_VALIDATION_STEPS, PATTERN_BACKTRACK_LIMIT, STEP_BUDGET_KEYWORD};
+use super::{PATTERN_BACKTRACK_LIMIT, STEP_BUDGET_KEYWORD};
 use serde_json::Value;
 use std::cell::Cell;
 
@@ -167,8 +167,9 @@ pub(super) fn validate_with_budget(
     value: &Value,
     schema_nodes: usize,
     instance_nodes: usize,
+    max_steps: usize,
 ) -> Result<(), String> {
-    let guard = StepBudgetGuard::new(MAX_VALIDATION_STEPS);
+    let guard = StepBudgetGuard::new(max_steps);
     // Run `is_valid` first so budget exhaustion or valid inputs never trigger `collect_errors`,
     // which in `anyOf`/`oneOf` unconditionally traverses every failing branch.
     let valid = validator.is_valid(value);
@@ -178,7 +179,7 @@ pub(super) fn validate_with_budget(
     if valid {
         return Ok(());
     }
-    if schema_nodes.saturating_mul(instance_nodes) > MAX_VALIDATION_STEPS {
+    if schema_nodes.saturating_mul(instance_nodes) > max_steps {
         return Err("$: value does not match schema".into());
     }
     let result = validator.validate(value);

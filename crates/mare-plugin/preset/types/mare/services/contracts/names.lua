@@ -118,6 +118,7 @@ return {
 			"process_env",
 			"register_executor",
 			"touch",
+			"generation",
 		},
 		optional = { "env_policy", "executor", "register_search_source" },
 		-- Guarded by allowlist: any newly added `tools` method must be explicitly classified
@@ -147,6 +148,7 @@ return {
 			process_env = "allow",
 			register_executor = "allow",
 			touch = "allow",
+			generation = "allow",
 			env_policy = "allow",
 			executor = "allow",
 			register_search_source = "allow",

@@ -125,6 +125,7 @@ function Ctx:get(name) end
 ---@field sandbox_constraints? (table|string)[] additional per-call restrictions
 ---@field sandbox_grant? table|string explicit escalation candidate (tool/before only; one per dispatch)
 ---@class mare.ServiceMethodSpec
+---@field history_result? boolean allow the finite history result budget on a typed Lua-only method
 ---@field doc? string required for remote methods
 ---@field params? table JSON Schema with object root (default: no parameters)
 ---@field order? string[] positional Lua arguments; a trailing "..." collects the rest into opts
@@ -145,7 +146,7 @@ function Ctx:get(name) end
 ---@class mare.ServiceProvideOptions
 ---@field contract? mare.ServiceContract|{required:string[],optional?:string[],poisoned?:table<string,"allow"|"deny">} explicit contract for a new runtime service
 
----@alias mare.ToolContext {cancel: mare.Token, update?: fun(partial: table), cwd: string, call_id: string, idempotency_key: string, permissions?: mare.PermissionProfile, permission_scope?: "turn"|"session"}
+---@alias mare.ToolContext {cancel: mare.Token, update?: fun(partial: table), cwd: string, call_id: string, idempotency_key: string, declared_tools?: string[], permissions?: mare.PermissionProfile, permission_scope?: "turn"|"session"}
 
 ---@class mare.ToolDef
 ---@field description string|fun(model: table, mode: string): string

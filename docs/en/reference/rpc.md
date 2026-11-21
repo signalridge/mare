@@ -1273,6 +1273,8 @@ Result:
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
 | `effort` | `string` |  |  |
+| `initiating_call_id` | `string` |  |  |
+| `last_completed_turns` | `integer` |  |  |
 | `model` | `string` |  |  |
 | `name` | `string` |  |  |
 | `request_id` | `string` |  |  |
@@ -1503,6 +1505,32 @@ Result:
 | `data` | `object[]` | yes |  |
 | `next_cursor` | `string` |  |  |
 
+#### `subagent.list_types`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `object[]` | yes |  |
+
+#### `subagent.register_type`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `definition` | `object` | yes |  |
+| `replace` | `boolean` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+
 #### `subagent.start`
 
 | Field | Type | Required | Description |
@@ -1510,6 +1538,7 @@ Result:
 | `config` | `object` |  |  |
 | `cwd` | `string` |  |  |
 | `effort` | `string` |  |  |
+| `fork` | `"none" \| "all" \| integer` |  |  |
 | `label` | `string` |  |  |
 | `messages` | `object[]` |  |  |
 | `model` | `string` |  |  |
@@ -1525,6 +1554,7 @@ Result:
 | `system` | `string` |  |  |
 | `task` | `string` |  |  |
 | `tools` | `string[]` |  |  |
+| `type` | `string` |  |  |
 | `session_id` | `string` | yes |  |
 
 Result:

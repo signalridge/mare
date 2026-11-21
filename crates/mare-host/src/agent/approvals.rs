@@ -8,14 +8,14 @@ use crate::Host;
 use mare_shared::lua::json_to_lua;
 
 /// What the parent shows as the source of a child's approval requests.
-pub(super) fn origin_of(child_id: u64, spec: &serde_json::Value) -> serde_json::Value {
+pub(super) fn origin_of(child_id: u64, subagent_id: &str, spec: &serde_json::Value) -> serde_json::Value {
     let s = |k: &str| spec.get(k).and_then(|v| v.as_str()).map(str::to_string);
     // the task: an explicit `task` / `description`, else the prompt's first line (shortened)
     let task = s("task").or_else(|| s("description")).or_else(|| {
         let line = s("prompt")?.lines().find(|l| !l.trim().is_empty())?.trim().to_string();
         Some(if line.chars().count() > 80 { format!("{}…", line.chars().take(79).collect::<String>()) } else { line })
     });
-    let mut o = serde_json::json!({ "agent_id": format!("agent-{child_id}"), "id": child_id });
+    let mut o = serde_json::json!({ "agent_id": format!("agent-{child_id}"), "subagent_id": subagent_id });
     for (k, v) in
         [("label", s("label").or_else(|| s("name"))), ("task", task), ("run_id", s("run_id")), ("phase", s("phase"))]
     {

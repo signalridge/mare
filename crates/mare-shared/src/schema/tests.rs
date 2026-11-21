@@ -28,6 +28,21 @@ fn nested_constraints_and_json_identity() {
 }
 
 #[test]
+fn explicit_history_budget_keeps_the_default_limit_and_still_validates_items() {
+    let schema = Schema::compile_contract(json!({
+        "type":"object", "properties":{"items":{"type":"array", "items":{"type":"integer"}}},
+        "required":["items"], "additionalProperties":false
+    }))
+    .unwrap();
+    let mut value = json!({"items": vec![0; 12_000]});
+    assert!(schema.validate(&value).is_err(), "the default limit must remain unchanged");
+    assert!(schema.validate_with_node_limit(&value, 20_000).is_ok());
+    value["items"][11_999] = json!("not an integer");
+    assert!(schema.validate_with_node_limit(&value, 20_000).is_err(), "all history items must be checked");
+    assert!(schema.validate_with_node_limit(&json!({"items":vec![0; 20_000]}), 20_000).is_err());
+}
+
+#[test]
 fn rejects_unknown_and_malformed_keywords_with_paths() {
     for (schema, path) in [
         (json!({"type":"object","properties":{"x":{"minimum":0}}}), "$/properties/x/minimum"),

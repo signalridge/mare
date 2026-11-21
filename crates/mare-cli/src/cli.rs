@@ -40,6 +40,9 @@ pub(crate) struct Cli {
     /// Model, e.g. openai/gpt-6.1-terra
     #[arg(short, long, global = true)]
     pub(crate) model: Option<String>,
+    /// Use a registered agent type for the initial session
+    #[arg(long, global = true, value_name = "NAME")]
+    pub(crate) agent: Option<String>,
     /// Reasoning effort (off, minimal, low, medium, high, xhigh, max)
     #[arg(short, long, global = true, visible_alias = "thinking")]
     pub(crate) effort: Option<String>,

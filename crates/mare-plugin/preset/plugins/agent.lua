@@ -82,7 +82,15 @@ return {
 			session = require("mare_lib").follow(ctx, "session"),
 			compact = require("mare_lib").follow(ctx, "compact"),
 			context = require("mare_lib").follow(ctx, "context"),
+			subagent = require("mare_lib").follow(ctx, "subagent"),
 		}
+		if mare.mode ~= "child" and mare.args and mare.args.agent then
+			ctx.policy:voter("request/ready", function()
+				if not D.follow.subagent() then
+					return { decision = "deny", reason = "--agent requires the subagent type registry" }
+				end
+			end)
+		end
 		D.persist = require("agent.persist")(D)
 		D.tool_exec = require("agent.tool_exec")(D)
 		D.inputs = require("agent.inputs")(D)

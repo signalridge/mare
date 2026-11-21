@@ -465,7 +465,7 @@ payload!(QueueChanged {
 });
 payload!(Notice { level: String, text: String, message: Option<String> });
 payload!(SubagentStarted {
-    id: u64,
+    subagent_id: String,
     agent_id: Option<String>,
     name: Option<String>,
     label: Option<String>,
@@ -473,12 +473,16 @@ payload!(SubagentStarted {
     seq: Option<u64>,
     task: Option<String>,
     parent_session_id: Option<String>,
-    parent_session: Option<String>,
+    parent_generation: Option<String>
+});
+payload!(SubagentProgress {
+    subagent_id: String,
+    parent_session_id: Option<String>,
     parent_generation: Option<String>,
-    child_session_id: Option<String>
+    progress: Object
 });
 payload!(SubagentCompleted {
-    id: u64,
+    subagent_id: String,
     agent_id: Option<String>,
     name: Option<String>,
     label: Option<String>,
@@ -486,9 +490,7 @@ payload!(SubagentCompleted {
     run_id: Option<String>,
     seq: Option<u64>,
     parent_session_id: Option<String>,
-    parent_session: Option<String>,
     parent_generation: Option<String>,
-    child_session_id: Option<String>,
     text: Option<String>,
     error: Option<String>,
     usage: Option<Value>

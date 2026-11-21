@@ -30,11 +30,10 @@ async fn same_named_children_keep_their_transcript_and_approval_identity() {
             C.cordis:get("policy"):voter("tool/approval", function(call)
               local snap = store.snapshot()
               local origin = call.origin
-              assert(origin.parent_session == S:info().id)
+              assert(origin.parent_session_id == S:info().id)
               for _, m in ipairs(snap.members) do
                 if m.waiting == 0 then
-                  assert(m.live_id == origin.id and m.path and not m.unassociated)
-                  assert(m.child_session_id == origin.child_session_id)
+                  assert(m.subagent_id == origin.subagent_id and m.path and not m.unassociated)
                   seen[#seen+1] = origin.task .. ":bound"
                 end
               end
@@ -68,7 +67,7 @@ async fn approval_without_identity_is_shown_separately_and_cleared_by_request_id
             local ctx = {}
             function ctx:on(n, f) C.cordis:on(n, f) end
             local store = require("agents.store")(ctx, ctx)
-            C.cordis:get("bus"):emit("subagent/started", {id=1, label="same"})
+            C.cordis:get("bus"):emit("subagent/started", {subagent_id="one", label="same"})
             C.cordis:get("bus"):emit("agent/child-approval", {origin={label="same", run_id="r1"}, request_id=10})
             local snap = store.snapshot()
             assert(#snap.members == 2 and snap.waiting == 1)
@@ -107,10 +106,10 @@ async fn duplicate_workflow_coordinates_do_not_merge_or_assign_outcomes() {
             one.close() two.close() three.close()
             C.cordis:get("bus"):emit("workflow/agent-completed", {run_id="r1", seq=1, ok=false})
             local parent = S:info()
-            C.cordis:get("bus"):emit("subagent/started", {id=20, label="one", run_id="r1", seq=1,
-                child_session_id=one.id, parent_session=parent.id, parent_generation=parent.generation})
-            C.cordis:get("bus"):emit("subagent/completed", {id=20, status="failed",
-                parent_session=parent.id, parent_generation=parent.generation})
+            C.cordis:get("bus"):emit("subagent/started", {subagent_id=one.id, label="one", run_id="r1", seq=1,
+                parent_session_id=parent.id, parent_generation=parent.generation})
+            C.cordis:get("bus"):emit("subagent/completed", {subagent_id=one.id, status="failed",
+                parent_session_id=parent.id, parent_generation=parent.generation})
             local snap = store.snapshot()
             assert(#snap.members == 4)
             local keys = {}
@@ -140,15 +139,15 @@ async fn late_child_events_stay_with_the_session_that_started_them() {
                                     children = function() return {} end}}
             function ctx:on(n, f) C.cordis:on(n, f) end
             local store = require("agents.store")(ctx, ctx)
-            C.cordis:get("bus"):emit("subagent/started", {id=100, label="same", parent_session="old", parent_generation="old-gen"})
+            C.cordis:get("bus"):emit("subagent/started", {subagent_id="100", label="same", parent_session_id="old", parent_generation="old-gen"})
             sid, gen = "new", "new-gen"
-            C.cordis:get("bus"):emit("subagent/started", {id=101, label="same", parent_session="new", parent_generation="new-gen"})
-            C.cordis:get("bus"):emit("subagent/started", {id=102, label="same", parent_session="old", parent_generation="old-gen"})
-            C.cordis:get("bus"):emit("subagent/completed", {id=100, status="failed"})
-            C.cordis:get("bus"):emit("agent/child-approval", {origin={id=100, label="same", parent_session="old", parent_generation="old-gen"}, request_id=9})
-            C.cordis:get("bus"):emit("agent/approval-queue", {pending={{id=102, label="same", parent_session="old", parent_generation="old-gen"}}})
+            C.cordis:get("bus"):emit("subagent/started", {subagent_id="101", label="same", parent_session_id="new", parent_generation="new-gen"})
+            C.cordis:get("bus"):emit("subagent/started", {subagent_id="102", label="same", parent_session_id="old", parent_generation="old-gen"})
+            C.cordis:get("bus"):emit("subagent/completed", {subagent_id="100", status="failed", parent_session_id="old", parent_generation="old-gen"})
+            C.cordis:get("bus"):emit("agent/child-approval", {origin={subagent_id="100", label="same", parent_session_id="old", parent_generation="old-gen"}, request_id=9})
+            C.cordis:get("bus"):emit("agent/approval-queue", {pending={{subagent_id="102", label="same", parent_session_id="old", parent_generation="old-gen"}}})
             local snap = store.snapshot()
-            assert(#snap.members == 1 and snap.members[1].live_id == 101)
+            assert(#snap.members == 1 and snap.members[1].subagent_id == "101")
             assert(snap.members[1].state == "running" and snap.waiting == 0)
             sid, gen = "old", "new-gen"
             assert(#store.snapshot().members == 0)
@@ -188,12 +187,11 @@ async fn host_records_and_binds_same_named_concurrent_children() {
             assert(S:info().path == nil)
             C.cordis:get("policy"):voter("tool/approval", function(call)
               local origin = call.origin
-              assert(origin.child_session_id and origin.child_session_id ~= "forged")
+              assert(origin.subagent_id and origin.subagent_id ~= "forged")
               for _, m in ipairs(store.snapshot().members) do
                 if m.waiting == 0 then
-                  assert(m.path and not m.unassociated and m.live_id == origin.id)
-                  assert(m.child_session_id == origin.child_session_id)
-                  seen[origin.child_session_id] = true
+                  assert(m.path and not m.unassociated and m.subagent_id == origin.subagent_id)
+                  seen[origin.subagent_id] = true
                 end
               end
               return {decision="deny"}
@@ -210,8 +208,8 @@ async fn host_records_and_binds_same_named_concurrent_children() {
             for _, m in ipairs(snap.members) do
               assert(m.path and m.state == "done" and not m.unassociated)
               local entries = mare.store.read(m.path)
-              assert(entries[1].id == m.child_session_id and #entries >= 4)
-              if seen[m.child_session_id] then n = n + 1 end
+              assert(entries[1].id == m.subagent_id and #entries >= 4)
+              if seen[m.subagent_id] then n = n + 1 end
             end
             return n
         "#,
@@ -258,18 +256,18 @@ async fn real_child_approval_and_end_do_not_cross_a_session_switch() {
             local new = S:info()
             assert(new.id ~= old.id and new.generation ~= old.generation)
             assert(#store.snapshot().members == 0 and store.snapshot().waiting == 0)
-            local deleted, err = mare.store.delete(old.path)
-            assert(not deleted and err:find("already open"))
+            local finished, err = pcall(a.wait, a)
+            assert(not finished and tostring(err):find("cancelled", 1, true), tostring(err))
             S:load({ path = old.path })
             local resumed = S:info()
             assert(resumed.id == old.id and resumed.generation ~= old.generation)
             local snap = store.snapshot()
             assert(#snap.members == 1 and snap.members[1].unassociated and snap.waiting == 0)
             release = true
-            a:wait()
-            mare.task.sleep(20)
             snap = store.snapshot()
             assert(#snap.members == 1 and snap.members[1].unassociated and snap.waiting == 0)
+            S:create()
+            assert(mare.store.delete(old.path), "the drained child must release the old session files")
         "#,
         )
         .await;
@@ -358,11 +356,11 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
             assert(done and done.text == "done")
             local listed = mare.subagent.list()
             local info = assert(listed[1])
-            local child_id = assert(info.session_id)
+            local child_id = assert(info.subagent_id)
             local got = mare.subagent.get(child_id)
             local binding = mare.subagent.identity(child_id)
-            assert(got and got.session_id == child_id)
-            assert(binding and binding.child_session_id == child_id)
+            assert(got and got.subagent_id == child_id)
+            assert(binding and binding.subagent_id == child_id)
             assert(seen.public_session_id == child_id,
               "public child session id must match host: " .. tostring(seen.public_session_id))
             assert(seen.arg_no_session == false and seen.ephemeral == false,
@@ -407,11 +405,11 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
             assert(done and done.text == "done")
             local listed = mare.subagent.list()
             local info = assert(listed[1])
-            assert(seen.public_session_id == info.session_id,
+            assert(seen.public_session_id == info.subagent_id,
               "public ephemeral child session id must match host: " .. tostring(seen.public_session_id))
             assert(seen.arg_no_session == true and seen.ephemeral == true,
               "child without a transcript must be ephemeral")
-            return info.session_id, seen.session_id, seen.activity_session_id
+            return info.subagent_id, seen.session_id, seen.activity_session_id
         "#,
         )
         .await;
@@ -472,7 +470,7 @@ async fn child_user_session_replacement_uses_public_child_identity() {
             local done = child:wait()
             assert(seen, "replacement session did not start: " .. mare.json.encode(done or {}))
             assert(done and done.text == "done", "child failed: " .. mare.json.encode(done or {}))
-            return assert(mare.subagent.list()[1]).session_id, seen.from_args, seen.from_service, seen.origin
+            return assert(mare.subagent.list()[1]).subagent_id, seen.from_args, seen.from_service, seen.origin
         "#,
         )
         .await;

@@ -104,8 +104,8 @@ function M.install(ctx, cfg, P, L)
 	end)
 	for ev, d in pairs({ ["subagent/started"] = true, ["subagent/completed"] = false }) do
 		ctx:on(ev, function(e)
-			if type(e) == "table" and e.id then
-				children[e.id] = d or nil
+			if type(e) == "table" and e.subagent_id then
+				children[e.subagent_id] = d or nil
 				local n = 0
 				for _ in pairs(children) do
 					n = n + 1

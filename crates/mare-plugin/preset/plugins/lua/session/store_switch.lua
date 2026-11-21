@@ -189,14 +189,14 @@ local function drain_side(st, wait_turn, expected_owner)
 	return true
 end
 
--- Child sessions use the host-assigned public session id for every initial snapshot.
+-- Child sessions use the host-assigned public session id when initialized.
 local function new_session_id()
 	return (mare.mode == "child" and mare.args and mare.args.session_id) or mare.crypto.uuid()
 end
 
 -- A detached state for a pending load. No live session or agent state is touched.
 local function new_snapshot(st, cwd)
-	local id = new_session_id()
+	local id = mare.crypto.uuid()
 	local target_dir = cwd and mare.store.dir(cwd) or st.dir
 	return {
 		id = id,
@@ -571,6 +571,21 @@ return function(opts)
 	return {
 		drain_side = function(wait_turn, expected_owner)
 			return drain_side(st, wait_turn, expected_owner)
+		end,
+		drain_subagents = function()
+			local subagent = st.D.follow.subagent and st.D.follow.subagent()
+			local drain = subagent and subagent.drain
+			if require("mare_lib").callable(drain) or (mare.subagent and mare.subagent.drain_session) then
+				local ok, err
+				if drain then
+					ok, err = pcall(drain, subagent)
+				else
+					ok, err = pcall(mare.subagent.drain_session)
+				end
+				if not ok then
+					require("mare_lib").fail("busy", "Cannot switch sessions: " .. tostring(err))
+				end
+			end
 		end,
 		require_idle = function()
 			return require_idle(st)
