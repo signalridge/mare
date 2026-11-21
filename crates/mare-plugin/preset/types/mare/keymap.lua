@@ -60,7 +60,7 @@ function mare.keymap.keys_for(action, context) end
 --- (`ctx.ui:action` does that when the plugin is disposed).
 ---@param name string
 ---@param fn fun(ev: {key?: string, context?: mare.KeyContext}): boolean?
----@param opts? {desc?: string, contexts?: mare.KeyContext[], keys?: table<mare.KeyContext, string|(string|{key: string, when?: string|string[]}|{[1]: string, [2]?: string|string[]})[]>}
+---@param opts? {desc?: string, contexts?: mare.KeyContext[], keys?: table<mare.KeyContext, string|{key: string, when?: string|string[]}|(string|{key: string, when?: string|string[]}|{[1]: string, [2]?: string|string[]})[]>}
 ---@return {name: string, remove: fun()}
 function mare.keymap.action(name, fn, opts) end
 
