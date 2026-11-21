@@ -187,6 +187,8 @@ pub(super) async fn spawn_stdio(
     }
     #[cfg(windows)]
     let program = {
+        use std::path::PathBuf;
+
         // `npx`, `uvx` … are .cmd shims: resolve them like a shell would (Codex program_resolver)
         let path = env.iter().find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case("PATH")).map(|(_, v)| v.clone());
         let cwd = spec.str("cwd").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());

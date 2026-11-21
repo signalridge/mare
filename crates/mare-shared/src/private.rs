@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 #[path = "private_win.rs"]
 mod win;
 #[cfg(windows)]
-pub use win::{check, check_handle, check_owner_handle, restrict, testing, user_sid};
+pub use win::{check, check_handle, check_owner_handle, restrict, user_sid};
 
 /// Create `dir` and any missing parents; a directory created here is private (Unix: every
 /// created component 0700; Windows: the leaf, whose inheritable DACL covers its contents).
@@ -232,6 +232,9 @@ pub async fn canonicalize_lock_key(path: PathBuf) -> PathBuf {
 
 #[cfg(any(debug_assertions, test))]
 pub mod testing {
+    #[cfg(windows)]
+    pub use super::win::testing::*;
+
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Condvar, Mutex, OnceLock};

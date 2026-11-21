@@ -6,7 +6,7 @@ use super::*;
 
 mod enhanced_token_tests {
     use super::*;
-    use windows_sys::Win32::Security::{EqualSid, TOKEN_GROUPS, TokenRestrictedSids, WinWorldSid};
+    use windows_sys::Win32::Security::{EqualSid, GetTokenInformation, TOKEN_GROUPS, TokenRestrictedSids, WinWorldSid};
 
     #[test]
     fn enhanced_token_restricts_to_capability_account_login_and_everyone() {
