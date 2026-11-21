@@ -8,6 +8,12 @@ mod run;
 
 use std::time::Duration;
 
+#[cfg(any(windows, test))]
+use std::{
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+};
+
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
@@ -321,7 +327,84 @@ pub(crate) fn which_path(name: &str, path_env: Option<std::ffi::OsString>, cwd: 
     // a sub-agent's working directory may be relative (to the process's): make it absolute first,
     // so which_in's own cwd join is the only one and the result is absolute
     let cwd = std::path::absolute(cwd).ok()?;
-    which::which_in(name, path_env, &cwd).ok().map(|p| p.to_string_lossy().into_owned())
+    #[cfg(windows)]
+    let found = windows_which_path(name, path_env, &cwd, std::env::var_os("PATHEXT").as_deref())?;
+    #[cfg(not(windows))]
+    let found = which::which_in(name, path_env, &cwd).ok()?;
+    // Returning a lossy path would name a different file. Preserve PATH precedence by refusing
+    // the first hit instead of silently selecting a later program.
+    found.into_os_string().into_string().ok()
+}
+
+// `which`'s default Windows system caches PATHEXT and treats an empty value as no extensions.
+// Supply the current value (or the Windows defaults) without changing the process environment,
+// while retaining the crate's PATH, relative-path, and candidate ordering behavior.
+#[cfg(any(windows, test))]
+struct WindowsWhichSys(OsString);
+
+#[cfg(any(windows, test))]
+impl which::sys::Sys for WindowsWhichSys {
+    type ReadDirEntry = std::fs::DirEntry;
+    type Metadata = std::fs::Metadata;
+
+    fn is_windows(&self) -> bool {
+        true
+    }
+    fn current_dir(&self) -> std::io::Result<PathBuf> {
+        which::sys::Sys::current_dir(&which::sys::RealSys)
+    }
+    fn home_dir(&self) -> Option<PathBuf> {
+        which::sys::Sys::home_dir(&which::sys::RealSys)
+    }
+    fn env_split_paths(&self, paths: &OsStr) -> Vec<PathBuf> {
+        which::sys::Sys::env_split_paths(&which::sys::RealSys, paths)
+    }
+    fn env_path(&self) -> Option<OsString> {
+        // The caller supplies PATH explicitly; None must not fall back to the process PATH.
+        None
+    }
+    fn env_path_ext(&self) -> Option<OsString> {
+        Some(self.0.clone())
+    }
+    fn metadata(&self, path: &Path) -> std::io::Result<Self::Metadata> {
+        which::sys::Sys::metadata(&which::sys::RealSys, path)
+    }
+    fn symlink_metadata(&self, path: &Path) -> std::io::Result<Self::Metadata> {
+        which::sys::Sys::symlink_metadata(&which::sys::RealSys, path)
+    }
+    fn read_dir(&self, path: &Path) -> std::io::Result<Box<dyn Iterator<Item = std::io::Result<Self::ReadDirEntry>>>> {
+        which::sys::Sys::read_dir(&which::sys::RealSys, path)
+    }
+    fn is_valid_executable(&self, path: &Path) -> std::io::Result<bool> {
+        which::sys::Sys::is_valid_executable(&which::sys::RealSys, path)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_which_path(name: &str, path_env: Option<OsString>, cwd: &Path, pathext: Option<&OsStr>) -> Option<PathBuf> {
+    const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
+    let pathext = pathext.filter(|ext| !ext.is_empty()).unwrap_or(OsStr::new(DEFAULT_PATHEXT));
+    let sys = WindowsWhichSys(pathext.to_owned());
+    let extensions = which::sys::Sys::env_windows_path_ext(&sys);
+    let search = which::WhichConfig::new_with_sys(sys).binary_name(name.into()).custom_cwd(cwd.to_path_buf());
+    let search = match path_env {
+        Some(path_env) => search.custom_path_list(path_env),
+        None => search,
+    };
+    first_windows_which_match(search.all_results().ok()?, &extensions)
+}
+
+#[cfg(any(windows, test))]
+fn first_windows_which_match(mut candidates: impl Iterator<Item = PathBuf>, extensions: &[String]) -> Option<PathBuf> {
+    candidates.find(|path| {
+        path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+            !ext.is_empty()
+                && extensions
+                    .iter()
+                    .filter_map(|allowed| allowed.strip_prefix('.'))
+                    .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        })
+    })
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
@@ -366,8 +449,8 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod which_tests {
-    use super::which_path;
-    use std::ffi::OsString;
+    use super::{first_windows_which_match, which_path, windows_which_path};
+    use std::ffi::{OsStr, OsString};
     use std::path::Path;
 
     #[tokio::test]
@@ -497,6 +580,80 @@ mod which_tests {
         assert_eq!(which_path("./plain-file", None, dir.path()), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn which_refuses_lossy_non_utf8_first_match_even_if_later_path_is_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = tempfile::tempdir().unwrap();
+        let non_utf8 = dir.path().join(OsString::from_vec(b"bin-\xff".to_vec()));
+        let valid = dir.path().join("valid");
+        std::fs::create_dir_all(&non_utf8).unwrap();
+        std::fs::create_dir_all(&valid).unwrap();
+        exe(&non_utf8, "probe");
+        let valid_file = exe(&valid, "probe");
+        let paths = std::env::join_paths([&non_utf8, &valid]).unwrap();
+        assert_eq!(which_path("probe", Some(paths), dir.path()), None);
+        assert_eq!(
+            which_path("probe", Some(valid.into_os_string()), dir.path()),
+            valid_file.into_os_string().into_string().ok()
+        );
+    }
+
+    #[test]
+    fn windows_which_filters_explicit_extension_case_insensitively() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = exe(dir.path(), "build.Py");
+        let name = format!(".{}build.Py", std::path::MAIN_SEPARATOR);
+        assert_eq!(windows_which_path(&name, None, dir.path(), Some(OsStr::new(".EXE;.CMD"))), None);
+        assert_eq!(windows_which_path(&name, None, dir.path(), Some(OsStr::new(".EXE;.pY"))), Some(file.clone()));
+        assert_eq!(windows_which_path(file.to_str().unwrap(), None, dir.path(), Some(OsStr::new(".EXE;.CMD"))), None);
+        assert_eq!(
+            windows_which_path(file.to_str().unwrap(), None, dir.path(), Some(OsStr::new(".EXE;.PY"))),
+            Some(file)
+        );
+    }
+
+    #[test]
+    fn windows_which_defaults_when_pathext_is_absent_or_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        for ext in ["COM", "EXE", "BAT", "CMD"] {
+            let name = format!("tool-{ext}");
+            let file = exe(dir.path(), &format!("{name}.{ext}"));
+            for pathext in [None, Some(OsStr::new(""))] {
+                assert_eq!(windows_which_path(&name, Some(dir.path().into()), dir.path(), pathext), Some(file.clone()));
+            }
+        }
+    }
+
+    #[test]
+    fn windows_which_skips_a_non_executable_candidate_before_a_later_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        exe(&first, "tool");
+        let ordinary = exe(&first, "tool.py");
+        let executable = exe(&second, "tool.CMD");
+        assert_eq!(
+            first_windows_which_match([ordinary, executable.clone()].into_iter(), &[".EXE".into(), ".CMD".into()]),
+            Some(executable.clone())
+        );
+        let paths = std::env::join_paths([&first, &second]).unwrap();
+        assert_eq!(
+            windows_which_path("tool", Some(paths), dir.path(), Some(OsStr::new(".EXE;.CMD"))),
+            Some(executable)
+        );
+    }
+
+    #[test]
+    fn windows_which_rejects_extensionless_explicit_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        exe(dir.path(), "bare");
+        let name = format!(".{}bare", std::path::MAIN_SEPARATOR);
+        assert_eq!(windows_which_path(&name, None, dir.path(), Some(OsStr::new(".EXE;.CMD"))), None);
+    }
+
     #[test]
     fn a_path_is_checked_directly_relative_to_cwd() {
         let dir = tempfile::tempdir().unwrap();
@@ -540,10 +697,62 @@ mod which_tests {
     #[test]
     fn pathext_matches_a_bare_name_on_windows() {
         let dir = tempfile::tempdir().unwrap();
-        // .CMD is in every Windows PATHEXT (the default and the system value); the environment is
-        // not modified, since the which crate caches PATHEXT and tests share the process
+        // The ordinary Windows PATHEXT includes .CMD; this test does not modify the environment.
         let p = exe(dir.path(), "batchtool.cmd");
         let found = which_path("batchtool", Some(OsString::from(dir.path())), dir.path()).unwrap();
         assert_eq!(dunce::canonicalize(Path::new(&found)).unwrap(), dunce::canonicalize(&p).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_which_respects_pathext_in_fresh_processes() {
+        const CHILD: &str = "MARE_TEST_WHICH_PATHEXT_ROOT";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let root = Path::new(&root);
+            let first = root.join("first");
+            let second = root.join("second");
+            let python = first.join("tool.py");
+            let command = second.join("tool.cmd");
+            let allows_python = std::env::var_os("MARE_TEST_WHICH_ALLOW_PY").is_some();
+            assert_eq!(which_path(python.to_str().unwrap(), None, root).is_some(), allows_python);
+            let paths = std::env::join_paths([&first, &second]).unwrap();
+            let found = which_path("tool", Some(paths), root).expect("eligible executable should be found");
+            let expected = if allows_python { python } else { command };
+            assert_eq!(dunce::canonicalize(found).unwrap(), dunce::canonicalize(expected).unwrap());
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        exe(&first, "tool.py");
+        exe(&second, "tool.cmd");
+        for (label, pathext, allow_python) in [
+            ("unset", None, false),
+            ("empty", Some(""), false),
+            ("standard", Some(".EXE;.CMD"), false),
+            ("python", Some(".pY;.cMd"), true),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args([
+                "--exact",
+                "proc::which_tests::windows_which_respects_pathext_in_fresh_processes",
+                "--nocapture",
+            ]);
+            child.env(CHILD, root.path());
+            if let Some(pathext) = pathext {
+                child.env("PATHEXT", pathext);
+            } else {
+                child.env_remove("PATHEXT");
+            }
+            if allow_python {
+                child.env("MARE_TEST_WHICH_ALLOW_PY", "1");
+            } else {
+                child.env_remove("MARE_TEST_WHICH_ALLOW_PY");
+            }
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+        }
     }
 }
