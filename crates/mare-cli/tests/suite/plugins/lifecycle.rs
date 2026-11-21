@@ -1,5 +1,92 @@
 use crate::common::*;
 
+/// Codex tui_keymap.rs:814 tests that a shortcut can be customized or disabled.
+#[tokio::test]
+async fn agents_open_key_can_be_disabled_by_empty_string_or_false() {
+    local(async {
+        for (name, key, expected) in [
+            ("empty", Some(serde_json::json!("")), None),
+            ("false", Some(serde_json::json!(false)), None),
+            ("custom", Some(serde_json::json!("<F8>")), Some("f8")),
+            ("default", None, Some("left")),
+        ] {
+            let env = TestEnv::new().await;
+            let mut config = serde_json::json!({ "plugins": { "agents": { "keys": {} } } });
+            if let Some(key) = key {
+                config["plugins"]["agents"]["keys"]["open"] = key;
+            }
+            let h = env.host().no_session().config(config).build().await;
+            let (active, keys): (bool, Vec<String>) = eval(
+                &h,
+                r#"local keys = {}
+                   for _, binding in ipairs(mare.keymap.list()) do
+                       if binding.action == "agents" and binding.context == "editor" then
+                           keys[#keys + 1] = binding.key
+                       end
+                   end
+                   return mare.plugins.status("agents").active == true, keys"#,
+            )
+            .await;
+            assert!(active, "agents must start with the {name} key configuration");
+            assert_eq!(keys, expected.into_iter().map(str::to_owned).collect::<Vec<_>>(), "{name}");
+            h.shutdown().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn provider_empty_oauth_key_is_rejected_without_affecting_valid_providers() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pdir = env.config_dir().join("plugins/oauth-key-probe");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("init.lua"),
+            r#"return {
+              name = "oauth-key-probe", inject = { "llm" },
+              providers = { "empty-oauth", "valid-oauth", "without-oauth" },
+              apply = function(ctx)
+                ctx.llm:register_provider({ name = "empty-oauth", oauth_key = "" })
+                ctx.llm:register_provider({ name = "valid-oauth", oauth_key = "valid-oauth-key" })
+                ctx.llm:register_provider({ name = "without-oauth" })
+              end,
+            }"#,
+        )
+        .unwrap();
+
+        let h = env.host().user_plugins().no_session().build().await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let (bad_absent, valid_key, no_oauth, status): (bool, String, bool, String) = eval(
+            &h,
+            r#"local valid = LLM:provider("valid-oauth")
+               local without = LLM:provider("without-oauth")
+               return LLM:provider("empty-oauth") == nil,
+                   valid and valid.oauth_key or "missing",
+                   without ~= nil and without.oauth_key == nil,
+                   mare.json.encode(mare.plugins.status("oauth-key-probe"))"#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+        let problems = status["problems"].as_array().unwrap();
+        assert!(bad_absent, "provider with empty oauth_key must not register: {status}");
+        assert_eq!(valid_key, "valid-oauth-key");
+        assert!(no_oauth, "providers without OAuth remain valid");
+        assert!(
+            problems.iter().any(|problem| {
+                problem["key"] == "provider:empty-oauth"
+                    && problem["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("oauth_key") && message.contains("non-empty"))
+            }),
+            "missing actionable oauth_key declaration problem: {status}"
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn third_party_tool_uses_the_guarded_entry_and_persistent_agent_contract() {
     local(async {

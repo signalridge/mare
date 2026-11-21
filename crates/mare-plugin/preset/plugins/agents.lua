@@ -61,7 +61,7 @@ return {
 			if keys[name] == nil then
 				return default
 			end
-			return keys[name] or nil
+			return (keys[name] and keys[name] ~= "") and keys[name] or nil
 		end
 		local open_key = key("open", "<Left>")
 		local back_key = key("back", "<Esc>")

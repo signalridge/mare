@@ -65,6 +65,7 @@ return function(D)
 		end
 		for _, d in ipairs(dirs) do
 			local dir = d.dir
+			-- The resolver does not enforce trust; package paths remain available without project trust.
 			local project = not d.package and lib.is_project_relative(dir)
 			if not project or mare.trusted then
 				local root = d.package and mare.fs.resolve(dir) or lib.resolve_project_dir(dir)
