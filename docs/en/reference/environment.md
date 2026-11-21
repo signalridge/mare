@@ -75,7 +75,8 @@ With `transport = "auto"`, OpenAI requests use HTTP instead of a WebSocket when 
 | `MARE_NERD_FONT`, `NERD_FONT` | `1` selects the Nerd Font icon set. |
 | `LC_ALL`, `LC_CTYPE`, `LANG` | The first one set decides whether the locale is UTF-8. |
 | `MARE_WIDTH_METHOD` | Forces how character width is measured: `unicode` or `wcwidth`. |
-| `MARE_NO_TERM_PROBE`, `MARE_NO_OSC11` | Any value in either skips the startup queries to the terminal (background color and capability probes). |
+| `MARE_NO_TERM_PROBE` | When set, skips all startup terminal queries, including background color and capability probes. |
+| `MARE_NO_OSC11` | When set, skips only the OSC 11 background-color query; other capability probes still run. |
 
 mare also recognizes a terminal from variables it sets, to pick key, image and clipboard behavior: `KITTY_WINDOW_ID`, `GHOSTTY_RESOURCES_DIR`, `WEZTERM_EXECUTABLE`, `WEZTERM_PANE`, `ALACRITTY_WINDOW_ID`, `ALACRITTY_SOCKET`, `WT_SESSION`, `KONSOLE_VERSION`, `VTE_VERSION`, `VSCODE_INJECTION`, `ITERM_SESSION_ID`, `WARP_SESSION_ID`, and the multiplexer markers `TMUX`, `TMUX_PANE`, `STY` and `ZELLIJ`. You do not set these yourself. Clipboard copy also looks at `SSH_TTY`, `SSH_CONNECTION` and `WSL_DISTRO_NAME` to choose between native and OSC 52 copy.
 

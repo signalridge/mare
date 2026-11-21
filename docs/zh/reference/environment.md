@@ -75,7 +75,8 @@ provider 按以下顺序读取密钥：`init.lua` 中的 `api_key` 选项、`mar
 | `MARE_NERD_FONT`、`NERD_FONT` | `1` 选择 Nerd Font 图标集。 |
 | `LC_ALL`、`LC_CTYPE`、`LANG` | 设置了的第一个决定区域设置是否为 UTF-8。 |
 | `MARE_WIDTH_METHOD` | 强制字符宽度的测量方式：`unicode` 或 `wcwidth`。 |
-| `MARE_NO_TERM_PROBE`、`MARE_NO_OSC11` | 其中任何一个有值，都会跳过启动时对终端的查询（背景色和能力探测）。 |
+| `MARE_NO_TERM_PROBE` | 设置后跳过所有启动时终端查询，包括背景色和能力探测。 |
+| `MARE_NO_OSC11` | 设置后只跳过 OSC 11 背景色查询；其他能力探测仍会执行。 |
 
 mare 还会根据终端设置的变量识别终端，以选择按键、图像和剪贴板行为：`KITTY_WINDOW_ID`、`GHOSTTY_RESOURCES_DIR`、`WEZTERM_EXECUTABLE`、`WEZTERM_PANE`、`ALACRITTY_WINDOW_ID`、`ALACRITTY_SOCKET`、`WT_SESSION`、`KONSOLE_VERSION`、`VTE_VERSION`、`VSCODE_INJECTION`、`ITERM_SESSION_ID`、`WARP_SESSION_ID`，以及多路复用器标记 `TMUX`、`TMUX_PANE`、`STY` 和 `ZELLIJ`。这些不需要你自己设置。剪贴板复制还会查看 `SSH_TTY`、`SSH_CONNECTION` 和 `WSL_DISTRO_NAME`，以在原生复制和 OSC 52 复制之间选择。
 

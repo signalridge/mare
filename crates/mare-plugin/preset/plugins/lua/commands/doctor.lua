@@ -53,14 +53,16 @@ return function(ctx)
 		if okc and type(c) == "table" then
 			local term = (c.term_program ~= "" and c.term_program) or c.term or "?"
 			local mux = (c.multiplexer and c.multiplexer ~= "") and (" in " .. c.multiplexer) or ""
+			local depth = tostring(ui.color_depth and ui.color_depth() or (c.truecolor and "truecolor" or "256"))
+			local color = depth == "none" and "no color" or depth == "truecolor" and "true color" or (depth .. " color")
 			add(
 				true,
 				"terminal",
-				("%s%s · keyboard protocol %s · %s color · images %s"):format(
+				("%s%s · keyboard protocol %s · %s · images %s"):format(
 					term,
 					mux,
 					c.kitty_keyboard and "on" or "off (/terminal-setup)",
-					c.truecolor and "true" or tostring(ui.color_depth and ui.color_depth() or "256"),
+					color,
 					tostring(c.images or "none")
 				)
 			)

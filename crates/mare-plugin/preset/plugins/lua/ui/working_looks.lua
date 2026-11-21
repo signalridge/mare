@@ -61,15 +61,29 @@ M.frames = {
 		frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
 		still = "•",
 		flat = true,
+		ascii = { ms = 80, frames = { "|", "/", "-", "\\" }, still = "*", flat = true },
 	},
-	ember = { ms = 120, frames = { "·", "∙", "•", "●", "◉", "●", "•", "∙" }, still = "●", flat = true },
+	ember = {
+		ms = 120,
+		frames = { "·", "∙", "•", "●", "◉", "●", "•", "∙" },
+		still = "●",
+		flat = true,
+		ascii = { ms = 120, frames = { ".", "o", "O", "@", "O", "o" }, still = "O", flat = true },
+	},
 	moon = {
 		ms = 120,
 		frames = { "🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘" },
 		still = "🌕",
 		flat = true,
+		ascii = { ms = 120, frames = { ".", "o", "O", "@", "O", "o" }, still = "@", flat = true },
 	},
-	phase = { ms = 120, frames = { "◐", "◓", "◑", "◒" }, still = "◐", flat = true },
+	phase = {
+		ms = 120,
+		frames = { "◐", "◓", "◑", "◒" },
+		still = "◐",
+		flat = true,
+		ascii = { ms = 120, frames = { "|", "/", "-", "\\" }, still = "|", flat = true },
+	},
 	-- a swell rolling right to left (▁▂▃▅▃▂ repeated, a 4-cell window)
 	swell = {
 		ms = 120,

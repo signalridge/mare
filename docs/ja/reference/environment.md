@@ -75,7 +75,8 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `MARE_NERD_FONT`、`NERD_FONT` | `1` で Nerd Font のアイコンセットを選びます。 |
 | `LC_ALL`、`LC_CTYPE`、`LANG` | 最初に設定されているものが、ロケールが UTF-8 かどうかを決めます。 |
 | `MARE_WIDTH_METHOD` | 文字幅の測定方法を強制します: `unicode` または `wcwidth`。 |
-| `MARE_NO_TERM_PROBE`、`MARE_NO_OSC11` | どちらかに何らかの値があれば、ターミナルへの起動時の問い合わせ (背景色と機能のプローブ) をスキップします。 |
+| `MARE_NO_TERM_PROBE` | 設定すると、背景色と機能のプローブを含む起動時の問い合わせをすべてスキップします。 |
+| `MARE_NO_OSC11` | 設定すると、OSC 11 による背景色の問い合わせだけをスキップします。他の機能のプローブは実行されます。 |
 
 mare は、キー、画像、クリップボードの動作を選ぶために、ターミナルが設定する変数からもターミナルを識別します: `KITTY_WINDOW_ID`、`GHOSTTY_RESOURCES_DIR`、`WEZTERM_EXECUTABLE`、`WEZTERM_PANE`、`ALACRITTY_WINDOW_ID`、`ALACRITTY_SOCKET`、`WT_SESSION`、`KONSOLE_VERSION`、`VTE_VERSION`、`VSCODE_INJECTION`、`ITERM_SESSION_ID`、`WARP_SESSION_ID`、およびマルチプレクサーのマーカー `TMUX`、`TMUX_PANE`、`STY`、`ZELLIJ` です。これらを自分で設定する必要はありません。クリップボードへのコピーは、ネイティブのコピーと OSC 52 によるコピーのどちらを使うかを選ぶために、`SSH_TTY`、`SSH_CONNECTION`、`WSL_DISTRO_NAME` も参照します。
 

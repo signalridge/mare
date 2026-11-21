@@ -61,32 +61,35 @@ end
 
 function M.glyph(L, data, info)
 	local g, color = L.glyph, info.color
+	local ascii = ui.icon_set and ui.icon_set() == "ascii"
 	if g == "none" or g == nil then
 		return nil
 	end
 	if g == "bullet" then
 		-- Codex: nothing under reduced motion; a bold • on truecolor, else •/◦ every 600 ms
 		local empty = ui.Line({})
+		local filled, hollow = ascii and "*" or "•", ascii and "." or "◦"
 		if info.still then
 			return empty
 		end
 		if color == "truecolor" then
-			return ui.Frames({ ui.Line({ ui.Span("• "):hl("MareSpinner"):bold() }) }, 1000, empty)
+			return ui.Frames({ ui.Line({ ui.Span(filled .. " "):hl("MareSpinner"):bold() }) }, 1000, empty)
 		end
 		return ui.Frames({
-			ui.Line({ ui.Span("• "):hl("MareSpinner") }),
-			ui.Line({ ui.Span("◦ "):hl("MareSpinner") }),
+			ui.Line({ ui.Span(filled .. " "):hl("MareSpinner") }),
+			ui.Line({ ui.Span(hollow .. " "):hl("MareSpinner") }),
 		}, 600, empty)
 	end
 	if g == "pulse" then
-		local still = ui.Line({ ui.Span("● "):hl("MareSpinner") })
+		local dot = ascii and "*" or "●"
+		local still = ui.Line({ ui.Span(dot .. " "):hl("MareSpinner") })
 		if color == "none" or info.still then
 			return still
 		end
 		local frames = {}
 		for i = 0, 23 do
 			local t = 0.5 - 0.5 * math.cos(2 * math.pi * i / 24)
-			frames[#frames + 1] = ui.Line({ shade("●", "MareDim", "MareSpinner", t, color), ui.Span(" ") })
+			frames[#frames + 1] = ui.Line({ shade(dot, "MareDim", "MareSpinner", t, color), ui.Span(" ") })
 		end
 		return ui.Frames(frames, 100, still)
 	end
@@ -94,7 +97,7 @@ function M.glyph(L, data, info)
 	if not d then
 		return nil
 	end
-	if d.ascii and ui.icon_set and ui.icon_set() == "ascii" then
+	if d.ascii and ascii then
 		d = d.ascii
 	end
 	local still = glyph_line(d.still or d.frames[1], d.flat, color)

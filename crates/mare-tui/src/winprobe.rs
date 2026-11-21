@@ -2,14 +2,17 @@
 //! Windows the same batched query (`term_input::probe_query`: OSC 11 background, DECRQM
 //! 2026/2027 + XTGETTCAP on known terminals, XTVERSION, cell size, kitty keyboard flags, the
 //! cursor position report, fenced by DA1) goes through the raw console handles:
-//! virtual-terminal input is switched on for the query, the replies are read under one deadline
-//! until the DA1 fence arrives, and a console without OSC 10/11 falls back to its default
-//! colors from the screen buffer's color table.
+//! virtual-terminal input is switched on for the query, console input records are buffered until
+//! the DA1 fence or deadline, and non-reply records are restored before the event reader starts.
+//! A console without OSC 11 falls back to the screen buffer's color table.
 //!
 //! Ported from Codex `codex-rs/tui/src/terminal_probe.rs` (the `#[cfg(windows)] mod imp`, from
 //! line 566; Copyright 2025 OpenAI, Apache-2.0 — see THIRD_PARTY_NOTICES.md).
 
 use std::time::Duration;
+
+#[cfg(any(windows, test))]
+mod records;
 
 /// `(fg, bg)` default colors from a console color table and screen-buffer attributes (pure).
 pub fn decode_console_default_colors(attributes: u16, table: &[u32; 16]) -> ([u8; 3], [u8; 3]) {
@@ -23,8 +26,8 @@ fn decode_color_ref(c: u32) -> [u8; 3] {
 }
 
 /// Send `query` (a `term_input::probe_query`) and collect what comes back within `timeout`,
-/// stopping at the DA1 fence: the raw bytes (replies mixed with keys typed meanwhile), `None`
-/// when the console can't take virtual-terminal input.
+/// stopping at the DA1 fence. Returns only probe-reply bytes; console input records typed during
+/// the query are replayed to the console. Returns `None` if probing or replay cannot be started.
 pub fn probe(query: &[u8], timeout: Duration) -> Option<Vec<u8>> {
     #[cfg(windows)]
     {
@@ -51,14 +54,18 @@ pub fn console_background() -> Option<[u8; 3]> {
 
 #[cfg(windows)]
 mod imp {
+    use std::io;
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+    use windows_sys::Win32::Storage::FileSystem::WriteFile;
     use windows_sys::Win32::System::Console::{
         CONSOLE_SCREEN_BUFFER_INFOEX, ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, GetConsoleScreenBufferInfoEx,
-        GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
+        GetNumberOfConsoleInputEvents, GetStdHandle, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW, STD_INPUT_HANDLE,
+        STD_OUTPUT_HANDLE, SetConsoleMode, WriteConsoleInputW,
     };
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    use super::records::{ConsoleKey, ConsoleQueue, ConsoleReplay, MAX_WINDOWS_PROBE_RECORDS};
 
     pub fn probe(query: &[u8], timeout: Duration) -> Option<Vec<u8>> {
         let output = std_handle(STD_OUTPUT_HANDLE)?;
@@ -106,40 +113,108 @@ mod imp {
         }
     }
 
+    struct WinQueue(HANDLE);
+
+    impl ConsoleQueue<INPUT_RECORD> for WinQueue {
+        fn available(&mut self) -> io::Result<usize> {
+            let mut pending = 0;
+            // SAFETY: `self.0` is a console input handle and `pending` is a valid out pointer.
+            if unsafe { GetNumberOfConsoleInputEvents(self.0, &mut pending) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(pending as usize)
+        }
+
+        fn read(&mut self, max: usize) -> io::Result<Vec<(INPUT_RECORD, Option<ConsoleKey>)>> {
+            let mut records = [INPUT_RECORD::default(); 64];
+            let count = max.min(records.len());
+            if count == 0 {
+                return Ok(Vec::new());
+            }
+            let mut read = 0;
+            // SAFETY: `records` has room for `count` records and `read` is a valid out pointer.
+            let ok = unsafe { ReadConsoleInputW(self.0, records.as_mut_ptr(), count as u32, &mut read) };
+            if ok == 0 && read == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(records
+                .into_iter()
+                .take(read as usize)
+                .map(|record| {
+                    let key = if record.EventType == KEY_EVENT as u16 {
+                        // SAFETY: EventType selects KeyEvent; ReadConsoleInputW fills UnicodeChar.
+                        let key = unsafe { record.Event.KeyEvent };
+                        Some(ConsoleKey {
+                            character: unsafe { key.uChar.UnicodeChar },
+                            down: key.bKeyDown != 0,
+                            repeat: key.wRepeatCount,
+                            modifiers: key.dwControlKeyState,
+                        })
+                    } else {
+                        None
+                    };
+                    (record, key)
+                })
+                .collect())
+        }
+
+        fn write(&mut self, records: &[INPUT_RECORD]) -> io::Result<usize> {
+            let mut written = 0;
+            let count = records.len().min(u32::MAX as usize);
+            // SAFETY: `records` contains `count` valid input records; `written` is an out pointer.
+            let ok = unsafe { WriteConsoleInputW(self.0, records.as_ptr(), count as u32, &mut written) };
+            if ok == 0 && written == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(written as usize)
+        }
+    }
+
+    struct ProbeInput {
+        queue: WinQueue,
+        replay: ConsoleReplay<INPUT_RECORD>,
+    }
+
+    impl Drop for ProbeInput {
+        fn drop(&mut self) {
+            if let Err(error) = self.replay.restore(&mut self.queue) {
+                tracing::warn!(%error, "failed to restore Windows terminal input after probing");
+            }
+        }
+    }
+
     fn query_replies(input: HANDLE, output: HANDLE, query: &[u8], timeout: Duration) -> Option<Vec<u8>> {
         let _vt = VtInput::enable(input)?;
         // frames queued before the probe go out first, so the replies follow them
         crate::out::wait_idle(Duration::from_millis(100));
         write_all(output, query)?;
         let deadline = Instant::now() + timeout;
-        let mut buf = Vec::new();
+        let mut input = ProbeInput { queue: WinQueue(input), replay: ConsoleReplay::new(MAX_WINDOWS_PROBE_RECORDS) };
         loop {
-            if crate::term_input::probe_complete(&buf) {
-                return Some(buf);
+            if input.replay.input.complete() || input.replay.full() {
+                break;
             }
             let now = Instant::now();
             if now >= deadline {
-                return Some(buf);
+                break;
             }
-            let ms = deadline.saturating_duration_since(now).as_millis().min(u32::MAX as u128) as u32;
-            // SAFETY: waiting on / reading from the console input handle
-            match unsafe { WaitForSingleObject(input, ms) } {
+            let ms = (deadline.saturating_duration_since(now).as_millis().min(u32::MAX as u128) as u32).max(1);
+            // SAFETY: waiting on the console input handle; input records are read by WinQueue.
+            match unsafe { WaitForSingleObject(input.queue.0, ms) } {
                 WAIT_OBJECT_0 => {
-                    let mut chunk = [0u8; 256];
-                    let mut read = 0;
-                    if unsafe {
-                        ReadFile(input, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read, std::ptr::null_mut())
-                    } == 0
-                    {
-                        return Some(buf);
+                    let pending = match input.queue.available() {
+                        Ok(n) => n,
+                        Err(_) => break,
+                    };
+                    if input.replay.capture(&mut input.queue, pending).is_err() {
+                        break;
                     }
-                    buf.extend_from_slice(&chunk[..read as usize]);
                 }
-                // whatever arrived before the deadline still counts
-                WAIT_TIMEOUT => return Some(buf),
-                _ => return Some(buf),
+                WAIT_TIMEOUT => break,
+                _ => break,
             }
         }
+        input.replay.restore(&mut input.queue).ok().map(<[u8]>::to_vec)
     }
 
     fn console_default(output: HANDLE) -> Option<[u8; 3]> {
