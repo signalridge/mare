@@ -136,6 +136,71 @@ async fn status_changed_notification_satisfies_wait_idle_and_close_wakes_waiters
 }
 
 #[tokio::test]
+async fn reader_panic_close_notifies_changed_and_wakes_idle_waiter() {
+    use std::future::Future;
+    use std::task::Poll;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (client, mut r, mut w) = pair().await;
+            let idle = client.wait_idle(false, WaitOptions { timeout: None, ..Default::default() });
+            tokio::pin!(idle);
+            let server = async {
+                let sub = read(&mut r).await;
+                assert_eq!(sub["method"], "events.subscribe");
+                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{}})).await;
+                let status = read(&mut r).await;
+                assert_eq!(status["method"], "status.get");
+                write(&mut w, json!({"jsonrpc":"2.0","id":status["id"],"result":{"state":"working","seq":1}})).await;
+            };
+            tokio::select! {
+                result = &mut idle => panic!("idle waiter finished before close: {result:?}"),
+                () = server => {}
+            }
+            // Wait until the response was dispatched, then poll once more so wait_idle is
+            // actually parked on `changed`, rather than still waiting for its status reply.
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !client.inner.state.lock().unwrap().pending.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("status reply was not dispatched");
+            std::future::poll_fn(|cx| {
+                assert!(matches!(idle.as_mut().poll(cx), Poll::Pending));
+                Poll::Ready(())
+            })
+            .await;
+
+            let mut changed = client.inner.changed.subscribe();
+            let before = *changed.borrow_and_update();
+            let (reply, pending) = tokio::sync::oneshot::channel();
+            client.inner.state.lock().unwrap().pending.insert(999, reply);
+            let reader = client.inner.reader.lock().await.take().unwrap();
+            reader.abort();
+            assert!(reader.await.unwrap_err().is_cancelled());
+            *client.inner.reader.lock().await = Some(tokio::task::spawn_local(async {
+                panic!("injected reader panic");
+            }));
+
+            tokio::join!(client.close(), client.close());
+            let error = tokio::time::timeout(Duration::from_millis(250), &mut idle)
+                .await
+                .expect("idle waiter was not notified")
+                .unwrap_err();
+            assert_eq!(error.code, "closed");
+            tokio::time::timeout(Duration::from_millis(250), changed.changed())
+                .await
+                .expect("changed observer was not notified")
+                .unwrap();
+            assert_eq!(*changed.borrow_and_update(), before + 1);
+            assert_eq!(pending.await.unwrap().unwrap_err().code, "closed");
+            assert!(*client.inner.finished.borrow());
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn pending_limit_rejects_pressure_without_misrouting_other_replies() {
     tokio::task::LocalSet::new()
         .run_until(async {

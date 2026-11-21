@@ -221,6 +221,7 @@ impl PeerClient {
             for (_, reply) in state.pending.drain() {
                 let _ = reply.send(Err(error.clone()));
             }
+            self.inner.changed.send_modify(|n| *n += 1);
             self.inner.finished.send_replace(true);
         }
         while !*finished.borrow_and_update() {
