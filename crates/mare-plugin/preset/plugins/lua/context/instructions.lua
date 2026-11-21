@@ -75,19 +75,10 @@ return function(D)
 			end
 		end
 		-- ancestors of cwd up to (and including) the project root
-		local chain, root = {}, nil
-		local d = mare.cwd
-		while d and d ~= "" do
+		local chain = {}
+		local ancestors, root = D.ancestor_dirs()
+		for _, d in ipairs(ancestors) do
 			table.insert(chain, 1, d)
-			for _, m in ipairs(cfg.project_root_markers or {}) do
-				if D.root_marker(d, m) then
-					root = d
-				end
-			end
-			if root then
-				break
-			end
-			d = string.match(d, PARENT)
 		end
 		if not root then
 			chain = { mare.cwd } -- no marker found: only the cwd (Codex)

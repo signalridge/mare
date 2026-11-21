@@ -157,6 +157,25 @@ return {
 			end
 			return mare.fs.exists(d .. "/" .. m)
 		end
+		-- cwd first, then its ancestors through the first project root, if present.
+		function D.ancestor_dirs()
+			local dirs, root = {}, nil
+			local d = mare.cwd
+			while d and d ~= "" do
+				dirs[#dirs + 1] = d
+				for _, marker in ipairs(cfg.project_root_markers or {}) do
+					if D.root_marker(d, marker) then
+						root = d
+						break
+					end
+				end
+				if root then
+					break
+				end
+				d = string.match(d, mare.os == "windows" and "^(.*)[/\\][^/\\]+$" or "^(.*)/[^/]+$")
+			end
+			return dirs, root
+		end
 		-- the section registry (SPEC §5.5, dsh-style): every plugin registers its own sections
 		local registry = require("context.registry")(D)
 		D.registry = registry
@@ -198,7 +217,8 @@ return {
 			return read_context_files()
 		end
 		function context.skills(_, _)
-			return load_skills()
+			local skills = load_skills()
+			return skills
 		end
 		function context.invalidate(_, _)
 			cache = nil

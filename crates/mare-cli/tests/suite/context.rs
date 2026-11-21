@@ -27,6 +27,84 @@ fn to_json(h: &mare_host::Host, v: mlua::Value) -> Value {
     mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
 }
 
+/// The persisted skills index is an M5 artifact and must satisfy the closure check.
+#[tokio::test]
+async fn skills_cache_is_a_registered_artifact() {
+    local(async {
+        let env = TestEnv::new().await;
+        let root = env.home.path().join("skills");
+        write(&root.join("one/SKILL.md"), "---\nname: one\ndescription: cache me\n---\nbody\n");
+        let h = context_host(&env, json!({ "plugins": { "context": { "skill_dirs": [root] } } })).await;
+        let _: mlua::Value = eval(&h, "return X:skills()").await;
+        h.shutdown().await;
+        assert_registered(env.home.path());
+    })
+    .await;
+}
+
+/// A catalog with more than 10,000 JSON nodes must still persist and be reusable by a new host.
+#[tokio::test]
+async fn skills_cache_persists_and_reuses_large_catalog() {
+    local(async {
+        let env = TestEnv::new().await;
+        let root = env.home.path().join("skills");
+        let metadata: String = (0..20).map(|i| format!("  key{i}: value{i}\n")).collect();
+        for i in 0..500 {
+            write(
+                &root.join(format!("skill-{i}/SKILL.md")),
+                format!("---\nname: skill-{i}\ndescription: skill {i}\nmetadata:\n{metadata}---\nbody\n"),
+            );
+        }
+        let cfg = json!({ "plugins": { "context": { "skill_dirs": [root] } } });
+        let h = context_host(&env, cfg.clone()).await;
+        let count: i64 = eval(&h, "return #X:skills()").await;
+        assert_eq!(count, 500);
+        h.shutdown().await;
+
+        let cache_dir = env.home.path().join("state/skills-cache");
+        assert!(
+            std::fs::read_dir(&cache_dir).is_ok_and(|mut files| files.next().is_some()),
+            "large catalog was not persisted"
+        );
+        let h = context_host(&env, cfg).await;
+        let reads: i64 = eval(
+            &h,
+            r#"local read, count = mare.fs.read, 0
+               mare.fs.read = function(path, ...)
+                 if type(path) == 'string' and path:sub(-9) == '/SKILL.md' then count = count + 1 end
+                 return read(path, ...)
+               end
+               assert(#X:skills() == 500)
+               return count"#,
+        )
+        .await;
+        assert_eq!(reads, 0, "a fresh host should reuse the persisted large catalog");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Different workspaces and cache versions must not accumulate snapshots without bound.
+#[tokio::test]
+async fn skills_cache_bounds_snapshots_across_scopes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let root = env.home.path().join("skills");
+        write(&root.join("one/SKILL.md"), "---\nname: one\ndescription: current\n---\nbody\n");
+        let cache_dir = env.home.path().join("state/skills-cache");
+        for i in 0..70 {
+            write(&cache_dir.join(format!("{i:064x}-{i:064x}.json")), "{}");
+        }
+        let h = context_host(&env, json!({ "plugins": { "context": { "skill_dirs": [root] } } })).await;
+        let _: mlua::Value = eval(&h, "return X:skills()").await;
+        h.shutdown().await;
+        let files: Vec<_> = std::fs::read_dir(&cache_dir).unwrap().map(|entry| entry.unwrap().path()).collect();
+        assert!(files.len() <= 64, "global skill cache grew to {} files", files.len());
+        assert!(files.iter().any(|p| std::fs::read_to_string(p).is_ok_and(|s| s.contains("current"))));
+    })
+    .await;
+}
+
 /// A fresh process can reuse the previous process's skill metadata without reading the body again.
 #[test]
 fn skills_disk_cache_is_reused_by_a_second_process() {
@@ -219,15 +297,133 @@ async fn skills_cache_tracks_changes_on_the_first_request_and_recovers_corruptio
             "{restored}"
         );
         let repaired = std::fs::read_dir(&cache_dir).unwrap().filter_map(Result::ok).any(|entry| {
-            std::fs::read_to_string(entry.path())
-                .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .is_some()
+            std::fs::read_to_string(entry.path()).is_ok_and(|text| {
+                !text.contains("TAMPERED")
+                    && serde_json::from_str::<Value>(&text).is_ok_and(|doc| {
+                        doc["skills"].as_array().is_some_and(|skills| {
+                            skills
+                                .iter()
+                                .any(|skill| skill["name"] == "second" && skill["description"] == "SECOND_ADDED")
+                        })
+                    })
+            })
         });
         assert!(repaired, "corrupt cache must fall back to scanning and be replaced");
         h.shutdown().await;
     })
     .await;
+}
+
+/// dsh `packages/skill/skill/tests/skill.spec.ts:684`: incomplete scans remain uncached and retry.
+#[cfg(unix)]
+#[tokio::test]
+async fn skills_unreadable_file_is_not_cached_and_recovers() {
+    use std::os::unix::fs::PermissionsExt;
+    local(async {
+        let env = TestEnv::new().await;
+        let root = env.home.path().join("skills");
+        let skill = root.join("one/SKILL.md");
+        write(&skill, "---\nname: one\ndescription: readable again\n---\nbody\n");
+        std::fs::set_permissions(&skill, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let h = context_host(&env, json!({ "plugins": { "context": { "skill_dirs": [root] } } })).await;
+        let unavailable: i64 = eval(&h, "return #X:skills()").await;
+        let cache_dir = env.home.path().join("state/skills-cache");
+        let cached_incomplete = std::fs::read_dir(&cache_dir).is_ok_and(|mut files| files.next().is_some());
+        std::fs::set_permissions(&skill, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(unavailable, 0);
+        assert!(!cached_incomplete, "an unreadable skill must not produce a partial cache");
+        let description: String = eval(&h, "return X:skills()[1].description").await;
+        assert_eq!(description, "readable again");
+        assert!(std::fs::read_dir(&cache_dir).is_ok_and(|mut files| files.next().is_some()));
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// A transient incomplete observation must not freeze the prompt's skill section across requests.
+#[tokio::test]
+async fn skills_incomplete_observation_retries_on_next_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let root = env.home.path().join("skills");
+        let skill = root.join("one/SKILL.md");
+        write(&skill, "---\nname: one\ndescription: RETRIED_SKILL\n---\nbody\n");
+        let h = context_host(&env, json!({ "plugins": { "context": { "skill_dirs": [root] } } })).await;
+        global(&h, "SKILL_ROOT", root.to_string_lossy().to_string());
+        global(&h, "SKILL_FILE", skill.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"BLOCK_SKILL = true
+               local list, read = mare.fs.list, mare.fs.read
+               mare.fs.list = function(path, opts)
+                 if BLOCK_SKILL and path == SKILL_ROOT and opts and opts.strict then
+                   return nil, 'injected incomplete observation', 'permission_denied'
+                 end
+                 return list(path, opts)
+               end
+               mare.fs.read = function(path, ...)
+                 if BLOCK_SKILL and path == SKILL_FILE then return nil, 'injected unreadable file' end
+                 return read(path, ...)
+               end
+               C.cordis:on('request/build', function(req, next) CAPTURED_SYSTEM = req.system; return next() end)"#,
+        )
+        .await;
+        let first = h.prompt("first", json!({})).await.unwrap();
+        assert!(first["error"].is_null(), "{first}");
+        let before: String = eval(&h, "return CAPTURED_SYSTEM").await;
+        assert!(!before.contains("RETRIED_SKILL"));
+        exec(&h, "BLOCK_SKILL = false").await;
+        let second = h.prompt("second", json!({})).await.unwrap();
+        assert!(second["error"].is_null(), "{second}");
+        let after: String = eval(&h, "return CAPTURED_SYSTEM").await;
+        assert!(after.contains("RETRIED_SKILL"), "the next prompt must retry an incomplete scan: {after}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Trust is part of the on-disk cache scope even across separate mare processes.
+#[test]
+fn skills_cache_does_not_cross_process_trust_boundary() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(work.path().join(".git/objects")).unwrap();
+    std::fs::create_dir_all(work.path().join(".git/refs")).unwrap();
+    std::fs::write(work.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    write(
+        &work.path().join(".mare/skills/private/SKILL.md"),
+        "---\nname: private\ndescription: PROJECT_CACHE_SECRET\n---\nbody\n",
+    );
+    let prompt_log = home.path().join("system.txt");
+    write(
+        &home.path().join("config/plugins/capture-system.lua"),
+        format!(
+            r#"return {{ name = "capture-system", inject = {{ "agent" }}, apply = function(ctx)
+  ctx:on("request/build", function(req, next)
+    local file = assert(io.open({path}, "w")); file:write(req.system or ""); file:close()
+    return next()
+  end)
+end }}"#,
+            path = json!(prompt_log.to_string_lossy()),
+        ),
+    );
+    write(
+        &home.path().join("config/init.lua"),
+        "mare.setup({ model = 'faux/echo' })\nmare.plugin('context', { skill_dirs = { '.mare/skills' } })\nmare.plugin('onboarding', { extras = false })\n",
+    );
+    let run = |trust: &str| {
+        let output = mare_cmd()
+            .env("MARE_HOME", home.path())
+            .current_dir(work.path())
+            .args([trust, "--model", "faux/echo", "--no-session", "-p", "hello"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "mare failed: {}", String::from_utf8_lossy(&output.stderr));
+        std::fs::read_to_string(&prompt_log).unwrap()
+    };
+    assert!(run("--approve").contains("PROJECT_CACHE_SECRET"));
+    assert!(home.path().join("state/skills-cache").is_dir());
+    assert!(!run("--no-approve").contains("PROJECT_CACHE_SECRET"));
 }
 
 /// A trusted project's cached skills disappear from the first request after trust is revoked.
@@ -378,6 +574,68 @@ async fn llm_ready_prewarm_does_not_block_and_is_cancelled_on_shutdown() {
             .unwrap();
         assert!(closed, "shutdown must cancel the in-flight prewarm");
         server.await.unwrap();
+    })
+    .await;
+}
+
+/// An empty configured URL falls back to the provider URL and closes the response immediately.
+#[tokio::test]
+async fn llm_ready_prewarm_empty_override_uses_provider_and_closes_response() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([{ "text": "ok" }]))
+            .config(json!({ "providers": { "warm-test": { "base_url": "" } } }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"WARM_CHECKED, WARM_CLOSED, WARM_URL = false, false, nil
+               local original_request = mare.http.request
+               mare.http.request = function(opts)
+                 if opts.method == 'HEAD' then
+                   WARM_URL = opts.url
+                   return { close = function() WARM_CLOSED = true end }
+                 end
+                 return original_request(opts)
+               end
+               local llm = C.cordis:get('llm')
+               local registered, why = llm:register_provider({
+                 name = 'warm-test', no_key = true, replace = true,
+                 models = { { id = 'only', name = 'Only' } },
+                 warm_url = function() WARM_CHECKED = true; return 'http://example.test/private' end,
+               })
+               assert(registered, tostring(why))
+               llm:set_model('warm-test/only', { save = false })
+               C.cordis:get('bus'):emit('ui/ready')"#,
+        )
+        .await;
+        wait_until(10, "the provider's warm decision", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return WARM_CHECKED").await }
+        })
+        .await;
+        let (url, closed): (Option<String>, bool) = eval(&h, "return WARM_URL, WARM_CLOSED").await;
+        assert_eq!(url.as_deref(), Some("http://example.test"));
+        assert!(closed, "the warm response must be closed immediately");
+        let child_warmed: bool = eval(
+            &h,
+            r#"WARM_CHECKED = false
+               local previous_mode = mare.mode
+               mare.mode = 'child'
+               C.cordis:get('bus'):emit('ui/ready')
+               local tx, rx = mare.task.channel()
+               mare.task.spawn(function() tx:send(true) end)
+               rx:recv()
+               mare.mode = previous_mode
+               return WARM_CHECKED"#,
+        )
+        .await;
+        assert!(!child_warmed, "child hosts must not prewarm providers");
+        h.shutdown().await;
     })
     .await;
 }

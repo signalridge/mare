@@ -44,7 +44,9 @@ return function(D)
 	-- filename means an older, cancelled write cannot replace a newer observation.
 	local CACHE_VERSION = 1
 	local MAX_CACHED_SNAPSHOTS = 4 -- like the bounded per-provider model catalog
+	local MAX_CACHED_FILES = 64 -- soft bound across workspaces and cache versions
 	local cache_dir = mare.paths.state .. "/skills-cache"
+	local active, generation, wanted, snapshot = true, 0, nil, nil
 	local function cache_scope()
 		local roots = skill_roots()
 		local ordered = mare.json.array({})
@@ -52,7 +54,7 @@ return function(D)
 			ordered[#ordered + 1] = { path = mare.fs.realpath(root.root), project = root.project }
 		end
 		local trusted = mare.trusted == true
-		local key = mare.crypto.sha256(mare.json.encode_strict({
+		local key = mare.crypto.sha256(mare.json.encode({
 			version = CACHE_VERSION,
 			cwd = mare.fs.realpath(mare.cwd),
 			trusted = trusted,
@@ -71,7 +73,7 @@ return function(D)
 				if not entries then
 					-- A missing root is normal; an unreadable existing root must be scanned again.
 					cacheable = cacheable and list_code == "not_found"
-					entries = mare.fs.list(root.root) or {}
+					entries = list_code == "not_found" and {} or (mare.fs.list(root.root) or {})
 				end
 				if entries.truncated then
 					cacheable = false
@@ -105,7 +107,7 @@ return function(D)
 		if current_scope ~= scope then
 			return nil
 		end
-		local stamp = mare.crypto.sha256(mare.json.encode_strict(stamps))
+		local stamp = mare.crypto.sha256(mare.json.encode(stamps))
 		return {
 			scope = scope,
 			stamp = stamp,
@@ -120,6 +122,7 @@ return function(D)
 	--- Freshness stamp of everything the system prompt is built from (SPEC §3.6 part 6):
 	--- instruction-file candidates and every SKILL.md, by mtime + size. Checked before the
 	--- first request of each prompt — cheap stats, no reads when nothing changed.
+	local unstable_observation = 0
 	local function freshness_stamp()
 		local parts = { tostring(mare.trusted == true), mare.fs.realpath(mare.cwd) }
 		local function stat(p)
@@ -134,19 +137,9 @@ return function(D)
 					or "missing"
 				)
 		end
-		local d = mare.cwd
 		local dirs = { mare.paths.config }
-		while d and d ~= "" do
+		for _, d in ipairs(D.ancestor_dirs()) do
 			dirs[#dirs + 1] = d
-			local root = false
-			for _, m in ipairs(cfg.project_root_markers or {}) do
-				root = root or D.root_marker(d, m)
-			end
-			if root then
-				break
-			end
-			-- the parent: Windows paths use `\` (and may mix in `/`), as in instructions.lua
-			d = string.match(d, mare.os == "windows" and "^(.*)[/\\][^/\\]+$" or "^(.*)/[^/]+$")
 		end
 		for _, dir in ipairs(dirs) do
 			for _, name in ipairs(cfg.files) do
@@ -160,19 +153,21 @@ return function(D)
 				stat(proj_file)
 			end
 		end
-		for _, d in ipairs(skill_roots()) do
-			parts[#parts + 1] = d.root .. ":" .. tostring(d.project)
-			for _, e in ipairs(mare.fs.list(d.root) or {}) do
-				if e.kind == "dir" then
-					stat(d.root .. "/" .. e.name .. "/SKILL.md")
-				end
-			end
+		local observation = observe_skills()
+		if observation then
+			parts[#parts + 1] = observation.key
+		else
+			-- Scope changed during observation; force the readiness loop to retry.
+			unstable_observation = unstable_observation + 1
+			parts[#parts + 1] = "unstable:" .. unstable_observation
 		end
-		return table.concat(parts, "|")
+		-- An incomplete scan must rebuild the prompt on the next request, but should not
+		-- make the current request fail merely because the same source is still unreadable.
+		local cacheable = observation and observation.cacheable and not (wanted == observation.key and snapshot == nil)
+		return table.concat(parts, "|"), cacheable == true
 	end
 
 	local warned = {} -- path .. message -> true: skill problems already logged
-	local skill_problems = {} -- {path, message, skipped?} of the latest scan (/skills, doctor)
 	local function problem(list, path, message, skipped)
 		list[#list + 1] = { path = path, message = message, skipped = skipped }
 	end
@@ -251,7 +246,6 @@ return function(D)
 		return skills, probs, cacheable
 	end
 
-	local active, generation, wanted, snapshot = true, 0, nil, nil
 	ctx:effect(function()
 		return function()
 			active = false
@@ -271,13 +265,13 @@ return function(D)
 			or doc.stamp ~= observation.stamp
 			or type(doc.sources) ~= "table"
 			or not mare.json.is_array(doc.sources)
-			or mare.crypto.sha256(mare.json.encode_strict(doc.sources)) ~= observation.stamp
+			or mare.crypto.sha256(mare.json.encode(doc.sources)) ~= observation.stamp
 			or type(doc.skills) ~= "table"
 			or not mare.json.is_array(doc.skills)
 			or type(doc.problems) ~= "table"
 			or not mare.json.is_array(doc.problems)
 			or type(doc.content_hash) ~= "string"
-			or mare.crypto.sha256(mare.json.encode_strict({ skills = doc.skills, problems = doc.problems }))
+			or mare.crypto.sha256(mare.json.encode({ skills = doc.skills, problems = doc.problems }))
 				~= doc.content_hash
 		then
 			return nil
@@ -332,34 +326,41 @@ return function(D)
 		local current_name = observation.key .. ".json"
 		local older = {}
 		for _, entry in ipairs(mare.fs.list(cache_dir) or {}) do
-			if
-				entry.kind == "file"
-				and entry.name ~= current_name
-				and #entry.name == #prefix + 64 + 5
-				and entry.name:sub(1, #prefix) == prefix
-				and entry.name:sub(#prefix + 1):match("^[0-9a-f]+%.json$")
-			then
+			if entry.kind == "file" and entry.name ~= current_name and entry.name:match("%.json$") then
 				local path = cache_dir .. "/" .. entry.name
 				local st = mare.fs.stat(path)
-				older[#older + 1] = { path = path, name = entry.name, mtime = st and st.mtime or 0 }
+				local same_scope = #entry.name == #prefix + 64 + 5
+					and entry.name:sub(1, #prefix) == prefix
+					and entry.name:sub(#prefix + 1):match("^[0-9a-f]+%.json$")
+				older[#older + 1] =
+					{ path = path, name = entry.name, mtime = st and st.mtime or 0, same_scope = same_scope }
 			end
 		end
 		table.sort(older, function(a, b)
 			return a.mtime == b.mtime and a.name > b.name or a.mtime > b.mtime
 		end)
-		-- Keep the current snapshot and the three most recent older snapshots.
-		for i = MAX_CACHED_SNAPSHOTS, #older do
-			if not active or ticket ~= generation or wanted ~= observation.key then
-				return
+		-- Always keep the just-written file, then retain recent files within both limits.
+		local kept, scope_kept = 1, 1
+		for _, entry in ipairs(older) do
+			if kept < MAX_CACHED_FILES and (not entry.same_scope or scope_kept < MAX_CACHED_SNAPSHOTS) then
+				kept = kept + 1
+				if entry.same_scope then
+					scope_kept = scope_kept + 1
+				end
+			else
+				if not active or ticket ~= generation or wanted ~= observation.key then
+					return
+				end
+				local current = observe_skills()
+				if not active or not current or current.key ~= observation.key or ticket ~= generation then
+					return
+				end
+				mare.fs.remove(entry.path)
 			end
-			local current = observe_skills()
-			if not active or not current or current.key ~= observation.key or ticket ~= generation then
-				return
-			end
-			mare.fs.remove(older[i].path)
 		end
 	end
 
+	---@return table skills, table problems
 	local function load_skills(force_scan)
 		-- A changed scope or source invalidates in-flight scans. Re-observe after every
 		-- yielding read so a first request never publishes a partially stale scan.
@@ -394,21 +395,20 @@ return function(D)
 						D.invalidate()
 					end
 					snapshot = cacheable and { key = observation.key, skills = skills, problems = problems } or nil
-					skill_problems = problems
 					report_problems(problems)
 					if scanned and cacheable then
 						-- Cache failure is not a startup or prompt failure. The cache contains
 						-- parsed frontmatter only, never the executable skill body.
 						pcall(function()
 							local content = { skills = skills, problems = problems }
-							local encoded = mare.json.encode_strict({
+							local encoded = mare.json.encode({
 								version = CACHE_VERSION,
 								scope = observation.scope,
 								stamp = observation.stamp,
 								sources = observation.stamps,
 								skills = skills,
 								problems = problems,
-								content_hash = mare.crypto.sha256(mare.json.encode_strict(content)),
+								content_hash = mare.crypto.sha256(mare.json.encode(content)),
 							})
 							local written = mare.fs.write(
 								cache_dir .. "/" .. observation.key .. ".json",
@@ -423,7 +423,7 @@ return function(D)
 					if active and ticket == generation then
 						local final = observe_skills()
 						if active and ticket == generation and final and final.key == observation.key then
-							return lib.copy_deep(skills)
+							return lib.copy_deep(skills), lib.copy_deep(problems)
 						end
 					end
 				end
@@ -441,22 +441,22 @@ return function(D)
 	--- skill_problems() -> {{path, message, skipped?}}: what the last skill scan warned about
 	--- or skipped (pi diagnostics), for /skills and `mare doctor`
 	function context.skill_problems(_, _)
-		load_skills(true)
-		return lib.copy_deep(skill_problems)
+		local _, problems = load_skills(true)
+		return problems
 	end
 
 	-- `mare doctor`: skills loaded, and every warning; fails only when a skill was dropped
 	ctx:on("doctor", function(checks)
-		local n = #load_skills(true)
+		local skills, problems = load_skills(true)
 		local skipped, lines = 0, {}
-		for _, pr in ipairs(skill_problems) do
+		for _, pr in ipairs(problems) do
 			skipped = skipped + (pr.skipped and 1 or 0)
 			lines[#lines + 1] = pr.path .. ": " .. pr.message
 		end
 		checks[#checks + 1] = {
 			name = "skills",
 			ok = skipped == 0,
-			detail = ("%d loaded, %d skipped, %d warning(s)"):format(n, skipped, #skill_problems - skipped)
+			detail = ("%d loaded, %d skipped, %d warning(s)"):format(#skills, skipped, #problems - skipped)
 				.. (#lines > 0 and ("; " .. table.concat(lines, "; ")) or ""),
 		}
 	end)

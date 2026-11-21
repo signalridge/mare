@@ -881,6 +881,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | `mcp.oauth` | State `mcp-oauth/*-*.json` | `mare-binding::mcp::oauth` | JsonDoc · None | Atomic · None | Refuse | Private (0600) | Files(1) | Secret |
 | `mcp.tools_cache` | State `mcp-tools/*.json` | `mcp.lua` | JsonDoc · 2 | Atomic · None | Discard | Private (0600) | Files(1) | Plain |
 | `llm.models_cache` | State `models-cache/*.json` | `llm/catalog.lua` | JsonDoc · None | Atomic · None | Discard | Private (0600) | Files(1) | Plain |
+| `context.skills_cache` | State `skills-cache/*.json` | `context/skills.lua` | JsonDoc · 1 | Atomic · None | Discard | Private (0600) | SoftCount(64) | Plain |
 | `crash_guard` | State `crash-guard.json` (+ `crash-guard.lock`, `crash-guard.json.bad-*`) | `mare-binding::crashguard` | JsonDoc · 1 | Atomic · Flock(5000ms) | Quarantine | Private (0600) | SoftCount(64) | Plain |
 | `spill.results` | State `spill-results/*/*` | `mare-binding::spill` | Text · None | Atomic · None | Refuse | Private (0600) | AgeDays(30) | UserContent |
 | `spill.bash` | State `spill/*-*.log` | `tools/bash_output.lua` | Text · None | Stream · None | Discard | Private (0600) | PerProcess | UserContent |

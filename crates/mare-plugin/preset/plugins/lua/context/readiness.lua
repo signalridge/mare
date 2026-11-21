@@ -23,15 +23,15 @@ function M.new(env)
 		failed = nil
 		local model = type(event) == "table" and event.model or nil
 		for _ = 1, 4 do
-			local before = env.stamp()
-			if not stamp or before ~= stamp then
+			local before, before_cacheable = env.stamp()
+			if not stamp or before ~= stamp or before_cacheable == false then
 				env.invalidate()
 				if stamp then
 					mare.profile.mark("prompt cache invalidated: instruction files or skills changed")
 				end
 			end
 			if not model then
-				stamp = before
+				stamp = before_cacheable ~= false and before or nil
 				return -- no model: the llm band refuses the prompt already
 			end
 			local ok, err = pcall(env.build, model)
@@ -39,9 +39,9 @@ function M.new(env)
 				failed = tostring(type(err) == "table" and (err.message or err) or err)
 				return
 			end
-			local after = env.stamp()
+			local after, after_cacheable = env.stamp()
 			if before == after then
-				stamp = after
+				stamp = before_cacheable ~= false and after_cacheable ~= false and after or nil
 				return
 			end
 			env.invalidate()

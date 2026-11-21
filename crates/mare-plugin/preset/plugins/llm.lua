@@ -265,6 +265,9 @@ return {
 		-- Keep the warm request on the provider's route and out of the awaited ready event.
 		-- The task belongs to this plugin and is cancelled when it is disposed.
 		ctx:on("ui/ready", function()
+			if mare.mode == "child" then
+				return
+			end
 			ctx:spawn(function()
 				pcall(function()
 					local m = llm.current(llm, ctx)
@@ -274,12 +277,13 @@ return {
 					if url then
 						-- Only the origin determines the pool route; userinfo, paths and queries
 						-- may contain credentials and do not belong in a warmup request.
-						local scheme, authority = mare.http.build_url(pc.base_url or url):match("^(https?)://([^/?#]+)")
+						local base_url = type(pc.base_url) == "string" and pc.base_url ~= "" and pc.base_url or url
+						local scheme, authority = mare.http.build_url(base_url):match("^(https?)://([^/?#]+)")
 						local host = authority and authority:match("([^@]+)$")
 						if not scheme or not host then
 							return
 						end
-						mare.http.request({
+						local response = mare.http.request({
 							method = "HEAD",
 							url = scheme .. "://" .. host,
 							timeout_ms = 5000,
@@ -287,6 +291,9 @@ return {
 							connect_timeout_ms = pc.connect_timeout_ms,
 							redirect = "same-origin",
 						})
+						if response and response.close then
+							response:close()
+						end
 					end
 				end)
 			end)

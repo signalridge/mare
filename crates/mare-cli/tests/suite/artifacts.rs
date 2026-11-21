@@ -98,7 +98,7 @@ fn every_artifact_id_is_registered_exactly_once() {
     for a in &all {
         assert!(seen.insert(a.id), "duplicate ArtifactId registered: {:?}", a.id);
     }
-    assert_eq!(seen.len(), 25);
+    assert_eq!(seen.len(), 26);
 }
 
 #[tokio::test]
@@ -629,6 +629,33 @@ async fn verify_contract(id: ArtifactId) {
                 h.shutdown().await;
             }
         }
+        ArtifactId::SkillsCache => {
+            let env = TestEnv::new().await;
+            let root = env.home.path().join("skills");
+            let skill = root.join("one/SKILL.md");
+            std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+            std::fs::write(&skill, "---\nname: one\ndescription: registered skill\n---\nbody\n").unwrap();
+            let cfg = serde_json::json!({ "plugins": { "context": { "skill_dirs": [root] } } });
+            let cache_dir = env.home.path().join("state/skills-cache");
+            let h = env.host().config(cfg.clone()).no_session().build().await;
+            expose(&h);
+            exec(&h, r#"C.cordis:get("context"):skills()"#).await;
+            h.shutdown().await;
+            let p = find_first_matching(&cache_dir, ".json").expect("skills cache");
+            assert_dir_private(&cache_dir);
+            assert_file_mode(&p, meta.mode);
+            for bad in ["{broken", "[1]", r#"{"version":99,"skills":[]}"#] {
+                std::fs::write(&p, bad).unwrap();
+                let h = env.host().config(cfg.clone()).no_session().build().await;
+                expose(&h);
+                exec(&h, r#"C.cordis:get("context"):skills()"#).await;
+                h.shutdown().await;
+                let fresh = std::fs::read_to_string(&p).unwrap();
+                let doc: serde_json::Value = serde_json::from_str(&fresh).unwrap();
+                assert_eq!(doc["version"], 1, "discard corrupt skill cache: {bad}");
+                assert_eq!(doc["skills"][0]["description"], "registered skill");
+            }
+        }
         ArtifactId::CrashGuard => {
             let env = TestEnv::new().await;
             let h = env.host().no_session().build().await;
@@ -856,6 +883,10 @@ async fn artifact_contract_mcp_tools_cache() {
 #[tokio::test]
 async fn artifact_contract_models_cache() {
     local(verify_contract(ArtifactId::ModelsCache)).await;
+}
+#[tokio::test]
+async fn artifact_contract_skills_cache() {
+    local(verify_contract(ArtifactId::SkillsCache)).await;
 }
 #[tokio::test]
 async fn artifact_contract_crash_guard() {
