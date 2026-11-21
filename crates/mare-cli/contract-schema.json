@@ -987,6 +987,72 @@
       "type": "object"
     }
   },
+  "compact.run": {
+    "description": "Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` (or `{status = \"summarized\", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "instructions": {
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "enum": [
+            "manual"
+          ],
+          "type": "string"
+        },
+        "summarize_only": {
+          "type": "boolean"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "dropped": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "compacted",
+            "nothing_to_compact",
+            "unchanged",
+            "summarized"
+          ],
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "tokens_after": {
+          "type": "integer"
+        },
+        "tokens_before": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "status",
+        "tokens_before",
+        "tokens_after"
+      ],
+      "type": "object"
+    }
+  },
   "fs.list": {
     "description": "List directory entries filtered by the active sandbox read policy.",
     "params": {

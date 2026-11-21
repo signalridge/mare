@@ -2,8 +2,8 @@
 
 use crate::{
     AbortParams, AbortResult, ApprovalRequestParams, ApprovalRequestResult, BaselineSnapshotParams, CallbackCallParams,
-    CancelRequestParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams,
-    EventsListResult, EventsSubscribeParams, EventsSubscribeResult, FlagsGetParams, FlagsGetResult, FlagsListResult,
+    CancelRequestParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams, EventsListResult,
+    EventsSubscribeParams, EventsSubscribeResult, FlagsGetParams, FlagsGetResult, FlagsListResult,
     FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, InitializeParams,
     InitializeResult, MarkdownPresentation, McpElicitationParams, McpElicitationResult, Message, ModelsListResult,
     OkResult, OptionsGetParams, OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerInfo, PeerMessageParams,

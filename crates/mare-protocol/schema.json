@@ -2414,42 +2414,6 @@
       },
       "access": "primary"
     },
-    "compact": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "CompactParams",
-        "type": "object",
-        "properties": {
-          "instructions": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok"
-        ]
-      },
-      "access": "peer"
-    },
     "shutdown": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
