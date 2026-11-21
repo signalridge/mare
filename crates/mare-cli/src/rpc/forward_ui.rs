@@ -69,19 +69,27 @@ fn dismiss_reason(reason: Option<&str>) -> &'static str {
     }
 }
 
+#[derive(Default, serde::Deserialize)]
+struct TextPromptResult {
+    text: Option<String>,
+    reason: Option<String>,
+}
+
 async fn rpc_text_prompt(
     conn: Option<Rc<Conn>>,
     method: &str,
     params: J,
     cancel: Option<tokio_util::sync::CancellationToken>,
-    parse: fn(J) -> (Option<String>, Option<String>),
 ) -> (Option<String>, Option<String>) {
     match call_ui(conn.as_ref(), method, params, cancel.as_ref()).await {
         Err(reason) => (None, Some(reason.to_string())),
-        Ok(v) => match parse(v) {
-            (Some(text), _) => (Some(text), None),
-            (None, reason) => (None, Some(dismiss_reason(reason.as_deref()).to_string())),
-        },
+        Ok(v) => {
+            let TextPromptResult { text, reason } = serde_json::from_value(v).unwrap_or_default();
+            match text {
+                Some(text) => (Some(text), None),
+                None => (None, Some(dismiss_reason(reason.as_deref()).to_string())),
+            }
+        }
     }
 }
 
@@ -403,12 +411,6 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     methods::UI_INPUT,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel,
-                    |v| {
-                        serde_json::from_value::<proto::UiInputResult>(v)
-                            .ok()
-                            .map(|r| (r.text, r.reason))
-                            .unwrap_or((None, None))
-                    },
                 )
                 .await)
             }
@@ -431,12 +433,6 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     methods::UI_EDITOR,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel,
-                    |v| {
-                        serde_json::from_value::<proto::UiEditorResult>(v)
-                            .ok()
-                            .map(|r| (r.text, r.reason))
-                            .unwrap_or((None, None))
-                    },
                 )
                 .await)
             }
@@ -498,9 +494,12 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     Ok(v) => v,
                     Err(reason) => return Ok((Value::Nil, Some(reason.to_string()))),
                 };
-                let Ok(res) = serde_json::from_value::<proto::UiQuestionsResult>(r) else {
+                let Ok(mut res) = serde_json::from_value::<proto::UiQuestionsResult>(r) else {
                     return Ok((Value::Nil, Some("ui.questions: invalid RPC response".to_string())));
                 };
+                if res.dismissed == Some(true) {
+                    res.reason = Some(dismiss_reason(res.reason.as_deref()).to_string());
+                }
                 let v = json_to_lua(&lua, &serde_json::to_value(res).unwrap_or(J::Null))?;
                 Ok((v, None))
             }

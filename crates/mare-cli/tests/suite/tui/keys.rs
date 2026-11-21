@@ -1470,3 +1470,142 @@ async fn m9_u7_plugin_action_default_keys_no_ui_key_and_no_key_event_fallback() 
     })
     .await
 }
+
+/// Existing user and runtime bindings survive plugin defaults and are restored after unload.
+#[tokio::test]
+async fn m9_u7_existing_bindings_survive_plugin_load_and_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"mare.keymap.action("u7.user", function() mare.g.u7_user = (mare.g.u7_user or 0) + 1 end)
+               mare.keymap.set("editor", "<M-9>", "u7.user")"#,
+        )
+        .unwrap();
+        let mut b = env
+            .host()
+            .user_config(false)
+            .faux(json!([]))
+            .no_session()
+            .config(json!({ "logo": false, "plugins": { "onboarding": { "extras": false } } }));
+        b.opts.mode = Mode::Tui;
+        let owned = OwnedVt::new(env, b.opts, 80, 24).await;
+        let mut t = Term { owned, parser: vt100::Parser::new(nz(24), nz(80), 2000), ended: 0 };
+        t.step().await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"mare.g.u7_user, mare.g.u7_earlier, mare.g.u7_plugin = 0, 0, 0
+               mare.keymap.action("u7.earlier", function() mare.g.u7_earlier = (mare.g.u7_earlier or 0) + 1 end)
+               mare.keymap.set("editor", "<M-8>", "u7.earlier")"#,
+        )
+        .await;
+        t.step().await;
+        assert!(eval::<bool>(&t.vt.host, r#"for _, e in ipairs(mare.keymap._maps["alt+9"]) do if e.action == "u7.user" and e.rank == 2 then return true end end return false"#).await, "init.lua binding must have user rank");
+        assert_eq!(eval::<Vec<String>>(&t.vt.host, r#"return mare.keymap.hint("u7.user", "editor")"#).await, vec!["alt+9"]);
+        t.key(KeyCode::Char('9'), Modifiers::ALT);
+        t.step().await;
+        t.key(KeyCode::Char('8'), Modifiers::ALT);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_user").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_earlier").await, 1);
+
+        let plugin_path = plugins.join("u7_layers.lua");
+        std::fs::write(&plugin_path, r#"return {name = "u7-layers", inject = {"ui"}, apply = function(ctx)
+            ctx.ui:action("u7.plugin", function() mare.g.u7_plugin = (mare.g.u7_plugin or 0) + 1 end,
+                {keys = {editor = {"<M-8>", "<M-9>"}}})
+        end}"#).unwrap();
+        t.vt.host.reload_all().await.unwrap();
+        t.step().await;
+        assert_eq!(eval::<Vec<String>>(&t.vt.host, r#"return mare.keymap.hint("u7.user", "editor")"#).await, vec!["alt+9"]);
+        let plugin_hints: Vec<String> = eval(&t.vt.host, r#"return mare.keymap.hint("u7.plugin", "editor")"#).await;
+        assert!(plugin_hints.iter().any(|key| key == "alt+8"), "plugin default hint: {plugin_hints:?}");
+        t.key(KeyCode::Char('9'), Modifiers::ALT);
+        t.step().await;
+        t.key(KeyCode::Char('8'), Modifiers::ALT);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_user").await, 2, "user rank survives plugin load");
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_plugin").await, 1, "newer runtime default wins over the older runtime binding");
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_earlier").await, 1);
+
+        std::fs::remove_file(&plugin_path).unwrap();
+        t.vt.host.reload_all().await.unwrap();
+        t.step().await;
+        assert!(eval::<Vec<String>>(&t.vt.host, r#"return mare.keymap.hint("u7.plugin", "editor")"#).await.is_empty());
+        assert_eq!(eval::<Vec<String>>(&t.vt.host, r#"return mare.keymap.hint("u7.user", "editor")"#).await, vec!["alt+9"]);
+        assert_eq!(eval::<Vec<String>>(&t.vt.host, r#"return mare.keymap.hint("u7.earlier", "editor")"#).await, vec!["alt+8"]);
+        t.key(KeyCode::Char('9'), Modifiers::ALT);
+        t.step().await;
+        t.key(KeyCode::Char('8'), Modifiers::ALT);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_user").await, 3);
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_earlier").await, 2, "unload restores the pre-existing lower binding");
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_plugin").await, 1);
+    }).await
+}
+
+#[tokio::test]
+async fn m9_u7_ctrl_b_declines_on_empty_input_and_reaches_the_editor() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"local invoke = mare.keymap._invoke
+            mare.keymap._invoke = function(name, ev)
+              local result = invoke(name, ev)
+              if name == "background" then mare.g.bg_seen, mare.g.bg_result = true, result end
+              return result
+            end"#,
+        )
+        .await;
+        assert_eq!(t.vt.editor_text(), "");
+        t.ctrl('b');
+        t.step().await;
+        assert!(eval::<bool>(&t.vt.host, "return mare.g.bg_seen == true and mare.g.bg_result == false").await);
+        assert_eq!(t.vt.editor_text(), "");
+        t.vt.type_str("ab");
+        t.ctrl('b');
+        t.vt.type_str("X");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "aXb", "declined background action must leave Ctrl+B to the editor");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn m9_u7_action_rebinds_each_updated_key_once() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"local a = mare.keymap.set("editor", "<M-9>", "u7.count")
+            local b = mare.keymap.set("editor", "<M-8>", "u7.count")
+            local old, calls = mare.ui._set_bindings, {}
+            mare.ui._set_bindings = function(ctx, key, list)
+              if ctx == "editor" then calls[key] = (calls[key] or 0) + 1 end
+              return old(ctx, key, list)
+            end
+            local ok, err = pcall(function()
+              local h = mare.keymap.action("u7.count", function() end, {keys = {editor = "<M-9>"}})
+              assert(calls["alt+9"] == 1 and calls["alt+8"] == 1, "registration: " .. mare.json.encode(calls))
+              calls = {}
+              h:remove()
+              assert(calls["alt+9"] == 1 and calls["alt+8"] == 1, "removal: " .. mare.json.encode(calls))
+              calls = {}
+              local registered = pcall(mare.keymap.action, "u7.count", function() end,
+                {keys = {editor = {"<M-9>", "<C-c>"}}})
+              assert(not registered, "reserved key must roll back the action")
+              assert(calls["alt+9"] == 2 and calls["alt+8"] == 1, "rollback: " .. mare.json.encode(calls))
+            end)
+            mare.ui._set_bindings = old
+            a:remove(); b:remove()
+            assert(ok, err)"#,
+        )
+        .await;
+    })
+    .await
+}

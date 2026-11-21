@@ -104,7 +104,7 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 
 ## Actions
 
-A string action is looked up in this order: a core action, then a named Lua action. A string that is neither emits a `key/<name>` event that a plugin can listen to; that is how `background` reaches the tools plugin. Core actions declare the contexts they support; binding a core action in an unsupported context is an error. `mare.keymap.actions()` lists registered core and Lua actions.
+A string action is looked up in this order: a core action, then a named Lua action. An unregistered action passes the key to the next binding or the editor. Core actions declare the contexts they support; binding a core action in an unsupported context is an error. `mare.keymap.actions()` lists registered core and Lua actions.
 
 Core actions in the `editor` context:
 
@@ -126,7 +126,6 @@ Core actions in the `editor` context:
 | `suspend` | Suspend mare (not on Windows). |
 | `select-mode` | Select text in the live area with the mouse. |
 | `keymap-help` | Open the searchable list of all bindings. |
-| `background` | Move the running command to the background. |
 | `editor.submit` | Send the input (insert a newline when preceded by `\`). |
 
 In the `text` context (shared by `editor` and `input`), the line-editing actions are `text.newline`, `text.left`, `text.right`, `text.word_left`, `text.word_right`, `text.line_start`, `text.line_end`, `text.up`, `text.down`, `text.delete_back`, `text.delete_word_back`, `text.delete_forward`, `text.delete_word_forward`, `text.kill_line_start`, `text.kill_line_end`, `text.yank`, `text.yank_pop`, and `text.undo`.

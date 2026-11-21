@@ -104,7 +104,7 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 
 ## アクション
 
-文字列のアクションは、コアアクション、次に名前付きの Lua アクションの順で検索されます。どちらでもない文字列は `key/<name>` イベントを発行し、プラグインがそれをリッスンできます。`background` が tools プラグインに届くのは、この仕組みによります。コアアクションは対応コンテキストを持ち、対応外のコンテキストへの割り当てはエラーになります。`mare.keymap.actions()` で登録済みアクション一覧を取得できます。
+文字列のアクションは、コアアクション、次に名前付きの Lua アクションの順で検索されます。登録されていないアクションはキーを次のバインドまたはエディターに渡します。コアアクションは対応コンテキストを持ち、対応外のコンテキストへの割り当てはエラーになります。`mare.keymap.actions()` で登録済みアクション一覧を取得できます。
 
 `editor` コンテキストのコアアクション:
 
@@ -126,7 +126,6 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | `suspend` | mare を一時停止します (Windows では不可)。 |
 | `select-mode` | マウスでライブ領域のテキストを選択します。 |
 | `keymap-help` | すべてのバインドを検索できる一覧を開きます。 |
-| `background` | 実行中のコマンドをバックグラウンドに移します。 |
 | `editor.submit` | 入力を送信します (直前が `\` なら改行を挿入)。 |
 
 `text` コンテキスト (`editor` と `input` が共有) の行編集アクションは、`text.newline`、`text.left`、`text.right`、`text.word_left`、`text.word_right`、`text.line_start`、`text.line_end`、`text.up`、`text.down`、`text.delete_back`、`text.delete_word_back`、`text.delete_forward`、`text.delete_word_forward`、`text.kill_line_start`、`text.kill_line_end`、`text.yank`、`text.yank_pop`、`text.undo` です。

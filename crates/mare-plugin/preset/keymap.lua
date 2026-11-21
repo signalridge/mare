@@ -490,12 +490,14 @@ end
 
 -- the core's copy says whether a binding's action is a Lua one: send the stacks that use `name`
 -- again when it is registered or removed
-local function rebind_users(name)
+local function rebind_users(name, skip)
 	for key, st in pairs(mare.keymap._maps) do
-		for _, e in ipairs(st) do
-			if e.action == name then
-				rebind(key)
-				break
+		if not skip[key] then
+			for _, e in ipairs(st) do
+				if e.action == name then
+					rebind(key)
+					break
+				end
 			end
 		end
 	end
@@ -582,11 +584,17 @@ function mare.keymap.action(name, fn, opts)
 		if #st == 0 and mare.keymap._actions[name] == st then
 			mare.keymap._actions[name] = nil
 		end
+		local updated = {}
 		for j = #key_handles, 1, -1 do
-			mare.keymap.remove(key_handles[j])
+			local h = key_handles[j]
+			mare.keymap.remove(h)
+			if not h._pending or h._actual then
+				updated[h.key] = true
+			end
 		end
-		rebind_users(name)
+		rebind_users(name, updated)
 	end
+	local updated = {}
 	if #bind_specs > 0 then
 		for _, b in ipairs(bind_specs) do
 			local b_opts = b.when ~= nil and { when = b.when } or nil
@@ -596,9 +604,12 @@ function mare.keymap.action(name, fn, opts)
 				error(h_or_err, 2)
 			end
 			key_handles[#key_handles + 1] = h_or_err
+			if not h_or_err._pending then
+				updated[h_or_err.key] = true
+			end
 		end
 	end
-	rebind_users(name)
+	rebind_users(name, updated)
 	local handle = { name = name, _removed = false }
 	function handle.remove()
 		if handle._removed then
@@ -689,7 +700,7 @@ function mare.keymap.hint(action, context)
 	return ui._hint(action, context or "editor")
 end
 
---- Deprecated alias for hint(action, context); kept temporarily for agent-approvals/line.lua.
+--- Alias for hint(action, context), retained for external plugins.
 function mare.keymap.keys_for(action, mode)
 	return mare.keymap.hint(action, mode or "editor")
 end
