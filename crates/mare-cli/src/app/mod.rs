@@ -49,7 +49,6 @@ use startup::gate::StartupGate;
 use startup::trust::settle_and_ask_trust;
 pub(crate) use term::term_guard::{hand_off_terminal, take_back_terminal};
 use view::block::Block;
-use view::lua_components::SelectFrame;
 use view::modal::Modal;
 use view::notices::Notices;
 use view::scrollback::HeldCommit;
@@ -103,10 +102,6 @@ pub(in crate::app) struct StatusSegment {
     pub(super) keep: bool,
     pub(super) has_anim: bool,
 }
-
-pub(in crate::app) type NoticeCardCache =
-    std::cell::RefCell<Option<(u64, std::collections::HashMap<String, Option<Vec<Line>>>)>>;
-pub(in crate::app) type WhichKeyCache = std::cell::RefCell<Option<(String, Option<(Vec<Line>, usize)>)>>;
 
 struct App {
     /// the info overlay's last scroll position with its last line on screen (set when drawn),
@@ -192,14 +187,6 @@ struct App {
     theme_cache: std::cell::RefCell<Option<(u64, Arc<Theme>)>>,
     /// `mare.o.reduce_motion` (SPEC §6.5): spinners draw a static marker, frames don't animate
     reduce_motion: bool,
-    /// results of the Lua shell components (key hints, select frame, confirm dialog), each kept
-    /// with the input it was computed for: Lua runs again only when that input changes
-    hints_cache: std::cell::RefCell<Option<(String, Option<Line>)>>,
-    /// `mare.ui.Working:render`'s last node, by what it was asked for
-    working_cache: std::cell::RefCell<Option<(String, Option<Node>)>>,
-    frame_cache: std::cell::RefCell<Option<(String, Option<SelectFrame>)>>,
-    confirm_cache: std::cell::RefCell<Option<(String, Option<Node>)>>,
-    confirm_has_anim: std::cell::Cell<bool>,
     component_caches: Box<view::lua_components::ComponentCaches>,
     /// select mode (SPEC §6.5): mouse selection in the live area, copied on release
     select: SelectMode,

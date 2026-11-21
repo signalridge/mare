@@ -714,20 +714,8 @@ end
 
 --- NoticeCard: rounded notification card in the transcript / live area (M9-W1).
 --- render(p) -> Node, p = { text, level, icon, title, style, width, is_first, max_rows }
-ui.NoticeCard = { error_title = "Error", warn_title = "Warning", success_title = "Done", info_title = "Info" }
+ui.NoticeCard = {}
 function ui.NoticeCard:render(p)
-	local title = p.title
-	if not title then
-		if p.level == "error" then
-			title = self.error_title
-		elseif p.level == "warning" or p.level == "warn" then
-			title = self.warn_title
-		elseif p.level == "success" then
-			title = self.success_title
-		else
-			title = self.info_title
-		end
-	end
 	local text = tostring(p.text or "")
 	local rows = {}
 	local pos = 1
@@ -742,14 +730,14 @@ function ui.NoticeCard:render(p)
 		pos = nl + 1
 	end
 	return ui.Block(ui.Lines(rows), {
-		title = { ui.Span((p.icon or "") .. " " .. title):hl(p.style) },
+		title = { ui.Span((p.icon or "") .. " " .. p.title):hl(p.style) },
 		border_style = p.style,
 	})
 end
 
 --- CompletionPopup: completion menu popup (M9-W1).
 --- render(p) -> Node, p = { title, items, selected, total, width, height, commands }
-ui.CompletionPopup = { border = "MareBorder", commands_title = "Commands", files_title = "Files" }
+ui.CompletionPopup = { border = "MareBorder" }
 function ui.CompletionPopup:render(p)
 	local rows = {}
 	for _, it in ipairs(p.items or {}) do
@@ -766,9 +754,8 @@ function ui.CompletionPopup:render(p)
 		end
 		rows[#rows + 1] = ui.Line(spans)
 	end
-	local title = p.title or (p.commands and self.commands_title or self.files_title)
 	return ui.Block(ui.List(rows, { selected = p.selected, focused = true, height = p.height }), {
-		title = { ui.Span(title):hl("MareTitle") },
+		title = { ui.Span(p.title):hl("MareTitle") },
 		footer = tostring(p.selected) .. " of " .. tostring(p.total),
 		border_style = self.border,
 	})

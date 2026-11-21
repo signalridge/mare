@@ -8,7 +8,7 @@ use mare_shared::layout::{RegionLines, StackRegion, clip_regions};
 impl App {
     pub(super) fn modal_has_animation(&self) -> bool {
         match self.modal.as_ref() {
-            Some(Modal::Select { kind, .. }) if kind == "confirm" => self.confirm_has_anim.get(),
+            Some(Modal::Select { kind, .. }) if kind == "confirm" => self.component_caches.confirm_has_anim.get(),
             Some(m) => m.has_animation(),
             None => false,
         }
@@ -401,23 +401,10 @@ impl App {
         } else {
             "Completions"
         };
-        let items_json: Vec<serde_json::Value> = c
-            .items
-            .iter()
-            .map(|it| {
-                serde_json::json!({
-                    "label": it.label,
-                    "detail": it.detail,
-                    "hint": it.hint,
-                    "icon": it.icon,
-                    "style": it.style,
-                })
-            })
-            .collect();
         if let Some(boxed) = self.completion_popup_lines(
             title,
             commands,
-            &items_json,
+            &c.items,
             c.selected,
             cw,
             height,

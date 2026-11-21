@@ -770,14 +770,10 @@ function ui.Editor:apply() end
 ---@field placeholder_style mare.Color
 ui.EditorChrome = {}
 ---@param s {prompt: string, placeholder: string, border: mare.StyleName, shell: integer, working: boolean, empty: boolean}
----@return {prompt?: string, prompt_style?: mare.Color, placeholder?: string, placeholder_style?: mare.Color, border?: mare.StyleName}|mare.Node|nil
+---@return {prompt?: string, prompt_style?: mare.Color, placeholder?: string, placeholder_style?: mare.Color, border?: mare.StyleName}|nil
 function ui.EditorChrome:render(s) end
 
 ---@class mare.ui.NoticeCard
----@field error_title string
----@field warn_title string
----@field success_title string
----@field info_title string
 ui.NoticeCard = {}
 ---@param p {text: string, level: string, icon: string, title: string, style: mare.StyleName, width: integer, is_first: boolean, max_rows: integer}
 ---@return mare.Node|nil
@@ -785,8 +781,6 @@ function ui.NoticeCard:render(p) end
 
 ---@class mare.ui.CompletionPopup
 ---@field border mare.StyleName
----@field commands_title string
----@field files_title string
 ui.CompletionPopup = {}
 ---@param p {title: string, items: {label: string, detail?: string, hint?: string, icon?: string, style?: mare.StyleName}[], selected: integer, total: integer, width: integer, height: integer, commands: boolean}
 ---@return mare.Node|nil
@@ -821,6 +815,7 @@ function ui.InfoModal:frame(s) end
 ---@field border mare.StyleName
 ---@field title_style mare.StyleName
 ui.InputModal = {}
+--- Secret inputs use a protected core frame and do not call this method.
 ---@param s {title: string, placeholder: string, secret: boolean}
 ---@return {title?: mare.Node|string, border?: mare.StyleName}|nil
 function ui.InputModal:frame(s) end

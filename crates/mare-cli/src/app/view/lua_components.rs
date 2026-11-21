@@ -1,4 +1,4 @@
-//! Lua shell components (KeyHints, Select:frame, Confirm) and their caches.
+//! Lua-rendered TUI components and their caches.
 
 use crate::app::*;
 
@@ -35,14 +35,34 @@ pub(in crate::app) struct ModalFrameSpec {
     pub(super) empty: Line,
 }
 
+type Memo<T> = std::cell::RefCell<Option<(String, Option<T>)>>;
+type NoticeRows = std::collections::HashMap<String, Option<Vec<Line>>>;
+
+pub(super) struct CompletionPopupCache {
+    theme_generation: u64,
+    title: String,
+    commands: bool,
+    items: Vec<CompletionItem>,
+    selected: usize,
+    width: usize,
+    height: usize,
+    max_height: Option<usize>,
+    lines: Option<Vec<Line>>,
+}
+
 #[derive(Default)]
 pub(in crate::app) struct ComponentCaches {
-    pub(super) notice_card: NoticeCardCache,
-    pub(super) completion_popup: std::cell::RefCell<Option<(String, Option<Vec<Line>>)>>,
-    pub(super) which_key: WhichKeyCache,
-    pub(super) editor_chrome: std::cell::RefCell<Option<(String, Option<EditorChromeSpec>)>>,
+    pub(super) hints: Memo<Line>,
+    pub(super) working: Memo<Node>,
+    pub(super) frame: Memo<SelectFrame>,
+    pub(super) confirm: Memo<Node>,
+    pub(super) confirm_has_anim: std::cell::Cell<bool>,
+    pub(super) notice_card: std::cell::RefCell<Option<(u64, NoticeRows)>>,
+    pub(super) completion_popup: std::cell::RefCell<Option<CompletionPopupCache>>,
+    pub(super) which_key: Memo<(Vec<Line>, usize)>,
+    pub(super) editor_chrome: Memo<EditorChromeSpec>,
     pub(super) select_row: std::cell::RefCell<std::collections::HashMap<String, Option<Vec<Line>>>>,
-    pub(super) modal_frame: std::cell::RefCell<Option<(String, Option<ModalFrameSpec>)>>,
+    pub(super) modal_frame: Memo<ModalFrameSpec>,
     pub(super) failed_components: std::cell::RefCell<std::collections::HashSet<(String, String)>>,
     pub(super) component_notices: std::cell::RefCell<Vec<String>>,
 }
@@ -143,7 +163,7 @@ impl App {
             "{}|{color}|{label}|{detail:?}|{secs}|{hints:?}|{still}|{stopping}",
             mare_shared::style::theme_gen()
         );
-        cached(&self.working_cache, key, || {
+        cached(&self.component_caches.working, key, || {
             let info = serde_json::json!({
                 "label": label,
                 "detail": detail,
@@ -171,7 +191,7 @@ impl App {
     /// The status bar's key hints through `mare.ui.KeyHints:render`.
     pub(super) fn hints_line(&self, hints: &[(String, String)], theme: &Theme) -> Option<Line> {
         let key = format!("{}|{hints:?}", mare_shared::style::theme_gen());
-        cached(&self.hints_cache, key, || {
+        cached(&self.component_caches.hints, key, || {
             let list: Vec<serde_json::Value> =
                 hints.iter().map(|(k, d)| serde_json::json!({ "key": k, "desc": d })).collect();
             let v = self.lua_component("KeyHints", "render", &[serde_json::Value::Array(list)])?;
@@ -198,7 +218,7 @@ impl App {
         theme: &Theme,
     ) -> SelectFrame {
         let key = format!("{}|{title}|{tabs:?}|{tab}|{searching}", mare_shared::style::theme_gen());
-        let lua = cached(&self.frame_cache, key, || {
+        let lua = cached(&self.component_caches.frame, key, || {
             let s = serde_json::json!({ "title": title, "tabs": tabs, "tab": tab + 1, "searching": searching });
             let v = self.lua_component("Select", "frame", &[s])?;
             let mlua::Value::Table(t) = v else {
@@ -266,7 +286,7 @@ impl App {
     ) -> Option<Vec<Line>> {
         let still = frame == STATIC_FRAME;
         let key = format!("{}|{pop_w}|{selected}|{prompt}|{yes}|{no}|{still}", mare_shared::style::theme_gen());
-        let node = cached(&self.confirm_cache, key, || {
+        let node = cached(&self.component_caches.confirm, key, || {
             let c = serde_json::json!({
                 "prompt": prompt, "yes": yes, "no": no, "selected": selected.min(1) + 1, "width": pop_w,
             });
@@ -286,7 +306,7 @@ impl App {
             self.clear_component_failure("Confirm", "render");
             Some(node)
         });
-        self.confirm_has_anim.set(node.as_ref().is_some_and(Node::has_animation));
+        self.component_caches.confirm_has_anim.set(node.as_ref().is_some_and(Node::has_animation));
         let node = node?;
         Some(render_node(&node, pop_w, theme, frame))
     }
@@ -369,7 +389,7 @@ impl App {
         &self,
         title: &str,
         commands: bool,
-        items: &[serde_json::Value],
+        items: &[CompletionItem],
         selected: usize,
         cw: usize,
         height: usize,
@@ -377,31 +397,40 @@ impl App {
         theme: &Theme,
         frame: usize,
     ) -> Option<Vec<Line>> {
-        let key = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}",
-            mare_shared::style::theme_gen(),
-            cw,
-            height,
-            max_height.unwrap_or(0),
-            selected,
-            commands,
-            title,
-            serde_json::Value::Array(items.to_vec())
-        );
+        let theme_generation = mare_shared::style::theme_gen();
+        if let Some(cache) = self.component_caches.completion_popup.borrow().as_ref()
+            && cache.theme_generation == theme_generation
+            && cache.title == title
+            && cache.commands == commands
+            && cache.items.as_slice() == items
+            && cache.selected == selected
+            && cache.width == cw
+            && cache.height == height
+            && cache.max_height == max_height
+        {
+            return cache.lines.clone();
+        }
+        let items_json: Vec<serde_json::Value> = items
+            .iter()
+            .map(|it| {
+                serde_json::json!({
+                    "label": it.label,
+                    "detail": it.detail,
+                    "hint": it.hint,
+                    "icon": it.icon,
+                    "style": it.style,
+                })
+            })
+            .collect();
         let props = serde_json::json!({
             "title": title,
-            "items": items,
+            "items": items_json,
             "selected": selected + 1,
             "total": items.len(),
             "width": cw,
             "height": height,
             "commands": commands,
         });
-        if let Some((k, v)) = self.component_caches.completion_popup.borrow().as_ref()
-            && *k == key
-        {
-            return v.clone();
-        }
         let val = self.lua_component("CompletionPopup", "render", &[props]).and_then(|v| {
             let node = match mare_binding::ui::node_from(theme, v) {
                 Ok(n) => n,
@@ -421,7 +450,17 @@ impl App {
             }
             Some(out)
         });
-        *self.component_caches.completion_popup.borrow_mut() = Some((key, val.clone()));
+        *self.component_caches.completion_popup.borrow_mut() = Some(CompletionPopupCache {
+            theme_generation,
+            title: title.to_string(),
+            commands,
+            items: items.to_vec(),
+            selected,
+            width: cw,
+            height,
+            max_height,
+            lines: val.clone(),
+        });
         val
     }
 
