@@ -152,6 +152,8 @@ pub(super) async fn rpc_disconnect(host: &Host, id: &str) {
 
 #[path = "fs_proc_tests/fs_and_watch.rs"]
 mod fs_and_watch;
+#[path = "fs_proc_tests/fs_confined.rs"]
+mod fs_confined;
 #[path = "fs_proc_tests/fs_contract.rs"]
 mod fs_contract;
 #[path = "fs_proc_tests/primary_image.rs"]

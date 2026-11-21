@@ -1464,7 +1464,7 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 | 层 | 唯一真相 | 派生 |
 |---|---|---|
 | 协议层：信封、`initialize`、`shutdown`、事件流、`$/cancelRequest`、通用注册与回调方法、协议事件族与核心自有事件（`protocol_events!` 表） | `mare-protocol` 的 Rust 类型（照 Codex `app-server-protocol`） | JSON Schema（`mare rpc schema`）；事件注册表条目 |
-| 领域 API：每一个服务方法 | 服务契约（`types/mare/services/contracts.lua` 扩展为完整规格：`doc`、参数和结果的 JSON Schema、参数顺序 `order`、`expose = both/lua/remote`、`access = primary/peer`、回调参数、领域错误码 `errors`）及其 `events` | LuaLS 服务类型、RPC 方法和 schema 条目、文档、RPC 访问名单；Lua 与 RPC 的适配由内核在加载契约时派生，不做编译期代码生成 |
+| 领域 API：每一个服务方法 | 服务契约（`types/mare/services/contracts.lua` 扩展为完整规格：`doc`、参数和结果的 JSON Schema、参数顺序 `order`、`expose = both/lua/remote`、`access = primary/peer`、回调参数、领域错误码 `errors`、`confined = true`）及其 `events` | LuaLS 服务类型、RPC 方法和 schema 条目、文档、RPC 访问名单；Lua 与 RPC 的适配由内核在加载契约时派生，不做编译期代码生成。读写宿主文件或发起网络请求的远程方法须声明 `confined = true`，由 JSON 调用桥在会话沙箱策略下执行；同进程调用按其执行上下文约束 |
 | 原语：`mare.fs`、`mare.proc`、`mare.text`、`ui.*`、任务等 | 手写 LuaLS（同 Neovim 的 `vim.*` 便捷层） | 文档；默认只在 Lua 侧，确实需要远程时加契约条目 |
 
 和 Neovim 的差别：Neovim 的真相是 C 实现本身；mare 的服务由可替换的 Lua 插件实现，所以真相是**契约**而不是实现。第三方插件用同样方式声明自己的服务契约，`services.list` 在运行时列出全部契约（相当于 `nvim_get_api_info`）。

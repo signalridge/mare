@@ -144,7 +144,7 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             })
         })?,
     )?;
-    // stat(path, {policies?, cwd?, strict?, session_policy?}?) -> {kind, size, mtime, ctime, ...} | nil[, err]
+    // stat(path, {policies?, cwd?, strict?}?) -> {kind, size, mtime, ctime, ...} | nil[, err]
     let c = cwd.to_path_buf();
     t.set(
         "stat",

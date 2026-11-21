@@ -248,10 +248,13 @@ fn freeze_policy(
     parent: Option<Table>,
 ) -> mlua::Result<Table> {
     if missing_deny_read_acceptance(&policy) {
-        return Err(rt_err(format!(
-            "{}: in-process tools cannot fully enforce fs_deny_read (including aliases); explicitly accept fs_deny_read as PARTIAL to run",
-            crate::ossandbox::SANDBOX_INSUFFICIENT
-        )));
+        return Err(mlua::Error::external(mare_shared::errors::Coded {
+            code: "denied",
+            message: format!(
+                "{}: in-process tools cannot fully enforce fs_deny_read (including aliases); explicitly accept fs_deny_read as PARTIAL to run",
+                crate::ossandbox::SANDBOX_INSUFFICIENT
+            ),
+        }));
     }
     let snapshot = lua.create_table()?;
     for pair in ctx.clone().pairs::<Value, Value>() {

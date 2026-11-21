@@ -1643,7 +1643,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "queue_list",
         "queue_clear",
     ];
-    const EXPECTED_CONFINED: &[&str] = &["web.fetch", "web.search"];
+    const EXPECTED_CONFINED: &[&str] = &["fs.list", "fs.read", "fs.stat", "fs.write", "web.fetch", "web.search"];
 
     // --- Shrink-only exemption lists (cleared per migrated domain) ---
     const EXEMPT_BOOL_RESULT: &[&str] = &[];

@@ -31,6 +31,7 @@ return {
 			read = {
 				doc = "Read a file as base64, bounded by active sandbox policy and optional max_bytes.",
 				expose = "both",
+				confined = true,
 				access = "peer",
 				params = object({
 					path = string,
@@ -43,6 +44,7 @@ return {
 			write = {
 				doc = "Write base64 bytes to a file within writable sandbox roots and protected-path exclusions.",
 				expose = "both",
+				confined = true,
 				access = "peer",
 				params = object({
 					path = string,
@@ -57,6 +59,7 @@ return {
 			list = {
 				doc = "List directory entries filtered by the active sandbox read policy.",
 				expose = "both",
+				confined = true,
 				access = "peer",
 				params = object({ path = string }, { "path" }),
 				order = { "path" },
@@ -66,6 +69,7 @@ return {
 			stat = {
 				doc = "Inspect file metadata within the active sandbox read policy.",
 				expose = "both",
+				confined = true,
 				access = "peer",
 				params = object({ path = string }, { "path" }),
 				order = { "path" },
