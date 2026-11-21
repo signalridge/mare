@@ -200,9 +200,15 @@ async fn recursive_walks_in_a_deny_read_context_are_refused() {
 }
 
 const PROCESS_HELPERS: &str = r#"
+    function shell_cmd(n)
+        return WINDOWS and ("type nul > spawned-" .. n) or ("touch spawned-" .. n)
+    end
+    function native_shell_cmd(n)
+        local prefix = WINDOWS and ('cd /d "' .. CWD .. '" && ') or ('cd "' .. CWD .. '" && ')
+        return prefix .. shell_cmd(n)
+    end
     function opts(n)
-        local command = WINDOWS and ("type nul > spawned-" .. n) or ("touch spawned-" .. n)
-        return {cmd = WINDOWS and "cmd" or "sh", args = {WINDOWS and "/c" or "-c", command}, cwd = CWD}
+        return {cmd = WINDOWS and "cmd" or "sh", args = {WINDOWS and "/c" or "-c", shell_cmd(n)}, cwd = CWD}
     end
     function spawn_case(n)
         local o = opts(n)
@@ -228,13 +234,10 @@ async fn process_cases(force_none: bool) {
         &h,
         r#"
         for i = 1, 4 do spawn_case(i) end
-        local command5 = WINDOWS and "type nul > spawned-5" or "touch spawned-5"
-        local command6 = WINDOWS and "type nul > spawned-6" or "touch spawned-6"
         -- Native shell APIs use the process cwd, so quote the workspace explicitly.
-        local prefix = WINDOWS and ('cd /d "' .. CWD .. '" && ') or ('cd "' .. CWD .. '" && ')
-        local pipe = assert(io.popen(prefix .. command5))
+        local pipe = assert(io.popen(native_shell_cmd(5)))
         assert(pipe:close())
-        assert(os.execute(prefix .. command6))
+        assert(os.execute(native_shell_cmd(6)))
     "#,
     )
     .await;
@@ -262,12 +265,11 @@ async fn process_cases(force_none: bool) {
                     assert(not FORCE_NONE, "backend none allowed spawn " .. i)
                 end
             end
-            local prefix = WINDOWS and ('cd /d "' .. CWD .. '" && ') or ('cd "' .. CWD .. '" && ')
             denied("io.popen", function()
-                return io.popen(prefix .. (WINDOWS and "type nul > spawned-5" or "touch spawned-5"))
+                return io.popen(native_shell_cmd(5))
             end)
             denied("os.execute", function()
-                return os.execute(prefix .. (WINDOWS and "type nul > spawned-6" or "touch spawned-6"))
+                return os.execute(native_shell_cmd(6))
             end)
         end)
         if FORCE_NONE then
@@ -330,6 +332,78 @@ async fn process_open_is_refused_before_starting_the_opener() {
         h.shutdown().await;
     })
     .await
+}
+
+/// Codex `codex-rs/linux-sandbox/tests/suite/sandbox.rs:883`: network policy must fail closed;
+/// an allowed HTTP host does not make WebSockets available through a restricted proxy policy.
+#[tokio::test]
+async fn restricted_websocket_requires_open_network_even_for_allowed_host() {
+    use std::net::TcpListener;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        setup(&env, &h).await;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = tokio::net::TcpListener::from_std(listener.try_clone().unwrap()).unwrap();
+        global(&h, "PORT", listener.local_addr().unwrap().port());
+        let worker = tokio::spawn(async move {
+            let (mut http, _) = tokio::time::timeout(Duration::from_secs(5), server.accept()).await.unwrap().unwrap();
+            let mut bytes = [0; 4096];
+            assert!(http.read(&mut bytes).await.unwrap() > 0, "HTTP request was empty");
+            http.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        });
+        let (status, ok, err, count, kind, host, blocked_ok, blocked_err, blocked_count): (
+            u16,
+            bool,
+            String,
+            usize,
+            String,
+            String,
+            bool,
+            String,
+            usize,
+        ) = eval(
+            &h,
+            r#"
+            local function restricted()
+                return {cwd = CWD, sandbox = {level = "read-only",
+                    network = {allow = {"127.0.0.1"}, allow_local = true}}}
+            end
+            local ctx = restricted()
+            local status, ok, err = mare.exec.run(ctx, function()
+                local response = mare.http.request({url = "http://127.0.0.1:" .. PORT .. "/"})
+                local ok, err = pcall(mare.http.websocket, {url = "ws://127.0.0.1:" .. PORT .. "/"})
+                return response.status, ok, tostring(err)
+            end)
+            local evidence = (ctx.denials or {})[1] or {}
+            local blocked = restricted()
+            local blocked_ok, blocked_err = mare.exec.run(blocked, function()
+                local ok, err = pcall(mare.http.websocket, {url = "ws://blocked.example.invalid/"})
+                return ok, tostring(err)
+            end)
+            return status, ok, err, #(ctx.denials or {}), tostring(evidence.sandbox_denied or ""),
+                tostring(evidence.host or ""), blocked_ok, blocked_err, #(blocked.denials or {})
+            "#,
+        )
+        .await;
+        worker.await.unwrap();
+        assert_eq!(status, 200, "the allowed HTTP request must reach the server");
+        for (label, ok, err) in [("allowed", ok, err), ("blocked", blocked_ok, blocked_err)] {
+            assert!(
+                !ok && err.contains("network access") && err.contains("denied") && err.contains("open network"),
+                "{label}: {err}"
+            );
+        }
+        assert_eq!((count, kind.as_str(), host.as_str()), (1, "network", "127.0.0.1"));
+        assert_eq!(blocked_count, 1, "a refused WebSocket must record exactly one denial");
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "WebSocket connected");
+        h.shutdown().await;
+    })
+    .await;
 }
 
 #[tokio::test]

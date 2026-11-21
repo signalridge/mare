@@ -189,23 +189,28 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
         "websocket",
         lua.create_async_function(|lua, opts: Table| {
             let barrier = crate::exec_gate::check_unpoisoned(&lua);
-            let network = if mare_shared::exec_ctx::current(&lua).is_some() {
-                opts.get::<String>("url").and_then(|url| crate::exec_ctx::check(&lua, "network", &url))
-            } else {
-                Ok(())
-            };
-            // a restricted network inside a tool call: refuse (fail closed, SPEC §3.6 part 2.5)
-            let restricted = crate::exec_ctx::active(&lua)
-                .ok()
-                .flatten()
-                .is_some_and(|a| !matches!(a.policy.network, crate::ossandbox::Network::Open));
+            let entry = (|| -> mlua::Result<String> {
+                let url: String = opts.get("url")?;
+                if let Some(active) = crate::exec_ctx::active(&lua)? {
+                    if !matches!(&active.policy.network, crate::ossandbox::Network::Open) {
+                        let host = url::Url::parse(&url)
+                            .ok()
+                            .and_then(|u| u.host_str().map(|h| h.trim_matches(['[', ']']).to_owned()))
+                            .unwrap_or_else(|| "invalid WebSocket URL".to_string());
+                        return Err(crate::exec_ctx::deny_network(
+                            &lua,
+                            &active,
+                            &host,
+                            "WebSockets need an open network",
+                        ));
+                    }
+                    crate::exec_ctx::check_with(&lua, &active, "network", &url)?;
+                }
+                Ok(url)
+            })();
             async move {
                 barrier?;
-                network?;
-                if restricted {
-                    return Err(rt_err("sandbox: WebSockets aren't available under a restricted network"));
-                }
-                let url: String = opts.get("url")?;
+                let url = entry?;
                 let timeout = Duration::from_millis(opts.get::<Option<u64>>("timeout_ms")?.unwrap_or(15_000));
                 let mut headers =
                     vec![("user-agent".to_string(), concat!("mare/", env!("CARGO_PKG_VERSION")).to_string())];

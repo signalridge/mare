@@ -1,6 +1,48 @@
 use std::future::Future;
 use std::task::{Context, Waker};
 
+struct DropFlag(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
+
+fn install_pending(lua: &mlua::Lua, name: &str, dropped: std::rc::Rc<std::cell::Cell<bool>>) {
+    let f = lua
+        .create_async_function(move |_, ()| {
+            let flag = DropFlag(dropped.clone());
+            async move {
+                let _flag = flag;
+                std::future::pending::<()>().await;
+                Ok(())
+            }
+        })
+        .unwrap();
+    lua.globals().set(name, f).unwrap();
+}
+
+fn install_yield_once<T: mlua::IntoLuaMulti + Clone + Send + 'static>(lua: &mlua::Lua, value: T) {
+    let f = lua
+        .create_async_function(move |_, ()| {
+            let value = value.clone();
+            async move {
+                tokio::task::yield_now().await;
+                Ok(value)
+            }
+        })
+        .unwrap();
+    lua.globals().set("yield_once", f).unwrap();
+}
+
+fn install_spawn_fn(lua: &mlua::Lua) {
+    let f = lua
+        .create_function(|lua, f: mlua::Function| super::TaskHandle::spawn(lua, f, mlua::MultiValue::new()))
+        .unwrap();
+    lua.globals().set("spawn_fn", f).unwrap();
+}
+
 #[test]
 fn cancelled_nested_call_closes_scopes_with_and_without_coverage() {
     for coverage in [false, true] {
@@ -130,27 +172,7 @@ fn cancelled_user_coroutine_wrap_closes_nested_scope() {
     crate::exec_ctx::install_coroutine_inheritance(&lua).unwrap();
     let inner = nested_pending(&lua);
     let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
-    let dropped_flag = dropped.clone();
-    struct DropMark(std::rc::Rc<std::cell::Cell<bool>>);
-    impl Drop for DropMark {
-        fn drop(&mut self) {
-            self.0.set(true);
-        }
-    }
-    lua.globals()
-        .set(
-            "pending",
-            lua.create_async_function(move |_, ()| {
-                let mark = DropMark(dropped_flag.clone());
-                async move {
-                    let _mark = mark;
-                    std::future::pending::<()>().await;
-                    Ok(())
-                }
-            })
-            .unwrap(),
-        )
-        .unwrap();
+    install_pending(&lua, "pending", dropped.clone());
     lua.globals().set("INNER", inner).unwrap();
     let f: mlua::Function =
         lua.load("return function() return coroutine.wrap(function() return INNER() end)() end").eval().unwrap();
@@ -184,27 +206,11 @@ fn cancelled_user_coroutine_resume_closes_nested_scope() {
 
 #[tokio::test]
 async fn user_coroutine_yield_and_nested_wrap_cancel() {
-    struct DropFlag(std::rc::Rc<std::cell::Cell<bool>>);
-    impl Drop for DropFlag {
-        fn drop(&mut self) {
-            self.0.set(true);
-        }
-    }
-
     tokio::task::LocalSet::new()
         .run_until(async {
             let lua = mlua::Lua::new();
             crate::exec_ctx::install_coroutine_inheritance(&lua).unwrap();
-            lua.globals()
-                .set(
-                    "yield_once",
-                    lua.create_async_function(|_, ()| async {
-                        tokio::task::yield_now().await;
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            install_yield_once(&lua, ());
             let manual: bool = lua
                 .load(
                     r#"
@@ -263,28 +269,8 @@ async fn user_coroutine_yield_and_nested_wrap_cancel() {
                 )
                 .unwrap();
             let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
-            let dropped_for_fn = dropped.clone();
-            lua.globals()
-                .set(
-                    "park_forever",
-                    lua.create_async_function(move |_, ()| {
-                        let flag = DropFlag(dropped_for_fn.clone());
-                        async move {
-                            let _flag = flag;
-                            std::future::pending::<()>().await;
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
-            lua.globals()
-                .set(
-                    "spawn_fn",
-                    lua.create_function(|lua, f: mlua::Function| super::TaskHandle::spawn(lua, f, mlua::MultiValue::new()))
-                        .unwrap(),
-                )
-                .unwrap();
+            install_pending(&lua, "park_forever", dropped.clone());
+            install_spawn_fn(&lua);
             lua.globals()
                 .set(
                     "run_ctx",
@@ -359,42 +345,13 @@ async fn user_coroutine_yield_and_nested_wrap_cancel() {
 
 #[tokio::test]
 async fn concurrent_coroutine_close_wakes_awaiting_resume() {
-    struct DropFlag(std::rc::Rc<std::cell::Cell<bool>>);
-    impl Drop for DropFlag {
-        fn drop(&mut self) {
-            self.0.set(true);
-        }
-    }
-
     tokio::task::LocalSet::new()
         .run_until(async {
             let lua = mlua::Lua::new();
             crate::exec_ctx::install_coroutine_inheritance(&lua).unwrap();
             let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
-            let dropped_for_fn = dropped.clone();
-            lua.globals()
-                .set(
-                    "park_forever",
-                    lua.create_async_function(move |_, ()| {
-                        let flag = DropFlag(dropped_for_fn.clone());
-                        async move {
-                            let _flag = flag;
-                            std::future::pending::<()>().await;
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
-            lua.globals()
-                .set(
-                    "spawn_fn",
-                    lua.create_function(|lua, f: mlua::Function| {
-                        super::TaskHandle::spawn(lua, f, mlua::MultiValue::new())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            install_pending(&lua, "park_forever", dropped.clone());
+            install_spawn_fn(&lua);
             let (tx, rx) = tokio::sync::oneshot::channel::<()>();
             let tx = std::rc::Rc::new(std::cell::RefCell::new(Some(tx)));
             lua.globals()
@@ -463,16 +420,7 @@ async fn unyieldable_yield_inside_managed_coroutine_does_not_poison_next_async_c
         .run_until(async {
             let lua = mlua::Lua::new();
             crate::exec_ctx::install_coroutine_inheritance(&lua).unwrap();
-            lua.globals()
-                .set(
-                    "yield_once",
-                    lua.create_async_function(|_, ()| async {
-                        tokio::task::yield_now().await;
-                        Ok("after_async")
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            install_yield_once(&lua, "after_async");
             let out: (bool, String, String) = lua
                 .load(
                     r#"
@@ -530,16 +478,7 @@ async fn user_coroutine_sync_yield_loop_does_not_starve_localset() {
         .run_until(async {
             let lua = mlua::Lua::new();
             crate::exec_ctx::install_coroutine_inheritance(&lua).unwrap();
-            lua.globals()
-                .set(
-                    "yield_once",
-                    lua.create_async_function(|_, ()| async {
-                        tokio::task::yield_now().await;
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            install_yield_once(&lua, ());
             lua.globals()
                 .set(
                     "sync_wake_yield",
@@ -558,15 +497,7 @@ async fn user_coroutine_sync_yield_loop_does_not_starve_localset() {
                     .unwrap(),
                 )
                 .unwrap();
-            lua.globals()
-                .set(
-                    "spawn_fn",
-                    lua.create_function(|lua, f: mlua::Function| {
-                        super::TaskHandle::spawn(lua, f, mlua::MultiValue::new())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            install_spawn_fn(&lua);
             let spins: i64 = tokio::time::timeout(
                 std::time::Duration::from_millis(500),
                 lua.load(

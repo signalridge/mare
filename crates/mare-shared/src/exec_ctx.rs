@@ -342,7 +342,7 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
             let mut first_poll = true;
             let mut yielded = false;
             std::future::poll_fn(|cx| {
-                if !first_poll && yielded {
+                if yielded {
                     return Poll::Ready(());
                 }
                 let already_ready = pw.arm_or_ready(cx.waker());
