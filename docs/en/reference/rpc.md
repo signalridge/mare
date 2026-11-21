@@ -1,6 +1,6 @@
 # RPC reference
 
-Every method, notification and callback of `mare --rpc`, taken from `mare rpc schema`. Field names are camelCase. How a session runs over RPC, with examples, is in [JSON-RPC](../integrate/rpc.md).
+Every method, notification and callback of `mare --rpc`, taken from `mare rpc schema`. Field names follow each schema (envelope/handshake fields use camelCase; `session_id`, `registration_id`, and contract service methods use snake_case). How a session runs over RPC, with examples, is in [JSON-RPC](../integrate/rpc.md).
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
@@ -10,7 +10,7 @@ Protocol version: **3.0**
 
 ### `abort`
 
-Interrupt the active turn and cancel any pending `tool.call`.
+Interrupt the active turn and cancel any pending `callback.call`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1944,7 +1944,7 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `type` | `string` | yes | kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end` |
+| `type` | `string` | yes | kernel event name, e.g. `turn/started`, `item/delta`, `item/completed`, `turn/completed` |
 | `session_id` | `string \| null` |  | session the event belongs to |
 | `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
 | `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |

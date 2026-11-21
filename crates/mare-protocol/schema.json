@@ -711,7 +711,7 @@
             }
           },
           "SessionInfo": {
-            "description": "Session description (`session.new` / `resume` / `fork` results).",
+            "description": "Session description (`session.create` / `load` / `fork` results).",
             "type": "object",
             "properties": {
               "id": {
@@ -1949,7 +1949,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "AbortParams",
-        "description": "Interrupt the active turn and cancel any pending `tool.call`.",
+        "description": "Interrupt the active turn and cancel any pending `callback.call`.",
         "type": "object",
         "properties": {
           "session_id": {
@@ -3241,7 +3241,7 @@
       "type": "object",
       "properties": {
         "type": {
-          "description": "kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end`",
+          "description": "kernel event name, e.g. `turn/started`, `item/delta`, `item/completed`, `turn/completed`",
           "type": "string"
         },
         "session_id": {
@@ -4152,7 +4152,7 @@
           ]
         },
         "ToolResultCall": {
-          "description": "Core call identity on `agent/tool-result`; additional fields remain open to providers/plugins.",
+          "description": "Core call identity on a `tool_call` result (`item/completed`); additional fields remain open to providers/plugins.",
           "type": "object",
           "properties": {
             "id": {
@@ -4171,7 +4171,7 @@
           "additionalProperties": true
         },
         "ToolResultMessage": {
-          "description": "Model-visible tool result message on `agent/tool-result`; extra fields remain open to plugins.",
+          "description": "Model-visible tool result message on a `tool_call` result (`item/completed`); extra fields remain open to plugins.",
           "type": "object",
           "properties": {
             "role": {
@@ -4194,7 +4194,7 @@
           "additionalProperties": true
         },
         "ToolResultRole": {
-          "description": "Role of the model-visible message submitted on `agent/tool-result`.",
+          "description": "Role of the model-visible message submitted on a `tool_call` result (`item/completed`).",
           "type": "string",
           "enum": [
             "tool_result"
@@ -7407,7 +7407,7 @@
           ]
         },
         "ToolResultCall": {
-          "description": "Core call identity on `agent/tool-result`; additional fields remain open to providers/plugins.",
+          "description": "Core call identity on a `tool_call` result (`item/completed`); additional fields remain open to providers/plugins.",
           "type": "object",
           "properties": {
             "id": {
@@ -7426,7 +7426,7 @@
           "additionalProperties": true
         },
         "ToolResultMessage": {
-          "description": "Model-visible tool result message on `agent/tool-result`; extra fields remain open to plugins.",
+          "description": "Model-visible tool result message on a `tool_call` result (`item/completed`); extra fields remain open to plugins.",
           "type": "object",
           "properties": {
             "role": {
@@ -7449,7 +7449,7 @@
           "additionalProperties": true
         },
         "ToolResultRole": {
-          "description": "Role of the model-visible message submitted on `agent/tool-result`.",
+          "description": "Role of the model-visible message submitted on a `tool_call` result (`item/completed`).",
           "type": "string",
           "enum": [
             "tool_result"
@@ -8921,7 +8921,7 @@
           ]
         },
         "ToolResultCall": {
-          "description": "Core call identity on `agent/tool-result`; additional fields remain open to providers/plugins.",
+          "description": "Core call identity on a `tool_call` result (`item/completed`); additional fields remain open to providers/plugins.",
           "type": "object",
           "properties": {
             "id": {
@@ -8940,7 +8940,7 @@
           "additionalProperties": true
         },
         "ToolResultMessage": {
-          "description": "Model-visible tool result message on `agent/tool-result`; extra fields remain open to plugins.",
+          "description": "Model-visible tool result message on a `tool_call` result (`item/completed`); extra fields remain open to plugins.",
           "type": "object",
           "properties": {
             "role": {
@@ -8963,7 +8963,7 @@
           "additionalProperties": true
         },
         "ToolResultRole": {
-          "description": "Role of the model-visible message submitted on `agent/tool-result`.",
+          "description": "Role of the model-visible message submitted on a `tool_call` result (`item/completed`).",
           "type": "string",
           "enum": [
             "tool_result"

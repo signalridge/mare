@@ -1,6 +1,6 @@
 # RPC リファレンス
 
-`mare --rpc` のすべてのメソッド、通知、コールバック。`mare rpc schema` から抽出しています。フィールド名は camelCase です。RPC でのセッションの流れと例は [JSON-RPC](../integrate/rpc.md) を参照してください。
+`mare --rpc` のすべてのメソッド、通知、コールバック。`mare rpc schema` から抽出しています。フィールド名は各スキーマに従います（エンベロープやハンドシェイクのフィールドは camelCase、`session_id`・`registration_id`・コントラクトサービスメソッドは snake_case です）。RPC でのセッションの流れと例は [JSON-RPC](../integrate/rpc.md) を参照してください。
 
 > このページは `scripts/gen_docs.py` がコードから生成します。手で編集しないでください。説明文はコード由来のため英語のままです。
 
@@ -10,7 +10,7 @@
 
 ### `abort`
 
-Interrupt the active turn and cancel any pending `tool.call`.
+Interrupt the active turn and cancel any pending `callback.call`.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -1944,7 +1944,7 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `type` | `string` | はい | kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end` |
+| `type` | `string` | はい | kernel event name, e.g. `turn/started`, `item/delta`, `item/completed`, `turn/completed` |
 | `session_id` | `string \| null` |  | session the event belongs to |
 | `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
 | `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |

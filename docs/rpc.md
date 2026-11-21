@@ -9,27 +9,27 @@ read/write lines gets what an SDK would offer — custom tools, hooks, UI callba
   `crates/mare-protocol`, snapshot-tested), not a schema for one whole wire message. For example,
   `#/notifications/event` describes event notification parameters and `#/headless/line` describes
   a headless line. Resolve each entry's `$ref` against the complete catalog, including when an
-  entry is extracted. RPC field names are camelCase; event payloads use their documented names.
+  entry is extracted. Top-level wire envelope and handshake fields use camelCase; `session_id`,
+  `registration_id`, events, and contract service methods follow their documented snake_case schemas.
 - **Versioning**: `major.minor` (two non-negative integers separated by `.`). New optional fields,
   methods and events bump the minor; removals or renames bump the major. `initialize` rejects a
   malformed version or a different explicit major with `unsupported_version`; omitting `protocolVersion` selects
-  the server's current 3.0 contract and is not 1.x negotiation. Requests other than `initialize`
+  the server's current 3.0 contract (no `2.x` compatibility layer). Requests other than `initialize`
   and `shutdown` are rejected (`-32600`) until an `initialize` handshake succeeds on that
   connection (including after a rejected `initialize`).
-- **Example client**: [`crates/mare-cli/tests/rpc_client.py`](../crates/mare-cli/tests/rpc_client.py)
-  (stdlib only; also the integration test).
+- **RPC guides & references**: [English](en/integrate/rpc.md), [中文](zh/integrate/rpc.md), [日本語](ja/integrate/rpc.md).
 
-Built-in events have discriminated Rust payload types and schemas; known names are checked before delivery even when selected as extensions. Public payloads must be losslessly JSON-encodable; an unencodable selected event fails that subscription. Unknown names and additional JSON fields remain open. The four known `agent/stream` variants have checked fields; provider-defined variants remain open.
+Built-in events have discriminated Rust payload types and schemas; known names are checked before delivery even when selected as extensions. Public payloads must be losslessly JSON-encodable; an unencodable selected event fails that subscription. Unknown names and additional JSON fields remain open.
 
-In headless JSON, `session`, `turn.failed`, `settled`, and `lagged` are reserved for frontend records. If a selected plugin event uses one of these names, the run reports a stream failure and exits nonzero; use another name for the extension.
+In headless JSON, `session`, `turn.failed`, `settled`, `lagged`, and `dropped` are reserved for frontend records. If a selected plugin event uses one of these names, the run reports a stream failure and exits nonzero; use another name for the extension.
 
-`jobs/changed` carries the JSON job record; the full job, including its handle, is available only through the process-local `jobs/internal-changed` event. Public `model/changed` carries `ref`, `provider`, and `id`; the full model and executable parameter mappings are available only through process-local `llm/model-changed`. These process-only events are ordinary events (there is no separate local channel): their producers emit them as any event and listeners register with `ctx:on` (or `mare.on` in `init.lua`); they are on the process-only list (mare-protocol headless), so they never reach a frontend stream or an RPC hook. No process-local value reaches headless, RPC, or peer taps, including wildcard subscriptions. Other unencodable extension values fail the subscription.
+`jobs/changed` carries the JSON job record; the full job, including its handle, is available only through the process-local `jobs/internal-changed` event. Public `model/changed` carries `ref`, `provider`, and `id`; the full model and executable parameter mappings are available only through process-local `llm/model-changed`. These process-only events are ordinary events (there is no separate local channel): their producers emit them as any event and listeners register with `ctx:on` (or `mare.on` in `init.lua`); they are on the process-only list (`mare_protocol::headless::PROCESS_ONLY`), so they never reach a frontend stream or an RPC hook. No process-local value reaches headless, RPC, or peer taps, including wildcard subscriptions. Other unencodable extension values fail the subscription.
 
-`agent/tool-result` reports the in-memory submitted model-visible tool result in model call order. `call` requires non-empty `id` and `name`; `message` requires `role` (`"tool_result"`), array `content`, and non-empty `tool_call_id` matching `call.id` (extension fields remain open). `result_status` is `success`, `error`, `denied`, `cancelled`, or `persist-failed`, while `execution_status` remains `unknown`. `denied` means execution was refused before the tool ran; `cancelled` means cancellation stopped or interrupted the call; `persist-failed` means the result message or completion marker was not persisted. These statuses do not establish whether side effects occurred. If submission is interrupted, missing results are unconfirmed. Existing `agent/tool-end` remains an earlier, potentially truncated execution result and is absent on some paths.
+When a tool call finishes, `item/completed` carries an `item` of type `tool_call` with the submitted model-visible result in model call order: `call` requires non-empty `id` and `name` (matching `item.call_id`); `message` requires `role` (`"tool_result"`), array `content`, and non-empty `tool_call_id` matching `item.call_id` (extension fields remain open). `result_status` is `success`, `error`, `denied`, `cancelled`, or `persist-failed`, while `execution_status` remains `unknown`. `denied` means execution was refused before the tool ran; `cancelled` means cancellation stopped or interrupted the call; `persist-failed` means the result message or completion marker was not persisted. These statuses do not establish whether side effects occurred.
 
-A connection admits at most 4096 selected/tracking events and 64 MiB of serialized event records; its output queue holds at most 4096 lines and 64 MiB, including the line currently being written. A single record or line exceeding its budget fails that connection. Selected events are fixed when admitted; a subscription change takes effect for subsequent events. A response is queued after already admitted events have been forwarded. If an event cannot be encoded or delivered, `stream.failed` reports an incomplete stream when output remains writable; if the output cannot accept the control record, EOF or a truncated line is the failure signal. A failed peer does not cancel the shared run. A failed primary output or primary stdin EOF/read error closes the main connection and cancels its active turn; peer disconnects only themselves. `seq` orders notifications only within one connection and is not a replay cursor. Completion means a line was accepted by the OS, not that the client processed or persisted it.
+A connection admits at most 4096 selected/tracking events and 64 MiB of serialized event records; its output queue holds at most 4096 lines and 64 MiB, including the line currently being written. A single record or line exceeding its budget fails that connection. Selected events are fixed when admitted; a subscription change takes effect for subsequent events. A response is queued after already admitted events have been forwarded. If an event cannot be encoded or delivered, `stream.failed` reports an incomplete stream when output remains writable; if the output cannot accept the control record, EOF or a truncated line is the failure signal. A failed peer does not cancel the shared run. A failed primary output or primary stdin EOF/read error closes the main connection and cancels its active turn; peer disconnects only themselves. Completion means a line was accepted by the OS, not that the client processed or persisted it.
 
-Headless JSON uses a separate queue bounded by 4096 records, without a per-record byte cap. Selected `agent/stream`, `agent/message`, `agent/tool-result`, `agent/turn-end`, and `agent/end` records wait for room; selected best-effort records may be dropped, with a `lagged {skipped}` record sent before the next accepted event and any trailing count sent before the terminal record. Queue overflow alone does not abort the headless run. The count bound does not bound the size of an individual record or concurrent producers.
+Headless JSON uses a separate queue bounded by 4096 records, without a per-record byte cap. `delivery = "required"` records (`turn/*`, `step/*`, `item/started`, `item/delta`, `item/completed`, `subagent/*`) wait for room; `lossy` records may be dropped, with `lagged {from_seq, to_seq}` or `dropped {count}` markers sent accordingly. Queue overflow alone does not abort the headless run. The count bound does not bound the size of an individual record or concurrent producers.
 
 ## Peer socket (SPEC §5.11)
 
@@ -120,57 +120,61 @@ names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
      "protocolVersion":"3.0","client":{"name":"my-host"},
-     "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"elicitation":true},"callbackTimeoutMs":30000}}
+     "capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":true},"callbackTimeoutMs":30000}}
 ← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"3.0",
      "server":{"name":"mare","version":"…"},
-     "capabilities":{"methods":[…],"callbacks":{…}}}}
+     "capabilities":{"methods":[…],"callbacks":{…}},
+     "session":{…}}}
 ```
 
 Capabilities declare which callbacks the host answers, and the server reports which methods and
-callbacks are active. Undeclared callbacks are never sent.
+callbacks are active. Undeclared callbacks are never sent. `session` describes the session opened
+at startup, if any (pass its `id` as `session_id` on session-scoped calls).
 `callbackTimeoutMs` applies to ordinary callbacks; `approvalTimeoutMs` is an optional separate
 human approval deadline in milliseconds. When omitted, approvals have no deadline.
 
 ## Host → mare
 
-Every host-to-mare RPC method, parameter schema, result type, and contract service method is generated from `mare rpc schema` in [English](en/reference/rpc.md), [日本語](ja/reference/rpc.md), and [中文](zh/reference/rpc.md); see [JSON-RPC](en/integrate/rpc.md) for usage notes and examples.
+Every host-to-mare RPC method, parameter schema, result type, and contract service method is generated from `mare rpc schema` in [English](en/reference/rpc.md), [日本語](ja/reference/rpc.md), and [中文](zh/reference/rpc.md); see [JSON-RPC](en/integrate/rpc.md) for usage notes, examples, and the `2.x → 3.0` migration guide.
 
-Remote event modes: `agent/queue` and `status/changed` use `emit`; `request/prepare` uses `serial`; `request/build`, `tool/result`, and `tool/rewrite` use `waterfall`. Decision points such as `request/ready`, `tool/before`, `tool/approval`, and `net/approval` use `policy`. `emit` uses the one-way `hook.notify`; `serial`, `waterfall`, and `policy` use `hook.call`. On the cordis tree, `priority` does not order listeners; use `prepend`.
+Remote event modes: `agent/queue` and `status/changed` use `emit`; `request/prepare` uses `serial`; `request/build`, `tool/result`, and `tool/rewrite` use `waterfall`. Decision points such as `request/ready`, `tool/before`, `tool/approval`, and `net/approval` use `policy`. All modes invoke the subscribed `handle` callback through `callback.call` (`callback: "handle"`, `arguments: {event, mode, args}`). On the cordis tree, `priority` does not order listeners; use `prepend`.
 
-Host → mare notifications (no `id`, no response; also accepted from an allowed peer socket for its own in-flight `tool.call`):
+Host → mare notifications (no `id`, no response; also accepted from an allowed peer connection for its own in-flight `callback.call`):
 
 | notification | params | notes |
 |---|---|---|
-| `tool.update` | `{callId, partial}` | incremental progress for an active `tool.call`, matching `tctx.update(partial)` / `agent/tool-update` (`partial` is an object, e.g. `{output?: string, …}`). Unknown `callId`, invalid payloads, updates after `tool.call` completion or cancellation, or updates from another/disconnected connection are ignored |
+| `callback.update` | `{id, partial}` | incremental progress for an active `callback.call` identified by request `id` (for host tools `partial` matches `ToolUpdatePartial`, e.g. `{output?: string, …}`, emitted via `tctx.update(partial)`). Unknown `id`, invalid payloads, updates after completion/cancellation, or updates from another/disconnected connection are ignored |
+| `ui.markdown_changed` | `{document_id, session_id}` | client-side markdown invalidation notice |
 
 ## mare → host
 
-- `event` notification `{type, data, sessionId?, turnId?, seq}`: `turnId` matches the `prompt`
-  result of the run the event belongs to; `seq` strictly increases per connection. By default only the public events of `mare --json`
-  (`mare_protocol::headless::PUBLIC_EVENTS`: turn start/end, text deltas, reasoning summaries, tool
-  start/update/end, jobs, usage, errors), plus names listed in the `public_events` option (plugins
+- `event` notification `{type, data, session_id?, session_epoch?, seq, turn_id?, ignorable?}`: `turn_id` matches the `prompt`
+  result of the run the event belongs to; `seq` increments contiguously per `(session_id, session_epoch)`. By default only the public events of `mare --json`
+  (built-in `turn/*`, `step/*`, `item/*`, `queue/changed`, `notice`, `subagent/*`, plus contract events with `expose = "both"`), plus names listed in the `public_events` option (plugins
   and init.lua extend the public stream the same way for `--json` and RPC);
   `events.subscribe { include = [...] }` can also opt into additional JSON kernel events by name or `prefix*`;
-  process-local and provider-private event names are never available to frontend taps.
-- `hook.notify` notification `{event, mode, args, hook}`: one-way delivery for an `emit` hook.
+  process-local (`PROCESS_ONLY` / `pipeline/*`) and `expose = "spi"` event names are never available to frontend taps.
+- `snapshot` notification `{session_id?, session_epoch, seq, baseline_id, retained, parts}`: emitted after `events.subscribe` returns `mode = "baseline"`, or after `lagged`.
+- `lagged` / `dropped` notifications: `{from_seq, to_seq}` / `{count}` when an event cursor or lossy queue drops records.
 - `ui.notify` notification `{text, …}`.
 - `$/cancelRequest` notification `{id}`: the corresponding mare-to-host callback is no longer
   active. Dismiss its UI and ignore any later answer; mare ignores a late response to that ID.
 - `status/changed` notification: the unified agent state (SPEC §5.10) `{state: "idle"|"working"|"blocked",
   message, session: {id, path, resume}, cwd, model, pid, seq}`; sent to every connection regardless of
-  `events.subscribe`. `seq` is strictly increasing — ignore updates older than the last one seen.
+  `events.subscribe` and also delivered on the `event` stream. `seq` is strictly increasing — ignore updates older than the last one seen.
 - `fs/changed` notification: `{watchId, changedPaths, truncated?}` for active `fs.watch` subscriptions (entries including `.git` are filtered against `can_read`; `truncated: true` when the snapshot exceeds 8192 readable entries).
 - Requests (callbacks), answered by the host:
 
 | callback | params | result |
 |---|---|---|
-| `tool.call` | `{name, callId, arguments, idempotencyKey?, cwd?}` | `{content, isError?, terminate?}`; required `content` is a string (including empty text) or a list of `{type:"text", text}` / `{type:"image", data, mime}` blocks; missing/null/invalid content or an invalid/unparseable result becomes a tool error, never an empty success; when every result of a tool batch sets `terminate: true`, the run stops instead of asking the model again (`agent/turn-stopping` still decides). While in-flight, the host may stream progress via `tool.update` notifications carrying `callId` |
-| `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision: "allow"\|"allow_session"\|"allow_amend"\|"deny"\|"abort", amendment?, reason?}` — sent when the host declared `capabilities.approvals` (primary connection only) |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | Invokes one contract callback on a registration this connection holds. Host tools (`callback: "execute"`, `arguments: {name, callId, arguments, idempotencyKey?, cwd?}`) return `{content, isError?, terminate?}` (missing/invalid `content` becomes a tool error; when every result of a tool batch sets `terminate: true`, the run stops unless `agent/turn-stopping` continues; while in-flight, stream progress via `callback.update`). Hooks (`callback: "handle"`) return `null` for `emit`, or `{"next":true}` / `{"next":true,"value":...}` / `{"value":...}` for `waterfall`/`policy` (`{}` is `invalid_result`). Registered services, providers, web search/fetch, and renderers return their declared JSON result |
+| `approval.request` | `{kind: "tool"\|"network", approvalId?, callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?, requestedPermissions?, scope?}` | `{decision: "allow"\|"allow_session"\|"allow_amend"\|"deny"\|"abort", permissions?, scope?, amendment?, reason?}` — sent when the host declared `capabilities.approvals` (primary connection only) |
 | `mcp.elicitation` | `{server, requestId?, mode?, message, requestedSchema?, url?, elicitationId?, _meta?}` | `{action: "accept"\|"decline"\|"cancel", content?}` — sent when the host declared `capabilities.elicitation` (primary connection only) |
-| `hook.call` | `{event, mode, args, hook?, nextId?}` | Waterfall: `{"next":true}` continues and `{"value":...}` short-circuits; `{}` is `invalid_result`. For `tool/rewrite`, `value` is the call object containing `arguments`. An asynchronous step can call `hooks.next {nextId}` once and return its value; `tool/rewrite` does not support `hooks.next`. Policy: `{value: {decision, reason?, grant?, abort?, amendment?, sandbox?}}`; an invalid answer, timeout or disconnect denies. |
 | `ui.select` | `{title, body?: [string], items: [{label, detail?}], selected?}` | `{index}` (null = cancelled) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (null = cancelled) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
+| `ui.editor` | `{title, prefill}` | `{text}` (null = cancelled) |
+| `ui.questions` | `{questions}` | `{answers}` |
 
 Policy votes use `decision: "allow"|"ask"|"deny"`; an allow may carry `grant` as `"allow"`,
 `"allow_session"`, or `"allow_amend"`, and a deny may carry `abort: true`. Unknown decisions or
@@ -248,52 +252,48 @@ trailing "..." collects the remaining parameters into the final opts table), exp
 workspace or session). The kernel derives the JSON adapter from the contract; providers write
 no per-method handlers. Every both/remote method is an RPC method named service.method
 (theme.select, llm.set_model, usage.get) and is listed in mare rpc schema and
-initialize.capabilities.methods. Session-scoped methods take a required session_id naming an
-open session; there is no implicit current session on the wire. initialize returns the session
-the process opened at start as session_id. The call is bound to that session instance and holds it: a switch attempted while it runs is
-refused (retry), a reverse service.call for a session-scoped method carries session_id, and a
-call that finds its session changed anyway returns error.data.code stale_session.
+initialize.capabilities.methods. Session-scoped methods take a required `session_id` naming an
+open session; there is no implicit current session on the wire. `initialize` returns the session
+the process opened at start as `session` (`session.id` / `session.session_epoch`). The call is bound to that session instance and holds it: a switch attempted while it runs is
+refused (`retry`), a reverse `callback.call` for a session-scoped method carries `session_id`, and a
+call that finds its session changed anyway returns `error.data.code` `stale_session`.
 
-Results follow the contract: lists are {data, next_cursor?}, a mutation returns the resource
-or {}, and a Lua `nil, message` is an error. A registering method (theme.register,
-theme.register_override) returns a disposer in Lua and {registration_id} to JSON callers;
-registrations.release {registration_id} releases it and answers {removed} once it is withdrawn
-(false for an unknown or already released id), and closing the connection releases all of them. Values that cannot be encoded fail the call.
+Results follow the contract: lists are `{data, next_cursor?}`, a mutation returns the resource
+or `{}` (`EmptyResult`), and a Lua `nil, message` is an error. A registering method (`theme.register`,
+`theme.register_override`) returns a disposer in Lua and `{registration_id}` to JSON callers;
+`registrations.release {registration_id}` releases it and answers `{}` once it is withdrawn
+(idempotent if already released or unknown), and closing the connection releases all of them. Values that cannot be encoded fail the call.
 
 Lua callers go through the same contract: service methods reached through injected fields or
 `ctx:get` are checked against their schemas and resolved with the provider they call. The guard refuses
 remote-only methods and raises errors as values
-{code, message, data?} that print as "code: message" (a Lua call of the method and calls
-inside mare.exec.run raise the same value). spi methods are provider plumbing, not shipped with the
-public types. Service errors carry error.data.code from the one vocabulary in `errors` below
-(invalid_arguments, invalid_result, method_not_found, unavailable, cancelled, timed_out,
-disconnected, denied, internal, unknown_session, stale_session, ...) or a code the service
-declares, and its data in error.data.data.
+`{code, message, data?}` that print as `"code: message"` (a Lua call of the method and calls
+inside `mare.exec.run` raise the same value). `spi` methods are provider plumbing, not shipped with the
+public types. Service errors carry `error.data.code` from the one vocabulary in `errors` below
+(`invalid_arguments`, `invalid_result`, `method_not_found`, `unavailable`, `cancelled`, `timed_out`,
+`disconnected`, `denied`, `internal`, `unknown_session`, `stale_session`, ...) or a code the service
+declares, and its data in `error.data.data`.
 
-services.list returns each visible service's remote methods with their contract entries.
-services.call {service, method, arguments} reaches the same method through the same access,
-addressing and validation. Lua provides a service as a `mare.Service` class (`ctx:plugin(Class)`;
+`services.list` returns each visible service's remote methods with their contract entries; invoke remote contract methods directly as `service.method` (`services.call` is removed in `3.0`). Lua provides a service as a `mare.Service` class (`ctx:plugin(Class)`;
 the contract comes from the plugin's `contracts` or the constructor's options) and calls its
 methods on the service itself (`ctx.<name>:method(...)`).
 
-A host declares capabilities.services=true, then services.register {name, methods, replace?}.
-Service names are lowercase letters, digits, `_` and `-`, and never a protocol root (services,
-service, registrations, initialize, shutdown, events, event, callback, peer). For a service that
+A host declares `capabilities.callbacks: true`, then `services.register {name, methods, replace?, scope?, session_id?}`.
+Service names are lowercase letters, digits, `_` and `-`, and never a protocol root (`services`,
+`service`, `registrations`, `initialize`, `shutdown`, `events`, `event`, `callback`, `peer`). For a service that
 already has a contract (built in, declared by a plugin, or registered earlier) the remote
-implements that contract, and only when every method can cross the wire (no spi methods, no
-registering methods, every method typed; so theme and llm cannot be provided remotely yet): omit parameters, result, param_order, expose, access and scope (or repeat them exactly):
-they come from the contract. For a new service each method declares parameters,
-result, param_order?, optional?, doc? and the contract model's expose? (both, the default for a
-registration; remote; lua), access? (primary, the default: never grantable to a peer, even by a
-broad `peer.allow` pattern; or peer) and scope? (host, the default; workspace; session: callers
-pass session_id and the callback carries the session it is bound to); param_order names declared properties in positional
-Lua order and properties it leaves out travel in a trailing opts table (never overriding a
+implements that contract, and only when every method can cross the wire (no `spi` methods, no
+registering methods, every method typed; so `theme` and `llm` cannot be provided remotely yet): omit `parameters`, `result`, `param_order`, `expose`, `access` and `scope` (or repeat them exactly):
+they come from the contract. For a new service each method declares `parameters`,
+`result`, `param_order?`, `optional?`, `doc?` and the contract model's `expose?` (`both`, the default for a
+registration; `remote`; `lua`), `access?` (`primary`, the default: never grantable to a peer, even by a
+broad `peer.allow` pattern; or `peer`) and `scope?` (`host`, the default; `workspace`; `session`: callers
+pass `session_id` and the callback carries the session it is bound to); `param_order` names declared properties in positional
+Lua order and properties it leaves out travel in a trailing `opts` table (never overriding a
 positional one). A remote backend is unconfined: that is a property of the provider, not of the
-contract. Replacement is explicit. Registration returns {id,name}; services.unregister {id}
-returns {removed} for that connection only. Reverse service.call carries registration_id,
-service, method, arguments and optional server-derived caller_id. This ID is correlation, never
+contract. Replacement is explicit. Registration returns `{id, name}`; `registrations.release {registration_id}` releases it. Reverse callbacks arrive as `callback.call {registration_id, callback: <method>, session_id?, turn_id?, call_id?, caller_id?, arguments}`. `caller_id` is correlation, never
 a permission grant. Reply with the declared JSON result or a JSON-RPC error. A reply requires
-exactly one result/error; explicit result:null differs from a missing member.
+exactly one result/error; explicit `result: null` differs from a missing member.
 
 Peers: an access = primary method is never callable by a peer, whatever peer.allow says. An
 access = peer method is callable when peer.allow grants its name (theme.select, theme.*); the

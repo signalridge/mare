@@ -126,9 +126,9 @@ return {
 
 | サービス | 提供元 | 役割 |
 |---|---|---|
-| `agent` | `agent` | エージェントループを実行します: `prompt`、`steer`、`follow_up`、`abort`、`busy`、`messages`。 |
+| `agent` | `agent` | エージェントループを実行します: `prompt`、`try_prompt`、`steer`、`follow_up`、`abort`、`busy`、`list_messages`。 |
 | `llm` | `llm` | プロバイダーのレジストリ、モデルカタログ、パラメーター: `current`、`set_model`、`resolve`、`recent`、`cycle_param`。 |
-| `session` | `session` | ディスク上のセッションツリー: `info`、`new`、`load`、`fork`、`list`、`entries`、`record`、`records`。 |
+| `session` | `session` | ディスク上のセッションツリー: `info`、`create`、`load`、`fork`、`list`、`list_items`、`add_record`、`list_records`。 |
 | `context` | `context` | システムプロンプトの組み立て: `section`、`remove`、`variable`、`system_prompt`、`skills`、`templates`。 |
 | `compact` | `compact` | 段階的なコンテキストのコンパクション: `run`、`register_stage`、`measure`、`threshold`。 |
 | `tools` | `tools` | ツールのレジストリと、保護された唯一の実行経路: `register`、`shadow`、`command`、`get`、`list`、`execute`、`disable`、`enable`。 |
@@ -159,11 +159,11 @@ ctx:on("model/changed", function(ev)
 end)
 ```
 
-waterfall のリスナーは、現在の値とイベントのその他の引数を受け取り、最後に `next` を受け取ります。`next(value)` はその値で後のリスナーを実行し (`next()` は現在の値を保ちます)、その結果を返します。リスナーの戻り値が結果になります。`next` を呼ばないリスナーは、そこでチェーンを終わらせます。
+リスナーは一律に `(data, ev)` を受け取ります。waterfall では `ev.next(data)` がそのペイロードテーブルで後のリスナーを実行し（`ev.next()` は現在の値を維持）、その結果を返します。リスナーの戻り値が最終結果になり、`ev.next` を呼ばないリスナーはそこでチェーンを終わらせます。
 
 ```lua
-ctx:on("context/system", function(text, model, next)
-  return next(text .. "\nAnswer in English.")
+ctx:on("context/system", function(data, ev)
+  return ev.next({ text = data.text .. "\nAnswer in English.", model = data.model })
 end)
 ```
 
@@ -226,10 +226,10 @@ end)
 |---|---|---|
 | `app/ready` | notify | UI の準備ができました。 |
 | `app/shutdown` | notify | 正常終了。リスナーの完了が待たれます。 |
-| `session/start` | notify | `{ id, path, resumed }` |
+| `session/started` | notify | `{ id, path, resumed }` |
 | `agent/step-ready` | policy | `{ id, step, cancel, turn_id }`。各モデルリクエストの前。deny で実行を止める。 |
 | `agent/step-committed` | notify | `{ id, step, turn_id }`。ステップの参加者状態のコミット後。 |
-| `agent/settled` | notify | `{ turn_id, busy }`。その実行の `agent/end` リスナーがすべて戻った後に発行。別の実行や外側の `agent/end` 配信が続いている間は `busy` が true。 |
+| `agent/settled` | notify | `{ turn_id, busy }`。その実行の `turn/completed` リスナーがすべて戻った後に発行。別の実行や外側の `turn/completed` 配信が続いている間は `busy` が true。 |
 | `agent/turn-stopping` | bail | メッセージを返すと、ループが続行されます。 |
 | `request/prepare` | checked notify | `{ model, cancel }`。プロンプトの最初のリクエストの前。エラーはリクエストを止めます。 |
 | `request/ready` | policy | deny はリクエストを止めます。`not sent: <reason>` と表示されます。 |
@@ -252,7 +252,7 @@ end)
 | `theme/palette` | waterfall | スタイルが組み立てられる前に、フレーバーのパレットを調整します。 |
 | `ui/caps` | waterfall | ターミナルの機能を追加または上書きします。 |
 | `ui/commit:before` | waterfall | スクロールバックに入ろうとしている `{ lines }`。 |
-| `pkg/done` | notify | パッケージ操作の後の `{ action, ok }`。 |
+| `pkg/completed` | notify | パッケージ操作の後の `{ action, name?, status }`。 |
 | `reload/done` | notify | `/reload` の後の `{ added, removed, replaced, reloaded, notices }`。 |
 | `kernel/reloaded` | notify | プラグインが再読み込みされました。 |
 | `kernel/error` | notify | `{ message, plugin, event, what, error }`: リスナー、タスク、タイマー、破棄フックが失敗しました。 |

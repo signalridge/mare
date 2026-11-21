@@ -27,7 +27,7 @@ Defined in `types/mare/services/agent.gen.lua`, `types/mare/services/agent.lua`.
 | `ctx.agent:queue_list()` | Queued inputs in delivery order (steer items first, then follow-ups; image metadata only, unpaged as queues are small). |
 | `ctx.agent:queue_remove(id)` | Remove one queued input by id and return its item metadata. |
 | `ctx.agent:prompt(text, opts)` |  |
-| `ctx.agent:try_prompt(text, expected, opts)` | Atomically reserve a distinct whole run only for this exact session incarnation. Synchronous admission; never queues or injects text when busy/stale/rejected. started owns a fresh turn_id; agent/start and agent/end carry that ID. Use session:info() for identity. Ephemeral sessions are supported; read-only, unstable, switching, poisoned or persistence-faulted sessions reject admission. Automatic admission is rejected while a cancelled run is settling; a later explicit resume may try again. |
+| `ctx.agent:try_prompt(text, expected, opts)` | Atomically reserve a distinct whole run only for this exact session incarnation. Synchronous admission; never queues or injects text when busy/stale/rejected. started owns a fresh turn_id; turn/started and turn/completed carry that ID. Use session:info() for identity. Ephemeral sessions are supported; read-only, unstable, switching, poisoned or persistence-faulted sessions reject admission. Automatic admission is rejected while a cancelled run is settling; a later explicit resume may try again. |
 | `ctx.agent:steer(text, opts)` |  |
 | `ctx.agent:follow_up(text, opts)` |  |
 | `ctx.agent:abort(opts)` | Cancel the active run and durably remove queued input. Connected editors receive the full drafts above any newer draft; callers receive the original entries, including attachments. |

@@ -208,10 +208,10 @@ function mare.status.hook(def) end
 -- arguments or free-form text.
 -- The full in-process bookkeeping result (permissions, amendments, child origin, rule_token) is the
 -- separate `pipeline/approval-decided`, not a public event: frontend taps and RPC hooks never get it.
--- agent/tool-start public uses the original model call; its full rewritten started call is local.
+-- item/started tool_call uses the original model call; its full rewritten started call is local.
 -- Policy dispatch taps carry only {dispatch="policy"}; authorized policy hooks retain full inputs.
 -- conversation/opened {id, session_id, model}: independent ephemeral side conversation created.
 -- conversation/changed {id, session_id, selected, parent_status}: selection or parent state changed.
--- conversation/stream {id, session_id, turn_id, event}: side text/tool output; never agent/stream.
+-- conversation/stream {id, session_id, turn_id, event}: side text/tool output; never item/delta.
 -- conversation/settled {id, session_id, turn_id, prompt?, text?, message?, error?}: a side turn finished.
 -- conversation/closed {id, session_id}: cancellation requested and ephemeral history discarded.

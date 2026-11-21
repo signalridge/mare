@@ -18,7 +18,7 @@ Print the JSON Schemas for the protocol with:
 mare rpc schema > mare-rpc.schema.json
 ```
 
-The output is a catalog, not a schema for one whole message. Its top-level keys are `envelope`, `methods`, `callbacks`, `notifications`, `errors` and `headless`, plus `protocolVersion`. Entries point at each other with `$ref`, so resolve them against the complete catalog. Field names in RPC params and results are camelCase.
+The output is a catalog, not a schema for one whole message. Its top-level keys are `envelope`, `methods`, `callbacks`, `notifications`, `clientNotifications`, `errors` and `headless`, plus `protocolVersion`. Entries point at each other with `$ref`, so resolve them against the complete catalog. Field names follow each schema: top-level JSON-RPC/handshake/prompt fields (`protocolVersion`, `callbackTimeoutMs`, `turnId`) use camelCase, while `session_id`, `registration_id`, events and contract service methods use snake_case.
 
 ## A minimal client
 
@@ -89,7 +89,7 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
   "protocolVersion":"3.0",
   "client":{"name":"my-host","version":"1.0"},
-  "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"services":false},
+  "capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":false},
   "callbackTimeoutMs":30000,
   "approvalTimeoutMs":120000}}
 ```
@@ -98,43 +98,44 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 |---|---|
 | `protocolVersion` | `major.minor`. A malformed value or a different major fails with `unsupported_version`. Omitting it selects the server's current version (see the [RPC reference](../reference/rpc.md)). |
 | `client` | `{name, version?}`, informational. |
-| `capabilities` | The callbacks you answer: `tools`, `hooks`, `ui`, `approvals`, `services`. All default to `false`. mare never sends a callback you did not declare. |
+| `capabilities` | The callbacks you answer: `callbacks` (`callback.call` for tools, hooks, services, providers, web and renderers), `ui`, `approvals`, `elicitation`. All default to `false`. mare never sends a callback you did not declare. |
 | `callbackTimeoutMs` | Deadline for ordinary callbacks (ms). Default 30000, clamped to `1..=3600000`. |
 | `approvalTimeoutMs` | Deadline for human approvals. Without it an approval waits with no deadline. |
 
-The result has the version, `server` (`{name, version}`) and `capabilities`:
+The result has `protocolVersion`, `server` (`{name, version}`), `capabilities`, and (when the process opened a session at startup) `session`:
 
 | Field | Meaning |
 |---|---|
 | `methods` | Host-to-mare methods this connection may call. |
-| `callbacks` | The subset of your declared capabilities that is active. `ui` and `approvals` are `false` on a peer connection. |
+| `callbacks` | The subset of your declared capabilities that is active. `ui`, `approvals` and `elicitation` are `false` on a peer connection. |
+| `session` | Optional startup session descriptor (`id`, `session_epoch`, `path`, `name`, `leaf`). Pass its `id` as `session_id` on session-scoped calls. |
 
-Minor versions add optional fields, methods and events. Removing or renaming something bumps the major version.
+Minor versions add optional fields, methods and events. Removing or renaming something bumps the major version. There is no `2.x` compatibility layer in `3.0` (see [Migrating from 2.x to 3.0](#migrating-from-2x-to-30)).
 
 ## Host to mare methods
 
 | Group | Methods |
 |---|---|
-| Sessions | `session.new`, `session.resume` `{session}`, `session.fork` `{beforeEntry?}`, `session.list` `{all?}`, `session.messages`, `session.entries` |
-| Prompting | `prompt`, `steer` `{text}`, `follow_up` `{text}`, `abort`, `compact` `{instructions?}` |
-| State | `state.get`, `status.get`, `models.list`, `commands.run` `{line}` |
+| Sessions | `session.create`, `session.load` `{session_id}`, `session.get` `{session_id}`, `session.fork` `{session_id, before_entry?}`, `session.list`, `session.list_items` `{session_id}`, `session.add_record`, `session.list_records`, `session.archive`, `session.unarchive`, `session.delete`, `session.rewind`, `session.search`, `session.snapshot`, `session.close` |
+| Prompting | `prompt`, `prompt.try`, `steer` `{text}`, `follow_up` `{text}`, `abort`, `compact` `{instructions?}`, `agent.list_messages` `{session_id}`, `agent.queue_*` |
+| State | `state.get`, `state.snapshot`, `state.compare_exchange`, `status.get`, `models.list`, `flags.list`, `flags.get`, `workspace.get` `{cwd}`, `workspace.set_trust` `{cwd, trusted, save?}`, `commands.run` `{line}` |
 | Options | `options.get` `{keys?, describe?}`, `options.set` `{values}`, `config.describe` `{keys?}` |
-| Extension | `events.list`, `events.subscribe` `{include?, exclude?}`, `tools.register` `{tools}`, `hooks.subscribe` `{hooks}` |
-| Services | `services.list`, `services.call`, `services.register`, `services.unregister`, `registrations.release`; every remote contract method as `service.method` (`theme.*`, `llm.*`, `usage.get`; see `mare rpc schema`) |
-| Output recovery | `spill.list_backends`, `spill.save`, `spill.read`, `spill.remove` |
+| Extension | `events.list`, `events.subscribe` `{session_id?, session_epoch?, last_seq?, include?, exclude?}`, `baseline.read`, `tools.register` `{tools, scope?, session_id?}`, `hooks.subscribe` `{event, callbacks: ["handle"], ...}`, `providers.register` |
+| Services | `services.list`, `services.register`, `registrations.release` `{registration_id}`; every remote contract method directly as `service.method` (`theme.*`, `llm.*`, `usage.get`, `web.*`, `ui.*`; see `mare rpc schema`) |
+| Output recovery | `spill.list_backends`, `spill.save`, `spill.read`, `spill.delete` |
 | Lifecycle | `initialize`, `shutdown` |
 | Peer | `peer.info`, `peer.message` (see [Peer sockets](#peer-sockets)) |
 
 ### Prompting
 
-`prompt` takes `{text, attachments?, content?, wait?, requestId?}` and returns `{started, queued, turnId?, result?}`.
+`prompt` takes `{session_id?, text, attachments?, content?, wait?, requestId?, outputSchema?}` and returns `{started, queued, turnId?, result?}`.
 
-- Without `wait`, the response arrives at once and you follow progress through `event` notifications. With `wait: true`, it arrives after the turn and `result` holds `{text, messages, usage, error?}`.
+- Without `wait`, the response arrives at once and you follow progress through `event` notifications. With `wait: true`, it arrives after the turn and `result` holds `{text, messages, usage, structured?, error?}`.
 - If the agent is busy, the prompt is queued as a follow-up: `queued: true` and no `turnId`.
 - `attachments` items are `{kind?, path?, data?, mime?, url?, name?}` with `kind` one of `file`, `image`, `video`, `audio`. Video or audio input fails with `unsupported`.
 - `requestId` makes the call idempotent per session. Repeating it with the same content returns the first `turnId` with `duplicate: true` and starts no turn. The same id with different content fails with `request_id_conflict`. An empty id, or one longer than 1024 UTF-8 bytes, is rejected with `-32602` before anything runs.
 
-`steer` injects text into the running turn. `follow_up` queues it for after the turn. `abort` interrupts the turn and cancels any pending `tool.call`.
+`steer` injects text into the running turn. `follow_up` queues it for after the turn. `abort` interrupts the turn and cancels any pending `callback.call`.
 
 ### Options
 
@@ -148,11 +149,11 @@ Minor versions add optional fields, methods and events. Removing or renaming som
    "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}]}}
 ```
 
-Registered tools sit beside the built-ins. You need `capabilities.tools: true`; mare answers by calling `tool.call` (below). Tools and hooks a connection registered are removed when it disconnects.
+Registered tools sit beside the built-ins and return `{ids}`. You need `capabilities.callbacks: true`; mare invokes registered tools through `callback.call` with `callback: "execute"` and `arguments: {name, callId, arguments, idempotencyKey?, cwd?}`, expecting `{content, isError?, terminate?}`. While in flight, stream partial progress with `callback.update {id, partial}` using the `callback.call` JSON-RPC request `id`. Release a registration with `registrations.release {registration_id}` (which returns `{}`); registrations a connection holds are also removed when it disconnects.
 
 ### Hooks
 
-`hooks.subscribe {event, priority?, prepend?, timeout_ms?, callbacks: ["handle"]}` requires `capabilities.callbacks: true` and returns `{registration_id}` (release via `registrations.release`). `prepend: true` (or `priority > 0`) puts the listener before earlier listeners. `agent/queue` and `status/changed` use `emit`; `request/prepare` uses `serial`; `request/build`, `tool/result`, and `tool/rewrite` use `waterfall`. Decision points such as `request/ready`, `tool/before`, `tool/approval`, and `net/approval` use `policy`. All modes invoke the `handle` callback via `callback.call` with `arguments: {event, mode, args}`.
+`hooks.subscribe {event, priority?, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` requires `capabilities.callbacks: true` and returns `{registration_id}` (release via `registrations.release`). `prepend: true` (or `priority > 0`) puts the listener before earlier listeners. `agent/queue` and `status/changed` use `emit`; `request/prepare` uses `serial`; `request/build`, `tool/result`, and `tool/rewrite` use `waterfall`. Decision points such as `request/ready`, `tool/before`, `tool/approval`, and `net/approval` use `policy`. All modes invoke the `handle` callback via `callback.call` with `arguments: {event, mode, args}`.
 
 ## Callbacks from mare
 
@@ -160,15 +161,16 @@ mare sends these as requests. Answer each with a result or an error.
 
 | Callback | Params | Result |
 |---|---|---|
-| `tool.call` | `{name, callId, arguments}` | `{content, isError?, terminate?}`. `content` is a string or a list of `{type:"text", text}` and `{type:"image", data, mime}` blocks. A missing or invalid `content` becomes a tool error, never an empty success. When every result of a tool batch sets `terminate: true`, the run stops instead of asking the model again (`agent/turn-stopping` still decides). |
-| `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision, amendment?, reason?}` |
-| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, arguments}` | declared callback return value (`null`, `{"next":true}`, `{"value":...}`) |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | Declared return value for the registration: for tools `{content, isError?, terminate?}` (when every result of a batch sets `terminate: true`, the run stops unless `agent/turn-stopping` continues); for hooks `null`, `{"next":true}`, or `{"value":...}`; for registered services/providers/web/renderers their declared JSON result |
+| `approval.request` | `{kind: "tool"\|"network", approvalId?, callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?, requestedPermissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
+| `mcp.elicitation` | `{server, requestId?, mode?, message, requestedSchema?, url?, elicitationId?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = cancelled) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (`null` = cancelled) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
-| `service.call` | `{registrationId, service, method, arguments, callerId?}` | the declared JSON result |
+| `ui.editor` | `{title, prefill}` | `{text}` (`null` = cancelled) |
+| `ui.questions` | `{questions}` | `{answers}` |
 
-For a long-running `tool.call`, send `tool.update` notifications `{callId, partial}` with `partial` an object such as `{"output": "..."}`.
+For a long-running `callback.call` (such as a host tool or registered provider stream), send client-to-mare `callback.update` notifications `{id, partial}`, where `id` is the pending `callback.call` request `id` and `partial` is a JSON value (for tools an object such as `{"output": "..."}`).
 
 ### Approvals
 
@@ -206,6 +208,7 @@ mare sends `$/cancelRequest {id}` when a callback is no longer active. Dismiss i
 | `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` matches the `prompt` result. `seq` increments contiguously per `(session_id, session_epoch)`. |
 | `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | Sent immediately after `events.subscribe` when `mode = "baseline"`, and immediately after `lagged` for an evicted cursor. |
 | `lagged` | `{from_seq, to_seq}` | Evicted cursor gap before the host cuts and sends a fresh `snapshot`. |
+| `dropped` | `{count}` | Count of unretained `lossy` or refused events omitted from the stream. |
 | `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` is `idle`, `working` or `blocked`. Sent to every connection regardless of `events.subscribe`, and also selectable via `events.subscribe`. Ignore a `seq` lower than the last one you saw. |
 | `ui.notify` | `{text, ...}` | A message for the user. |
 | `stream.failed` | `{error}` | The event stream is incomplete and the connection will close. |
@@ -286,3 +289,18 @@ printf 'see the diff in /tmp/x.patch' | mare peer send --to main
 ```
 
 `--to` takes a socket path or a registered session name. Without it, mare uses `$MARE_PEER_SOCKET`, which tools and hooks started by a mare session inherit. The command prints the resulting status (`held`, `delivered` or `handled`) and exits 0 when the receiver accepted the message. Text comes from the arguments, or from stdin when there are none.
+
+## Migrating from 2.x to 3.0
+
+Protocol `3.0` is a clean break with no `2.x` compatibility shims:
+
+| Area | Removed in 3.0 | Replacement in 3.0 |
+|---|---|---|
+| Handshake | `"protocolVersion": "2.x"`, `capabilities.{tools, hooks, services}` | `"protocolVersion": "3.0"`, `capabilities.callbacks: true` (covers all registered callbacks). `initialize` returns startup session info in `session`. |
+| Reverse callbacks | `tool.call`, `hook.call`, `hook.notify`, `hooks.next`, `service.call`, `provider.stream`, `web.call`, `message.validate`, `message.render`, `entry.render`, `markdown.transform_call` | Uniform `callback.call {registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` |
+| Streaming progress | `tool.update`, `provider.stream_delta` | Client notification `callback.update {id, partial}` keyed by the active `callback.call` `id` |
+| Registration release | `tools.unregister`, `hooks.unregister`, `services.unregister`, `events.unsubscribe`, `fs.unwatch`, etc., `{removed}` result | Uniform `registrations.release {registration_id}` returning `{}` (`EmptyResult`) |
+| Service invocation | `services.call {service, method, arguments}` | Call every remote contract method directly as `service.method` |
+| Sessions & addressing | `session.new`, `session.resume`, `session.entries`, `session.messages`, `session.record`, `session.records`, `generation` | `session.create`, `session.load`, `session.list_items`, `agent.list_messages`, `session.add_record`, `session.list_records`; pass `session_id` explicitly and use `session_epoch` + `seq` for stream replay/resync |
+| Protocol events | `agent/start`, `agent/end`, `agent/turn-*`, `agent/message*`, `agent/tool-*`, `agent/stream`, `agent/error`, `llm/retry`, `session/entry`, `session/start`, `pkg/done` | `turn/started`, `turn/completed`, `step/*`, `item/{started,delta,completed}`, `queue/changed`, `subagent/*`, `session/started`, `pkg/completed`; Lua listeners take `(data, ev)` with `ev.next(...)` |
+| Peers | `peer.client_*`, `peer.idle_*`, `peer.notify_when_idle` | `status/changed` under `events.subscribe` and `status.get` |
