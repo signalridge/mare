@@ -1,3 +1,4 @@
+// exec-ctx: not a tool entry (read helpers split from fs.rs; gated by callers in fs/lua_api.rs and store/attachments.rs)
 //! File reading and binary sniffing helpers for `mare.fs`.
 
 use std::path::Path;
