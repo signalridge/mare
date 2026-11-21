@@ -1,6 +1,58 @@
 use super::*;
 use crate::rpc::rpc_harness::{HOST_LOCK, TestRpc, rpc_read, rpc_send, test_host};
 
+#[tokio::test]
+async fn rpc_tool_access_path_arg_is_validated_and_bound_to_the_call() {
+    tokio::task::LocalSet::new().run_until(async {
+        let _guard = HOST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("input.txt"), "test data").unwrap();
+        let host = test_host(dir.path()).await;
+        let TestRpc { server, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
+        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"capabilities":{"callbacks":true}}})).await;
+        while rpc_read(&mut cr).await["id"] != 1 {}
+        for (id, spec) in [
+            (2, json!({"kind":"file","op":"read","path_arg":"path","recursive":true})),
+            (3, json!({"kind":"file","op":"read","path_arg":"missing","recursive":false})),
+            (4, json!({"kind":"file","op":"read","pathArg":"path","recursive":false})),
+        ] {
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":id,"method":"tools.register","params":{"tools":[{
+                "name":"remote-path", "description":"remote read", "parameters":{"type":"object",
+                    "properties":{"path":{"type":"string"}},"required":["path"]}, "access":[spec]
+            }]}})).await;
+            let reply = loop { let msg = rpc_read(&mut cr).await; if msg["id"] == id { break msg; } };
+            assert_eq!(reply["error"]["code"], codes::INVALID_PARAMS, "{reply}");
+        }
+        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"tools.register","params":{"tools":[{
+            "name":"remote-path", "description":"remote read", "parameters":{"type":"object",
+                "properties":{"path":{"type":"string"}},"required":["path"]},
+            "access":[{"kind":"file","op":"read","path_arg":"path","recursive":false}]
+        }]}})).await;
+        let reply = loop { let msg = rpc_read(&mut cr).await; if msg["id"] == 5 { break msg; } };
+        assert!(reply.get("error").is_none(), "{reply}");
+        let lua = host.lua();
+        lua.globals().set("RPC_TEST_CTX", host.kernel.host_ctx().unwrap()).unwrap();
+        lua.globals().set("RPC_TEST_TOOLS", host.service_table("tools").unwrap()).unwrap();
+        let (refused, state, path, unconfined): (bool, String, String, bool) = lua.load(r#"
+            local seen
+            RPC_TEST_CTX:get("policy"):voter("tool/before", function(call, info)
+                if call.name == "remote-path" then seen = info; return { decision = "deny", reason = "test" } end
+            end)
+            local r = RPC_TEST_TOOLS:execute({ id = "rpc-access", name = "remote-path", arguments = { path = "input.txt" } })
+            return r.refused == true, seen and seen.access_state, seen and seen.access[1].physical,
+                seen and seen.unconfined == true
+        "#).eval_async().await.unwrap();
+        assert!(refused && unconfined);
+        assert_eq!(state, "declared");
+        assert_eq!(std::path::Path::new(&path), dunce::canonicalize(dir.path().join("input.txt")).unwrap());
+        drop(cw);
+        server.abort();
+        let _ = server.await;
+        host.shutdown().await;
+    }).await;
+}
+
 /// Remote voters on decision points (A3: a remote participant in a policy decision point the
 /// policy service lists): without `capabilities.callbacks` nothing subscribes; a deny, `false`,
 /// a malformed or a missing answer is a deny; a withdrawn capability turns an existing voter into a

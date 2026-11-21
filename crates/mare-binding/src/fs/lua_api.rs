@@ -14,6 +14,7 @@ use super::{mtime, resolve};
 pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     let t = lua.create_table()?;
     install_path_ops(lua, &t, &cwd)?;
+    super::path_glob::install(lua, &t, &cwd)?;
     install_read_ops(lua, &t, &cwd)?;
     install_write_ops(lua, &t, &cwd)?;
     install_dir_ops(lua, &t, &cwd)?;
@@ -77,16 +78,53 @@ fn fs_policy_nil_err(lua: &Lua, e: mlua::Error) -> mlua::Result<MultiValue> {
 }
 
 fn resolve_and_check_exec_read(lua: &Lua, path: &Path) -> mlua::Result<PathBuf> {
-    let physical = crate::ossandbox::resolve(path);
+    let physical = crate::ossandbox::resolve(path).map_err(rt_err)?;
     super::read::check_with_resolved(path, &physical, |target| {
         crate::exec_ctx::check(lua, "read", &target.to_string_lossy())
     })?;
     Ok(physical)
 }
 
+/// Resolve under the current execution policy, including host-protected paths and deny-read.
+pub fn resolve_policy_path(lua: &Lua, path: &Path) -> mlua::Result<mare_shared::paths::ResolvedPath> {
+    let active = crate::exec_ctx::active(lua)?;
+    let policy = active.as_ref().map(|a| a.policy.clone()).or_else(|| crate::ossandbox::current(lua));
+    let protected = policy.as_ref().map(|_| crate::ossandbox::access::ProtectedHostMatcher::load());
+    let checked = mare_shared::paths::resolve_path_checked(path, |part| {
+        if let Some(policy) = &policy {
+            let denied = policy.deny_read.iter().any(|d| {
+                d.is_dir.is_none()
+                    || crate::realpath::path_within(part, &d.input)
+                    || crate::realpath::path_within(part, &d.target)
+            });
+            let host_secret = protected.as_ref().is_some_and(|m| m.matches_part(part));
+            if denied || host_secret {
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "path metadata is denied"));
+            }
+        }
+        Ok(())
+    })
+    .map_err(rt_err)?;
+    if let Some(active) = &active {
+        for path in [&checked.logical, &checked.physical] {
+            crate::exec_ctx::check_with(lua, active, "read", &path.to_string_lossy())?;
+        }
+    }
+    Ok(checked)
+}
+
 fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set("resolve", lua.create_function(move |_, p: String| Ok(resolve(&c, &p).to_string_lossy().into_owned()))?)?;
+    let c = cwd.to_path_buf();
+    t.set(
+        "project_root",
+        lua.create_function(move |lua, ()| {
+            let root = mare_shared::project::resource_root(&c).root.unwrap_or_else(|| c.clone());
+            crate::exec_ctx::check(lua, "read", &root.to_string_lossy())?;
+            Ok(root.to_string_lossy().into_owned())
+        })?,
+    )?;
     // relative(p) -> p without the cwd in front when it lies below it, else p as given (what
     // tool results and views show; Windows spellings of the cwd fold to one: relpath.rs)
     let base = cwd.to_string_lossy().into_owned();
@@ -94,15 +132,39 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
         "relative",
         lua.create_function(move |_, p: String| Ok(crate::relpath::relative_to(&p, &base).unwrap_or(p)))?,
     )?;
-    // realpath(path) -> canonical path, or the absolute path when it doesn't exist yet
+    // realpath(path) -> physical path, appending only a verified missing suffix
     // (pi file-mutation-queue keys mutations of the same file by realpath)
     let c = cwd.to_path_buf();
     t.set(
         "realpath",
         lua.create_function(move |lua, p: String| {
             let p = resolve(&c, &p);
-            crate::exec_ctx::check(lua, "read", &p.to_string_lossy())?;
-            Ok(dunce::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned())
+            let resolved = resolve_policy_path(lua, &p)?;
+            Ok(resolved.physical.to_string_lossy().into_owned())
+        })?,
+    )?;
+    let c = cwd.to_path_buf();
+    t.set(
+        "resolve_path",
+        lua.create_function(move |lua, (p, base): (String, Option<String>)| {
+            if p.is_empty() || p.contains('\0') {
+                return Err(rt_err("invalid path"));
+            }
+            let base = base.map(PathBuf::from).unwrap_or_else(|| c.clone());
+            if !base.is_absolute() {
+                return Err(rt_err("path base must be absolute"));
+            }
+            let p = resolve(&base, &p);
+            let path = resolve_policy_path(lua, &p)?;
+            let logical = path.logical.to_str().ok_or_else(|| rt_err("path is not valid UTF-8"))?;
+            let physical = path.physical.to_str().ok_or_else(|| rt_err("path is not valid UTF-8"))?;
+            let out = lua.create_table()?;
+            out.set("logical", logical)?;
+            out.set("physical", physical)?;
+            let identity = mare_store::file_identity(&path.existing_ancestor)
+                .ok_or_else(|| rt_err("cannot determine path identity"))?;
+            out.set("identity", identity)?;
+            Ok(out)
         })?,
     )?;
     let c = cwd.to_path_buf();

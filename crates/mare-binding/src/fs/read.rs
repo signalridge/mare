@@ -159,7 +159,7 @@ pub(super) fn check_read_with_symlink(
     path: &Path,
     cwd: &Path,
 ) -> std::io::Result<std::path::PathBuf> {
-    let physical = crate::ossandbox::resolve(path);
+    let physical = crate::ossandbox::resolve(path)?;
     check_read_resolved(policies, path, &physical, cwd)?;
     Ok(physical)
 }

@@ -376,7 +376,7 @@ impl Host {
         let rule_token = if source == "cancelled" {
             None
         } else {
-            vote.get("amendment").map(|r| proposed_rule::approve(self.lua(), r))
+            vote.get("amendment").and_then(|r| proposed_rule::approve(self, r, &call, &info))
         };
         let decision = match (s(&vote, "decision").as_deref(), vote.get("unavailable"), vote.get("abort")) {
             (Some("allow"), _, _) => s(&vote, "grant").unwrap_or_else(|| "allow".into()),
@@ -384,7 +384,7 @@ impl Host {
             (_, _, Some(serde_json::Value::Bool(true))) => "abort".into(),
             _ => "deny".into(),
         };
-        let result_event = serde_json::json!({
+        let mut result_event = serde_json::json!({
             "call": call,
             "info": info,
             "child_approval_id": ticket,
@@ -397,21 +397,8 @@ impl Host {
             "reason": vote.get("reason"),
             "origin": origin,
         });
-        let local_result = match mare_shared::lua::json_to_lua(self.lua(), &result_event) {
-            Ok(value) => value,
-            Err(_) => {
-                let _ = reply.send(child_events::ChildApprovalReply {
-                    vote: child_unavailable("approval audit could not be published"),
-                    human_approved: false,
-                });
-                return;
-            }
-        };
-        // One terminal state per approval, fixed here before any listener sees it: the
-        // cancellation check above (no await since) decided between this result and
-        // `cancelled`. Publication then completes even if the child is cancelled meanwhile —
-        // observers never get a second, contradictory result for the same approval.
-        // the full in-process value under its own process-only name; the public projection below
+        // The public requested event can yield; recheck cancellation and the frozen access
+        // afterward, before publishing the one terminal result or a reusable rule.
         let requested_emitted =
             req_opts.as_ref().and_then(|t| t.get::<Option<bool>>("requested").ok().flatten()).unwrap_or(false);
         let call_id = call.get("id").and_then(|v| v.as_str()).map(str::to_string);
@@ -425,6 +412,40 @@ impl Host {
             )
             .await;
         }
+        let invalid_access = if vote.get("decision").and_then(|v| v.as_str()) == Some("allow") {
+            if reply.is_closed() {
+                Some("sub-agent cancelled".to_owned())
+            } else {
+                shared_rule::validate_access(self, &call, &info).err()
+            }
+        } else {
+            None
+        };
+        if let Some(err) = invalid_access {
+            if let Some(token) = rule_token {
+                proposed_rule::revoke(self.lua(), token);
+            }
+            let cancelled = reply.is_closed();
+            vote = serde_json::json!({ "decision": "deny", "reason": err });
+            source = if cancelled { "cancelled" } else { "policy" };
+            human_approved = false;
+            result_event["decision"] = "deny".into();
+            result_event["source"] = source.into();
+            result_event["reason"] =
+                if cancelled { "sub-agent cancelled" } else { "child access changed before approval" }.into();
+            result_event["amendment"] = serde_json::Value::Null;
+            result_event["rule_token"] = serde_json::Value::Null;
+        }
+        let local_result = match mare_shared::lua::json_to_lua(self.lua(), &result_event) {
+            Ok(value) => value,
+            Err(_) => {
+                let _ = reply.send(child_events::ChildApprovalReply {
+                    vote: child_unavailable("approval audit could not be published"),
+                    human_approved: false,
+                });
+                return;
+            }
+        };
         self.kernel.emit("pipeline/approval-decided", MultiValue::from_vec(vec![local_result])).await;
         // A rule no listener took is withdrawn; a taken one was persisted as approved.
         if let Some(token) = rule_token {
@@ -866,8 +887,9 @@ mod tests {
                 .exec()
                 .unwrap();
 
-                let call = serde_json::json!({"id":"c1","name":"bash","arguments":{"mode":null}});
-                let info = serde_json::json!({});
+                let call = serde_json::json!({"id":"c1","name":"bash","arguments":{"mode":null},
+                    "snapshot":"snapshot", "approval_key":"key", "access":{"state":"unknown"}});
+                let info = serde_json::json!({"access_state":"unknown", "access_version":1, "tool_version":1});
                 let verdict = serde_json::json!({"decision":"ask"});
 
                 let policy_vote =

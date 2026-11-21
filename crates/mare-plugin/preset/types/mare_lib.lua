@@ -421,6 +421,12 @@ M.APPLY_PATCH_MODEL_DEFAULTS = {}
 ---@return boolean
 function M.is_json_array(t) end
 
+--- True (plus element count) when `value` is a table whose keys are dense integers `1..n` (`0..n`).
+---@param value any
+---@return boolean
+---@return integer
+function M.is_dense_list(value) end
+
 ---@param t any
 ---@return boolean
 function M.has_error_field(t) end

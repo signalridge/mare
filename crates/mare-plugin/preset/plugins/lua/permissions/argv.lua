@@ -5,13 +5,26 @@ return function(D)
 	-- rules
 	---------------------------------------------------------------------------
 	-- The execution directory is passed per call, never shared across concurrent votes.
-	local function glob_ok(pattern, cwd)
+	local function glob_ok(pattern, cwd, conservative)
 		if not pattern then
 			return true
 		end
 		local here = cwd or mare.cwd
-		local p = mare.fs.resolve((pattern:gsub("/%*%*$", "")))
-		return here == p or string.sub(here, 1, #p + 1) == p .. "/"
+		local globs = D.rules.path_globs(pattern)
+		if not globs then
+			return false
+		end
+		for _, glob in ipairs(globs) do
+			local literal = glob:literal()
+			if literal then
+				if mare.fs.path_within(here, literal, conservative == true) then
+					return true
+				end
+			elseif glob:matches(here, conservative == true) or glob:covers_recursive(here, conservative == true) then
+				return true
+			end
+		end
+		return false
 	end
 	-- Executable key (Codex execpolicy): basename and platform case normalization.
 	-- Only deny/prompt matching may use the core's unwrapped command; allow rules and session
@@ -70,7 +83,7 @@ return function(D)
 				end
 			end
 		end
-		return glob_ok(rule.cwd, cwd)
+		return glob_ok(rule.cwd, cwd, rule.decision ~= "allow")
 	end
 
 	return { norm_argv = norm_argv, argv_match = argv_match, exe_key = exe_key, cwd_ok = glob_ok }

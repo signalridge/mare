@@ -14,7 +14,7 @@ use super::roots::root_missing;
 use super::session::{PolicyState, current, generation, set_current};
 use super::spec::PolicyUd;
 use super::{Backend, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
-use crate::realpath::{dangling_link, expand, resolve};
+use crate::realpath::{expand, resolve};
 
 /// `mare.proc.sandbox`: `check`, `policy`, `current`, `set_current`, `marker`,
 /// `capabilities`. The same rules as the spawned sandbox.
@@ -303,17 +303,14 @@ fn handle_intersect(lua: &Lua, a: &Value, b: &Value, cwd: &Path) -> mlua::Result
 
 fn handle_within(path: &str, roots: &[String], opts: Option<Table>, cwd: &Path) -> mlua::Result<bool> {
     let p = expand(path, cwd);
-    if dangling_link(&p) {
-        return Ok(false);
-    }
-    let p = resolve(&p);
+    let Ok(p) = resolve(&p) else { return Ok(false) };
     let stable = opts.map(|t| t.get::<Option<bool>>("stable_roots")).transpose()?.flatten().unwrap_or(false);
     Ok(roots.iter().any(|r| {
         let root = expand(r, cwd);
         if stable {
             super::validate_read_grant(&root).is_ok_and(|root| p.starts_with(root))
         } else {
-            p.starts_with(resolve(&root))
+            resolve(&root).is_ok_and(|root| p.starts_with(root))
         }
     }))
 }
@@ -368,7 +365,7 @@ fn handle_capabilities(lua: &Lua, cwd: Option<String>) -> mlua::Result<Table> {
     c.set("explicit_deny_read", crate::deny_read::explicit_capability_line(b, &caps).1)?;
     // SPEC §3.6: a workspace at `cwd` that contains %TEMP% shares its write access with
     // the private temp directory (Windows)
-    if let Some(note) = cwd.and_then(|d| temp_isolation_note(&[resolve(Path::new(&d))])) {
+    if let Some(note) = cwd.and_then(|d| resolve(Path::new(&d)).ok()).and_then(|d| temp_isolation_note(&[d])) {
         c.set("temp", note)?;
     }
     Ok(c)

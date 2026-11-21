@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolsRegisterParams {
+    /// Each tool may declare `access` entries with `kind = "file"`, `op = "read" | "write" | "create" | "delete"`,
+    /// `path_arg` naming a required string property, and `recursive = false`.
     pub tools: Vec<ToolSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<crate::RegistrationScopeKind>,
@@ -30,6 +32,44 @@ pub struct ToolSpec {
     /// one line for the system prompt's tool list
     #[serde(default)]
     pub snippet: Option<String>,
+    /// Complete static file access declarations, bound to required string arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Vec<ToolFileAccess>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolFileAccess {
+    pub kind: ToolAccessKind,
+    pub op: ToolAccessOp,
+    pub path_arg: String,
+    pub recursive: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolAccessKind {
+    File,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolAccessOp {
+    Read,
+    Write,
+    Create,
+    Delete,
+}
+
+impl ToolAccessOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Create => "create",
+            Self::Delete => "delete",
+        }
+    }
 }
 
 /// `tools.register` result (mare → host)
@@ -89,6 +129,23 @@ pub enum ToolResultBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_spec_access_uses_snake_case() {
+        let spec = serde_json::json!({
+            "name": "remote-read", "description": "read", "parameters": {
+                "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
+            },
+            "access": [{ "kind": "file", "op": "read", "path_arg": "path", "recursive": false }]
+        });
+        let parsed: ToolSpec = serde_json::from_value(spec.clone()).unwrap();
+        let encoded = serde_json::to_value(parsed).unwrap();
+        assert_eq!(encoded["access"], spec["access"]);
+        let mut camel = spec;
+        camel["access"][0].as_object_mut().unwrap().remove("path_arg");
+        camel["access"][0]["pathArg"] = "path".into();
+        assert!(serde_json::from_value::<ToolSpec>(camel).is_err(), "pathArg must not be accepted");
+    }
 
     #[test]
     fn host_tool_results_require_typed_content() {

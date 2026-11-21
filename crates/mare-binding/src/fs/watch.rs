@@ -148,7 +148,7 @@ pub(super) async fn start_watch(lua: &Lua, cwd: &Path, raw_path: &str, on_change
     crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
     let policy = active_policy(lua);
     check_policy(policy.as_ref(), "read", &path, cwd).map_err(mlua::Error::runtime)?;
-    let physical = ossandbox::resolve(&path);
+    let physical = ossandbox::resolve(&path).map_err(mlua::Error::external)?;
     crate::exec_ctx::check(lua, "read", &physical.to_string_lossy())?;
     check_policy(policy.as_ref(), "read", &physical, cwd).map_err(mlua::Error::runtime)?;
 

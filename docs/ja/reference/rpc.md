@@ -1783,7 +1783,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `tools` | `ToolSpec[]` | はい |  |
+| `tools` | `ToolSpec[]` | はい | Each tool may declare `access` entries with `kind = "file"`, `op = "read" \| "write" \| "create" \| "delete"`, `path_arg` naming a required string property, and `recursive = false`. |
 | `scope` | `RegistrationScopeKind \| null` |  |  |
 | `session_id` | `string \| null` |  |  |
 

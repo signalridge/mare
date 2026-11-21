@@ -97,6 +97,10 @@ return function(D)
 		end
 		return not inc_empty(out) and out or nil
 	end
+	local function workspace_root()
+		local ok, phys = pcall(mare.fs.realpath, mare.cwd)
+		return (ok and type(phys) == "string" and phys ~= "") and phys or mare.cwd
+	end
 	--- an approval narrows the request, never widens it (Codex session/mod.rs): network only
 	--- if both allow it, paths only inside the request; anything unapproved is dropped
 	local function inc_narrow(req, appr)
@@ -104,7 +108,7 @@ return function(D)
 			return req
 		end
 		if req.all then
-			return appr.all and req or inc_narrow({ network = true, write = { mare.cwd } }, appr)
+			return appr.all and req or inc_narrow({ network = true, write = { workspace_root() } }, appr)
 		end
 		local out = { write = {}, read = {} }
 		if appr.all then
@@ -231,7 +235,7 @@ return function(D)
 		elseif scope == "network" then
 			return { network = true }
 		elseif scope == "workspace-write" then
-			return { write = { mare.cwd } }
+			return { write = { workspace_root() } }
 		end
 		local host = scope:match("^network:(.+)$")
 		if host then
@@ -297,7 +301,7 @@ return function(D)
 	--- the base policy with only file writes widened to the workspace (an approved write
 	--- under read-only): network, reads and sockets stay as they were
 	local function writes_widened(base)
-		return apply_inc(base, { write = { mare.cwd } })
+		return apply_inc(base, { write = { workspace_root() } })
 	end
 	--- widen the current preset's sandbox by one requested scope.
 	--- -> spec | nil, err ; wider = whether approval is needed ; inc = the increment

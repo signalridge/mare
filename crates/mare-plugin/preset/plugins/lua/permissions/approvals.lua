@@ -58,7 +58,9 @@ return function(D)
 					.. tostring(D.rules.command_text(call, info) or "")
 				)
 		end
-		if v.key or v.request or v.permissions then
+		if v.key or v.request or v.permissions or v.amendment then
+			v.revision = D.policy_revision()
+			v.call = copy(call)
 			pending[pending_key(call)] = v
 		end
 		local categories = copy(v.categories or {})
@@ -164,6 +166,36 @@ return function(D)
 		invalidate_context()
 	end)
 
+	local function current_pending(v, call)
+		shared.refresh()
+		if v.revision ~= D.policy_revision() or not v.call or call.snapshot ~= v.call.snapshot then
+			return false
+		end
+		local ok, same = pcall(function()
+			if call.access == nil or v.call.access == nil then
+				return call.access == nil and v.call.access == nil
+			end
+			return mare.json.encode_strict(call.access) == mare.json.encode_strict(v.call.access)
+		end)
+		if not ok or not same then
+			return false
+		end
+		if v.info and v.info.access_state == "declared" then
+			for _, item in ipairs(v.info.access or {}) do
+				local resolved_ok, path = pcall(mare.fs.resolve_path, item.logical)
+				if
+					not resolved_ok
+					or path.logical ~= item.logical
+					or path.physical ~= item.physical
+					or path.identity ~= item.identity
+				then
+					return false
+				end
+			end
+		end
+		return true
+	end
+
 	ctx:on("pipeline/approval-decided", function(ev)
 		local call, d = ev.call, ev.decision
 		local key = call and pending_key(call)
@@ -191,8 +223,14 @@ return function(D)
 			P.streak = { key = nil, n = 0 }
 			return
 		end
+		local own = not (call and call.origin)
+		if own and v and not current_pending(v, call) then
+			pending[key] = nil
+			return
+		end
 		if
 			v
+			and v.key
 			and not v.permissions
 			and (d == "allow_session" or d == "allow_amend")
 			and ev.scope ~= "turn"
@@ -235,7 +273,18 @@ return function(D)
 		if not (v and v.permissions) and d == "allow_amend" and type(ev.amendment) == "table" then
 			local rule = copy(ev.amendment)
 			rule.description = nil
-			local own = not (call and call.origin)
+			if own then
+				local proposed = v and v.amendment and copy(v.amendment)
+				if proposed then
+					proposed.description = nil
+				end
+				local ok, same = pcall(function()
+					return proposed and mare.json.encode_strict(proposed) == mare.json.encode_strict(rule)
+				end)
+				if not ok or not same then
+					return
+				end
+			end
 			if rule.expires == "session" then
 				if own then
 					rule.tool_version = tostring(v and v.tool_version or "")
@@ -244,6 +293,7 @@ return function(D)
 				end
 			elseif not child then
 				if not own then
+					shared.refresh()
 					rule = mare.subagent and mare.subagent.take_rule and mare.subagent.take_rule(ev.rule_token) or nil
 				end
 				if rule then

@@ -1366,14 +1366,15 @@ mare.tool.command {
 
 ```lua
 access = function(args, ctx)
-  return { { kind = "file", op = "read" | "write", path = "...", recursive = false }, ... }
+  return { { kind = "file", op = "read" | "write" | "create" | "delete", path = "...", recursive = false }, ... }
 end
 ```
 
 - MVP 只有 `kind = "file"`。
 - **三种状态分开**：未声明 `access` = 访问未知，只能按工具名写规则，凭据提醒不适用，是否询问仍由现有逻辑决定（预设、规则、缓存、`unconfined`）；声明了且求值成功 = 结果冻结后放进 `tool/before` 的 `info.access`；声明了但求值出错、返回格式不对或路径无法解析 = **拒绝执行**，工具结果写明原因，不降级为未知。
-- **内置工具的声明**：`read` → 读；`ls` → 读（目录本身，非递归）；`write`、`edit` → 读 + 写同一路径（经先读后改保护会读待覆盖的文件）；`apply_patch` → 从补丁头解析出全部路径（不读文件内容）：新增 = 写，删除 = 写，更新 = 读 + 写，移动 = 源读写 + 目标写；补丁解析失败按上面第三种状态处理。
-- RPC 注册的工具可给静态声明（指明哪个参数是路径及其 `op`），不做跨进程回调。
+- **内置工具的声明**：`read`、非递归 `ls` → 读；`write` → 读 + 写 + 创建（可覆盖或创建）；`edit` → 读 + 写。`apply_patch` 用同一个补丁解析器只解析文本：新增 = 读 + 创建，删除 = 读 + 删除，更新 = 读 + 写，移动 = 源读 + 删除、目标写 + 创建；新增与删除也声明读，因为实际预演会读旧文件。解析失败拒绝。
+- RPC 注册的工具可给静态声明 `access = [{kind = "file", op = "read", path_arg = "path", recursive = false}]`；`path_arg` 必须指向参数 schema 中必填的字符串属性，不接受 `pathArg`，不做跨进程回调。远程工具仍是 `unconfined`，不声称本机沙箱约束其实现。
+- 声明在重写和 schema 校验后求值，逻辑路径、物理路径、工具定义和策略版本一起冻结，审批等待后及执行前重新校验；稀疏或非法声明、异常、重入、让出或无法解析均拒绝。
 - 资源声明是权限判断的输入，**不代表并发安全**；并发仍由 `concurrency_safe` 与文件锁决定。
 
 ### 5.7 后台任务（内置，照 dsh）
@@ -1735,8 +1736,10 @@ mare.plugin("permissions", {
 - `prompt`：即使在沙箱里也先问；`forbidden`：直接拒绝，把理由和替代做法交给模型（照 Codex）。
 - **工具规则的 `path` / `op` 键**（2026-11-16 定，决策批 3 PERM-RULES；依赖第 5.6 节的 `access` 声明，未声明 `access` 的工具只能按工具名写规则）：例如 `{ tool = "edit", path = "docs/**", decision = "allow" }`、`{ tool = "read", path = "~/.ssh/**", op = "read", decision = "forbidden" }`。
   - 汇总仍是 forbidden > prompt > allow。一次调用有多条访问时：任一条命中 `forbidden` 即拒；任一条命中 `prompt` 即问；**每一条**都被某条 `allow` 覆盖才算规则放行；
+  - `op = "write"` 是文件变更的上位能力，可覆盖 `write`、`create`、`delete`；`create` 与 `delete` 不互换，也不覆盖一般写入；读需要 `read` 或不限定 `op` 的规则；
   - 递归访问：只有以 `/**` 结尾且前缀包含该目录的 `allow` 才覆盖它；某条 `forbidden` 或 `prompt` 的模式可能匹配到该目录之下时，按该规则的结果处理（相交即从严）。MVP 内置工具里没有递归访问，这条是给第三方工具的契约；
-  - 路径：相对路径相对项目资源根；`~` 和绝对路径照字面。匹配时原始规范化路径与真实路径都算，任一命中 `forbidden` / `prompt` 即生效，而 `allow` 要求两者都被覆盖；新建文件用最近存在的祖先解析；解析不了不算被 `allow` 覆盖；
+  - 规则相对路径锚定项目资源根（没有则用会话 cwd），访问相对路径按工具实际冻结 cwd 解析。匹配原始规范路径与真实路径：任一命中 `forbidden` / `prompt` 即生效，`allow` 要求两者都被覆盖。新建文件只在验证已有祖先后追加缺失后缀；悬空链接、循环、权限错误、非目录祖先和缺失部分之后的 `..` 均拒绝。未声明访问时，路径限定 allow 不匹配，无法判断的路径拒绝或询问规则按拒绝处理；
+  - 配置和动态规则入口拒绝无效字段或模式；持久文件保留原数据，无法识别的 allow 不参与授权，无法判断的 prompt/forbidden 按匹配工具拒绝；无法确定工具时拒绝该源的所有调用。读取或版本错误不沿用旧 allow；
   - 工具规则只管该工具，不是跨工具的硬拒绝（`read` 上的 `forbidden` 不管 `bash`）；
   - 规则来源维持现有几处（第七部分），不新增：命令行用 `--set plugins.permissions.rules=...`，受信任项目的 `.mare/init.lua` 可以写规则；不做“把批准写进项目目录”；审批框不给“总是拒绝”；
   - URL 规则不进 MVP（工具审批的 URL 规则与网络授权层的关系要单独设计）。
@@ -1761,6 +1764,7 @@ mare.plugin("permissions", {
 - **覆盖**：声明了 `access` 的工具（`read`、`write`、`edit`、`ls`、`apply_patch`，第 5.6 节）的每一条文件访问；shell 命令里能分析出的 argv 中、解析后命中清单的路径参数；不能分析的脚本按词扫描；
 - **不覆盖**：递归或通配读取（`rg --hidden --no-ignore x .`、`cat *`）、变量和命令替换拼出的路径、脚本和子进程内部的读取、硬链接；未声明 `access` 的工具；`unconfined` 工具；进程外 RPC 的 `fs.read`（它走自己的调用方授权与沙箱检查，不经过 `tool/before`）；
 - **内置清单**：文件名 `.env`、`.env.*`（仅豁免 `.env.example`、`.env.sample`、`.env.template` 这三个具体名字）；`id_rsa`、`id_ed25519`、`id_ecdsa` 及其 `-`、`_` 后缀与 `.bak` 等变体（仅豁免三个对应的 `.pub`）；`.netrc`、`.git-credentials`、`.npmrc`、`.pypirc`。目录及其下全部：`~/.ssh`、`~/.aws`、`~/.azure`、`~/.gnupg`、`~/.kube`、`~/.docker`、`~/.config/gcloud`、`~/.config/gh`、`~/.gcp`。mare 自己的凭据文件：路径取自 `mare.paths`（受 `MARE_HOME`、`XDG_CONFIG_HOME` 影响），不写死。不收任意目录下名为 `credentials` 的通用文件名（误报多；`.aws/credentials` 等已被目录规则覆盖）。一致性测试：Lua 清单的目录部分是 Windows 增强档 Rust 默认清单 home 相对项的超集；
+- 文件名例外不覆盖目录规则：例如项目里的 `.env.example` 和 `id_rsa.pub` 不因文件名询问，但 `~/.aws/.env.example` 和 `~/.ssh/id_rsa.pub` 仍因目录命中。`mare.paths.auth` 及其 `.bak`、state 下 `mcp-oauth/**` 和 `host/token` 的临时或备份文件使用当前配置路径；
 - **路径匹配**：原始规范化路径与解析后的真实路径都拿去匹配，任一命中即算；新建文件解析最近存在的祖先再拼上剩余部分；解析失败按命中处理；
 - **各档**：read-only、auto 询问；full-access 不问；headless、`--approval-policy never` 下拒绝，错误文本给出放行办法（上面免问的那条规则，或 `sensitive.disable`）；
 - **配置**：`plugins.permissions.sensitive = { enabled = true, disable = {}, patterns = {} }`；

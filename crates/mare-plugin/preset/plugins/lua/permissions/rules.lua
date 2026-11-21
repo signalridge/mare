@@ -5,14 +5,258 @@ return function(D)
 	local copy, all_rules = D.copy, D.all_rules
 	local norm_argv, argv_match, exe_key, cwd_ok = D.argv.norm_argv, D.argv.argv_match, D.argv.exe_key, D.argv.cwd_ok
 
+	-- Validate the original rule from every source before matching it. In particular, a
+	-- condition this version cannot evaluate must never turn into a tool-only allow.
+	local FIELDS = {
+		decision = true,
+		argv = true,
+		tool = true,
+		tool_version = true,
+		cwd = true,
+		deny_args = true,
+		scope = true,
+		justification = true,
+		description = true,
+		name = true,
+		expires = true,
+		path = true,
+		op = true,
+	}
+	local SEVERITY = { forbidden = 3, prompt = 2, allow = 1 }
+	local OP = { read = true, write = true, create = true, delete = true }
+	local glob_revision, glob_cache
+	local function dedup_push(list, value)
+		if type(value) ~= "string" or value == "" then
+			return
+		end
+		for _, existing in ipairs(list) do
+			if existing == value then
+				return
+			end
+		end
+		list[#list + 1] = value
+	end
+	local function path_suffix_after(path, root)
+		if path == root then
+			return ""
+		end
+		local n = #root
+		local next_ch = path:sub(n + 1, n + 1)
+		if path:sub(1, n) == root and (next_ch == "/" or (mare.os == "windows" and next_ch == "\\")) then
+			return path:sub(n + 1)
+		end
+		return nil
+	end
+	local function anchor_roots_for_project(proj)
+		local roots = {}
+		local ok_p, proj_res = pcall(mare.fs.resolve_path, proj)
+		local proj_phys
+		if ok_p and type(proj_res) == "table" then
+			dedup_push(roots, proj_res.logical)
+			dedup_push(roots, proj_res.physical)
+			proj_phys = proj_res.physical
+		else
+			dedup_push(roots, proj)
+			proj_phys = mare.fs.resolve(proj)
+		end
+		-- `mare.fs.project_root()` canonicalizes `cwd` when `.mare/` exists; recover the
+		-- logical symlink root from `mare.cwd` so relative rules match both spellings.
+		local ok_c, cwd_res = pcall(mare.fs.resolve_path, mare.cwd)
+		if ok_c and type(cwd_res) == "table" and cwd_res.logical ~= cwd_res.physical then
+			local suffix = path_suffix_after(cwd_res.physical, proj_phys)
+			if suffix == "" then
+				dedup_push(roots, cwd_res.logical)
+			elseif suffix and cwd_res.logical:sub(-#suffix) == suffix then
+				local cand = cwd_res.logical:sub(1, #cwd_res.logical - #suffix)
+				local ok_cand, cand_res = pcall(mare.fs.resolve_path, cand)
+				if cand ~= "" and ok_cand and type(cand_res) == "table" and cand_res.physical == proj_phys then
+					dedup_push(roots, cand_res.logical)
+				end
+			end
+		end
+		return roots
+	end
+	local function anchor_roots_for_home()
+		local home = mare.fs.home
+		local roots = {}
+		if type(home) == "string" and home ~= "" then
+			local ok, res = pcall(mare.fs.resolve_path, home)
+			if ok and type(res) == "table" then
+				dedup_push(roots, res.logical)
+				dedup_push(roots, res.physical)
+			else
+				dedup_push(roots, home)
+			end
+		end
+		return roots
+	end
+	local function path_globs(pattern)
+		if type(pattern) ~= "string" or pattern == "" then
+			return nil, "invalid path pattern"
+		end
+		local revision = D.policy_revision()
+		if glob_revision ~= revision then
+			glob_revision, glob_cache = revision, {}
+		end
+		local proj = mare.fs.project_root()
+		local is_home = pattern == "~"
+			or pattern:sub(1, 2) == "~/"
+			or (mare.os == "windows" and pattern:sub(1, 2) == "~\\")
+		local roots
+		if is_home then
+			roots = anchor_roots_for_home()
+		elseif D.lib.is_project_relative(pattern) then
+			roots = anchor_roots_for_project(proj)
+		end
+		if not roots or #roots == 0 then
+			local key = proj .. "\0\2" .. pattern
+			if not glob_cache[key] then
+				local glob, err = mare.fs.compile_path_glob(pattern, proj)
+				if not glob then
+					return nil, err
+				end
+				glob_cache[key] = { glob }
+			end
+			return glob_cache[key]
+		end
+		local key = proj .. "\0" .. table.concat(roots, "\1") .. "\0" .. pattern
+		if not glob_cache[key] then
+			local compiled = {}
+			for _, anchor in ipairs(roots) do
+				local p = is_home and (pattern == "~" and anchor or (anchor .. pattern:sub(2))) or pattern
+				local glob, err = mare.fs.compile_path_glob(p, anchor)
+				if not glob then
+					return nil, err
+				end
+				compiled[#compiled + 1] = glob
+			end
+			glob_cache[key] = compiled
+		end
+		return glob_cache[key]
+	end
+	local function string_list(value, nonempty)
+		local dense, count = D.lib.is_dense_list(value)
+		if not dense or (nonempty and count == 0) then
+			return false
+		end
+		for _, v in ipairs(value) do
+			if type(v) ~= "string" or v == "" then
+				return false
+			end
+		end
+		return true
+	end
+	local function validate_rule(r)
+		if type(r) ~= "table" then
+			return "rule must be an object"
+		end
+		-- Unknown decisions have no meaning and never match (SPEC 5.9).
+		if not SEVERITY[r.decision] then
+			return nil, true
+		end
+		for k in pairs(r) do
+			if not FIELDS[k] then
+				return "unknown rule field " .. tostring(k)
+			end
+		end
+		for _, k in ipairs({ "tool", "tool_version", "cwd", "scope", "justification", "description", "name", "expires" }) do
+			if r[k] ~= nil and (type(r[k]) ~= "string" or r[k] == "") then
+				return "invalid rule field " .. k
+			end
+		end
+		if r.argv ~= nil and not string_list(r.argv, true) then
+			return "argv must be a non-empty dense string list"
+		end
+		if r.deny_args ~= nil and (not r.argv or not string_list(r.deny_args, false)) then
+			return "deny_args requires a dense string list and an argv rule"
+		end
+		if not r.tool and not r.argv and not r.path and not r.op then
+			return "rule requires a tool, argv, path or op"
+		end
+		if r.tool and r.argv then
+			return "combining tool and argv is not supported"
+		end
+		if r.tool_version and not r.tool then
+			return "tool_version requires a tool"
+		end
+		if r.expires and r.expires ~= "session" and r.expires ~= "never" then
+			return "invalid rule expiry"
+		end
+		if r.cwd then
+			local globs, err = path_globs(r.cwd)
+			if not globs then
+				return "invalid cwd pattern: " .. tostring(err)
+			end
+		end
+		if
+			r.scope
+			and not (
+				r.scope == "all"
+				or r.scope == "danger-full-access"
+				or r.scope == "network"
+				or r.scope == "workspace-write"
+				or r.scope:match("^network:.+$")
+				or r.scope:match("^write:.+$")
+			)
+		then
+			return "invalid rule scope"
+		end
+		if r.argv and (r.path ~= nil or r.op ~= nil) then
+			return "path/op cannot be combined with an argv rule"
+		end
+		if r.path ~= nil then
+			if type(r.path) ~= "string" or r.path == "" then
+				return "invalid path pattern"
+			end
+			local globs, err = path_globs(r.path)
+			if not globs then
+				return "invalid path pattern: " .. tostring(err)
+			end
+		end
+		if r.op ~= nil and not OP[r.op] then
+			return "invalid file operation"
+		end
+	end
+	local function validate_source(src)
+		local dense, count = D.lib.is_dense_list(src)
+		if not dense then
+			return nil, "rules must be a dense list"
+		end
+		for i = 1, count do
+			local err, ignored = validate_rule(src[i])
+			if ignored then
+				return nil, ("rule %d: invalid rule decision"):format(i)
+			end
+			if err then
+				return nil, ("rule %d: %s"):format(i, err)
+			end
+		end
+		return true
+	end
+	local function invalid_deny(call)
+		if D.shared.error then
+			return "permission rules file is invalid: " .. D.shared.error
+		end
+		for i, r in ipairs(all_rules()) do
+			local err, ignored = validate_rule(r)
+			if err and not ignored then
+				local decision = type(r) == "table" and r.decision or nil
+				local tool = type(r) == "table" and r.tool or nil
+				if decision ~= "allow" and (type(tool) ~= "string" or tool == "" or tool == call.name) then
+					return ("invalid permission rule %d: %s"):format(i, err)
+				end
+			end
+		end
+	end
+
 	--- the first argv rule matching one segment's argv
 	-- several rules can match one command: the strictest wins, whatever their order or
 	-- specificity — forbidden > prompt > allow (Kimi permissionPolicyService, SPEC §5.9)
-	local SEVERITY = { forbidden = 3, prompt = 2, allow = 1 }
 	local function strictest(pred)
 		local best
 		for _, r in ipairs(all_rules()) do
-			if pred(r) and (not best or (SEVERITY[r.decision] or 0) > (SEVERITY[best.decision] or 0)) then
+			local err, ignored = validate_rule(r)
+			if not err and not ignored and pred(r) and (not best or SEVERITY[r.decision] > SEVERITY[best.decision]) then
 				best = r
 			end
 		end
@@ -21,7 +265,7 @@ return function(D)
 	local tighten_parse
 	local function rule_for(seg, nested_shell, cwd, shell)
 		return strictest(function(r)
-			if not r.argv or (nested_shell and r.decision == "allow") then
+			if not r.argv or r.path or r.op or (nested_shell and r.decision == "allow") then
 				return false
 			end
 			if r.decision == "allow" then
@@ -35,8 +279,161 @@ return function(D)
 	local function tool_rule(call, info)
 		local ver = tostring(info and info.tool_version or "")
 		return strictest(function(r)
-			return r.tool and r.tool == call.name and (r.tool_version == nil or r.tool_version == ver)
+			return r.tool
+				and not r.path
+				and not r.op
+				and r.tool == call.name
+				and (r.tool_version == nil or r.tool_version == ver)
+				and cwd_ok(r.cwd, call.cwd, r.decision ~= "allow")
 		end)
+	end
+	local function operation_matches(rule, op)
+		return rule.op == nil or rule.op == op or (rule.op == "write" and (op == "create" or op == "delete"))
+	end
+	local function scope_covers(rule, item)
+		local scope = rule.scope
+		return not scope
+			or scope == "all"
+			or scope == "danger-full-access"
+			or (scope == "workspace-write" and mare.proc.sandbox.within(item.physical, { mare.cwd }))
+			or (scope:match("^write:(.+)$") and mare.proc.sandbox.within(item.physical, { scope:sub(7) }))
+	end
+	local function sensitive_exempt(call, item, tool_version)
+		if item.recursive then
+			return false
+		end
+		for _, r in ipairs(all_rules()) do
+			local err, ignored = validate_rule(r)
+			if
+				not err
+				and not ignored
+				and r.decision == "allow"
+				and r.tool == call.name
+				and r.path
+				and not r.argv
+				and operation_matches(r, item.op)
+				and scope_covers(r, item)
+				and (not r.tool_version or r.tool_version == tostring(tool_version or ""))
+				and cwd_ok(r.cwd, call.cwd, false)
+			then
+				local globs = path_globs(r.path)
+				if globs then
+					local logical_hit, physical_hit = false, false
+					for _, glob in ipairs(globs) do
+						if glob:literal() then
+							logical_hit = logical_hit or glob:matches(item.logical)
+							physical_hit = physical_hit or glob:matches(item.physical)
+						end
+					end
+					if logical_hit and physical_hit then
+						return true
+					end
+				end
+			end
+		end
+		return false
+	end
+	local function path_verdict(call, info)
+		local candidates = {}
+		for _, r in ipairs(all_rules()) do
+			local err, ignored = validate_rule(r)
+			if
+				not err
+				and not ignored
+				and (r.path or r.op)
+				and not r.argv
+				and (not r.tool or r.tool == call.name)
+				and (not r.tool_version or r.tool_version == tostring(info.tool_version or ""))
+				and cwd_ok(r.cwd, call.cwd, r.decision ~= "allow")
+			then
+				candidates[#candidates + 1] = r
+			end
+		end
+		if #candidates == 0 then
+			return nil
+		end
+		if info.access_state ~= "declared" or type(info.access) ~= "table" then
+			for _, r in ipairs(candidates) do
+				if r.decision ~= "allow" then
+					return { decision = "forbidden", justification = "tool access declaration is required" }
+				end
+			end
+			return nil
+		end
+		if #info.access == 0 then
+			return nil
+		end
+		local all_allowed, prompt, has_write, matched_rules = true, nil, false, {}
+		local scope, scope_ok = nil, true
+		for _, item in ipairs(info.access) do
+			local logical_allowed, physical_allowed = false, false
+			for _, r in ipairs(candidates) do
+				if operation_matches(r, item.op) then
+					local globs = r.path and path_globs(r.path) or nil
+					if r.path and not globs then
+						return { decision = "forbidden", justification = "path pattern could not be evaluated" }
+					end
+					local function hit(path)
+						if not globs then
+							return not item.recursive or r.decision ~= "allow"
+						end
+						for _, glob in ipairs(globs) do
+							if item.recursive then
+								if r.decision == "allow" then
+									if glob:covers_recursive(path) then
+										return true
+									end
+								elseif glob:overlaps(path) then
+									return true
+								end
+							elseif glob:matches(path, r.decision ~= "allow") then
+								return true
+							end
+						end
+						return false
+					end
+					local logical, physical = hit(item.logical), hit(item.physical)
+					if (logical or physical) and r.decision == "forbidden" then
+						return r
+					end
+					if (logical or physical) and r.decision == "prompt" then
+						prompt = r
+					end
+					if r.decision == "allow" then
+						if scope_covers(r, item) then
+							logical_allowed = logical_allowed or logical
+							physical_allowed = physical_allowed or physical
+							if logical or physical then
+								matched_rules[#matched_rules + 1] = r
+								if r.scope ~= nil then
+									if scope == nil then
+										scope = r.scope
+									elseif r.scope ~= scope then
+										scope_ok = false
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+			all_allowed = all_allowed and logical_allowed and physical_allowed
+			if item.op ~= "read" then
+				has_write = true
+			end
+		end
+		if prompt then
+			return prompt
+		end
+		if all_allowed and not info.unconfined then
+			return {
+				decision = "allow",
+				path_rule = true,
+				has_write = has_write,
+				scope = scope_ok and scope or nil,
+				rules = matched_rules,
+			}
+		end
 	end
 	--- permission/parse: listeners see a copy of the authoritative parse; only tightening
 	--- survives (analyzable → not, a segment → unanalyzable, deny reasons, notes)
@@ -259,6 +656,8 @@ return function(D)
 						analyzable = false,
 						reason = ("`%s` is configured as not analyzable"):format(w),
 						segments = {},
+						script = parsed.script,
+						literal_paths = parsed.literal_paths,
 					}
 					break
 				end
@@ -305,13 +704,16 @@ return function(D)
 				end
 			end
 			for _, r in ipairs(all_rules()) do
+				local err, ignored = validate_rule(r)
 				-- the same directory scope as argv_match: a rule for /repos/prod never asks in /repos/dev
 				if
-					r.argv
+					not err
+					and not ignored
+					and r.argv
 					and r.argv[1]
 					and seen[exe_key(r.argv[1], shell)]
 					and r.decision ~= "allow"
-					and cwd_ok(r.cwd, call.cwd)
+					and cwd_ok(r.cwd, call.cwd, true)
 				then
 					-- the verdict is "ask", whatever the rule says: the vote keeps only a rule
 					-- whose decision is the verdict's, so carry a prompt copy (PERM-ESCAPE)
@@ -462,6 +864,11 @@ return function(D)
 		{ "-c", "-C", "-e", "--exec", "--eval", "--config", "--config-env", "--upload-pack", "--receive-pack" }
 
 	return {
+		validate_source = validate_source,
+		invalid_deny = invalid_deny,
+		path_verdict = path_verdict,
+		path_globs = path_globs,
+		sensitive_exempt = sensitive_exempt,
 		resolve_command = resolve_command,
 		command_text = command_text,
 		tool_rule = tool_rule,

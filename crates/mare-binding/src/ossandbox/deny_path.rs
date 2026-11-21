@@ -84,29 +84,7 @@ pub(super) fn validate(entry: &DenyReadPath) -> Result<(), String> {
 /// Resolve an access target, allowing missing trailing components above a resolved ancestor.
 /// This is a policy-layer check, not a race-free open.
 pub(super) fn access_path(path: &Path) -> Option<PathBuf> {
-    let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().ok()?.join(path) };
-    let mut cur = abs.as_path();
-    let mut suffix = Vec::new();
-    loop {
-        match dunce::canonicalize(cur) {
-            Ok(mut p) => {
-                for seg in suffix.into_iter().rev() {
-                    p.push(seg);
-                }
-                return Some(p);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // A dangling link is not a missing directory/leaf: it can point into a denied tree.
-                match std::fs::symlink_metadata(cur) {
-                    Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => {}
-                    _ => return None,
-                }
-                suffix.push(cur.file_name()?.to_os_string());
-                cur = cur.parent()?;
-            }
-            Err(_) => return None,
-        }
-    }
+    crate::realpath::resolve(path).ok()
 }
 
 #[cfg(test)]

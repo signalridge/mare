@@ -88,7 +88,7 @@ return function(D)
 		if not pok then
 			return perr, call
 		end
-		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, effective_permissions, permission_scope, admit_model, admit_opts, projection_authorization =
+		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, effective_permissions, permission_scope, admit_model, admit_opts, projection_authorization, approved_policy_version, accepted_rule_version =
 			pcall(guarded, call, opts, def, info, run_cancel, execution_id, session, route_desc, route_snapshot)
 		if not ok then
 			return { content = "Invalid arguments: " .. tostring(refused), is_error = true, refused = true }, call
@@ -117,8 +117,20 @@ return function(D)
 			return serr, frozen
 		end
 		local approved_id, approved_name, approved_cwd = frozen.id, frozen.name, frozen.cwd
+		local approved_access = def.access
 		local function approval_current()
+			local access_ok, current_access =
+				pcall(guard.access.evaluate, def, frozen.arguments, call_cwd(def, frozen.arguments))
+			if not access_ok then
+				return false
+			end
+			local current_policy_version = policy_version()
+			if accepted_rule_version and current_policy_version == accepted_rule_version then
+				current_policy_version = approved_policy_version
+			end
 			return registry[call.name] == def
+				and def.access == approved_access
+				and mare.json.encode_strict(frozen.access) == mare.json.encode_strict(current_access)
 				and frozen.id == approved_id
 				and call.id == approved_id
 				and frozen.name == approved_name
@@ -133,11 +145,12 @@ return function(D)
 						arguments = frozen.arguments,
 						cwd = call_cwd(def, frozen.arguments),
 						sandbox = opts.sandbox,
-						policy_version = policy_version(),
+						policy_version = current_policy_version,
 						tool_version = registry[call.name] and registry[call.name]._version,
 						schema = schema_fingerprint,
 						projection_version = mare.projection.revision(),
 						input_policy = def.sensitive_inputs or {},
+						access = current_access,
 					})
 					== approved_hash
 		end

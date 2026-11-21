@@ -13,11 +13,12 @@ use super::{ASKPASS_SOCK_ENV, Network, Policy};
 use crate::netproxy::NetPolicy;
 use crate::realpath::{expand, gitdir_from_file, resolve};
 
-fn push_with_target(out: &mut Vec<PathBuf>, path: PathBuf) {
+fn push_with_target(out: &mut Vec<PathBuf>, path: PathBuf) -> mlua::Result<()> {
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-        out.push(resolve(&path));
+        out.push(resolve(&path).map_err(rt_err)?);
     }
     out.push(path);
+    Ok(())
 }
 
 impl Policy {
@@ -56,13 +57,19 @@ impl Policy {
         };
         let mut p = Self {
             level,
-            root: resolve(cwd),
+            root: resolve(cwd).map_err(rt_err)?,
             extra,
             root_writable: replaced.is_none(),
             exclude_tmpdir_env_var: exclude("exclude_tmpdir_env_var")?,
             exclude_slash_tmp: exclude("exclude_slash_tmp")?,
             writable: vec![],
-            readable: dedup(list("readable")?.iter().map(|p| resolve(&expand(p, cwd))).collect()),
+            readable: dedup(
+                list("readable")?
+                    .iter()
+                    .map(|p| resolve(&expand(p, cwd)))
+                    .collect::<std::io::Result<Vec<_>>>()
+                    .map_err(rt_err)?,
+            ),
             deny_read: list("deny_read")?
                 .iter()
                 .map(|p| super::deny_path::build(p, cwd).map_err(rt_err))
@@ -77,7 +84,13 @@ impl Policy {
                 Some(t) => t.get("profile")?,
                 None => None,
             },
-            unix_sockets: dedup(list("unix_sockets")?.iter().map(|p| resolve(&expand(p, cwd))).collect()),
+            unix_sockets: dedup(
+                list("unix_sockets")?
+                    .iter()
+                    .map(|p| resolve(&expand(p, cwd)))
+                    .collect::<std::io::Result<Vec<_>>>()
+                    .map_err(rt_err)?,
+            ),
             accept_partial: {
                 let mut v = vec![];
                 for n in list("accept_partial")? {
@@ -91,12 +104,12 @@ impl Policy {
                 let mut v = vec![];
                 let rr = mare_shared::project::resource_root(cwd);
                 if let Some(mare) = rr.mare_dir() {
-                    push_with_target(&mut v, mare);
+                    push_with_target(&mut v, mare)?;
                 }
                 if let Some(proj_root) = rr.root {
                     let mcp = proj_root.join(".mcp.json");
                     match std::fs::symlink_metadata(&mcp) {
-                        Ok(_) => push_with_target(&mut v, mcp),
+                        Ok(_) => push_with_target(&mut v, mcp)?,
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                             // A missing `<root>/.mcp.json` is not protected because bwrap only
                             // synthesizes a missing `.mare` (`bwrap_guard/mod.rs:664`); MCP project
@@ -152,8 +165,10 @@ impl Policy {
     /// askpass socket (sudo prompts).
     pub fn allowed_unix_sockets(&self) -> Vec<PathBuf> {
         let mut v = self.unix_sockets.clone();
-        if let Some(a) = std::env::var_os(ASKPASS_SOCK_ENV).filter(|a| !a.is_empty()) {
-            v.push(resolve(Path::new(&a)));
+        if let Some(a) = std::env::var_os(ASKPASS_SOCK_ENV).filter(|a| !a.is_empty())
+            && let Ok(path) = resolve(Path::new(&a))
+        {
+            v.push(path);
         }
         dedup(v)
     }
@@ -301,9 +316,13 @@ impl Policy {
                 {
                     out.push(gitdir);
                 }
-                push_with_target(&mut out, git);
+                if push_with_target(&mut out, git).is_err() {
+                    out.push(root.clone());
+                }
             }
-            push_with_target(&mut out, root.join(".mare"));
+            if push_with_target(&mut out, root.join(".mare")).is_err() {
+                out.push(root.clone());
+            }
         }
         // Protect `<root>/.mare` and existing `<root>/.mcp.json` whenever the resource root is
         // inside (or equal to) a writable workspace root (`dedup` collapses workspace `.mare`).

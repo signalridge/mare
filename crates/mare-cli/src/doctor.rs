@@ -233,9 +233,13 @@ fn check_sandbox(r: &mut Report, cwd: &Path) {
     }
     // Windows: a workspace containing %TEMP% (home folder, `C:\`) shares its write access with
     // the private temp directory (SPEC §3.6) — allowed, reported
-    let root = mare_binding::ossandbox::resolve(cwd);
-    if let Some(note) = mare_binding::ossandbox::temp_isolation_note(std::slice::from_ref(&root)) {
-        r.check(false, true, "sandbox temp", note);
+    match mare_binding::ossandbox::resolve(cwd) {
+        Ok(root) => {
+            if let Some(note) = mare_binding::ossandbox::temp_isolation_note(std::slice::from_ref(&root)) {
+                r.check(false, true, "sandbox temp", note);
+            }
+        }
+        Err(err) => r.check(false, true, "sandbox temp", &format!("cannot resolve workspace: {err}")),
     }
     r.line(true, "network rules", mare_binding::netauth::GUARANTEE);
 }

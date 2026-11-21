@@ -181,7 +181,7 @@ static PROTECTION_PROBE_ENTERED: std::sync::Mutex<Option<ProtectionProbeEntered>
 #[cfg(unix)]
 fn seatbelt_host_protect_probe() -> bool {
     let Ok(dir) = tempfile::tempdir() else { return false };
-    let root = crate::realpath::resolve(dir.path());
+    let Ok(root) = crate::realpath::resolve(dir.path()) else { return false };
     let host_dir = root.join("host");
     if std::fs::create_dir(&host_dir).is_err() {
         return false;
@@ -415,7 +415,10 @@ impl Policy {
 }
 
 fn host_protected_touched_by_read_set(backend: Backend, read_set: &[std::path::PathBuf]) -> bool {
-    let resolved_reads: Vec<std::path::PathBuf> = read_set.iter().map(|r| crate::realpath::resolve(r)).collect();
+    let Ok(resolved_reads) = read_set.iter().map(|r| crate::realpath::resolve(r)).collect::<std::io::Result<Vec<_>>>()
+    else {
+        return true;
+    };
     let overlaps_read = |target: &std::path::Path| {
         resolved_reads
             .iter()
@@ -424,7 +427,7 @@ fn host_protected_touched_by_read_set(backend: Backend, read_set: &[std::path::P
 
     super::protected::host_protected().into_iter().filter(|e| e.on_gap == super::protected::GapAction::Refuse).any(
         |entry| {
-            let entry_resolved = crate::realpath::resolve(&entry.path);
+            let Ok(entry_resolved) = crate::realpath::resolve(&entry.path) else { return true };
             if overlaps_read(&entry_resolved) || overlaps_read(&entry.path) {
                 return true;
             }

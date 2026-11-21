@@ -63,6 +63,7 @@ return function(D)
 	--- process (MCP servers, RPC hosts): the local sandbox can't confine them.
 	local function normalize(def)
 		assert(def.timeout_policy == nil or def.timeout_policy == "managed", "invalid tool timeout_policy")
+		assert(def.access == nil or type(def.access) == "function", "tool access must be a function")
 		if def.side_effect == nil then
 			def.side_effect = def.readonly == true and "read" or "external"
 		end

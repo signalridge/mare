@@ -91,6 +91,167 @@ pub fn parse_argv(argv: Vec<String>, shell: Shell, budget: Budget, sinks: &[Stri
     }
 }
 
+fn parse_bash_tree(src: &str, budget: Budget) -> Result<tree_sitter::Tree, &'static str> {
+    let mut parser = Parser::new();
+    if parser.set_language(&tree_sitter_bash::LANGUAGE.into()).is_err() {
+        return Err("bash grammar unavailable");
+    }
+    let start = Instant::now();
+    let mut over = false;
+    let mut progress = |_: &tree_sitter::ParseState| {
+        if start.elapsed() > budget.time {
+            over = true;
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let bytes = src.as_bytes();
+    parser
+        .parse_with_options(
+            &mut |i, _| if i < bytes.len() { &bytes[i..] } else { &[] },
+            None,
+            Some(ParseOptions::new().progress_callback(&mut progress)),
+        )
+        .ok_or(if over { "parse budget exceeded (time)" } else { "parse aborted" })
+}
+
+/// Literal argv candidates for advisory path checks. Dynamic words are never expanded or
+/// represented as complete paths; finding none is not evidence that the script is safe.
+pub fn literal_candidates(src: &str, shell: Shell, budget: Budget) -> Vec<String> {
+    let mut words = Vec::new();
+    if shell == Shell::Bash
+        && let Ok(tree) = parse_bash_tree(src, budget)
+    {
+        let mut stack = vec![tree.root_node()];
+        let mut visited = 0;
+        while let Some(node) = stack.pop() {
+            visited += 1;
+            if visited > budget.max_nodes {
+                break;
+            }
+            if matches!(node.kind(), "command_substitution" | "process_substitution" | "subshell") {
+                continue;
+            }
+            if node.kind() == "command" || node.kind() == "file_redirect" {
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    let word = if child.kind() == "command_name" { child.named_child(0) } else { Some(child) };
+                    if let Some(word) = word.and_then(|n| literal(n, src)) {
+                        words.push(word);
+                    }
+                }
+            }
+            let mut cursor = node.walk();
+            stack.extend(node.named_children(&mut cursor));
+        }
+    }
+    // An erroring parse or the conservative PowerShell parser may not expose segments. This
+    // lexical fallback only emits whole, statically literal words and never expands anything.
+    words.extend(literal_fallback(src, shell));
+    candidate_words(words)
+}
+
+/// Literal arguments supplied directly as an argv template do not go through shell expansion.
+pub fn literal_argv_candidates(argv: &[String]) -> Vec<String> {
+    candidate_words(argv.iter().filter(|s| !s.contains(['$', '`', '*', '?', '[', ']'])).cloned())
+}
+
+fn candidate_words(words: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for word in words {
+        let stripped = word.strip_prefix("--").and_then(|rest| rest.split_once('=')).and_then(|(opt, val)| {
+            (!opt.is_empty() && opt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(val)
+        });
+        let candidate = stripped.unwrap_or(&word);
+        if candidate.is_empty()
+            || (candidate.starts_with('~')
+                && candidate != "~"
+                && !candidate.starts_with("~/")
+                && !(cfg!(windows) && candidate.starts_with("~\\")))
+            || candidate.contains("://")
+            || (stripped.is_none() && candidate.starts_with('-'))
+        {
+            continue;
+        }
+        if !out.iter().any(|p| p == candidate) {
+            out.push(candidate.to_owned());
+        }
+    }
+    out
+}
+
+fn literal_fallback(src: &str, shell: Shell) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = src.chars().peekable();
+    let mut word = String::new();
+    let mut valid = true;
+    let mut quoted = None;
+    let mut started = false;
+    let flush = |out: &mut Vec<String>, word: &mut String, valid: &mut bool, started: &mut bool| {
+        if *started && *valid && !word.is_empty() {
+            out.push(std::mem::take(word));
+        } else {
+            word.clear();
+        }
+        *valid = true;
+        *started = false;
+    };
+    while let Some(c) = chars.next() {
+        if let Some(q) = quoted {
+            if c == q {
+                if shell == Shell::PowerShell && q == '\'' && chars.peek() == Some(&'\'') {
+                    chars.next();
+                    word.push('\'');
+                } else {
+                    quoted = None;
+                }
+            } else if q == '"' && matches!(c, '$' | '`' | '\\') {
+                valid = false;
+            } else {
+                word.push(c);
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                quoted = Some(c);
+                started = true;
+            }
+            c if c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>') => {
+                flush(&mut out, &mut word, &mut valid, &mut started);
+            }
+            '#' if !started => {
+                for ch in chars.by_ref() {
+                    if ch == '\n' {
+                        break;
+                    }
+                }
+            }
+            '\\' if shell == Shell::Bash => {
+                started = true;
+                match chars.next() {
+                    Some(next) => word.push(next),
+                    None => valid = false,
+                }
+            }
+            '$' | '`' | '*' | '?' | '[' | ']' | '{' | '}' => {
+                started = true;
+                valid = false;
+            }
+            c => {
+                started = true;
+                word.push(c);
+            }
+        }
+    }
+    if quoted.is_some() {
+        valid = false;
+    }
+    flush(&mut out, &mut word, &mut valid, &mut started);
+    out
+}
+
 // ---- bash ---------------------------------------------------------------------------------------
 
 const BASH_NAMES: &[&str] = &["bash", "sh", "zsh", "dash", "ksh", "ash"];
@@ -110,28 +271,9 @@ fn shell_name(argv0: &str) -> String {
 }
 
 fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed {
-    let mut parser = Parser::new();
-    if parser.set_language(&tree_sitter_bash::LANGUAGE.into()).is_err() {
-        return Parsed::no("bash grammar unavailable");
-    }
-    let start = Instant::now();
-    let mut over = false;
-    let mut progress = |_: &tree_sitter::ParseState| {
-        if start.elapsed() > budget.time {
-            over = true;
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    };
-    let bytes = src.as_bytes();
-    let tree = parser.parse_with_options(
-        &mut |i, _| if i < bytes.len() { &bytes[i..] } else { &[] },
-        None,
-        Some(ParseOptions::new().progress_callback(&mut progress)),
-    );
-    let Some(tree) = tree else {
-        return Parsed::no(if over { "parse budget exceeded (time)" } else { "parse aborted" });
+    let tree = match parse_bash_tree(src, budget) {
+        Ok(tree) => tree,
+        Err(reason) => return Parsed::no(reason),
     };
     let root = tree.root_node();
     if root.has_error() {
@@ -751,5 +893,19 @@ mod tests {
             let p = pa(bad_bash, Shell::Bash);
             assert!(!p.analyzable, "{bad_bash:?}: {p:?}");
         }
+    }
+
+    #[test]
+    fn literal_candidates_handles_multiline_comments_and_eq_flags() {
+        let bash_comment = literal_candidates("# read ssh\ncat ~/.ssh/id_rsa", Shell::Bash, Budget::default());
+        assert!(bash_comment.iter().any(|p| p == "~/.ssh/id_rsa"), "bash multiline comment: {bash_comment:?}");
+
+        let pwsh_comment = literal_candidates("# check\nGet-Content .env", Shell::PowerShell, Budget::default());
+        assert!(pwsh_comment.iter().any(|p| p == ".env"), "pwsh multiline comment: {pwsh_comment:?}");
+
+        let eq_flags =
+            literal_candidates("docker run --env-file=.env --config=.netrc img", Shell::Bash, Budget::default());
+        assert!(eq_flags.iter().any(|p| p == ".env"), "missing --env-file=.env: {eq_flags:?}");
+        assert!(eq_flags.iter().any(|p| p == ".netrc"), "missing --config=.netrc: {eq_flags:?}");
     }
 }

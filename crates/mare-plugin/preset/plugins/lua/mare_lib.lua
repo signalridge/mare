@@ -233,6 +233,10 @@ function M.tool_policy_info(src)
 		permission_request = src.permission_request == true,
 		command_tool = src.command_tool == true,
 		command = type(src.command) == "table" and M.copy_deep(src.command) or nil,
+		access = type(src.access) == "table" and M.copy_deep(src.access) or nil,
+		access_state = src.access_state,
+		access_version = src.access_version,
+		tool_version = src.tool_version,
 	}
 end
 
@@ -246,6 +250,7 @@ function M.policy_binding(call, info)
 		arguments = call.arguments,
 		snapshot = call.snapshot,
 		approval_key = call.approval_key,
+		access = call.access,
 		info = M.tool_policy_info(info),
 	}))
 end
@@ -1759,6 +1764,24 @@ end
 
 M.is_json_array = is_json_array
 M.has_error_field = has_error_field
+
+--- True (plus element count) when `value` is a table whose keys are dense integers `1..n` (`0..n`).
+function M.is_dense_list(value)
+	if type(value) ~= "table" then
+		return false, 0
+	end
+	local count, max = 0, 0
+	for k in pairs(value) do
+		if type(k) ~= "number" or k < 1 or k >= math.huge or k % 1 ~= 0 then
+			return false, 0
+		end
+		count, max = count + 1, math.max(max, k)
+	end
+	if count ~= max then
+		return false, 0
+	end
+	return true, count
+end
 
 --- Decode and validate a provider model-listing JSON envelope (`{ [field] = [ { [id_field] = "..." }, ... ] }`).
 --- Throws on malformed JSON, error payloads, non-array lists, or invalid items so callers keep the cache.

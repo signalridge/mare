@@ -193,6 +193,8 @@ return function(D)
 		end,
 		--- add_rules(rules): a rule source owned by the calling plugin (dropped on its dispose)
 		add_rules = function(_, caller, rules)
+			local valid, err = D.rules.validate_source(rules)
+			assert(valid, err)
 			local src = copy(rules or {})
 			-- Invalidate approvals before the rule table changes, including in child VMs.
 			D.bump_policy_revision()

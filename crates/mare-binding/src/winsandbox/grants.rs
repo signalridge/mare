@@ -8,28 +8,30 @@ use super::temp::{TempGrant, dunce_canonical, temp_grant};
 #[cfg(windows)]
 use super::win;
 
-fn sid_parts(domain: &[u8], path: &Path) -> (u32, u32) {
+fn sid_parts(domain: &[u8], path: &Path) -> Result<(u32, u32), String> {
     let mut h = Sha256::new();
     h.update(domain);
     // one identity per directory however it's spelled (`C:\\Repo` = `c:\\repo`)
-    h.update(crate::realpath::canonical_path_key(path).as_bytes());
+    h.update(
+        crate::realpath::canonical_path_key(path).map_err(|e| format!("cannot resolve sandbox path: {e}"))?.as_bytes(),
+    );
     let d = h.finalize();
     let word = |i: usize| u32::from_le_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]);
     // 30-bit subauthorities, never 0 (dsh's shape)
-    ((word(0) % ((1 << 30) - 1)) + 1, (word(4) % ((1 << 30) - 1)) + 1)
+    Ok(((word(0) % ((1 << 30) - 1)) + 1, (word(4) % ((1 << 30) - 1)) + 1))
 }
 
 /// The write identity of a workspace (or extra writable) root: deterministic per canonical path.
-pub fn workspace_write_sid(root: &Path) -> String {
-    let (a, b) = sid_parts(b"", root);
-    format!("S-1-4-{a}-{b}")
+pub fn workspace_write_sid(root: &Path) -> Result<String, String> {
+    let (a, b) = sid_parts(b"", root)?;
+    Ok(format!("S-1-4-{a}-{b}"))
 }
 
 /// The write identity of one private temp directory (its random path is the identity; the third
 /// subauthority keeps it apart from every workspace SID).
-pub fn temp_write_sid(dir: &Path) -> String {
-    let (a, b) = sid_parts(b"temp\0", dir);
-    format!("S-1-4-{a}-{b}-1")
+pub fn temp_write_sid(dir: &Path) -> Result<String, String> {
+    let (a, b) = sid_parts(b"temp\0", dir)?;
+    Ok(format!("S-1-4-{a}-{b}-1"))
 }
 
 /// Independent identity for enhanced read-only invocations in one parent process (Codex readonly capability).
@@ -50,7 +52,7 @@ pub fn readonly_capability_sid() -> String {
 pub(crate) fn prepare_root_grants(roots: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut sids = vec![];
     for root in roots {
-        let sid = workspace_write_sid(root);
+        let sid = workspace_write_sid(root)?;
         grant_once(root, &sid)?;
         sids.push(sid);
     }
@@ -59,18 +61,18 @@ pub(crate) fn prepare_root_grants(roots: &[PathBuf]) -> Result<Vec<String>, Stri
 
 /// Materialize workspace roots and the permitted private temp capability (dsh's session grant).
 pub fn prepare_grants(roots: &[PathBuf], temp: &Path) -> Result<Vec<String>, String> {
-    let how = temp_grant(roots, &dunce_canonical(&std::env::temp_dir()), temp)?;
+    let how = temp_grant(roots, &dunce_canonical(&std::env::temp_dir())?, temp)?;
     let mut sids = prepare_root_grants(roots)?;
     match how {
         TempGrant::Isolated => {
-            let sid = temp_write_sid(temp);
+            let sid = temp_write_sid(temp)?;
             grant_once(temp, &sid)?;
             sids.push(sid);
         }
         // the root's inheritable ACE already covers the private directory; stating the root's
         // own identity there too keeps it writable even if an ACL between the root and %TEMP%
         // blocks inheritance — still the root's grant, nothing separately revocable
-        TempGrant::Shared(root) => grant_once(temp, &workspace_write_sid(&root))?,
+        TempGrant::Shared(root) => grant_once(temp, &workspace_write_sid(&root)?)?,
     }
     Ok(sids)
 }

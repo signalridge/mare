@@ -75,6 +75,22 @@ async fn register_tool_on(
     if let Some(s) = &t.snippet {
         def.set("snippet", s.clone())?;
     }
+    if let Some(access) = t.access.clone() {
+        let declaration = lua.create_function(move |lua, (args, _ctx): (Table, Table)| {
+            let result = lua.create_table()?;
+            for (index, item) in access.iter().enumerate() {
+                let path: String = args.get(item.path_arg.as_str())?;
+                let entry = lua.create_table()?;
+                entry.set("kind", "file")?;
+                entry.set("op", item.op.as_str())?;
+                entry.set("path", path)?;
+                entry.set("recursive", false)?;
+                result.set(index + 1, entry)?;
+            }
+            Ok(result)
+        })?;
+        def.set("access", declaration)?;
+    }
     // the tools service enforces this; give the host its full callback window
     def.set("timeout_ms", conn.timeout.get().as_millis() as u64 + 5_000)?;
     let weak = Rc::downgrade(conn);
@@ -226,6 +242,32 @@ pub(super) async fn register_tools_batch(
                 proto::ErrorCode::InvalidArguments,
                 format!("duplicate tool `{}` in tools.register batch", t.name),
             ));
+        }
+        if let Some(access) = &t.access {
+            if access.len() > mare_shared::lua::STRICT_JSON_MAX_NODES {
+                return Err(proto::RpcError::core(
+                    proto::ErrorCode::InvalidArguments,
+                    "tool access exceeds JSON budget",
+                ));
+            }
+            for item in access {
+                let property = t.parameters.get("properties").and_then(|p| p.get(&item.path_arg));
+                let required = t
+                    .parameters
+                    .get("required")
+                    .and_then(J::as_array)
+                    .is_some_and(|r| r.iter().any(|v| v.as_str() == Some(item.path_arg.as_str())));
+                if item.path_arg.is_empty()
+                    || item.recursive
+                    || !required
+                    || property.and_then(|p| p.get("type")).and_then(J::as_str) != Some("string")
+                {
+                    return Err(proto::RpcError::core(
+                        proto::ErrorCode::InvalidArguments,
+                        "tool access requires a non-recursive required string path_arg",
+                    ));
+                }
+            }
         }
     }
     let targets = resolve_registration_targets(conn, scope)?;

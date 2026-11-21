@@ -307,7 +307,17 @@ pub fn file_identity(path: &Path) -> Option<String> {
 
 /// [`file_id`] of the file currently at `path`.
 pub(crate) fn path_id(path: &Path) -> std::io::Result<(u64, u64)> {
-    file_id(&File::open(path)?)
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        let file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
+        file_id(&file)
+    }
+    #[cfg(not(windows))]
+    {
+        file_id(&File::open(path)?)
+    }
 }
 
 #[cfg(test)]

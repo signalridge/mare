@@ -206,7 +206,9 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set(
         "shell_parse",
         lua.create_function(|lua, (cmd, opts): (Value, Option<mlua::Table>)| {
-            use crate::shellparse::{Budget, Shell, parse_argv, parse_with};
+            use crate::shellparse::{
+                Budget, Shell, literal_argv_candidates, literal_candidates, parse_argv, parse_with,
+            };
             use mlua::FromLua;
             let get = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<f64>>(k).ok().flatten());
             let shell = match opts.as_ref().and_then(|o| o.get::<Option<String>>("shell").ok().flatten()).as_deref() {
@@ -225,11 +227,15 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 .as_ref()
                 .and_then(|o| o.get::<Option<Vec<String>>>("safe_sinks").ok().flatten())
                 .unwrap_or_default();
-            let p = match cmd {
-                Value::String(s) => parse_with(&s.to_str()?, shell, budget, &sinks),
+            let (p, mut literals) = match cmd {
+                Value::String(s) => {
+                    let src = s.to_str()?;
+                    (parse_with(&src, shell, budget, &sinks), literal_candidates(&src, shell, budget))
+                }
                 Value::Table(tbl) => {
                     let argv = Vec::<String>::from_lua(Value::Table(tbl), lua)?;
-                    parse_argv(argv, shell, budget, &sinks)
+                    let literals = literal_argv_candidates(&argv);
+                    (parse_argv(argv, shell, budget, &sinks), literals)
                 }
                 other => {
                     return Err(mlua::Error::FromLuaConversionError {
@@ -239,10 +245,20 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                     });
                 }
             };
+            if let Some(script) = p.script.as_deref() {
+                for candidate in literal_candidates(script, shell, budget) {
+                    if !literals.iter().any(|existing| existing == &candidate) {
+                        literals.push(candidate);
+                    }
+                }
+            }
+            literals
+                .retain(|s| !matches!(s.as_str(), "/dev/null" | "/dev/stdout" | "/dev/stderr" | "NUL" | "&1" | "&2"));
             let out = lua.create_table()?;
             out.set("analyzable", p.analyzable)?;
             out.set("reason", p.reason)?;
             out.set("script", p.script)?;
+            out.set("literal_paths", literals)?;
             let segs = lua.create_table()?;
             for s in p.segments {
                 let seg = lua.create_table()?;
@@ -391,6 +407,42 @@ mod shell_tests {
 
 #[cfg(test)]
 mod lua_tests {
+    #[test]
+    fn patch_paths_parse_without_reading_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        super::install(&lua, &mare, dir.path().to_path_buf()).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        lua.load(
+            r#"
+            local paths, err = mare.text.patch_paths([[*** Begin Patch
+*** Add File: missing/add
++new
+*** Delete File: missing/delete
+*** Update File: missing/source
+*** Move to: missing/target
+@@
+-old
++new
+*** End Patch]])
+            assert(paths, err)
+            assert(#paths == 3)
+            assert(paths[1].kind == "add" and paths[1].path == "missing/add")
+            assert(paths[2].kind == "delete" and paths[2].path == "missing/delete")
+            assert(paths[3].kind == "update" and paths[3].path == "missing/source"
+                and paths[3].move_to == "missing/target")
+            local bad, why = mare.text.patch_paths("not a patch")
+            assert(bad == nil and type(why) == "string")
+            local empty = mare.text.patch_paths("*** Begin Patch\n*** End Patch")
+            assert(empty == nil)
+            "#,
+        )
+        .exec()
+        .unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "parsing must not touch files");
+    }
+
     /// The read / edit tools swapped Lua's `utf8.len` and a full `split_lines` + slice for
     /// these two: they must answer exactly the same.
     #[test]

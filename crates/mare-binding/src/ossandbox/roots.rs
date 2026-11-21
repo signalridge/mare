@@ -37,7 +37,7 @@ pub fn validate_root(raw: &Path) -> Result<PathBuf, String> {
 /// A scoped read grant is already normalized when approved. A changed symlink must not
 /// redirect that stored grant to a different target on a later tool call.
 pub fn validate_read_grant(raw: &Path) -> Result<PathBuf, String> {
-    let physical = crate::realpath::resolve(raw);
+    let physical = crate::realpath::resolve(raw).map_err(|e| format!("cannot resolve read grant: {e}"))?;
     if !raw.is_absolute() || linked_component(raw, &physical).is_some() {
         return Err(format!(
             "{SANDBOX_INVALID_ROOT}: read grant {raw:?} is no longer its approved physical path; request permission again"

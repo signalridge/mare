@@ -116,7 +116,7 @@ impl Policy {
                     }
                 }
             }
-            let resolved = crate::realpath::resolve(&entry.path);
+            let Ok(resolved) = crate::realpath::resolve(&entry.path) else { continue };
             if resolved.starts_with("/proc") || resolved.starts_with("/dev") {
                 continue;
             }
@@ -245,7 +245,7 @@ fn has_symlink_ancestor_under(path: &Path, root: &Path) -> bool {
 
     let abs =
         if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(path) };
-    let root_res = crate::realpath::resolve(root);
+    let Ok(root_res) = crate::realpath::resolve(root) else { return true };
     let root_abs = crate::realpath::lexical(&if root.is_absolute() {
         root.to_path_buf()
     } else {
@@ -321,7 +321,7 @@ fn has_symlink_ancestor_under(path: &Path, root: &Path) -> bool {
 }
 
 fn parent_lock_target(resolved_protected: &Path, writable_root: &Path) -> Option<PathBuf> {
-    let w_res = crate::realpath::resolve(writable_root);
+    let w_res = crate::realpath::resolve(writable_root).ok()?;
     if !resolved_protected.starts_with(&w_res) || resolved_protected == w_res {
         return None;
     }
@@ -360,7 +360,7 @@ pub(super) fn args_mask_host_protected(policy: &Policy, args: &[String], grants:
         .into_iter()
         .filter(|e| e.on_gap == super::protected::GapAction::Refuse && e.shape == super::protected::HostShape::Dir)
         .all(|entry| {
-            let resolved = crate::realpath::resolve(&entry.path);
+            let Ok(resolved) = crate::realpath::resolve(&entry.path) else { return false };
             if resolved.starts_with("/proc") || resolved.starts_with("/dev") {
                 return false;
             }

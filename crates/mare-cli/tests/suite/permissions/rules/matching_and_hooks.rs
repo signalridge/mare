@@ -780,7 +780,7 @@ async fn unsupported_version_permissions_file_is_refused_and_not_overwritten() {
         let h = host(&env, true, json!({ "accept_partial": ["fs_protect"] }), json!({ "no_session": true })).await;
         exec(&h, VOTE).await;
         let decision: String = eval(&h, r#"return VOTE(BASH("git push origin main", "all", "x")).decision"#).await;
-        assert_eq!(decision, "ask", "unsupported version rules must not grant allow");
+        assert_eq!(decision, "deny", "an unsupported rules source must fail closed");
 
         exec(
             &h,

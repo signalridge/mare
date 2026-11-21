@@ -106,45 +106,95 @@ pub fn expand(p: &str) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// Resolve symlinks component-by-component and normalize `.` / `..` lexically, appending any
-/// nonexistent suffix components without failing and stripping `\\?\` via `dunce`.
-pub fn resolve_canonical_lexical(p: &Path) -> PathBuf {
-    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(p) };
-    let mut pending: std::collections::VecDeque<std::ffi::OsString> = std::collections::VecDeque::new();
+/// A normalized input spelling and the physical target it names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedPath {
+    pub logical: PathBuf,
+    pub physical: PathBuf,
+    /// Deepest verified existing path; used to bind a new target to its parent identity.
+    pub existing_ancestor: PathBuf,
+}
+
+/// Resolve a path without treating inaccessible or ambiguous ancestors as absent.
+pub fn resolve_path(p: &Path) -> std::io::Result<ResolvedPath> {
+    resolve_path_checked(p, |_| Ok(()))
+}
+
+/// The same resolver with a policy check before inspecting each component.
+pub fn resolve_path_checked(
+    p: &Path,
+    mut check: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<ResolvedPath> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::io::{Error, ErrorKind};
+
+    enum Part {
+        Name(OsString),
+        LinkEnd,
+    }
+    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir()?.join(p) };
+    let mut logical = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                logical.pop();
+            }
+            other => logical.push(other.as_os_str()),
+        }
+    }
+    let mut pending = VecDeque::new();
     let mut out = PathBuf::new();
     for c in abs.components() {
         match c {
             Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
-            other => pending.push_back(other.as_os_str().to_os_string()),
+            other => pending.push_back(Part::Name(other.as_os_str().to_os_string())),
         }
     }
     let mut hops = 0;
     let mut missing = false;
-    while let Some(name) = pending.pop_front() {
+    let mut existing_ancestor = None;
+    let mut link_depth = 0usize;
+    let mut directory = true;
+    while let Some(part) = pending.pop_front() {
+        let name = match part {
+            Part::Name(name) => name,
+            Part::LinkEnd => {
+                link_depth -= 1;
+                continue;
+            }
+        };
         if name == "." {
             continue;
         }
         if name == ".." {
+            if missing || !directory {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "cannot resolve parent after a missing or non-directory component",
+                ));
+            }
             out.pop();
             continue;
+        }
+        if !missing && !directory {
+            return Err(Error::new(ErrorKind::NotADirectory, "path ancestor is not a directory"));
         }
         let cand = out.join(&name);
         if missing {
             out = cand;
             continue;
         }
+        check(&cand)?;
         match std::fs::symlink_metadata(&cand) {
             Ok(m) if m.file_type().is_symlink() => {
                 hops += 1;
-                let Ok(target) = std::fs::read_link(&cand) else {
-                    out = cand;
-                    continue;
-                };
                 if hops > 40 {
-                    out = cand;
-                    continue;
+                    return Err(Error::new(ErrorKind::InvalidInput, "too many symbolic links"));
                 }
-                let mut front: Vec<std::ffi::OsString> = vec![];
+                let target = std::fs::read_link(&cand)?;
+                let mut front = Vec::new();
                 if target.is_absolute() {
                     out = PathBuf::new();
                     for c in target.components() {
@@ -156,18 +206,30 @@ pub fn resolve_canonical_lexical(p: &Path) -> PathBuf {
                 } else {
                     front.extend(target.components().map(|c| c.as_os_str().to_os_string()));
                 }
-                for f in front.into_iter().rev() {
-                    pending.push_front(f);
+                link_depth += 1;
+                pending.push_front(Part::LinkEnd);
+                for part in front.into_iter().rev() {
+                    pending.push_front(Part::Name(part));
                 }
+                directory = true;
             }
-            Ok(_) => out = cand,
-            Err(_) => {
-                missing = true;
+            Ok(m) => {
+                directory = m.is_dir();
                 out = cand;
             }
+            Err(e) if e.kind() == ErrorKind::NotFound && link_depth == 0 => {
+                out = dunce::canonicalize(&out)?;
+                existing_ancestor = Some(out.clone());
+                missing = true;
+                out.push(name);
+            }
+            Err(e) => return Err(e),
         }
     }
-    dunce::canonicalize(&out).unwrap_or_else(|_| dunce::simplified(&out).to_path_buf())
+    check(&out)?;
+    let physical = if missing { out } else { dunce::canonicalize(&out)? };
+    let existing_ancestor = existing_ancestor.unwrap_or_else(|| physical.clone());
+    Ok(ResolvedPath { logical, physical, existing_ancestor })
 }
 
 fn is_wsl_mount_path(path: &Path) -> bool {
@@ -180,12 +242,12 @@ fn is_wsl_mount_path(path: &Path) -> bool {
 /// Normalize a workspace root path for identity and trust-key comparisons: resolves symlinks and
 /// `.` / `..` even across missing suffixes, strips `\\?\`, and folds ASCII case on Windows and
 /// Linux WSL `/mnt/<drive>` mounts (Codex `path-utils` + `project_trust`).
-pub fn normalize_workspace_path(p: &Path) -> PathBuf {
-    let resolved = resolve_canonical_lexical(p);
+pub fn normalize_workspace_path(p: &Path) -> std::io::Result<PathBuf> {
+    let resolved = resolve_path(p)?.physical;
     if cfg!(windows) || (cfg!(target_os = "linux") && is_wsl_mount_path(&resolved)) {
-        PathBuf::from(resolved.to_string_lossy().to_ascii_lowercase())
+        Ok(PathBuf::from(resolved.to_string_lossy().to_ascii_lowercase()))
     } else {
-        resolved
+        Ok(resolved)
     }
 }
 
@@ -557,18 +619,19 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let real = d.path().join("real");
         std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir(real.join("sub")).unwrap();
 
         #[cfg(unix)]
         {
             let link = d.path().join("link");
             std::os::unix::fs::symlink(&real, &link).unwrap();
-            let missing_via_real = normalize_workspace_path(&real.join("sub/../missing/leaf"));
-            let missing_via_link = normalize_workspace_path(&link.join("missing/leaf"));
+            let missing_via_real = normalize_workspace_path(&real.join("sub/../missing/leaf")).unwrap();
+            let missing_via_link = normalize_workspace_path(&link.join("missing/leaf")).unwrap();
             assert_eq!(missing_via_real, missing_via_link);
 
             // Standard POSIX paths preserve ASCII case.
-            let upper = normalize_workspace_path(&d.path().join("CaseDir"));
-            let lower = normalize_workspace_path(&d.path().join("casedir"));
+            let upper = normalize_workspace_path(&d.path().join("CaseDir")).unwrap();
+            let lower = normalize_workspace_path(&d.path().join("casedir")).unwrap();
             assert_ne!(upper, lower);
         }
 
@@ -576,11 +639,11 @@ mod tests {
         {
             // Linux WSL /mnt/<drive> paths normalize ASCII case when pointing to Windows mounts,
             // while non-drive /mnt/<dir> names remain case-sensitive.
-            assert_eq!(
-                normalize_workspace_path(Path::new("/mnt/Z/Nonexistent-Ws/Sub/../Proj")),
-                PathBuf::from("/mnt/z/nonexistent-ws/proj")
+            assert!(normalize_workspace_path(Path::new("/mnt/Z/Nonexistent-Ws/Sub/../Proj")).is_err());
+            assert_ne!(
+                normalize_workspace_path(Path::new("/mnt/cc/UpperDir")).unwrap(),
+                PathBuf::from("/mnt/cc/upperdir")
             );
-            assert_ne!(normalize_workspace_path(Path::new("/mnt/cc/UpperDir")), PathBuf::from("/mnt/cc/upperdir"));
         }
     }
 }
