@@ -36,11 +36,14 @@ def isolate_network():
 def make_home():
     home = tempfile.mkdtemp(prefix="mare-bench-")
     os.makedirs(f"{home}/config")
-    with open(f"{home}/config/init.lua", "w") as f:
-        f.write('mare.setup { model = "faux/echo", update_check = false, peer = { allow = { "agent.list_messages", "options.get" } } }\n')
-        f.write('mare.plugin("provider-faux", { script_json = "[]" })\n')
-        f.write('mare.plugin("llm", { models_dev = false })\n')
-        f.write('mare.plugin("provider-openai-compat", { endpoints = { ollama = { list_models = false } } })\n')
+    Path(f"{home}/config/init.lua").write_text("\n".join((
+        'mare.setup { model = "faux/echo", update_check = false, peer = { allow = { "agent.list_messages", "options.get" } } }',
+        'mare.plugin("onboarding", { extras = false })',
+        'mare.plugin("provider-faux", { script_json = "[]" })',
+        'mare.plugin("llm", { models_dev = false })',
+        'mare.plugin("provider-openai-compat", { endpoints = { ollama = { list_models = false } } })',
+        "",
+    )))
     return home
 def spawn(args, home, cwd, extra=None):
     pid, fd = pty.fork()
@@ -62,7 +65,8 @@ def read_until(fd, needle, timeout, plain=False):
                 data = os.read(fd, 65536)
             except OSError: break
             if not data: break
-            if b"\x1b[6n" in data: os.write(fd, b"\x1b[1;1R")
+            for query, reply in ((b"\x1b]11;?", b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\"), (b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[c", b"\x1b[?62;22c")):
+                if query in data: os.write(fd, reply)
             if needle is not None:
                 buf += data
                 if needle in (screen_text(buf) if plain else buf): return True, buf
@@ -88,7 +92,6 @@ def parse_proc_stat(line, hz):
 def cpu_ms(pid): return parse_proc_stat(Path(f"/proc/{pid}/stat").read_text(), os.sysconf("SC_CLK_TCK"))
 class TurnCPU:
     def __init__(self): self.started = self.completed = None
-
     def feed(self, event, cpu):
         kind, data = event.get("type"), event.get("data", {})
         if event.get("turn_id") not in (None, data.get("turn_id")): raise RuntimeError("event and payload turn_id differ")
@@ -99,7 +102,6 @@ class TurnCPU:
             if not self.started or self.completed is not None or data.get("turn_id") != self.started[0] or data.get("status") != "completed":
                 raise RuntimeError("mismatched or unsuccessful turn/completed")
             self.completed = cpu
-
     def result(self):
         if not self.started or self.completed is None or not math.isfinite(self.completed) or self.completed < self.started[1]:
             raise RuntimeError("incomplete or invalid turn CPU sample")
@@ -136,6 +138,10 @@ def rpc(home, pid, method, params):
             init = call(1, "initialize", {"protocolVersion": "3.0", "capabilities": {}})
             if init.get("protocolVersion") != "3.0": raise RuntimeError("peer did not negotiate protocol 3.0")
             return call(2, method, params)
+def check_idle(home, pid):
+    st = rpc(home, pid, "status.get", {})
+    if st.get("state") != "idle": raise RuntimeError(f"tui not idle: {st.get('state')} {st.get('message', '')}")
+    return st
 def wait_ready(action, fd, timeout=20):
     deadline, last = time.monotonic() + timeout, None
     while time.monotonic() < deadline:
@@ -233,9 +239,9 @@ def bench_frames(home, cwd):
     pid, fd = spawn([], home, cwd, {"MARE_FAUX_SCRIPT": script, "MARE_FRAME_LOG": log, "MARE_LOG": "debug"})
     try:
         if not read_until(fd, INPUT_BOX, 10)[0]: raise RuntimeError("stream benchmark did not draw the input box")
-        wait_ready(lambda: rpc(home, pid, "status.get", {}), fd)
-        os.write(fd, b"go")
-        if not read_until(fd, "❯ go".encode(), 5, plain=True)[0]: raise RuntimeError("stream prompt was not echoed")
+        wait_ready(lambda: check_idle(home, pid), fd)
+        os.write(fd, b"bench-go")
+        if not read_until(fd, b"bench-go", 5, plain=True)[0]: raise RuntimeError("stream prompt was not echoed")
         os.write(fd, b"\r")
         if not read_until(fd, start.encode(), 10, plain=True)[0]: raise RuntimeError("stream did not start")
         initial = len(Path(log).read_text().split())
@@ -260,23 +266,16 @@ def validate_request(body):
         raise RuntimeError("first request lacks system prompt, skill or prompt marker")
 class ProbeHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args): pass
-
     def do_POST(self):
         arrived = time.monotonic()
         data = self.rfile.read(int(self.headers["Content-Length"]))
         self.server.requests.append((arrived, self.path, json.loads(data)))
-        if not self.server.proceed.wait(30):
-            self.send_error(504)
-            return
+        if not self.server.proceed.wait(30): self.send_error(504); return
         response = (b'data: {"id":"bench","choices":[{"index":0,"delta":{"content":"BENCH_REPLY"}}]}\n\n'
                     b'data: {"id":"bench","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
                     b'data: [DONE]\n\n')
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Content-Length", str(len(response)))
-        self.end_headers()
-        self.wfile.write(response)
-
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(response))); self.end_headers(); self.wfile.write(response)
 def bench_headless(home, cwd):
     server = HTTPServer(("127.0.0.1", 0), ProbeHandler)
     server.requests, server.proceed = [], threading.Event()
@@ -355,6 +354,7 @@ def bench_reload(home, cwd):
     times, cpus, failures = [], [], []
     try:
         if not read_until(fd, INPUT_BOX, 10)[0]: raise RuntimeError("reload benchmark did not draw the input box")
+        wait_ready(lambda: check_idle(home, pid), fd)
         current = wait_ready(lambda: rpc(home, pid, "options.get", {"keys": ["reduce_motion"]})["reduce_motion"], fd)
         if not isinstance(current, bool): raise TypeError("reload benchmark did not reach a readable configuration")
         for i in range(RUNS):
