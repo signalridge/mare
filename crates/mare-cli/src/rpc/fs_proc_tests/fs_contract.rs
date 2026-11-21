@@ -877,3 +877,51 @@ async fn fs_contract_ctx_fs_proxy_enforces_exec_ctx_without_restricting_trusted_
         })
         .await;
 }
+
+/// Like dsh's `packages/api/workspace-files/tests/list.spec.ts:72-120`, exercise actual
+/// filesystem access through the remote boundary for each supported session preset.
+#[tokio::test]
+async fn fs_contract_read_only_and_auto_preserve_remote_file_access() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            std::fs::write(ws.path().join("shared.txt"), "public-data").unwrap();
+
+            for (preset, write_allowed) in [("read-only", false), ("auto", true)] {
+                let cfg = json!({
+                    "model": "faux/echo",
+                    "plugins": {"permissions": {"enabled": true, "preset": preset}}
+                });
+                let host = make_rpc_host(ws.path(), cfg, true, true).await;
+                let (mut cw, mut cr, task, _) = open_rpc_session(&host, true, json!({})).await;
+
+                let read = call_rpc(&mut cw, &mut cr, 1, "fs.read", json!({"path": "shared.txt"})).await;
+                assert_eq!(STANDARD.decode(read["result"]["data_base64"].as_str().unwrap()).unwrap(), b"public-data");
+                let list = call_rpc(&mut cw, &mut cr, 2, "fs.list", json!({"path": "."})).await;
+                let entries = list["result"]["data"].as_array().unwrap_or_else(|| panic!("{preset}: {list}"));
+                assert!(entries.iter().any(|entry| entry["file_name"] == "shared.txt"), "{preset}: {list}");
+                let stat = call_rpc(&mut cw, &mut cr, 3, "fs.stat", json!({"path": "shared.txt"})).await;
+                assert_eq!(stat["result"]["is_file"], true, "{preset}: {stat}");
+                assert_eq!(stat["result"]["size"], 11, "{preset}: {stat}");
+                let write = call_rpc(
+                    &mut cw,
+                    &mut cr,
+                    4,
+                    "fs.write",
+                    json!({"path": "shared.txt", "data_base64": STANDARD.encode(b"updated")}),
+                )
+                .await;
+                if write_allowed {
+                    assert_eq!(write["result"], json!({}), "{preset}: {write}");
+                    assert_eq!(std::fs::read(ws.path().join("shared.txt")).unwrap(), b"updated");
+                } else {
+                    assert_eq!(write["error"]["data"]["code"], "denied", "{preset}: {write}");
+                    assert_eq!(std::fs::read(ws.path().join("shared.txt")).unwrap(), b"public-data");
+                }
+                close_rpc_session(cw, cr, task).await;
+                host.shutdown().await;
+            }
+        })
+        .await;
+}

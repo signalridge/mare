@@ -366,15 +366,14 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             let extra_policies =
                 policy_cwd.as_ref().ok().map(|cwd| super::read::resolve_policies(&lua, opts.as_ref(), cwd));
             let exec_policy = crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy);
-            // inside a tool call: back up the original first (SPEC §5.4.1 snapshot journal);
-            // explicit `capture_snapshot` also covers host/RPC writes outside tool calls
-            let tool_snap = crate::snapshot::in_tool(&lua);
-            let host_snap = (capture_snapshot.as_ref().copied().unwrap_or(false) && tool_snap.is_none())
-                .then(|| crate::snapshot::handle(&lua));
+            // Capture the original for tool calls and explicitly requested host/RPC writes.
+            // A real tool call id takes precedence over the RPC fallback (SPEC §5.4.1).
+            let fallback = capture_snapshot.as_ref().copied().unwrap_or(false).then_some("rpc.fs.write");
+            let snap = crate::snapshot::capture_context(&lua, fallback);
             async move {
                 denied?;
-                let (append, atomic, create_new, capture_snapshot) = (append?, atomic?, create_new?, capture_snapshot?);
-                let _ = capture_snapshot;
+                let (append, atomic, create_new) = (append?, atomic?, create_new?);
+                capture_snapshot?;
                 let mode = mode?;
                 let sync_boundary = sync_boundary?;
                 boundary_denied?;
@@ -397,10 +396,8 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 };
                 let r = tokio::task::spawn_blocking(move || {
                     extra_check?;
-                    if let Some(s) = &tool_snap {
+                    if let Some(s) = &snap {
                         s.capture(&path);
-                    } else if let Some(s) = &host_snap {
-                        s.capture(&path, Some("rpc.fs.write"));
                     }
                     let r = write_file(
                         &path,
@@ -416,12 +413,10 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         },
                         &beneath,
                     );
-                    if r.is_ok() {
-                        if let Some(s) = &tool_snap {
-                            s.after(&path);
-                        } else if let Some(s) = &host_snap {
-                            s.after(&path);
-                        }
+                    if r.is_ok()
+                        && let Some(s) = &snap
+                    {
+                        s.after(&path);
                     }
                     r
                 })
@@ -450,7 +445,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
         lua.create_async_function(move |lua, (p, recursive): (String, Option<bool>)| {
             let path = resolve(&c, &p);
             let checked = crate::exec_ctx::check(&lua, "write", &path.to_string_lossy());
-            let snap = crate::snapshot::in_tool(&lua);
+            let snap = crate::snapshot::capture_context(&lua, None);
             async move {
                 checked?;
                 tokio::task::spawn_blocking(move || {
@@ -484,7 +479,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             // snapshot capture also reads both paths before the rename.
             crate::exec_ctx::check_all(lua, "read", [&*a.to_string_lossy(), &*b.to_string_lossy()])?;
             crate::exec_ctx::check_all(lua, "write", [&*a.to_string_lossy(), &*b.to_string_lossy()])?;
-            let snap = crate::snapshot::in_tool(lua);
+            let snap = crate::snapshot::capture_context(lua, None);
             if let Some(s) = &snap {
                 s.capture(&a);
                 s.capture(&b);
