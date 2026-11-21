@@ -1,8 +1,9 @@
 //! Unified bounded event log and stream cursors (`SPEC §5.8.3`).
 //!
-//! Public events enter a per-kernel in-memory bounded ring (`SESSION_LOG_CAPACITY` entries /
-//! `SESSION_LOG_MAX_BYTES` encoded bytes), encoded to JSON once at admission and assigned a
-//! contiguous `seq` starting at 1 per `(session_id, session_epoch)`.
+//! Public events enter a per-kernel bounded ring (`SESSION_LOG_CAPACITY` entries /
+//! `SESSION_LOG_MAX_BYTES` encoded bytes), encoded to JSON once at admission. Each
+//! `(session_id, session_epoch)` receives its own contiguous `seq` starting at 1;
+//! events waiting for space keep their emission identity.
 //!
 //! Wire consumers (RPC, headless, ACP, and kernel cursors) read by cursor without duplicating logs:
 //! - Ordinary cursors receive `Lagged { from_seq, to_seq }` if evicted before reading.
@@ -32,8 +33,8 @@ use crate::dispatch::runtime_fields::project_tap_arg;
 pub use cursors::{EventCursor, HeadlessCursor, HeadlessTapHandle};
 pub use log::ContractTapMeta;
 use log::{
-    EventLogInner, EventLogState, is_external_in_map, latest_session_epoch_and_tail, payload_turn_id, rotate_epoch,
-    set_current_epoch,
+    EventIdentity, EventLogInner, EventLogState, clear_rules_in_map, is_external_in_map, latest_session_epoch_and_tail,
+    payload_turn_id, rotate_epoch, set_current_epoch,
 };
 
 /// Default maximum number of entries retained in a session's in-memory event log.
@@ -341,7 +342,10 @@ impl EventLog {
     /// Initialize or update session identity at startup (`#1` reused if log is still empty at seq 1).
     pub fn set_session(&self, session_id: Option<String>) -> String {
         let mut st = self.lock();
-        if st.entries.is_empty() && st.next_seq == 1 {
+        if st.entries.is_empty() && st.next_seq() == 1 {
+            if st.session_id != session_id {
+                st.reset_sequence();
+            }
             set_current_epoch(&mut st, session_id);
         } else if st.session_id != session_id {
             rotate_epoch(&mut st, session_id);
@@ -359,6 +363,10 @@ impl EventLog {
     pub fn session_identity(&self) -> (Option<String>, String) {
         let st = self.lock();
         (st.session_id.clone(), st.session_epoch.clone())
+    }
+
+    fn emission_identity(&self) -> EventIdentity {
+        EventIdentity::current(&self.lock())
     }
 
     pub fn session_tail(&self, target: &SessionTarget) -> (String, u64) {
@@ -414,10 +422,17 @@ impl EventLog {
         if self.is_external_event(event) {
             return (true, true);
         }
+        let map = self.inner.contract_events.read().unwrap_or_else(|e| e.into_inner());
+        let clears_retained = clear_rules_in_map(&map, event).next().is_some();
+        drop(map);
         let st = self.lock();
         let current_sid = st.session_id.as_deref();
         (
-            st.consumers.iter().any(|c| c.alive && c.target.matches(current_sid) && c.filter.select(event).is_some()),
+            clears_retained
+                || st
+                    .consumers
+                    .iter()
+                    .any(|c| c.alive && c.target.matches(current_sid) && c.filter.select(event).is_some()),
             false,
         )
     }
@@ -512,7 +527,9 @@ impl Kernel {
     /// Oversized or unencodable events never enter the log and take no `seq`: instead matching
     /// external stream consumers record `Dropped`, and errors are never thrown back to the emitter.
     pub(crate) async fn tap_event(&self, event: &str, args: &MultiValue) -> EventEnvelope {
-        let (session_id, session_epoch) = self.0.event_log.session_identity();
+        let identity = self.0.event_log.emission_identity();
+        let session_id = identity.session_id.clone();
+        let session_epoch = identity.session_epoch.clone();
         if !self.0.event_log.tapped(event) {
             return EventEnvelope {
                 event: event.to_owned(),
@@ -525,7 +542,7 @@ impl Kernel {
         let payload = match project_tap_arg(self.lua(), args) {
             Ok(payload) => payload,
             Err(err) => {
-                self.0.event_log.record_refusal_drop(event);
+                self.0.event_log.record_refusal_drop(event, &identity);
                 self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err.to_string());
                 return EventEnvelope {
                     event: event.to_owned(),
@@ -538,7 +555,7 @@ impl Kernel {
         };
         let turn_id = payload_turn_id(&payload).or_else(|| turn_id_from_args(args));
         let scope = mare_protocol::event_registry::scope_of(event).or_else(|| self.contract_event_scope(event));
-        let seq = match self.0.event_log.admit_json_scoped_seq(event, payload, scope).await {
+        let seq = match self.0.event_log.admit_json_scoped_seq(event, payload, scope, Some(identity)).await {
             Ok(seq) => seq,
             Err(err) => {
                 self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err);

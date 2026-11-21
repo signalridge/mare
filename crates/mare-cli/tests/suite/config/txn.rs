@@ -45,6 +45,10 @@ return { name = "own",
     local TX = mare.__tx_test
     TX.CFG_OWN, TX.LIVE, TX.APPLIED = cfg, TX.LIVE or {}, TX.APPLIED or {}
     TX.SCRIPT = TX.SCRIPT or {}
+    ctx:on("tx-nested", function()
+      local ok, err = pcall(mare.plugin, "own", { str = "nested" })
+      TX.NESTED_RESULT = ok and "ok" or tostring(err)
+    end)
     ctx:on("option/apply", function(ev)
       if ev.name:sub(1, 12) ~= "plugins.own." then return end
       local act = TX.SCRIPT[ev.name] or "ok"
@@ -56,6 +60,8 @@ return { name = "own",
       if act == "block" then
         TX.arrive:send(ev.name)
         if TX.release:recv() == "fail" then error("own refuses " .. ev.name) end
+      elseif act == "spawn_write" and not ev.restore then
+        ctx:parallel("tx-nested"):await()
       elseif act == "fail" and not ev.restore then
         error("own refuses " .. ev.name)
       end
@@ -650,6 +656,23 @@ async fn g7_the_plugin_keeps_the_credential_and_readers_see_it_redacted() {
 }
 
 // ---------- F: re-entrancy ----------
+
+/// A Cordis parallel listener spawned inside option/apply inherits the transaction.
+#[tokio::test]
+async fn option_apply_spawn_inherits_transaction_and_rejects_nested_write() {
+    local(async {
+        let (_env, h) = host("").await;
+        exec(&h, "TX.SCRIPT['plugins.own.num'] = 'spawn_write'; RESET()").await;
+        let outer =
+            tokio::time::timeout(std::time::Duration::from_secs(4), write(&h, "mare.plugin('own', { num = 5 })")).await;
+        assert_eq!(outer.expect("spawned write deadlocked the enclosing option/apply"), "ok");
+        let nested: String = eval(&h, "return TX.NESTED_RESULT").await;
+        assert!(nested.contains("config write inside option/apply"), "{nested}");
+        tail_ok(&h, 41).await;
+        h.shutdown().await;
+    })
+    .await
+}
 
 /// F4: a public `option/changed` listener writes another option and waits for it: both writes
 /// succeed, announced outer first, inner second (the notifier never waits on a listener).

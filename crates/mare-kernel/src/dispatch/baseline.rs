@@ -402,6 +402,10 @@ impl Kernel {
             None => Value::Nil,
         };
         let res: Value = page_fn.call((cursor_arg, BASELINE_PAGE_MAX_BYTES))?;
+        // The page is still owned by the baseline until the exported value has passed the
+        // same strict encoding and result contract as the RPC boundary.
+        self.validate_result("baseline", "read", res.clone())
+            .map_err(|msg| mlua::Error::external(super::service_error::ServiceCallError::Result(msg)))?;
         let next_cursor = match &res {
             Value::Table(t) => t.get::<Option<String>>("next_cursor")?,
             _ => None,

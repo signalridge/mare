@@ -7,6 +7,9 @@ return {
 		doc = "Paged baseline reads for session state recovery.",
 		errors = {
 			unknown_part = { doc = "the baseline has no part with that name" },
+			item_too_large = {
+				doc = "one baseline item exceeds the page limit; request a new baseline after reducing its size",
+			},
 		},
 		methods = {
 			read = {
@@ -14,7 +17,7 @@ return {
 				expose = "remote",
 				access = "peer",
 				scope = "host",
-				errors = { "unknown_part" },
+				errors = { "unknown_part", "item_too_large" },
 				params = object({
 					baseline_id = string,
 					part = string,

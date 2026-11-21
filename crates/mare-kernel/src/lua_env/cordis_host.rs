@@ -95,8 +95,8 @@ impl Scope {
         // the scope's grant and owner (as `run`, b60 #1)
         let call = exec_ctx::scoped_call(lua, self.exec.clone(), f, MultiValue::new())?;
         let scope = self.clone();
-        // not `authority::spawn_local`: that inherits the spawner's grant, the scope has its own
-        let task = tokio::task::spawn_local(authority::act_for(self.grant.clone(), async move {
+        // Inherit the spawning transaction; inside it act for the callback's registrant.
+        let task = authority::spawn_local(authority::act_for(self.grant.clone(), async move {
             let (r, busy) = timed(crate::plugins::prims::in_owner(scope.owner, call)).await;
             scope.account(event, busy);
             if let Err(e) = r {

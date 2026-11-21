@@ -19,8 +19,9 @@ pub async fn scope<F: Future>(grant: Grant, f: F) -> F::Output {
 }
 
 /// Run `f` acting for exactly `grant`: a peer's (`Some`) or the host's (`None`), even inside a
-/// peer's scope. Unlike [`inherit`], `None` here sheds the surrounding scope. Callbacks run with
-/// the rights of whoever registered them, not of whoever triggers them (batch-10 §2.7.1).
+/// peer's scope. Unlike [`inherit`], `None` here sheds the surrounding scope. The kernel uses it
+/// for Cordis callbacks and host-owned operations so a callback acts for its registrant rather
+/// than its trigger. This authority scope is not directly reachable from plugins.
 pub async fn act_for<F: Future>(grant: Option<Grant>, f: F) -> F::Output {
     GRANT.scope(grant, f).await
 }
