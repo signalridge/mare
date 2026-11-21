@@ -999,7 +999,7 @@ async fn refresh_guard_recovers_after_lock_holder_process_exits() {
         status
     });
     tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().unwrap();
-    let contended = crate::filelock::testing::watch_contended(&lock_path);
+    let contended = mare_shared::private::testing::watch_contended(&lock_path);
     let acquire_fut = store.acquire_refresh_guard_with(Duration::from_secs(5));
     tokio::pin!(acquire_fut);
     tokio::select! {

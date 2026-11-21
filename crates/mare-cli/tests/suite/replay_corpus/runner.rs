@@ -71,8 +71,11 @@ pub(super) async fn run_headless_turn_async(
         .unwrap();
 
     let stdout = stdout_task.await.unwrap();
-    let stderr = redact_key(&stderr_task.await.unwrap(), &api_key);
-    assert!(status.success(), "mare -p failed (status={status}):\nstderr:\n{stderr}\nstdout:\n{stdout}");
+    let _ = stderr_task.await.unwrap();
+    assert!(
+        status.success(),
+        "mare -p failed (status={status}):\nstderr:\n{SUPPRESSED_CHILD_STDERR}\nstdout:\n{stdout}"
+    );
     let events: Vec<Value> = stdout
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -201,24 +204,18 @@ pub(super) async fn run_rpc_compact_async(
     }
     .await;
 
-    let (status, raw_stderr) = match run_result {
+    let status = match run_result {
         Ok(status) => {
-            let stderr = stderr_task.await.unwrap_or_else(|e| panic!("failed joining stderr drain task: {e}"));
-            (status, stderr)
+            let _ = stderr_task.await.unwrap_or_else(|e| panic!("failed joining stderr drain task: {e}"));
+            status
         }
         Err(err) => {
             let _ = child.kill().await;
-            let stderr_tail = tokio::time::timeout(Duration::from_secs(1), stderr_task)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default();
-            let stderr = redact_key(&stderr_tail, &api_key);
-            panic!("{err}\nstderr:\n{stderr}");
+            let _ = tokio::time::timeout(Duration::from_secs(1), stderr_task).await;
+            panic!("{err}\nstderr:\n{SUPPRESSED_CHILD_STDERR}");
         }
     };
-    let stderr = redact_key(&raw_stderr, &api_key);
-    assert!(status.success(), "mare --rpc compact failed (status={status}):\nstderr:\n{stderr}");
+    assert!(status.success(), "mare --rpc compact failed (status={status}):\nstderr:\n{SUPPRESSED_CHILD_STDERR}");
 }
 
 pub(super) async fn run_replay_case(

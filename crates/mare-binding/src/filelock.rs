@@ -41,11 +41,6 @@ async fn acquire(
     }
 }
 
-#[cfg(any(debug_assertions, test))]
-pub mod testing {
-    pub use mare_shared::private::testing::{ContendedWait, watch_contended};
-}
-
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
     t.set(

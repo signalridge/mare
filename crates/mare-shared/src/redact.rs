@@ -117,6 +117,27 @@ pub fn sensitive_form_key(k: &str) -> bool {
     sensitive_key(k, true) || sensitive_fragment(k) || sensitive_query_key(k)
 }
 
+/// Whether a content type is a URL-encoded form, including optional parameters.
+pub fn is_form_content_type(content_type: Option<&str>) -> bool {
+    content_type.is_some_and(|ct| {
+        ct.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/x-www-form-urlencoded")
+    })
+}
+
+/// Decode and redact one URL-encoded form segment, returning the fields and whether they changed.
+/// Empty segments return `None`; callers may retain their original bytes when unchanged.
+pub fn redact_form_field(field: &[u8]) -> Option<(String, String, bool)> {
+    let (key, value) = url::form_urlencoded::parse(field).next()?;
+    let redacted_key = redact_str(&key);
+    let redacted_value = if sensitive_form_key(&key) || redacted_key != key.as_ref() {
+        REDACTED.to_string()
+    } else {
+        redact_str(&value)
+    };
+    let changed = redacted_key != key.as_ref() || redacted_value != value.as_ref();
+    Some((redacted_key, redacted_value, changed))
+}
+
 /// Redact a JSON value: sensitive keys lose their values, strings go through [`redact_str`].
 pub fn redact_json(v: &serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
@@ -138,6 +159,19 @@ pub fn redact_json(v: &serde_json::Value) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn form_segments_decode_and_redact_credentials_without_losing_business_values() {
+        assert!(is_form_content_type(Some("Application/X-Www-Form-Urlencoded; charset=utf-8")));
+        assert!(!is_form_content_type(Some("application/json")));
+        assert_eq!(redact_form_field(b""), None);
+        assert_eq!(redact_form_field(b"%63ode=secret"), Some(("code".into(), REDACTED.into(), true)));
+        assert_eq!(redact_form_field(b"scope=read+write"), Some(("scope".into(), "read write".into(), false)));
+        assert_eq!(
+            redact_form_field(b"subject_token_type=urn%3Arefresh"),
+            Some(("subject_token_type".into(), "urn:refresh".into(), false))
+        );
+    }
 
     #[test]
     fn secrets_are_redacted_in_text_and_json() {

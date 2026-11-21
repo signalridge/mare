@@ -65,7 +65,7 @@ max_lines = 246
 [[file]]
 path = "scripts/check_seams.py"
 category = "check"
-max_lines = 1794
+max_lines = 1801
 
 [[file]]
 path = "scripts/check_spec_rules.py"

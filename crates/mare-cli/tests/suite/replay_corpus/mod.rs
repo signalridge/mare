@@ -112,8 +112,13 @@ async fn record_corpus(upstream: &str, key: &str, model: &str, route: &str, cass
 #[ignore = "live: run through `just record` (needs OPENCODE_API_KEY)"]
 async fn record_opencode_go_corpus() {
     const CHILD: &str = "MARE_RECORD_CORPUS_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        std::env::var("OPENCODE_API_KEY").ok().filter(|k| !k.trim().is_empty()).expect("OPENCODE_API_KEY");
+    let child = std::env::var_os(CHILD).is_some();
+    if child {
+        // A directly invoked child must not print panic payloads from the recorder or runner.
+        std::panic::set_hook(Box::new(|_| eprintln!("recording failed; diagnostic details suppressed")));
+    }
+    let key = std::env::var("OPENCODE_API_KEY").ok().filter(|k| !k.trim().is_empty()).expect("OPENCODE_API_KEY");
+    if !child {
         let mut command = tokio::process::Command::new(std::env::current_exe().expect("test executable"));
         command
             .args(["--exact", "suite::replay_corpus::record_opencode_go_corpus", "--ignored", "--nocapture"])
@@ -122,9 +127,6 @@ async fn record_opencode_go_corpus() {
         eprintln!("recorded cassette");
         return;
     }
-    // Even a directly invoked child must not print panic payloads from the recorder or runner.
-    std::panic::set_hook(Box::new(|_| eprintln!("recording failed; diagnostic details suppressed")));
-    let key = std::env::var("OPENCODE_API_KEY").ok().filter(|k| !k.trim().is_empty()).expect("OPENCODE_API_KEY");
     let var = |k: &str, d: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| d.to_string());
     let (model, route) = (var("MARE_RECORD_MODEL", "glm-5.3-flash"), var("MARE_RECORD_ROUTE", "anthropic"));
     let upstream = var("MARE_RECORD_UPSTREAM", "https://opencode.ai/inference/go");
@@ -162,6 +164,7 @@ async fn a_recorded_corpus_replays_with_request_matching() {
         record_corpus(&server.base, "mock-opencode-key-0000", model, route, &cassette).await;
         upstream.assert_done();
 
+        validate_recorded_cassette(&std::fs::read(&cassette).unwrap()).unwrap();
         let recorded = Cassette::load(&cassette);
         assert_eq!(
             (recorded.metadata["model"].as_str(), recorded.metadata["route"].as_str()),
