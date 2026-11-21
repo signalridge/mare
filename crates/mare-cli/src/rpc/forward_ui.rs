@@ -8,6 +8,7 @@ use super::*;
 
 struct SelectGuard<'a> {
     conn: &'a Conn,
+    host: &'a Host,
     select_id: Option<String>,
     open: Rc<Cell<bool>>,
 }
@@ -16,7 +17,7 @@ impl Drop for SelectGuard<'_> {
     fn drop(&mut self) {
         self.open.set(false);
         if let Some(id) = self.select_id.take() {
-            self.conn.host.answerer.remove_active_select(self.conn.id, &id);
+            self.host.answerer.remove_active_select(self.conn.id, &id);
         }
     }
 }
@@ -28,8 +29,8 @@ fn parse_cancel(t: &Table) -> mlua::Result<Option<tokio_util::sync::Cancellation
     Ok(Some(ud.borrow::<mare_binding::task::Token>()?.0.clone()))
 }
 
-fn ui_unavailable(conn: &Conn) -> bool {
-    conn.closed.get() || !conn.caps.borrow().ui || !conn.is_answerer()
+fn ui_unavailable(conn: &Conn, host: &Host) -> bool {
+    conn.closed.get() || !conn.caps.borrow().ui || !conn.is_answerer_on(host)
 }
 
 async fn cancel_or_pending(cancel: Option<&tokio_util::sync::CancellationToken>) {
@@ -49,17 +50,19 @@ fn map_call_result(res: Result<Option<J>, ()>) -> Result<J, &'static str> {
 
 async fn call_ui(
     conn: Option<&Rc<Conn>>,
+    host: Option<&Arc<Host>>,
+    session_id: &str,
     method: &str,
     params: J,
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<J, &'static str> {
-    let Some(conn) = conn else {
+    let (Some(conn), Some(host)) = (conn, host) else {
         return Err("unavailable");
     };
-    if ui_unavailable(conn) {
+    if ui_unavailable(conn, host) {
         return Err("unavailable");
     }
-    map_call_result(call_with_cancel(conn, method, params, cancel).await)
+    map_call_result(call_with_cancel(conn, session_id, method, params, cancel).await)
 }
 
 fn dismiss_reason(reason: Option<&str>) -> &'static str {
@@ -77,11 +80,13 @@ struct TextPromptResult {
 
 async fn rpc_text_prompt(
     conn: Option<Rc<Conn>>,
+    host: Option<Arc<Host>>,
+    session_id: &str,
     method: &str,
     params: J,
     cancel: Option<tokio_util::sync::CancellationToken>,
 ) -> (Option<String>, Option<String>) {
-    match call_ui(conn.as_ref(), method, params, cancel.as_ref()).await {
+    match call_ui(conn.as_ref(), host.as_ref(), session_id, method, params, cancel.as_ref()).await {
         Err(reason) => (None, Some(reason.to_string())),
         Ok(v) => {
             let TextPromptResult { text, reason } = serde_json::from_value(v).unwrap_or_default();
@@ -95,6 +100,7 @@ async fn rpc_text_prompt(
 
 async fn call_with_cancel(
     conn: &Conn,
+    session_id: &str,
     method: &str,
     params: J,
     cancel: Option<&tokio_util::sync::CancellationToken>,
@@ -102,7 +108,7 @@ async fn call_with_cancel(
     if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
         return Err(());
     }
-    let fut = conn.call_with_timeout(method, params, None);
+    let fut = conn.call_with_timeout_for_session(method, session_id, params, None);
     tokio::select! {
         r = fut => Ok(r),
         _ = cancel_or_pending(cancel) => Err(()),
@@ -174,6 +180,7 @@ fn parse_select_tabs(shared: &UiShared, list: Option<Table>) -> mlua::Result<Vec
 fn make_select_handle(
     lua: &mlua::Lua,
     conn: &Rc<Conn>,
+    host: &Arc<Host>,
     select_id: String,
     open: Rc<Cell<bool>>,
     close_notify: Rc<tokio::sync::Notify>,
@@ -183,6 +190,7 @@ fn make_select_handle(
     handle.set("is_open", lua.create_function(move |_, _: Value| Ok(open_chk.get()))?)?;
 
     let w = Rc::downgrade(conn);
+    let wh = Arc::downgrade(host);
     let sid = select_id.clone();
     let open_upd = open.clone();
     handle.set(
@@ -191,7 +199,7 @@ fn make_select_handle(
             if !open_upd.get() {
                 return Ok(false);
             }
-            let Some(conn) = w.upgrade() else {
+            let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) else {
                 open_upd.set(false);
                 return Ok(false);
             };
@@ -199,13 +207,13 @@ fn make_select_handle(
                 open_upd.set(false);
                 return Ok(false);
             }
-            let tabs = parse_select_tabs(&conn.host.ui, t.get::<Option<Table>>("tabs")?)?;
+            let tabs = parse_select_tabs(&host.ui, t.get::<Option<Table>>("tabs")?)?;
             let items = if tabs.is_empty() {
                 let items_tbl = match t.get::<Option<Table>>("items")? {
                     Some(tbl) => Some(tbl),
                     None => Some(t),
                 };
-                parse_select_items(&conn.host.ui, items_tbl)?
+                parse_select_items(&host.ui, items_tbl)?
             } else {
                 vec![]
             };
@@ -254,44 +262,61 @@ const FORWARDED_UI_KEYS: &[&str] = &[
 ];
 
 /// Forward mare.ui.* to the host (restored on disconnect or answerer revocation).
-pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
-    if conn.host.answerer.has_saved_ui(conn.id) {
+pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, _ctx_id: u64) -> mlua::Result<()> {
+    if host.answerer.has_saved_ui(conn.id) {
         return Ok(());
     }
-    let lua = conn.host.lua();
+    let lua = host.lua();
     let ui: Table = lua.globals().get::<Table>("mare")?.get("ui")?;
     let mut saved = Vec::with_capacity(FORWARDED_UI_KEYS.len());
     for &k in FORWARDED_UI_KEYS {
         saved.push((k, ui.get::<Value>(k)?));
     }
-    conn.host.answerer.set_saved_ui(conn.id, saved);
+    host.answerer.set_saved_ui(conn.id, ui.clone(), saved);
 
     let w = Rc::downgrade(conn);
-    ui.set("connected", lua.create_function(move |_, ()| Ok(w.upgrade().is_some_and(|c| !ui_unavailable(&c))))?)?;
+    let wh = Arc::downgrade(host);
+    ui.set(
+        "connected",
+        lua.create_function(move |_, ()| {
+            Ok(matches!((w.upgrade(), wh.upgrade()), (Some(c), Some(h)) if !ui_unavailable(&c, &h)))
+        })?,
+    )?;
 
     let w = Rc::downgrade(conn);
-    ui.set("can_respond", lua.create_function(move |_, ()| Ok(w.upgrade().is_some_and(|c| !ui_unavailable(&c))))?)?;
+    let wh = Arc::downgrade(host);
+    ui.set(
+        "can_respond",
+        lua.create_function(move |_, ()| {
+            Ok(matches!((w.upgrade(), wh.upgrade()), (Some(c), Some(h)) if !ui_unavailable(&c, &h)))
+        })?,
+    )?;
 
+    let session_id = session_id.to_owned();
     let w = Rc::downgrade(conn);
+    let wh = Arc::downgrade(host);
+    let sid_cap = session_id.clone();
     ui.set(
         "select",
         lua.create_async_function(move |lua, t: Table| {
             let w = w.clone();
+            let wh = wh.clone();
+            let sid_cap = sid_cap.clone();
             async move {
-                let Some(conn) = w.upgrade() else {
+                let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) else {
                     return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None));
                 };
-                if ui_unavailable(&conn) {
+                if ui_unavailable(&conn, &host) {
                     return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None));
                 }
-                let items = parse_select_items(&conn.host.ui, t.get::<Option<Table>>("items")?)?;
-                let tabs = parse_select_tabs(&conn.host.ui, t.get::<Option<Table>>("tabs")?)?;
+                let items = parse_select_items(&host.ui, t.get::<Option<Table>>("items")?)?;
+                let tabs = parse_select_tabs(&host.ui, t.get::<Option<Table>>("tabs")?)?;
                 let body = match t.get::<Value>("body")? {
                     Value::String(b) => b.to_str()?.lines().map(str::to_string).collect(),
                     Value::Table(lines) => {
                         let mut out = vec![];
                         for lv in lines.sequence_values::<Value>() {
-                            out.push(mare_binding::ui::render_line_text(&conn.host.ui, lv?)?);
+                            out.push(mare_binding::ui::render_line_text(&host.ui, lv?)?);
                         }
                         out
                     }
@@ -299,7 +324,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 };
                 let title_right = match t.get::<Value>("title_right")? {
                     Value::Nil => None,
-                    v => Some(mare_binding::ui::render_line_text(&conn.host.ui, v)?),
+                    v => Some(mare_binding::ui::render_line_text(&host.ui, v)?),
                 };
                 let mut keys = vec![];
                 if let Some(ks) = t.get::<Option<Table>>("keys")? {
@@ -327,9 +352,9 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 };
                 let open = Rc::new(Cell::new(true));
                 if let (Some(sid), Some(cb)) = (select_id.as_ref(), on_highlight.as_ref()) {
-                    conn.host.answerer.insert_active_select(conn.id, sid.clone(), cb.clone());
+                    host.answerer.insert_active_select(conn.id, sid.clone(), cb.clone());
                 }
-                let _guard = SelectGuard { conn: &conn, select_id: select_id.clone(), open: open.clone() };
+                let _guard = SelectGuard { conn: &conn, host: &host, select_id: select_id.clone(), open: open.clone() };
 
                 let params = proto::UiSelectParams {
                     select_id: select_id.clone(),
@@ -353,8 +378,8 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 let payload = serde_json::to_value(params).unwrap_or(J::Null);
                 let r = if let (Some(f), Some(sid)) = (on_open, select_id) {
                     let close_notify = Rc::new(tokio::sync::Notify::new());
-                    let handle = make_select_handle(&lua, &conn, sid, open.clone(), close_notify.clone())?;
-                    let call_fut = conn.call_with_timeout(methods::UI_SELECT, payload, None);
+                    let handle = make_select_handle(&lua, &conn, &host, sid, open.clone(), close_notify.clone())?;
+                    let call_fut = conn.call_with_timeout_for_session(methods::UI_SELECT, &sid_cap, payload, None);
                     tokio::pin!(call_fut);
                     let open_fut = f.call_async::<()>(handle);
                     let res = tokio::select! {
@@ -377,7 +402,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     };
                     map_call_result(res)
                 } else {
-                    call_ui(Some(&conn), methods::UI_SELECT, payload, cancel.as_ref()).await
+                    call_ui(Some(&conn), Some(&host), &sid_cap, methods::UI_SELECT, payload, cancel.as_ref()).await
                 };
                 let v = match r {
                     Ok(v) => v,
@@ -394,10 +419,14 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     )?;
 
     let w = Rc::downgrade(conn);
+    let wh = Arc::downgrade(host);
+    let sid_cap = session_id.clone();
     ui.set(
         "input",
         lua.create_async_function(move |_, t: Table| {
             let w = w.clone();
+            let wh = wh.clone();
+            let sid_cap = sid_cap.clone();
             async move {
                 let cancel = parse_cancel(&t)?;
                 let params = proto::UiInputParams {
@@ -408,6 +437,8 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 };
                 Ok(rpc_text_prompt(
                     w.upgrade(),
+                    wh.upgrade(),
+                    &sid_cap,
                     methods::UI_INPUT,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel,
@@ -418,10 +449,14 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     )?;
 
     let w = Rc::downgrade(conn);
+    let wh = Arc::downgrade(host);
+    let sid_cap = session_id.clone();
     ui.set(
         "editor",
         lua.create_async_function(move |_, t: Table| {
             let w = w.clone();
+            let wh = wh.clone();
+            let sid_cap = sid_cap.clone();
             async move {
                 let cancel = parse_cancel(&t)?;
                 let params = proto::UiEditorParams {
@@ -430,6 +465,8 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 };
                 Ok(rpc_text_prompt(
                     w.upgrade(),
+                    wh.upgrade(),
+                    &sid_cap,
                     methods::UI_EDITOR,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel,
@@ -440,15 +477,19 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     )?;
 
     let w = Rc::downgrade(conn);
+    let wh = Arc::downgrade(host);
+    let sid_cap = session_id.clone();
     ui.set(
         "questions",
         lua.create_async_function(move |lua, t: Table| {
             let w = w.clone();
+            let wh = wh.clone();
+            let sid_cap = sid_cap.clone();
             async move {
-                let Some(conn) = w.upgrade() else {
+                let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) else {
                     return Ok((Value::Nil, Some("unavailable".to_string())));
                 };
-                if ui_unavailable(&conn) {
+                if ui_unavailable(&conn, &host) {
                     return Ok((Value::Nil, Some("unavailable".to_string())));
                 }
                 let mut questions = vec![];
@@ -469,7 +510,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                         let preview = match qt.get::<Value>("preview")? {
                             Value::Nil => None,
                             Value::String(s) => Some(s.to_str()?.to_string()),
-                            pv => Some(mare_binding::ui::render_node_text(&conn.host.ui, pv, 80)?),
+                            pv => Some(mare_binding::ui::render_node_text(&host.ui, pv, 80)?),
                         };
                         questions.push(proto::UiQuestionItem {
                             id: qt.get::<Option<String>>("id")?.unwrap_or_default(),
@@ -485,6 +526,8 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 let params = proto::UiQuestionsParams { title: t.get("title")?, questions };
                 let r = match call_ui(
                     Some(&conn),
+                    Some(&host),
+                    &sid_cap,
                     methods::UI_QUESTIONS,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel.as_ref(),
@@ -507,15 +550,19 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     )?;
 
     let w = Rc::downgrade(conn);
+    let wh = Arc::downgrade(host);
+    let sid_cap = session_id;
     ui.set(
         "confirm",
         lua.create_async_function(move |_, (prompt_or_tbl, default, opts): (Value, Option<bool>, Option<Table>)| {
             let w = w.clone();
+            let wh = wh.clone();
+            let sid_cap = sid_cap.clone();
             async move {
-                let Some(conn) = w.upgrade() else {
+                let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) else {
                     return Ok((Value::Nil, Some("unavailable".to_string())));
                 };
-                if ui_unavailable(&conn) {
+                if ui_unavailable(&conn, &host) {
                     return Ok((Value::Nil, Some("unavailable".to_string())));
                 }
                 let (prompt, default, cancel) = match prompt_or_tbl {
@@ -537,6 +584,8 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 let params = proto::UiConfirmParams { prompt, default };
                 let v = match call_ui(
                     Some(&conn),
+                    Some(&host),
+                    &sid_cap,
                     methods::UI_CONFIRM,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel.as_ref(),
@@ -556,13 +605,14 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     )?;
 
     let w = Rc::downgrade(conn);
+    let wh = Arc::downgrade(host);
     ui.set(
         "print",
         lua.create_function(move |_, v: Value| {
             // Render-validate and emit projected `ui/print` without writing fallback plain lines to stderr in `--rpc`.
-            if let Some(conn) = w.upgrade() {
-                let text = mare_binding::ui::render_node_text(&conn.host.ui, v, 80)?;
-                conn.host.spawn_ui_print(&text);
+            if let (Some(_conn), Some(host)) = (w.upgrade(), wh.upgrade()) {
+                let text = mare_binding::ui::render_node_text(&host.ui, v, 80)?;
+                host.spawn_ui_print(&text);
             }
             Ok(())
         })?,
@@ -635,6 +685,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     )?;
 
     let w = Rc::downgrade(conn);
+    let wh = Arc::downgrade(host);
     ui.set(
         "set_widget",
         lua.create_function(move |_, (id, slot, v, order): (String, Option<String>, Value, Option<i64>)| {
@@ -642,10 +693,10 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 Some(name) => mare_shared::layout::validate_widget_slot(name).map_err(mlua::Error::RuntimeError)?,
                 None => "above-editor",
             };
-            if let Some(conn) = w.upgrade() {
+            if let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) {
                 let text = match v {
                     Value::Nil => None,
-                    v => Some(mare_binding::ui::render_node_text(&conn.host.ui, v, 80)?),
+                    v => Some(mare_binding::ui::render_node_text(&host.ui, v, 80)?),
                 };
                 let params = proto::UiWidgetParams { id, slot: slot.into(), order: order.unwrap_or(0), text };
                 conn.notify(methods::UI_WIDGET, serde_json::to_value(params).unwrap_or(J::Null));
@@ -655,6 +706,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     )?;
 
     let w = Rc::downgrade(conn);
+    let wh = Arc::downgrade(host);
     ui.set(
         "set_status",
         lua.create_function(
@@ -665,10 +717,10 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     }
                     None => "left",
                 };
-                if let Some(conn) = w.upgrade() {
+                if let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) {
                     let text = match v {
                         Value::Nil => None,
-                        v => Some(mare_binding::ui::render_line_text(&conn.host.ui, v)?),
+                        v => Some(mare_binding::ui::render_line_text(&host.ui, v)?),
                     };
                     let params = proto::UiStatusParams {
                         id,

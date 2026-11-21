@@ -42,8 +42,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
     match method {
         methods::PROVIDERS_REGISTER => {
             let def: proto::ProviderRegisterParams = params_req(params).map_err(invalid)?;
-            validate_registration_scope(conn, def.scope, def.session_id.as_deref()).await.map_err(error_pair)?;
-            register(conn, def).await.map_err(|e| ("invalid_arguments", e.to_string()))
+            let scope =
+                validate_registration_scope(conn, def.scope, def.session_id.as_deref()).await.map_err(error_pair)?;
+            register(conn, &scope, def).await.map_err(|e| ("invalid_arguments", e.to_string()))
         }
         _ => Err(("method_not_found", "unknown provider operation".into())),
     }
@@ -135,20 +136,20 @@ fn normalize_assistant_message(mut value: J, provider_name: &str, model_id: Opti
     value
 }
 
-async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::Result<J> {
-    if !conn.caps.borrow().callbacks {
-        return Err(mlua::Error::runtime("callbacks capability is required"));
-    }
-    if !valid_provider_name(&def.name) || def.models.is_empty() || def.models.len() > 128 {
-        return Err(mlua::Error::runtime("invalid provider name or model list"));
-    }
-    if conn.host.kernel.owner_registrations_matching(conn.ctx_id, "provider:").len() >= 64 {
-        return Err(mlua::Error::runtime("provider registration limit exceeded"));
-    }
+#[allow(clippy::too_many_arguments)]
+async fn install_provider_on(
+    conn: &Rc<Conn>,
+    session_id: &str,
+    host: &Arc<Host>,
+    ctx_id: u64,
+    id: &str,
+    cancel: CancellationToken,
+    def: &proto::ProviderRegisterParams,
+) -> mlua::Result<()> {
     if !def.replace {
         let existing: Value = mare_shared::authority::act_for(
             None,
-            super::tree_hooks::connection_call(conn, "llm", "provider", def.name.clone()),
+            super::tree_hooks::connection_call_on(host, ctx_id, "llm", "provider", def.name.clone()),
         )
         .await?;
         if !existing.is_nil() {
@@ -156,7 +157,7 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
         }
     }
 
-    let lua = conn.host.lua();
+    let lua = host.lua();
     let provider_table = lua.create_table()?;
     provider_table.set("name", def.name.as_str())?;
     if def.replace {
@@ -209,17 +210,16 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
     }
     provider_table.set("models", models_table)?;
 
-    let n = conn.next_id.get();
-    conn.next_id.set(n + 1);
-    let id = format!("provider:{}-{n}", conn.ctx_id);
-    let cancel = CancellationToken::new();
-
     let weak = Rc::downgrade(conn);
-    let reg_id = id.clone();
+    let weak_host = Arc::downgrade(host);
+    let session_id_for_stream = session_id.to_owned();
+    let reg_id = id.to_owned();
     let prov_name = def.name.clone();
     let reg_cancel = cancel.clone();
     let stream_fn = lua.create_async_function(move |lua, (req, sink): (Table, Option<Function>)| {
         let weak = weak.clone();
+        let weak_host = weak_host.clone();
+        let session_id_for_stream = session_id_for_stream.clone();
         let reg_id = reg_id.clone();
         let prov_name = prov_name.clone();
         let reg_cancel = reg_cancel.clone();
@@ -260,7 +260,11 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
                 None => (None, None),
             };
 
-            let (session_id, turn_id) = super::services::callback_context(&conn).await;
+            let session_id = Some(session_id_for_stream);
+            let turn_id = match weak_host.upgrade() {
+                Some(h) => h.state().await.get("turn_id").and_then(J::as_str).map(str::to_string),
+                None => None,
+            };
             let params = serde_json::to_value(proto::CallbackCallParams {
                 registration_id: reg_id,
                 callback: "stream".into(),
@@ -300,17 +304,70 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
     })?;
     provider_table.set("stream", stream_fn)?;
 
-    // The protocol authorized this provider above. Call the internal method with host authority,
-    // but through the connection's ctx so the registration is an effect of that connection.
     let release: Value = mare_shared::authority::act_for(
         None,
-        super::tree_hooks::connection_call(conn, "llm", "register_provider", provider_table),
+        super::tree_hooks::connection_call_on(host, ctx_id, "llm", "register_provider", provider_table),
     )
     .await?;
     let remove = super::tree_hooks::release_fn(lua, release)?;
-    conn.host
-        .kernel
-        .insert_connection_registration(conn.ctx_id, Some(id.clone()), Value::Function(remove), Some(cancel))
+    host.kernel
+        .insert_connection_registration(ctx_id, Some(id.to_owned()), Value::Function(remove), Some(cancel))
         .map_err(mlua::Error::external)?;
+    Ok(())
+}
+
+async fn register(
+    conn: &Rc<Conn>,
+    scope: &ResolvedRegistrationScope,
+    def: proto::ProviderRegisterParams,
+) -> mlua::Result<J> {
+    if !conn.caps.borrow().callbacks {
+        return Err(mlua::Error::runtime("callbacks capability is required"));
+    }
+    if !valid_provider_name(&def.name) || def.models.is_empty() || def.models.len() > 128 {
+        return Err(mlua::Error::runtime("invalid provider name or model list"));
+    }
+    let targets = resolve_registration_targets(conn, scope).map_err(|e| mlua::Error::runtime(e.message()))?;
+    let mut target_ctxs = Vec::with_capacity(targets.len());
+    for rt in &targets {
+        let ctx_id =
+            conn.ensure_session_ctx(&rt.session_id, &rt.host).await.map_err(|e| mlua::Error::runtime(e.message()))?;
+        if rt.host.kernel.owner_registrations_matching(ctx_id, "provider:").len() >= 64 {
+            return Err(mlua::Error::runtime("provider registration limit exceeded"));
+        }
+        target_ctxs.push((rt.session_id.clone(), rt.host.clone(), ctx_id));
+    }
+    let n = conn.next_id.get();
+    conn.next_id.set(n + 1);
+    let id = format!("provider:{}-{n}", conn.ctx_id);
+    for (idx, (sid, host, ctx_id)) in target_ctxs.iter().enumerate() {
+        let cancel = CancellationToken::new();
+        if let Err(err) = install_provider_on(conn, sid, host, *ctx_id, &id, cancel, &def).await {
+            for (_, prev_host, prev_ctx) in &target_ctxs[..idx] {
+                let _ = prev_host.kernel.release_registration(*prev_ctx, &id).await;
+            }
+            return Err(err);
+        }
+    }
+    if matches!(scope, ResolvedRegistrationScope::All) {
+        conn.global_registrations.borrow_mut().providers.push((id.clone(), def.clone()));
+    }
     Ok(json!({ "id": id, "name": def.name }))
+}
+
+pub(super) async fn inject_globals_for_session(conn: &Rc<Conn>, rt: &Rc<SessionRuntime>) {
+    let entries = conn.global_registrations.borrow().providers.clone();
+    if entries.is_empty() {
+        return;
+    }
+    let Ok(ctx_id) = conn.ensure_session_ctx(&rt.session_id, &rt.host).await else {
+        return;
+    };
+    for (id, def) in entries {
+        if let Err(e) =
+            install_provider_on(conn, &rt.session_id, &rt.host, ctx_id, &id, CancellationToken::new(), &def).await
+        {
+            tracing::warn!("rpc global provider inject into {}: {e}", rt.session_id);
+        }
+    }
 }

@@ -37,7 +37,13 @@ return function(D)
 	local CARRY = "session"
 	local carried = mare.g[CARRY]
 	mare.g[CARRY] = nil
-	if not (type(carried) == "table" and type(carried.path) == "string" and type(carried.generation) == "number") then
+	if
+		not (
+			type(carried) == "table"
+			and (type(carried.path) == "string" or type(carried.id) == "string")
+			and type(carried.generation) == "number"
+		)
+	then
 		carried = nil
 	end
 	-- stamped when this instance is unloaded: the reload running then (its generation moved at
@@ -46,8 +52,12 @@ return function(D)
 	local kernel = ctx.kernel
 	ctx:effect(function()
 		return function()
-			if S.path and not disabled then
-				mare.g[CARRY] = { path = S.path, generation = kernel:reload_generation() }
+			if not disabled and (S.path or S.id) then
+				mare.g[CARRY] = {
+					path = S.path,
+					id = S.id,
+					generation = kernel:reload_generation(),
+				}
 			end
 		end
 	end, "session: carry the live session across a reload")
@@ -60,16 +70,26 @@ return function(D)
 	ctx:on("kernel/reloaded", function()
 		local record = carried
 		carried = nil
-		if not record or record.generation ~= ctx.kernel:reload_generation() or record.path == S.path then
+		if not record or record.generation ~= ctx.kernel:reload_generation() then
 			return
 		end
-		if not mare.fs.exists(record.path) then
-			return
-		end
-		-- restoring where the user was, not a switch the user asked for: no before-switch vote
-		local ok, err = pcall(load_file, record.path, nil, { skip_policy = true })
-		if not ok then
-			mare.log("warn", "the session could not be reopened after the reload: " .. tostring(err))
+		if record.path then
+			if record.path == S.path or not mare.fs.exists(record.path) then
+				return
+			end
+			-- restoring where the user was, not a switch the user asked for: no before-switch vote
+			local ok, err = pcall(load_file, record.path, nil, { skip_policy = true })
+			if not ok then
+				mare.log("warn", "the session could not be reopened after the reload: " .. tostring(err))
+			end
+		elseif record.id and not S.path and S.id ~= record.id then
+			S.id = record.id
+			S.planned = require("mare_lib").session_file_path(dir, S.id)
+			ctx.agent:set_session_id(S.id)
+			if D.ctx and D.ctx.host_internal then
+				D.ctx.host_internal:set_session_identity(S.id)
+			end
+			ctx.bus:emit("session/started", { id = S.id, path = S.planned, resumed = false })
 		end
 	end)
 
@@ -161,7 +181,7 @@ return function(D)
 			if not ok then
 				err = tostring(lerr)
 			elseif fork and S.path == target then
-				local fok, ferr = pcall(D.fork.fork_at, nil, true, fork)
+				local fok, ferr = pcall(D.fork.fork_at, args.fork_before_entry, args.fork_before_entry == nil, fork)
 				if not fok then
 					err = "--fork-session: " .. tostring(ferr)
 				end

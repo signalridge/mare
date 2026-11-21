@@ -165,6 +165,7 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
         assert!(resp.get("error").is_some(), "RPC session.add_record must reject reserved kind {reserved}: {resp}");
     }
     let s2 = rpc.call("session.create", json!({}));
+    assert!(rpc.call_raw("session.close", json!({"session_id": s1_id}), |_| json!(null))["error"].is_null());
     assert_eq!(rpc.call_raw("session.add_record", write, |_| json!(null))["error"]["data"]["code"], "unknown_session");
     assert_eq!(
         rpc.call_raw("session.list_records", owner, |_| json!(null))["error"]["data"]["code"],
@@ -391,8 +392,9 @@ fn b18c_session_items_records_and_agent_list_messages() {
         assert!(err.get("error").is_some(), "reserved kind {reserved} must be rejected: {err}");
     }
 
-    // Switching sessions invalidates old session_id for session-scoped record calls.
+    // Closing `s1_id` invalidates old session_id for session-scoped record calls.
     let s2 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
+    assert!(rpc.call_raw("session.close", json!({ "session_id": s1_id }), |_| json!(null))["error"].is_null());
     let stale_err =
         rpc.call_raw("session.list_records", json!({ "session_id": s1_id, "kind": "probe/custom" }), |_| json!(null));
     assert_eq!(stale_err["error"]["data"]["code"], "unknown_session", "{stale_err}");

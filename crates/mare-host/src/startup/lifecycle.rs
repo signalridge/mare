@@ -24,7 +24,14 @@ impl Host {
     }
 
     pub async fn with_ui(opts: HostOptions, ui: Arc<UiShared>) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, None, None, None, None).await
+        Self::with_ui_inherited(opts, ui, None, None, None, None, None, None).await
+    }
+
+    pub(crate) async fn new_with_fork_images(
+        opts: HostOptions,
+        fork_images: Option<std::collections::HashMap<String, String>>,
+    ) -> Result<Arc<Self>> {
+        Self::with_ui_inherited(opts, UiShared::new(), None, None, None, None, None, fork_images).await
     }
 
     /// For the interactive frontend: signal when package installation would start, then wait for
@@ -34,7 +41,7 @@ impl Host {
         ui: Arc<UiShared>,
         before_install: tokio::sync::oneshot::Sender<InstallStart>,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, Some(before_install), None, None, None).await
+        Self::with_ui_inherited(opts, ui, None, Some(before_install), None, None, None, None).await
     }
 
     pub(crate) async fn new_child(
@@ -48,10 +55,20 @@ impl Host {
         let mut args = opts.args.as_object().cloned().unwrap_or_default();
         args.insert("session_id".into(), serde_json::Value::String(child_session_id));
         opts.args = serde_json::Value::Object(args);
-        Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None, Some(carried), Some(scope), net_approver)
-            .await
+        Self::with_ui_inherited(
+            opts,
+            UiShared::new(),
+            Some(ceiling),
+            None,
+            Some(carried),
+            Some(scope),
+            net_approver,
+            None,
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn with_ui_inherited(
         opts: HostOptions,
         ui: Arc<UiShared>,
@@ -60,6 +77,7 @@ impl Host {
         carried: Option<mare_shared::carry::Carried>,
         scope: Option<crate::agent_tree::Scope>,
         net_approver: Option<mare_binding::netauth::NetApprover>,
+        fork_images: Option<std::collections::HashMap<String, String>>,
     ) -> Result<Arc<Self>> {
         let lua = lua::new_lua()?;
         let env = Env {
@@ -244,6 +262,27 @@ impl Host {
                 kernel.add_problem(p);
             }
         }
+        kernel.register_host_internal(
+            "register_fork_prep",
+            kernel.lua().create_function(|lua, func: mlua::Function| {
+                lua.set_named_registry_value("mare.session_fork_prep", func)?;
+                Ok(())
+            })?,
+        )?;
+        let fork_images_slot = std::cell::RefCell::new(fork_images);
+        kernel.register_host_internal(
+            "take_fork_verified_images",
+            kernel.lua().create_function(move |lua, ()| {
+                let Some(images) = fork_images_slot.borrow_mut().take() else {
+                    return Ok(mlua::Value::Nil);
+                };
+                let tbl = lua.create_table()?;
+                for (k, v) in images {
+                    tbl.set(k, v)?;
+                }
+                Ok(mlua::Value::Table(tbl))
+            })?,
+        )?;
         let t_plugins = std::time::Instant::now();
         kernel.start().await.context("starting plugins")?;
         kernel.bind_declaration_problem_targets();

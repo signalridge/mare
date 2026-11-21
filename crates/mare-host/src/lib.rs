@@ -50,6 +50,7 @@ pub struct InstallStart {
     pub progress: tokio::sync::mpsc::UnboundedReceiver<String>,
 }
 
+#[derive(Clone)]
 pub struct HostOptions {
     pub cwd: PathBuf,
     pub mode: Mode,
@@ -215,6 +216,10 @@ impl Host {
     pub fn shutdown_grace(&self) -> std::time::Duration {
         let ms = self.config().get("shutdown_grace_ms").and_then(|v| v.as_u64()).unwrap_or(4000);
         std::time::Duration::from_millis(ms)
+    }
+
+    pub fn load_init(&self) -> bool {
+        self.reload.load_init
     }
 }
 

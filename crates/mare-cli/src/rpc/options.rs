@@ -89,8 +89,16 @@ pub(super) async fn config_describe(host: &Host, keys: Option<Vec<String>>) -> R
 
 /// The model and effort options are the llm contract operations themselves: the same
 /// authorization, session addressing and structured errors as `services.call`.
-async fn llm_operation(conn: &Rc<Conn>, method: &str, mut arguments: J) -> std::result::Result<(), proto::RpcError> {
-    if let Some((session, _)) = super::services::open_session(conn).await {
+async fn llm_operation(
+    conn: &Rc<Conn>,
+    host: &Host,
+    session_id: Option<&str>,
+    method: &str,
+    mut arguments: J,
+) -> std::result::Result<(), proto::RpcError> {
+    if let Some(sid) = session_id {
+        arguments["session_id"] = J::String(sid.to_owned());
+    } else if let Some((session, _)) = super::services::open_session(host).await {
         arguments["session_id"] = J::String(session);
     }
     super::services::call(conn, "llm", method, arguments).await.map(|_| ())
@@ -100,6 +108,7 @@ async fn llm_operation(conn: &Rc<Conn>, method: &str, mut arguments: J) -> std::
 /// service through its Lua operation.
 async fn service_set(
     conn: &Rc<Conn>,
+    session_id: &str,
     host: &Host,
     service: &str,
     method: &str,
@@ -107,17 +116,59 @@ async fn service_set(
 ) -> std::result::Result<(), proto::RpcError> {
     if service == "llm" {
         let key = if method == "set_model" { "ref" } else { "effort" };
-        return llm_operation(conn, method, json!({ key: value })).await;
+        return llm_operation(conn, host, Some(session_id), method, json!({ key: value })).await;
     }
     call_service(host, service, method, vec![value]).await.map(|_| ()).map_err(super::failure)
 }
 
 pub(super) async fn options_set(
     conn: &Rc<Conn>,
+    rt: &Rc<SessionRuntime>,
     values: serde_json::Map<String, J>,
+    sync_base: bool,
 ) -> std::result::Result<(), proto::RpcError> {
     let refuse = |code: proto::ErrorCode, message: String| proto::RpcError::core(code, message);
-    let host = &conn.host;
+    let host = &rt.host;
+    // An option backed by a contract operation is that operation: the same authorization. By
+    // design (协调 2026-11-16, b12 #1) `model` and `effort` are not gated by `peer = true`: a peer
+    // may set them exactly when it holds `llm.set_model` / `llm.set_effort`.
+    for (key, operation) in [("model", "set_model"), ("effort", "set_effort")] {
+        if values.contains_key(key) && !super::services::permits_on(conn, host, "llm", operation) {
+            return Err(refuse(
+                proto::ErrorCode::InvalidArguments,
+                format!("option `{key}` needs `llm.{operation}` on this connection"),
+            ));
+        }
+    }
+    if !conn.is_owner() {
+        // SPEC 5.9 第零部分第 8 条: a peer may write only what the option declares grantable
+        // (`peer = true`); model and effort are their `llm` operations, authorized above.
+        let grantable: Function = host
+            .lua()
+            .load(
+                r#"local key = ...
+                local plugin, option = key:match("^plugins%.([^.]+)%.([^.]+)")
+                local def
+                if plugin then
+                    def = mare._plugin_schemas and mare._plugin_schemas[plugin] and mare._plugin_schemas[plugin][option]
+                else
+                    def = mare.options and mare.options[key:match("^[^.]+")]
+                end
+                return def ~= nil and def.peer == true"#,
+            )
+            .set_name("=rpc/options.set peer")
+            .into_function()
+            .map_err(|e| refuse(proto::ErrorCode::Internal, e.to_string()))?;
+        for k in values.keys().filter(|k| !matches!(k.as_str(), "model" | "effort")) {
+            let ok: bool = grantable.call(k.as_str()).map_err(|e| refuse(proto::ErrorCode::Internal, e.to_string()))?;
+            if !ok {
+                return Err(refuse(
+                    proto::ErrorCode::InvalidArguments,
+                    format!("option `{k}` is not granted to peers; only the primary connection may modify it"),
+                ));
+            }
+        }
+    }
     let internal = super::failure;
     // validation problems and an owner's refusal may quote values: redacted before they leave
     // (batch 7 §1.7)
@@ -207,7 +258,7 @@ pub(super) async fn options_set(
         // Model admission can compact or fail: it goes first, so nothing else is applied yet.
         for (key, service, method) in [("model", "llm", "set_model"), ("effort", "llm", "set_effort")] {
             if let Some(v) = values.get(key) {
-                service_set(conn, host, service, method, v.clone()).await?;
+                service_set(conn, &rt.session_id, host, service, method, v.clone()).await?;
                 if let Some(old) = previous.get(key).filter(|old| !old.is_null()) {
                     done.push(Undo::Service(service, method, old.clone()));
                 }
@@ -251,9 +302,9 @@ pub(super) async fn options_set(
     if let Err(e) = result {
         for undo in done.into_iter().rev() {
             let restored = match undo {
-                Undo::Service(service, method, old) => {
-                    service_set(conn, host, service, method, old).await.map_err(|e| anyhow::anyhow!("{}", e.message()))
-                }
+                Undo::Service(service, method, old) => service_set(conn, &rt.session_id, host, service, method, old)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{}", e.message())),
                 Undo::Option(k, old) => raw.call_async::<()>(("restore", k, old)).await.map_err(Into::into),
             };
             if let Err(why) = restored {
@@ -262,7 +313,61 @@ pub(super) async fn options_set(
         }
         return Err(e);
     }
+    if sync_base {
+        {
+            let mut defaults = conn.rpc.runtime_defaults.borrow_mut();
+            if let Some(v) = values.get("model") {
+                defaults.model = (!v.is_null()).then(|| v.clone());
+            }
+            if let Some(v) = values.get("effort") {
+                defaults.effort = (!v.is_null()).then(|| v.clone());
+            }
+        }
+        let mut base = conn.rpc.base_opts.borrow_mut();
+        if !base.config.is_object() {
+            base.config = json!({});
+        }
+        if let Some(root) = base.config.as_object_mut() {
+            for (k, v) in &generic {
+                apply_base_config_leaf(root, k, v.clone());
+            }
+            if !plugin_writes.is_empty() {
+                if !root.get("plugins").is_some_and(J::is_object) {
+                    root.insert("plugins".into(), json!({}));
+                }
+                if let Some(J::Object(plugins_root)) = root.get_mut("plugins") {
+                    for (plugin, own) in plugin_writes {
+                        apply_base_config_leaf(plugins_root, &plugin, J::Object(own));
+                    }
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+fn apply_base_config_leaf(into: &mut serde_json::Map<String, J>, key: &str, value: J) {
+    match value {
+        J::Null => {
+            into.remove(key);
+        }
+        J::Object(more) => {
+            if let Some(J::Object(existing)) = into.get_mut(key) {
+                for (k, v) in more {
+                    apply_base_config_leaf(existing, &k, v);
+                }
+            } else {
+                let mut clean = serde_json::Map::new();
+                for (k, v) in more {
+                    apply_base_config_leaf(&mut clean, &k, v);
+                }
+                into.insert(key.to_string(), J::Object(clean));
+            }
+        }
+        other => {
+            into.insert(key.to_string(), other);
+        }
+    }
 }
 
 /// Put `value` at `key` in `into`, merging objects leaf by leaf: `a.b.x` and `a.b.y` in one

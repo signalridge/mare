@@ -402,6 +402,7 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
 
     // Deleting a session cleans up its subscription slot; `session.load { subscribe: false }`
     // on a fresh connection opts out across an actual prompt.
+    let _ = rpc.call("session.close", json!({ "session_id": s1_id }));
     let del_s1 = rpc.call("session.delete", json!({ "session_id": s1_id }));
     assert_eq!(del_s1, json!({}), "{del_s1}");
     let _ = rpc.call("shutdown", json!({}));
@@ -502,6 +503,7 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     let s2 = rpc.call("session.create", json!({}));
     let s2_id = s2["session_id"].as_str().unwrap().to_string();
     assert_ne!(s2_id, s1_id);
+    assert_eq!(rpc.call("session.close", json!({ "session_id": s1_id })), json!({}));
 
     let (cross_err, _) =
         peer_raw_call(&mut pr, &mut pw, 2, "events.subscribe", json!({ "session_id": s1_id, "last_seq": 0 }));

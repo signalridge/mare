@@ -316,43 +316,115 @@ return function(D)
 		["image/gif"] = "gif",
 		["image/webp"] = "webp",
 	}
-	local function reuse_memory_images(source)
-		if S.readonly or source.id ~= S.id then
+	local function verified_attachment_name(data, mime)
+		local bytes = mare.crypto.base64_decode(data)
+		if not bytes then
+			error("Cannot fork safely: invalid base64 image data", 0)
+		end
+		return mare.crypto.sha256(bytes) .. "." .. (image_extension[mime or ""] or "bin")
+	end
+
+	local function hydrate_verified_image_block(block, data, mime, mismatch_msg)
+		local name = verified_attachment_name(data, mime)
+		if name ~= block.attachment then
+			error(mismatch_msg or "Cannot fork safely: the in-memory image no longer matches its source attachment", 0)
+		end
+		block.data, block.attachment = data, nil
+	end
+
+	local function read_validated_fork_snapshot(path, expected_id)
+		local entries = mare.store.read_fork_snapshot(path, expected_id)
+		validate_source(entries, path)
+		return entries
+	end
+	D.read_validated_fork_snapshot = read_validated_fork_snapshot
+
+	local function each_message_image_block(entries, fn)
+		if type(entries) ~= "table" then
 			return
 		end
-		for id, observed in pairs(source.entries) do
-			local memory = S.entries[id]
-			if
-				observed.type == "message"
-				and observed.message
-				and memory
-				and memory.type == "message"
-				and memory.message
-			then
-				for i, block in ipairs(observed.message.content or {}) do
-					local cached = memory.message.content and memory.message.content[i]
-					if
-						block.type == "image"
-						and block.attachment
-						and cached
-						and cached.type == "image"
-						and type(cached.data) == "string"
-						and cached.data ~= ""
-						and not cached.attachment
-					then
-						local bytes = mare.crypto.base64_decode(cached.data)
-						if not bytes then
-							error("Cannot fork safely: invalid base64 image data", 0)
-						end
-						local name = mare.crypto.sha256(bytes) .. "." .. (image_extension[cached.mime or ""] or "bin")
-						if name ~= block.attachment then
-							error("Cannot fork safely: the in-memory image no longer matches its source attachment", 0)
-						end
-						block.data, block.attachment = cached.data, nil
+		for id, entry in pairs(entries) do
+			if entry.type == "message" and entry.message and type(entry.message.content) == "table" then
+				for idx, block in ipairs(entry.message.content) do
+					if type(block) == "table" and block.type == "image" then
+						fn(id, entry, idx, block)
 					end
 				end
 			end
 		end
+	end
+
+	function D.hydrate_verified_fork_images(source, verified_images)
+		if type(verified_images) ~= "table" or not (source and source.entries) then
+			return
+		end
+		each_message_image_block(source.entries, function(_, _, _, block)
+			if block.attachment then
+				local data = verified_images[block.attachment]
+				if type(data) == "string" and data ~= "" then
+					hydrate_verified_image_block(
+						block,
+						data,
+						block.mime,
+						"Cannot fork safely: verified attachment digest mismatch"
+					)
+				end
+			end
+		end)
+	end
+
+	local function reuse_memory_images(source)
+		if S.readonly or source.id ~= S.id then
+			return
+		end
+		each_message_image_block(source.entries, function(id, _, idx, block)
+			local memory = S.entries[id]
+			local cached = memory
+				and memory.type == "message"
+				and memory.message
+				and memory.message.content
+				and memory.message.content[idx]
+			if
+				block.attachment
+				and cached
+				and cached.type == "image"
+				and type(cached.data) == "string"
+				and cached.data ~= ""
+				and not cached.attachment
+			then
+				hydrate_verified_image_block(block, cached.data, cached.mime)
+			end
+		end)
+	end
+
+	local function prepare_fork_source()
+		if not S.id or not S.path then
+			return nil
+		end
+		local drained, drain_err = D.store.drain_side(nil, S.id)
+		if not drained then
+			error(drain_err or "failed to drain side requests", 0)
+		end
+		if S.file and S.file:matches_path(S.path) then
+			S.file:flush()
+		end
+		local images = {}
+		if not S.readonly then
+			each_message_image_block(S.entries, function(_, _, _, cached)
+				if type(cached.data) == "string" and cached.data ~= "" and not cached.attachment then
+					local ok, name = pcall(verified_attachment_name, cached.data, cached.mime)
+					if ok and name then
+						images[name] = cached.data
+					end
+				end
+			end)
+		end
+		return S.path, images
+	end
+	if D.ctx and D.ctx.host_internal and D.ctx.host_internal.register_fork_prep then
+		pcall(function()
+			D.ctx.host_internal:register_fork_prep(prepare_fork_source)
+		end)
 	end
 
 	local function fork_at(before_id, keep_all, opts, target)
@@ -390,8 +462,7 @@ return function(D)
 			if not target.path or not mare.fs.exists(target.path) then
 				require("mare_lib").fail("unknown_session", "fork target session has no persisted file")
 			end
-			local entries = mare.store.read_fork_snapshot(target.path, target.id)
-			validate_source(entries, target.path)
+			local entries = read_validated_fork_snapshot(target.path, target.id)
 			source = D.store.new_snapshot()
 			source.path = target.path
 			local history =
@@ -399,8 +470,7 @@ return function(D)
 			history.apply_entries(entries, true)
 			source.id = source.id or target.id
 		elseif S.path then
-			local entries = mare.store.read_fork_snapshot(S.path, S.id)
-			validate_source(entries, S.path)
+			local entries = read_validated_fork_snapshot(S.path, S.id)
 			source = D.store.new_snapshot()
 			source.path = S.path
 			local history =

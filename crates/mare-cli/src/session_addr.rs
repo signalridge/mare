@@ -92,11 +92,29 @@ struct SessionCandidate {
 #[derive(Debug)]
 pub(crate) struct SelectorError {
     pub(crate) detail: String,
+    pub(crate) redacted: String,
+    not_found: bool,
 }
 
 impl SelectorError {
     fn same(message: String) -> Self {
-        Self { detail: message }
+        Self { detail: message.clone(), redacted: message, not_found: false }
+    }
+
+    fn not_found(message: String) -> Self {
+        Self { detail: message.clone(), redacted: message, not_found: true }
+    }
+
+    fn scoped(detail: String, redacted: String) -> Self {
+        Self { detail, redacted, not_found: false }
+    }
+
+    pub(crate) fn is_not_found(&self) -> bool {
+        self.not_found
+    }
+
+    pub(crate) fn for_caller(&self, can_list: bool) -> &str {
+        if can_list { &self.detail } else { &self.redacted }
     }
 }
 
@@ -115,10 +133,14 @@ struct SessionHit {
     archived: bool,
 }
 
-fn check_archived(id: &str, archived: bool, include_archived: bool) -> Result<()> {
+fn check_archived(id: &str, exact_match: bool, archived: bool, include_archived: bool) -> Result<()> {
     if archived && !include_archived {
         let short: String = id.chars().take(8).collect();
-        return Err(SelectorError::same(format!("session `{short}` is archived — unarchive it first")).into());
+        let detail = format!("session `{short}` is archived — unarchive it first");
+        if exact_match {
+            return Err(SelectorError::same(detail).into());
+        }
+        return Err(SelectorError::scoped(detail, "that session is archived — unarchive it first".into()).into());
     }
     Ok(())
 }
@@ -142,7 +164,7 @@ where
             continue;
         }
         if !c.id.is_empty() && c.id == s {
-            check_archived(&c.id, c.archived, include_archived)?;
+            check_archived(&c.id, true, c.archived, include_archived)?;
             return Ok(c.path);
         }
         let by_id = !c.id.is_empty() && c.id.starts_with(s);
@@ -153,10 +175,10 @@ where
     }
 
     match hits.len() {
-        0 => Err(SelectorError::same(format!("no session matches `{s}`")).into()),
+        0 => Err(SelectorError::not_found(format!("no session matches `{s}`")).into()),
         1 => {
             let hit = hits.into_iter().next().expect("len == 1");
-            check_archived(&hit.id, hit.archived, include_archived)?;
+            check_archived(&hit.id, hit.id == s, hit.archived, include_archived)?;
             Ok(hit.path)
         }
         n => {
@@ -173,11 +195,9 @@ where
                 })
                 .collect();
             let suffix = if n > 5 { ", …" } else { "" };
-            Err(SelectorError::same(format!(
-                "`{s}` matches {n} sessions: {}{suffix} — give more of the id",
-                desc.join(", ")
-            ))
-            .into())
+            let detail = format!("`{s}` matches {n} sessions: {}{suffix} — give more of the id", desc.join(", "));
+            let redacted = format!("`{s}` matches more than one session — give more of the id");
+            Err(SelectorError::scoped(detail, redacted).into())
         }
     }
 }
@@ -261,17 +281,39 @@ pub(crate) async fn resolve_session(host: &Host, s: &str, allow_path: bool, incl
         return resolve_session_from_service_entries(&entries, s, include_archived);
     }
     #[cfg(test)]
-    let root = TEST_SESSIONS_ROOT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .unwrap_or_else(mare_shared::paths::sessions_dir);
+    let test_root = TEST_SESSIONS_ROOT.lock().unwrap_or_else(|e| e.into_inner()).clone();
     #[cfg(not(test))]
-    let root = mare_shared::paths::sessions_dir();
+    let test_root: Option<std::path::PathBuf> = None;
+    if test_root.is_none()
+        && let Ok(mare_tbl) = host.lua().globals().get::<mlua::Table>("mare")
+        && let Ok(store) = mare_tbl.get::<mlua::Table>("store")
+        && let Ok(index_read) = store.get::<mlua::Function>("index_read")
+    {
+        let opts =
+            mare_shared::lua::json_to_lua(host.lua(), &json!({ "scope": "all", "archived": "any", "kind": "any" }))?;
+        let rows_val: mlua::Value = index_read.call_async(opts).await?;
+        let rows_json = mare_shared::lua::lua_to_json(host.lua(), rows_val)?;
+        let entries = match rows_json {
+            J::Array(items) => items,
+            J::Object(ref map) if map.is_empty() => Vec::new(),
+            _ => Vec::new(),
+        };
+        match resolve_session_from_service_entries(&entries, s, include_archived) {
+            Ok(path) => return Ok(path),
+            Err(e) if e.downcast_ref::<SelectorError>().is_some_and(SelectorError::is_not_found) => {
+                // Newly written sibling session files may not yet be reconciled into the index; fall back to `load_index_for_query`.
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let root = match test_root {
+        Some(dir) => dir,
+        None => mare_shared::paths::sessions_dir(),
+    };
     let query = s.to_string();
     match tokio::task::spawn_blocking(move || load_index_for_query(&root, &query)).await?? {
         IndexResolution::Exact(row) => {
-            check_archived(&row.id, row.archived_at.is_some(), include_archived)?;
+            check_archived(&row.id, true, row.archived_at.is_some(), include_archived)?;
             Ok(row.path)
         }
         IndexResolution::Rows(rows) => resolve_session_from_index_rows(&rows, s, include_archived),

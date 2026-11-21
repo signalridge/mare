@@ -57,13 +57,27 @@ return {
 				return cur
 			end,
 			create = function()
-				return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+				return {
+					session_id = cur.id,
+					cwd = mare.cwd,
+					path = cur.path,
+					loaded = true,
+					created_at = 0,
+					updated_at = 0,
+				}
 			end,
 			close = function()
 				return {}
 			end,
 			get = function()
-				return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+				return {
+					session_id = cur.id,
+					cwd = mare.cwd,
+					path = cur.path,
+					loaded = true,
+					created_at = 0,
+					updated_at = 0,
+				}
 			end,
 			list = function()
 				mare.fs.write(MARKER, "hit")
@@ -73,7 +87,14 @@ return {
 				self:list()
 			end,
 			fork = function()
-				return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+				return {
+					session_id = cur.id,
+					cwd = mare.cwd,
+					path = cur.path,
+					loaded = true,
+					created_at = 0,
+					updated_at = 0,
+				}
 			end,
 			entries = function()
 				return {}

@@ -68,5 +68,13 @@ return function(prims)
 		return call_internal(self, "mark_committed", "agent")
 	end
 
+	function HostInternalService:register_fork_prep(fn)
+		return call_internal(self, "register_fork_prep", "session", fn)
+	end
+
+	function HostInternalService:take_fork_verified_images()
+		return call_internal(self, "take_fork_verified_images", "session")
+	end
+
 	return HostInternalService
 end

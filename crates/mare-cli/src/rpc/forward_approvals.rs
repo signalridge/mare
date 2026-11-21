@@ -6,19 +6,25 @@ use super::*;
 /// when it turns on and released when it turns off; an unchanged value keeps what is there.
 /// Turning it off also ends the approvals the host is being asked right now: each ends
 /// unanswered, a deny (SPEC §3.6).
-pub(super) fn set_approvals(conn: &Rc<Conn>, on: bool) -> mlua::Result<()> {
-    if on == conn.host.answerer.has_approval_voters(conn.id) {
+pub(super) fn set_approvals_on(
+    conn: &Rc<Conn>,
+    session_id: &str,
+    host: &Arc<Host>,
+    ctx_id: u64,
+    on: bool,
+) -> mlua::Result<()> {
+    if on == host.answerer.has_approval_voters(conn.id) {
         return Ok(());
     }
     if on {
-        return subscribe_approvals(conn);
+        return subscribe_approvals_on(conn, session_id, host, ctx_id);
     }
-    for release in conn.host.answerer.take_approval_voters(conn.id) {
+    for release in host.answerer.take_approval_voters(conn.id) {
         if let Err(e) = release.call::<()>(()) {
             tracing::warn!("approval voter release: {e}");
         }
     }
-    conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "approvals capability withdrawn");
+    conn.cancel_pending_for_session(Some(methods::APPROVAL_REQUEST), session_id, "approvals capability withdrawn");
     Ok(())
 }
 
@@ -26,14 +32,18 @@ pub(super) fn set_approvals(conn: &Rc<Conn>, on: bool) -> mlua::Result<()> {
 /// (fallback after policy/hook `tool/approval` listeners, and required for human-only approvals)
 /// and a `net/approval` policy listener on the connection ctx forward to `approval.request`.
 /// Fail-closed: no answer / invalid answer / disconnect = deny (SPEC §3.6).
-fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
-    let lua = conn.host.lua();
+fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, ctx_id: u64) -> mlua::Result<()> {
+    let lua = host.lua();
     // voters of the connection's fiber (CK-3 step 4), withdrawn with it; they wait for a person
-    let ctx = super::tree_hooks::connection_table(conn)?;
+    let ctx = super::tree_hooks::connection_table_on(host, ctx_id)?;
     for (event, kind) in [("tool/approval-host", "tool"), ("net/approval-host", "network")] {
         let weak = Rc::downgrade(conn);
+        let wh = Arc::downgrade(host);
+        let sid = session_id.to_owned();
         let f = lua.create_async_function(move |lua, args: MultiValue| {
             let weak = weak.clone();
+            let wh = wh.clone();
+            let sid = sid.clone();
             async move {
                 // the host's answer (five approval decisions) as a policy vote (SPEC §3.2/§3.6):
                 // allow-class → {decision = "allow", grant}, abort → {decision = "deny", abort}
@@ -66,12 +76,12 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                     t.set("reason", reason)?;
                     Ok(Value::Table(t))
                 };
-                let Some(conn) = weak.upgrade() else {
+                let (Some(conn), Some(host)) = (weak.upgrade(), wh.upgrade()) else {
                     return unavailable("RPC host disconnected");
                 };
                 // a decision that took its voters before the host withdrew the capability (as
                 // mcp.rs checks its own at call time)
-                if !conn.is_answerer() || !conn.caps.borrow().approvals {
+                if !conn.is_answerer_on(&host) || !conn.caps.borrow().approvals {
                     return unavailable("RPC host withdrew capabilities.approvals");
                 }
                 let args = mare_kernel::strip_event_envelope(args);
@@ -135,7 +145,7 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                         requested_permissions,
                         scope,
                         arguments: args,
-                        cwd: s(call, "cwd").unwrap_or_else(|| conn.host.cwd.to_string_lossy().into()),
+                        cwd: s(call, "cwd").unwrap_or_else(|| host.cwd.to_string_lossy().into()),
                         reason: s(verdict, "reason"),
                         side_effect: s(info, "side_effect"),
                         unconfined: info.get("unconfined").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -145,15 +155,15 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 } else {
                     // ({host, port, reason?})
                     let req = &a[0];
-                    let host = match (s(req, "host"), req.get("port").and_then(|p| p.as_u64())) {
+                    let peer_host = match (s(req, "host"), req.get("port").and_then(|p| p.as_u64())) {
                         (Some(h), Some(p)) => Some(format!("{h}:{p}")),
                         (h, _) => h,
                     };
                     proto::ApprovalRequestParams {
                         kind: kind.into(),
                         approval_id,
-                        host,
-                        cwd: conn.host.cwd.to_string_lossy().into(),
+                        host: peer_host,
+                        cwd: host.cwd.to_string_lossy().into(),
                         reason: s(req, "reason"),
                         ..Default::default()
                     }
@@ -181,11 +191,15 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 if !flushed || cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
                     return unavailable("RPC host: no answer to approval.request");
                 }
-                if !conn.is_answerer() || !conn.caps.borrow().approvals {
+                if !conn.is_answerer_on(&host) || !conn.caps.borrow().approvals {
                     return unavailable("RPC host withdrew capabilities.approvals");
                 }
-                let request =
-                    conn.call_with_timeout(methods::APPROVAL_REQUEST, params_json, conn.approval_timeout.get());
+                let request = conn.call_with_timeout_for_session(
+                    methods::APPROVAL_REQUEST,
+                    &sid,
+                    params_json,
+                    conn.approval_timeout.get(),
+                );
                 let result = if let Some(cancel) = cancel {
                     tokio::select! {
                         biased;
@@ -236,8 +250,8 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
             }
         })?;
         let opts = mare_kernel::HostVoter { timeout: Some(std::time::Duration::ZERO), ..Default::default() };
-        let release = conn.host.kernel.host_voter(&ctx, conn.ctx_id, event, f, opts)?;
-        conn.host.answerer.push_approval_voter(conn.id, release);
+        let release = host.kernel.host_voter(&ctx, ctx_id, event, f, opts)?;
+        host.answerer.push_approval_voter(conn.id, release);
     }
     Ok(())
 }

@@ -4,28 +4,38 @@ use super::*;
 
 /// Forward `mcp/elicit` bail events to the host's `mcp.elicitation` callback when
 /// `capabilities.elicitation` is enabled on the active answerer connection.
-pub(super) fn set_elicitation(conn: &Rc<Conn>, on: bool) -> mlua::Result<()> {
-    if on == conn.host.answerer.has_elicitation(conn.id) {
+pub(super) fn set_elicitation_on(
+    conn: &Rc<Conn>,
+    session_id: &str,
+    host: &Arc<Host>,
+    ctx_id: u64,
+    on: bool,
+) -> mlua::Result<()> {
+    if on == host.answerer.has_elicitation(conn.id) {
         return Ok(());
     }
     if !on {
-        if let Some(release) = conn.host.answerer.take_elicitation_release(conn.id)
+        if let Some(release) = host.answerer.take_elicitation_release(conn.id)
             && let Err(e) = release.call::<()>(())
         {
             tracing::warn!("elicitation listener release: {e}");
         }
-        conn.cancel_pending(Some(methods::MCP_ELICITATION), "elicitation capability withdrawn");
+        conn.cancel_pending_for_session(Some(methods::MCP_ELICITATION), session_id, "elicitation capability withdrawn");
         return Ok(());
     }
-    let lua = conn.host.lua();
+    let lua = host.lua();
     let weak = Rc::downgrade(conn);
+    let wh = Arc::downgrade(host);
+    let sid = session_id.to_owned();
     let f = lua.create_async_function(move |lua, args: MultiValue| {
         let weak = weak.clone();
+        let wh = wh.clone();
+        let sid = sid.clone();
         async move {
-            let Some(conn) = weak.upgrade() else {
+            let (Some(conn), Some(host)) = (weak.upgrade(), wh.upgrade()) else {
                 return Ok(Value::Nil);
             };
-            if !conn.is_answerer() || !conn.caps.borrow().elicitation {
+            if !conn.is_answerer_on(&host) || !conn.caps.borrow().elicitation {
                 return Ok(Value::Nil);
             }
             let payload = args.front().cloned().map(|v| lua_to_json(&lua, v)).transpose()?.unwrap_or(J::Null);
@@ -45,8 +55,9 @@ pub(super) fn set_elicitation(conn: &Rc<Conn>, on: bool) -> mlua::Result<()> {
                 elicitation_id: s("elicitationId"),
                 meta: p.get("_meta").cloned().filter(|v| !v.is_null()),
             };
-            let request = conn.call_with_timeout(
+            let request = conn.call_with_timeout_for_session(
                 methods::MCP_ELICITATION,
+                &sid,
                 serde_json::to_value(req).unwrap_or(J::Null),
                 conn.approval_timeout.get(),
             );
@@ -84,9 +95,9 @@ pub(super) fn set_elicitation(conn: &Rc<Conn>, on: bool) -> mlua::Result<()> {
         }
     })?;
     // a listener of the connection's fiber (CK-3 step 4), withdrawn with it or on answerer revoke
-    let ctx = super::tree_hooks::connection_table(conn)?;
-    let release = conn.host.kernel.host_on(&ctx, conn.ctx_id, "mcp/elicit", f, mare_kernel::HostOn::default())?;
-    conn.host.answerer.set_elicitation_release(conn.id, release);
+    let ctx = super::tree_hooks::connection_table_on(host, ctx_id)?;
+    let release = host.kernel.host_on(&ctx, ctx_id, "mcp/elicit", f, mare_kernel::HostOn::default())?;
+    host.answerer.set_elicitation_release(conn.id, release);
     Ok(())
 }
 

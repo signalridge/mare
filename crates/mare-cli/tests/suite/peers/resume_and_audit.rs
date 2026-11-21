@@ -331,9 +331,15 @@ fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
             }
         };
 
-        // Switch session while ui.select is pending; then approve the stale ui.select prompt.
+        let initial_sid = s.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+            .as_str()
+            .expect("initial session_id")
+            .to_string();
+        // Switch away and close the initial session while ui.select is pending; then approve the stale prompt.
         let switched = s.primary.call_raw("session.create", json!({}), |_| json!(null));
         assert!(switched.get("error").is_none(), "queue_only={queue_only}: session.create failed: {switched}");
+        let closed = s.primary.call_raw("session.close", json!({ "session_id": initial_sid }), |_| json!(null));
+        assert!(closed.get("error").is_none(), "queue_only={queue_only}: session.close failed: {closed}");
         s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 0 } }));
 
         let t0 = Instant::now();

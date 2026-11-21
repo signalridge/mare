@@ -293,7 +293,7 @@ fn rpc_python_client_end_to_end() {
         }
     };
     assert_eq!(live_update["data"]["partial"]["output"], "working...", "{live_update}");
-    let err = c.call_err("session.create", json!({}));
+    let err = c.call_err("session.rewind", json!({ "session_id": sid }));
     assert!(err.to_string().to_lowercase().contains("turn"), "{err}");
     let cancelled = c.call("agent.cancel", json!({ "session_id": sid }));
     assert!(cancelled["turn_id"].is_string(), "{cancelled}");

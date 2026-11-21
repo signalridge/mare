@@ -6,6 +6,7 @@ use mlua::{Function, MultiValue, Value};
 use crate::Host;
 
 pub(crate) const AGENT_SERVICE: &str = "agent";
+pub(crate) const SESSION_SERVICE: &str = "session";
 
 #[derive(serde::Deserialize)]
 struct AgentStatusReply {
@@ -50,7 +51,7 @@ impl Host {
                     | "append"
                     | "notify"
             ))
-            || (service == "session" && matches!(method, "new" | "load" | "fork" | "record"))
+            || (service == SESSION_SERVICE && matches!(method, "new" | "load" | "fork" | "record"))
             || service == "tools"
         {
             mare_binding::exec_gate::check_unpoisoned(self.lua())?;

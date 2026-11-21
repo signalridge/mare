@@ -113,6 +113,7 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
 
         // Drive the client from a separate OS thread with bounded timeouts so a blocked
         // single-threaded server LocalSet fails promptly instead of hanging.
+        let (client_done_tx, client_done_rx) = tokio::sync::oneshot::channel::<()>();
         let client_thread = std::thread::spawn(move || {
             let crt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             crt.block_on(async move {
@@ -173,13 +174,10 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
                 assert_eq!(res_resp["id"], 2, "{res_resp}");
                 assert_eq!(res_resp["result"]["session_id"], iso_id, "{res_resp}");
             });
+            let _ = client_done_tx.send(());
         });
 
-        // Poll until the client OS thread finishes so the LocalSet drives the server.
-        while !client_thread.is_finished() {
-            // sleep-ok: poll OS client thread completion while LocalSet drives the server
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        let _ = client_done_rx.await;
         client_thread.join().unwrap();
         assert!(isolated_sessions.join(mare_store::index::DB_NAME).is_file());
         let _ = shutdown_tx.send(());
