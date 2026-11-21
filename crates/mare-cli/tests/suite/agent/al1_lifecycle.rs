@@ -546,7 +546,7 @@ async fn al1_compacting_defers_wakeup_until_compact_after_same_session() {
                     function Compact:constructor(c) Compact.super.constructor(self, c, "compact") end
                     function Compact:busy() return mare.g.fake_busy == true end
                     function Compact:run() return true end
-                    function Compact:abort() end
+                    function Compact:cancel() end
                     function Compact:register_stage() end
                     function Compact:measure() return 0 end
                     ctx:plugin(Compact)
@@ -889,7 +889,7 @@ async fn al1_queued_during_aborted_session_switch_wakes_on_switch_complete() {
                     function Compact:constructor(c) Compact.super.constructor(self, c, "compact") end
                     function Compact:busy() return mare.g.fake_busy == true end
                     function Compact:run() return true end
-                    function Compact:abort()
+                    function Compact:cancel()
                         local ch = mare.shared("al1_channels")
                         if ch.abort_entered_tx then
                             ch.abort_entered_tx:send(true)
