@@ -683,8 +683,6 @@ fn declared_primitives() -> BTreeSet<String> {
 
 /// Declared primitives that do not exist in a plugin's runtime, and why.
 const NOT_IN_PLUGIN_RUNTIME: &[(&str, &str)] = &[
-    // underscore names in the public types break SPEC 5.8.1; they go with the API6 renames
-    ("mare._where", "underscore name in public types (API6)"),
     // installed by the host's approval path when an agent runs tools
     ("mare.subagent.permission_commit", "installed by the host approval path"),
     ("mare.subagent.permission_lift", "installed by the host approval path"),
@@ -698,8 +696,9 @@ const NOT_IN_PLUGIN_RUNTIME: &[(&str, &str)] = &[
     ("ui.select", "installed with a frontend"),
 ];
 
-/// Declared primitives that exist only while init.lua runs (checked there below).
+/// Declared config primitives checked in init.lua. `caller_site` is also used to track runtime writes.
 const CONFIG_ONLY: &[&str] = &[
+    "mare.caller_site",
     "mare.command.alias",
     "mare.model",
     "mare.params",
@@ -710,13 +709,6 @@ const CONFIG_ONLY: &[&str] = &[
     "mare.tool.command",
     "mare.tool.describe",
     "mare.tools.disable",
-];
-
-/// Runtime functions without a type, and why.
-const UNTYPED_RUNTIME: &[(&str, &str)] = &[
-    // the io/os wrappers' path checks inside tool calls; to be made private (API6)
-    ("mare.exec.check_process_path", "internal helper of the sandboxed io wrappers (API6: private)"),
-    ("mare.exec.reject_nul_path", "internal helper of the sandboxed io wrappers (API6: private)"),
 ];
 
 /// The last line of the init.lua checks: reaching it proves every check before it ran and held.
@@ -750,6 +742,36 @@ async fn a_missing_config_time_function_fails_the_init_lua_checks() {
         assert!(!error.contains(INIT_RAN), "{error}");
     })
     .await
+}
+
+#[tokio::test]
+async fn exec_path_helpers_are_not_public_runtime_functions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).no_session().build().await;
+        let (process_private, nul_private): (bool, bool) =
+            eval(&host, "return mare.exec.check_process_path == nil, mare.exec.reject_nul_path == nil").await;
+        assert!(process_private, "the stdlib process-path checker must not be on mare.exec");
+        assert!(nul_private, "the stdlib NUL-path checker must not be on mare.exec");
+        host.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn caller_site_replaces_the_legacy_underscore_helper() {
+    local(async {
+        let error = init_lua_checks(&["mare.caller_site"]).await;
+        assert!(error.contains(INIT_RAN) && !error.contains("is not a function"), "{error}");
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).no_session().build().await;
+        let (new_exists, old_absent): (bool, bool) =
+            eval(&host, "return type(mare.caller_site) == 'function', mare._where == nil").await;
+        assert!(new_exists, "runtime option-source tracking still needs caller_site");
+        assert!(old_absent, "the old underscore alias must be removed");
+        host.shutdown().await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -788,18 +810,13 @@ async fn primitive_types_match_the_runtime_both_ways() {
         let declared = declared_primitives();
         let absent: BTreeSet<&str> =
             NOT_IN_PLUGIN_RUNTIME.iter().map(|(n, _)| *n).chain(CONFIG_ONLY.iter().copied()).collect();
-        let untyped: BTreeSet<&str> = UNTYPED_RUNTIME.iter().map(|(n, _)| *n).collect();
         let lies: Vec<_> = declared.iter().filter(|n| !runtime.contains(*n) && !absent.contains(n.as_str())).collect();
-        let hidden: Vec<_> =
-            runtime.iter().filter(|n| !declared.contains(*n) && !untyped.contains(n.as_str())).collect();
+        let hidden: Vec<_> = runtime.iter().filter(|n| !declared.contains(*n)).collect();
         assert!(lies.is_empty(), "typed but not in the runtime: {lies:?}");
         assert!(hidden.is_empty(), "public at runtime but untyped: {hidden:?}");
         // the exemptions stay true: they shrink, never rot
         for name in &absent {
             assert!(declared.contains(*name), "exemption `{name}` is no longer declared: drop it");
-        }
-        for name in &untyped {
-            assert!(runtime.contains(*name), "exemption `{name}` no longer exists: drop it");
         }
         host.shutdown().await;
     })

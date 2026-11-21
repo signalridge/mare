@@ -31,6 +31,23 @@ async fn public_config_origin_tracks_user_project_and_runtime_calls() {
 }
 
 #[tokio::test]
+async fn runtime_option_source_keeps_the_callers_file_and_line() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let h = setup(&mut env).await;
+        let source: String = eval(
+            &h,
+            r#"assert(load("mare.o.slow_callback_table_rows = 13", "@runtime_option_probe.lua"))()
+               return tostring(mare.config_sources().slow_callback_table_rows.where)"#,
+        )
+        .await;
+        assert!(source.ends_with("runtime_option_probe.lua:1"), "{source}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn layers_apply_in_precedence_order_and_record_sources() {
     local(async {
         let mut env = TestEnv::new().await;

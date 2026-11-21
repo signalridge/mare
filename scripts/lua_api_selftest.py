@@ -45,7 +45,7 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
             "local keys = mare.keymap; keys._remove({})",  # 3: undefined-field
             "---@param req mare.LlmRequest",  # 4: ok
             "local function run(req) req._rebuild_tool_declarations() end",  # 5: undefined-field
-            "mare._where(1)",  # 6: ok (declared in types/mare.lua)
+            "mare.caller_site(1)",  # 6: ok (declared in types/mare.lua)
             "---@type mare.PluginDef",  # 7: ok
             'local plugin = {name="probe",apply=function(ctx)',  # 8: ok
             "  ctx.agent:not_in_contract()",  # 9: undefined-field
@@ -93,6 +93,7 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
             '  local p = svc.ctx:get("policy"); if p then p:has_voters("request/ready") end',  # 51: ok
             '  local u = svc.ctx:get("undeclared"); if u then u:secret() end',  # 52: undefined-field
             "end",  # 53
+            "mare._where(1)",  # 54: undefined-field (the old alias is no longer public)
         ]
         (workspace / "probe.lua").write_text("\n".join(probe_lines) + "\n")
         owned = workspace / "lua/probe/private.lua"
@@ -140,7 +141,7 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
             for diagnostic in diagnostics
             if diagnostic["code"] == "undefined-field"
         }
-        expected_fields = {3, 5, 9, 10, 11, 12, 13, 15, 16, 17, 52}
+        expected_fields = {3, 5, 9, 10, 11, 12, 13, 15, 16, 17, 52, 54}
         if fields != expected_fields:
             raise RuntimeError(
                 f"boundary checker regression: expected lines {sorted(expected_fields)}, got {sorted(fields)}"

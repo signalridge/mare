@@ -490,7 +490,7 @@ end
 mare._closest = closest
 
 local function where()
-	return mare._where and mare._where() or nil
+	return mare.caller_site and mare.caller_site() or nil
 end
 
 local function luatype(v)

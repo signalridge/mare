@@ -709,6 +709,7 @@
 | `mare.log(level, msg)` | Write a log line attributed to the running plugin. |
 | `mare.error(code, message, data)` | A mare.Error value to raise with `error(value, 0)`: a core code or one the service declares (`<service>.<name>`), with data its declaration describes. It keeps its fields through service proxies and mare.exec.run. |
 | `mare.shared(name)` | One table per name for the life of the Lua VM, the same for every plugin and kept across plugin reloads and provider replacement: state the providers of one contract share (the session holds: `mare.shared("session.holds")`). |
+| `mare.caller_site(skip)` | "file:line" of the nearest Lua caller outside the core prelude and the config API (`/config` shows where an option was set, like Neovim's `:verbose set`); `skip` skips that many more frames first (a helper names its caller's line, not its own). nil when there is none. |
 | `mare.date(fmt, ms)` |  |
 
 ## mare.Service
