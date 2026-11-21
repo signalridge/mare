@@ -504,6 +504,150 @@ async fn baseline_supersede_disconnect_release_and_wire_projection() {
         .await;
 }
 
+/// A final page that fails strict encoding must leave its baseline available for retry.
+#[tokio::test]
+async fn oversized_final_baseline_page_does_not_consume_the_handle() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let setup: mlua::Function = host
+                .kernel
+                .lua()
+                .load(
+                    r#"local s = ...
+                       _G.__page_mode, _G.__page_releases = 'oversized', 0
+                       local original = s.baseline_cut
+                       function s.baseline_cut(...)
+                         local cut = original(...)
+                         for _, part in ipairs(cut.parts or {}) do
+                           if part.name == 'entries' then
+                             local release = part.release
+                             part.release = function()
+                               _G.__page_releases = _G.__page_releases + 1
+                               if release then release() end
+                             end
+                             part.page = function()
+                               if _G.__page_mode == 'oversized' then
+                                 local entries = mare.json.array({})
+                                 for i = 1, 10050 do entries[i] = i end
+                                 return { data = mare.json.array({ { nested = entries } }) }
+                               end
+                               if _G.__page_mode == 'invalid' then return { data = 'not-an-array' } end
+                               return { data = mare.json.array({ { text = 'recovered' } }) }
+                             end
+                           end
+                         end
+                         return cut
+                       end"#,
+                )
+                .into_function()
+                .unwrap();
+            setup.call::<()>(host.kernel.service("session").unwrap()).unwrap();
+            let (mut cr, mut cw, server, sid) = open_test_conn(&host, true, 4 * 1024 * 1024).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":sid}}))
+                .await;
+            let _ = read_reply_and_pre(&mut cr, 2).await;
+            let snapshot = rpc_read(&mut cr).await;
+            let bid = snapshot["params"]["baseline_id"].as_str().unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{"baseline_id":bid,"part":"entries"}}),
+            )
+            .await;
+            let (first, _) = read_reply_and_pre(&mut cr, 3).await;
+            assert!(first.get("error").is_some(), "oversized JSON must be rejected: {first}");
+            let releases: i64 = host.kernel.lua().load("return _G.__page_releases").eval().unwrap();
+            assert_eq!(releases, 0, "failed encoding must not release the final page");
+            host.kernel.lua().load("_G.__page_mode = 'invalid'").exec().unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"baseline.read","params":{"baseline_id":bid,"part":"entries"}}),
+            )
+            .await;
+            let (invalid, _) = read_reply_and_pre(&mut cr, 4).await;
+            assert!(invalid.get("error").is_some(), "invalid result must be rejected: {invalid}");
+            let releases: i64 = host.kernel.lua().load("return _G.__page_releases").eval().unwrap();
+            assert_eq!(releases, 0, "failed contract validation must not release the final page");
+            host.kernel.lua().load("_G.__page_mode = 'valid'").exec().unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":5,"method":"baseline.read","params":{"baseline_id":bid,"part":"entries"}}),
+            )
+            .await;
+            let (retry, _) = read_reply_and_pre(&mut cr, 5).await;
+            assert_eq!(retry["result"]["data"][0]["text"], "recovered", "{retry}");
+            let releases: i64 = host.kernel.lua().load("return _G.__page_releases").eval().unwrap();
+            assert_eq!(releases, 1);
+            drop((cw, cr));
+            server.await.unwrap();
+        })
+        .await;
+}
+
+/// A single oversized history item fails repeatedly instead of consuming the last page.
+#[tokio::test]
+async fn baseline_single_oversized_item_is_recoverable() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let add: mlua::Function = host.kernel.lua().load(
+                r#"local session = ...
+                   local medium = mare.json.array({})
+                   for i = 1, 2600 do medium[i] = { type = 'text', text = 'medium-' .. i } end
+                   session:persist_message({ message = { role = 'user', content = medium } })
+                   local content = mare.json.array({})
+                   for i = 1, 4000 do content[i] = { type = 'text', text = 'entry-' .. i } end
+                   session:persist_message({ message = { role = 'user', content = content } })"#,
+            ).into_function().unwrap();
+            add.call::<()>(host.kernel.service("session").unwrap()).unwrap();
+            let (mut cr, mut cw, server, sid) = open_test_conn(&host, true, 4 * 1024 * 1024).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":sid}})).await;
+            let _ = read_reply_and_pre(&mut cr, 2).await;
+            let snapshot = rpc_read(&mut cr).await;
+            let bid = snapshot["params"]["baseline_id"].as_str().unwrap();
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{"baseline_id":bid,"part":"entries"}})).await;
+            let (prefix, _) = read_reply_and_pre(&mut cr, 3).await;
+            let cursor = prefix["result"]["next_cursor"].as_str().expect("a small model record precedes the large items");
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"baseline.read","params":{"baseline_id":bid,"part":"entries","cursor":cursor}})).await;
+            let (medium, _) = read_reply_and_pre(&mut cr, 4).await;
+            assert!(medium.get("error").is_none(), "an encodable item must not hit the soft paging budget: {medium}");
+            assert_eq!(medium["result"]["data"][0]["message"]["content"].as_array().unwrap().len(), 2600, "a single encodable item above the soft paging budget must be delivered: {medium}");
+            let cursor = medium["result"]["next_cursor"].as_str().expect("the oversized item follows");
+            for id in [5, 6] {
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":id,"method":"baseline.read","params":{"baseline_id":bid,"part":"entries","cursor":cursor}})).await;
+                let (reply, _) = read_reply_and_pre(&mut cr, id).await;
+                assert_eq!(reply["error"]["data"]["code"], "baseline.item_too_large", "{reply}");
+            }
+            drop((cw, cr));
+            server.await.unwrap();
+        })
+        .await;
+}
+
 /// Must-Fix #1 regression: ~800 short `message` entries totaling well under 512 KiB must still page
 /// cleanly below `strict_lua_to_json`'s 10,000-node limit without failing page 1.
 #[tokio::test]
@@ -596,6 +740,17 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
+            struct EnvRestore(Option<std::ffi::OsString>);
+            impl Drop for EnvRestore {
+                fn drop(&mut self) {
+                    match &self.0 {
+                        Some(value) => unsafe { std::env::set_var("MARE_HOME", value) },
+                        None => unsafe { std::env::remove_var("MARE_HOME") },
+                    }
+                }
+            }
+            let _env_restore = EnvRestore(std::env::var_os("MARE_HOME"));
+            unsafe { std::env::set_var("MARE_HOME", dir.path().join("mare-home")) };
             let host = Host::new(mare_host::HostOptions {
                 cwd: dir.path().to_owned(),
                 mode: mare_plugin::Mode::Print,
@@ -619,7 +774,7 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
                     .load(r#"local s = ...; s:persist_message({ message = { role = "user", content = { { type = "text", text = "seed-s1" } } } })"#)
                     .into_function()
                     .unwrap();
-                fn_seed.call::<()>(host.kernel.service("session").unwrap()).unwrap();
+                fn_seed.call_async::<()>(host.kernel.service("session").unwrap()).await.unwrap();
             }
             let (mut cr2, mut cw2, st2, _) = open_test_conn(&host, false, 4 * 1024 * 1024).await;
 
@@ -647,7 +802,7 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
                 let lua = host.kernel.lua();
                 let fn_q: mlua::Function =
                     lua.load(r#"local ag = ...; ag:set_queued({ steer = { { id = "q2", text = "S2_PRIVATE_STEER", images = {} } } })"#).into_function().unwrap();
-                fn_q.call::<()>(host.kernel.service("agent").unwrap()).unwrap();
+                fn_q.call_async::<()>(host.kernel.service("agent").unwrap()).await.unwrap();
             }
             for i in 0..=(mare_kernel::SESSION_LOG_CAPACITY + 64) {
                 host.kernel

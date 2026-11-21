@@ -1,5 +1,6 @@
 -- Shared bounded paging helper for `baseline = true` SPI cuts (`session` entries and `agent` active_items).
-local STRICT_JSON_NODE_BUDGET = 7500 -- comfortably below strict_lua_to_json's 10_000 node cap after outer envelope
+local STRICT_JSON_NODE_BUDGET = 7500 -- leave space for the outer envelope when filling a page
+local STRICT_JSON_MAX_NODES = 10000 -- strict_lua_to_json's actual node limit
 
 local function count_json_nodes(v, seen, limit)
 	if type(v) ~= "table" then
@@ -39,8 +40,18 @@ return function(list, count, cursor, max_bytes)
 	while i <= count do
 		local item = list[i]
 		local item_bytes = #mare.json.encode(item) + (#out > 0 and 1 or 0)
-		local item_nodes = count_json_nodes(item, {}, node_cap + 1)
-		if #out > 0 and ((total_bytes + item_bytes + 64) > cap or (total_nodes + item_nodes) > node_cap) then
+		local item_nodes = count_json_nodes(item, {}, STRICT_JSON_MAX_NODES)
+		local over_bytes = (total_bytes + item_bytes + 64) > cap
+		if #out == 0 then
+			-- The soft page budget must not reject a single item that still fits strict JSON.
+			local result_nodes = total_nodes + item_nodes + (i < count and 1 or 0) -- optional next_cursor
+			if over_bytes or result_nodes > STRICT_JSON_MAX_NODES then
+				require("mare_lib").fail(
+					"baseline.item_too_large",
+					"one baseline item exceeds the page limit; request a new baseline after reducing its size"
+				)
+			end
+		elseif over_bytes or (total_nodes + item_nodes) > node_cap then
 			break
 		end
 		out[#out + 1] = item

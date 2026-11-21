@@ -321,6 +321,7 @@ impl Kernel {
         baseline_id: &str,
         part: &str,
         cursor: Option<&str>,
+        validate: &mlua::Function,
     ) -> mlua::Result<Option<Value>> {
         if baseline_id.is_empty() || part.is_empty() {
             return Err(mlua::Error::external(mare_shared::errors::Coded {
@@ -369,6 +370,9 @@ impl Kernel {
             None => Value::Nil,
         };
         let res: Value = page_fn.call((cursor_arg, BASELINE_PAGE_MAX_BYTES))?;
+        // The page is still owned by the baseline until the exported value has passed the
+        // same strict encoding and result contract as the RPC boundary.
+        validate.call::<()>(res.clone())?;
         let next_cursor = match &res {
             Value::Table(t) => t.get::<Option<String>>("next_cursor")?,
             _ => None,
@@ -451,7 +455,11 @@ impl Kernel {
                 }));
             }
         };
-        let value = match self.baseline_read_raw(owner_ctx, &baseline_id, &part, cursor.as_deref())? {
+        let validate = match iter.next() {
+            Some(Value::Function(validate)) => validate,
+            _ => return Err(mlua::Error::runtime("baseline page validator is required")),
+        };
+        let value = match self.baseline_read_raw(owner_ctx, &baseline_id, &part, cursor.as_deref(), &validate)? {
             None => lua.to_value(&BaselineReadStale::stale())?,
             Some(res) => res,
         };

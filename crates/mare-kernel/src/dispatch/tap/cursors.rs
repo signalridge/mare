@@ -174,7 +174,7 @@ impl EventLog {
             c.decisions.clear();
             return None;
         }
-        let (session_epoch, tail_seq) = (active_epoch, st.next_seq.saturating_sub(1));
+        let (session_epoch, tail_seq) = (active_epoch, st.next_seq().saturating_sub(1));
         let session_id = target_session_id(&st, &target);
         let retained = collect_retained_locked(&mut st, session_id.as_ref(), &session_epoch, retain_filter);
         let c = &mut st.consumers[idx];

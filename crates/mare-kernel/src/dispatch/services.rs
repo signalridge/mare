@@ -121,7 +121,7 @@ impl Kernel {
                     scope: spec.scope,
                     delivery: spec.delivery,
                     ignorable: spec.ignorable,
-                    retain: spec.retain.is_some(),
+                    retain: spec.retain.clone(),
                 });
             }
             map

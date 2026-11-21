@@ -55,8 +55,8 @@ return function(prims)
 		return call_internal(self, "request_lease", "agent")
 	end
 
-	function HostInternalService:baseline_read(baseline_id, part, cursor)
-		return call_internal(self, "baseline_read", "baseline", baseline_id, part, cursor)
+	function HostInternalService:baseline_read(baseline_id, part, cursor, validate)
+		return call_internal(self, "baseline_read", "baseline", baseline_id, part, cursor, validate)
 	end
 
 	function HostInternalService:run_query(fn, ...)

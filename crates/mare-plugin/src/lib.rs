@@ -719,7 +719,7 @@ mod tests {
         super::load_config_api(&lua, &mare, &cfg).unwrap();
 
         let options: mlua::Table = mare.get("options").unwrap();
-        let mut rows: Vec<(String, String, bool, String)> = vec![];
+        let mut rows: Vec<(String, String, String)> = vec![];
         for pair in options.pairs::<String, mlua::Table>() {
             let (name, o) = pair.unwrap();
             let luals = match o.get::<mlua::Value>("luals_type").unwrap() {
@@ -732,29 +732,22 @@ mod tests {
                     other => panic!("unexpected option type for {name}: {other:?}"),
                 },
             };
-            let dep = o.get::<Option<bool>>("deprecated").unwrap().unwrap_or(false);
             let raw_desc = o.get::<Option<String>>("desc").unwrap().unwrap_or_default();
             let desc = raw_desc.split(['\t', '\r', '\n']).collect::<Vec<_>>().join(" ");
             let desc = desc.trim().to_string();
-            rows.push((name, luals, dep, desc));
+            rows.push((name, luals, desc));
         }
         rows.sort_by(|a, b| a.0.cmp(&b.0));
 
-        // 1. CORE_OPTIONS / DEPRECATED_OPTIONS match registry
-        let expected_core: Vec<&str> = rows.iter().map(|(n, _, _, _)| n.as_str()).collect();
+        // 1. CORE_OPTIONS match registry
+        let expected_core: Vec<&str> = rows.iter().map(|(n, _, _)| n.as_str()).collect();
         assert_eq!(mare_config::CORE_OPTIONS, expected_core.as_slice(), "CORE_OPTIONS drifted from config_api.lua");
-        let expected_dep: Vec<&str> = rows.iter().filter(|(_, _, d, _)| *d).map(|(n, _, _, _)| n.as_str()).collect();
-        assert_eq!(
-            mare_config::DEPRECATED_OPTIONS,
-            expected_dep.as_slice(),
-            "DEPRECATED_OPTIONS drifted from config_api.lua"
-        );
 
         // 2. Checked-in SetupOpts in preset/types/mare/config.lua matches registry
         use std::fmt::Write as _;
         let mut expected_block =
             String::from("-- BEGIN GENERATED SetupOpts (scripts/gen_options.py)\n---@class mare.SetupOpts\n");
-        for (name, luals, _, desc) in &rows {
+        for (name, luals, desc) in &rows {
             if desc.is_empty() {
                 let _ = writeln!(expected_block, "---@field {name}? {luals}");
             } else {

@@ -36,6 +36,125 @@ fn poll_once<F: std::future::Future>(future: Pin<&mut F>) -> Poll<F::Output> {
 }
 
 #[tokio::test]
+async fn waiting_tap_event_keeps_its_session_when_identity_changes() {
+    use mlua::LuaSerdeExt;
+
+    let kernel = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let log = &kernel.0.event_log;
+    log.set_limits(EventLogLimits { capacity: 1, block_limit: Duration::from_secs(5), ..EventLogLimits::default() });
+    log.set_session(Some("old".into()));
+    let (_, old_epoch) = log.session_identity();
+    let (handle, mut cursor) =
+        kernel.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
+    let first = mlua::MultiValue::from_vec(vec![kernel.lua().to_value(&serde_json::json!({"n": 1})).unwrap()]);
+    let pending = mlua::MultiValue::from_vec(vec![kernel.lua().to_value(&serde_json::json!({"n": 2})).unwrap()]);
+    assert_eq!(kernel.tap_event("agent/start", &first).await.seq, Some(1));
+    let mut waiting = Box::pin(kernel.tap_event("agent/turn-end", &pending));
+    assert!(poll_once(waiting.as_mut()).is_pending(), "the fixed cursor must pin the full ring");
+    let mut waiting_again = Box::pin(kernel.tap_event("agent/turn-end", &pending));
+    assert!(poll_once(waiting_again.as_mut()).is_pending(), "a second producer must wait behind the first");
+    let new_epoch = log.switch_session(Some("new".into()));
+    let first_record = cursor.try_recv().expect("the pinned event");
+    assert!(matches!(first_record.record, HeadlessRecord::Event(ev) if ev.session_epoch == old_epoch));
+    let envelope = waiting.await;
+    let second = cursor.try_recv().expect("the waiting event must be delivered");
+    let HeadlessRecord::Event(event) = second.record else { panic!("expected a waiting event") };
+    assert_eq!(envelope.session_epoch, old_epoch);
+    assert_eq!(event.session_epoch, old_epoch, "the old payload must not acquire the new session");
+    assert_eq!(event.session_id.as_deref(), Some("old"));
+    assert_eq!(event.seq, 2);
+    assert_ne!(event.session_epoch, new_epoch);
+    drop((handle, cursor));
+    // Evict every old-session record before the second waiter obtains the admission lock.
+    let new_event = kernel.tap_event("status/changed", &first).await;
+    assert_eq!(new_event.session_epoch, new_epoch);
+    assert_eq!(new_event.seq, Some(1), "the old event must not advance the new session sequence");
+    let next_envelope = waiting_again.await;
+    let event = log.lock().entries.back().expect("the second waiting event must be delivered").to_tap_event();
+    assert_eq!(
+        (next_envelope.session_epoch.as_str(), event.session_epoch.as_str()),
+        (old_epoch.as_str(), old_epoch.as_str())
+    );
+    assert_eq!(event.seq, 3, "waiting producers must keep contiguous old-session sequence numbers");
+}
+
+/// dsh gateway index.ts:565,666,723-730 keeps pending instances by id until completion.
+#[tokio::test]
+async fn keyed_retained_events_survive_independently_and_clear_by_key() {
+    use mlua::LuaSerdeExt;
+    let kernel = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let contracts: mlua::Table = kernel
+        .lua()
+        .load(
+            r#"return { widget = { methods = {}, events = {
+                ['activity-started'] = {
+                  doc = 'Activity started', expose = 'both', delivery = 'lossy', ignorable = false,
+                  retain = { key = 'item_id', cleared_by = 'widget/activity-completed' },
+                  data = { type = 'object', properties = { item_id = { type = 'string' } }, required = { 'item_id' } },
+                  example = { item_id = 'a' },
+                },
+                ['activity-completed'] = {
+                  doc = 'Activity completed', expose = 'lua', delivery = 'lossy', ignorable = true,
+                  data = { type = 'object', properties = { item_id = { type = 'string' } }, required = { 'item_id' } },
+                  example = { item_id = 'a' },
+                },
+              } } }"#,
+        )
+        .eval()
+        .unwrap();
+    kernel.install_service_contracts(contracts).unwrap();
+    let log = &kernel.0.event_log;
+    log.set_limits(EventLogLimits { capacity: 1, ..EventLogLimits::default() });
+    log.set_session(Some("session".into()));
+    let (handle, mut cursor) =
+        kernel.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
+    log.admit_json("turn/started", serde_json::json!({"turn_id": "t", "trigger": "prompt"})).await.unwrap();
+    log.admit_json("widget/activity-started", serde_json::json!({"item_id": "a"})).await.unwrap();
+    log.admit_json("widget/activity-started", serde_json::json!({"item_id": "b"})).await.unwrap();
+    let (_, _, before) = log.subscribe_cursor_with_retained(
+        SessionTarget::Any,
+        None,
+        None,
+        false,
+        Arc::new(|_| Some(true)),
+        None,
+        &|_| true,
+    );
+    let active = before["widget/activity-started"].as_array().expect("keyed retention is an array of instances");
+    assert_eq!(active.len(), 2, "both active instances must appear in a baseline");
+    assert!(cursor.try_recv().is_some(), "consume the event that pins the ring");
+    let mut delivered = Vec::new();
+    for _ in 0..2 {
+        handle.flush_lagged().await.unwrap();
+        let record = cursor.try_recv().expect("a retained instance must be flushed");
+        let HeadlessRecord::Event(event) = record.record else { panic!("expected a retained event") };
+        delivered.push(event.payload["item_id"].as_str().unwrap().to_string());
+    }
+    delivered.sort();
+    assert_eq!(delivered, ["a", "b"], "lossy coalescing must preserve each active key");
+    drop((handle, cursor));
+    let complete =
+        mlua::MultiValue::from_vec(vec![kernel.lua().to_value(&serde_json::json!({"item_id": "a"})).unwrap()]);
+    kernel.tap_event("widget/activity-completed", &complete).await;
+    let (_, snapshot) = kernel
+        .subscribe_with_baseline(
+            1,
+            SessionTarget::Any,
+            None,
+            None,
+            false,
+            Arc::new(|_| Some(true)),
+            None,
+            &|_| true,
+            Default::default(),
+        )
+        .unwrap();
+    let snapshot = snapshot.expect("reconnecting without a cursor requests a baseline");
+    let active = snapshot.retained["events"]["widget/activity-started"].as_array().unwrap();
+    assert_eq!(active, &[serde_json::json!({"item_id": "b"})]);
+}
+
+#[tokio::test]
 async fn single_log_assigns_contiguous_seq_and_rotates_epoch_on_session_switch() {
     let log = EventLog::new();
     let mut all = log.open_cursor(Arc::new(|_| Some(true)));

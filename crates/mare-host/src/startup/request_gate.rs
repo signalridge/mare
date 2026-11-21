@@ -28,7 +28,7 @@ impl UserData for RequestLease {
     }
 }
 
-/// Register `mare.request_lease`, `mare.reload_version` and their deprecated aliases, and the
+/// Register `mare.request_lease` and `mare.reload_version`, and the
 /// host's readiness vote: a config error, unavailable packages or failed package hooks, a
 /// blocking plugin failure (essential, `required`, a package's — a failed replacement of an
 /// essential service included), or a reload in progress or left incomplete refuses with its

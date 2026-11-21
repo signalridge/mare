@@ -1,6 +1,7 @@
 //! In-memory ring buffer storage, wire JSON encoding, epoch rotation, and eviction.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use mare_protocol::EventParams;
@@ -9,6 +10,7 @@ use tokio::sync::Notify;
 
 use super::cursors::ConsumerSlot;
 use super::{EventLogLimits, SessionTarget, TapEvent};
+use crate::dispatch::contract_events::EventRetain;
 
 pub(super) struct LogEntry {
     pub(super) offset: u64,
@@ -45,9 +47,36 @@ pub(super) struct PendingRetained {
     pub(super) name: String,
     pub(super) payload: Value,
     pub(super) session_epoch: String,
+    pub(super) key: Option<String>,
     pub(super) ignorable: bool,
     pub(super) encoded_bytes: usize,
     pub(super) projected: Option<ProjectedPayload>,
+}
+
+/// Identity fixed at emission, before admission can wait on backpressure.
+#[derive(Clone)]
+pub(super) struct EventIdentity {
+    pub(super) session_id: Option<String>,
+    pub(super) session_epoch: String,
+    pub(super) epoch_counter: u64,
+    // Shared with in-flight emissions so the old epoch's counter outlives a switch.
+    // Reads and increments occur under the log mutex; the atomic only provides shared ownership.
+    next_seq: Arc<AtomicU64>,
+}
+
+impl EventIdentity {
+    pub(super) fn current(st: &EventLogState) -> Self {
+        Self {
+            session_id: st.session_id.clone(),
+            session_epoch: st.session_epoch.clone(),
+            epoch_counter: st.epoch_counter,
+            next_seq: st.next_seq.clone(),
+        }
+    }
+
+    pub(super) fn next_seq(&self) -> u64 {
+        self.next_seq.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Clone)]
@@ -59,13 +88,18 @@ pub(super) struct ProjectedPayload {
 }
 
 /// Contract-declared tap delivery metadata synced from loaded service contracts.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ContractTapMeta {
     pub expose_both: bool,
     pub scope: mare_protocol::EventScope,
     pub delivery: mare_protocol::EventDelivery,
     pub ignorable: bool,
-    pub retain: bool,
+    pub retain: Option<EventRetain>,
+}
+
+pub(super) enum RetainedPayload {
+    Last(ProjectedPayload),
+    Keyed(std::collections::BTreeMap<String, ProjectedPayload>),
 }
 
 pub(super) struct EventLogState {
@@ -75,7 +109,7 @@ pub(super) struct EventLogState {
     pub(super) epoch_counter: u64,
     pub(super) session_id: Option<String>,
     pub(super) session_epoch: String,
-    pub(super) next_seq: u64,
+    pub(super) next_seq: Arc<AtomicU64>,
     pub(super) tail_offset: u64,
     pub(super) total_bytes: usize,
     pub(super) entries: VecDeque<LogEntry>,
@@ -83,10 +117,20 @@ pub(super) struct EventLogState {
     pub(super) pending_required_waiters: usize,
     pub(super) last_evicted_seq_by_epoch: HashMap<String, u64>,
     pub(super) retained_by_session:
-        HashMap<Option<String>, (String, std::collections::BTreeMap<String, ProjectedPayload>)>,
+        HashMap<Option<String>, (String, std::collections::BTreeMap<String, RetainedPayload>)>,
     pub(super) epoch_meta: HashMap<String, (Option<String>, u64)>,
     pub(super) next_consumer_id: u64,
     pub(super) consumers: Vec<ConsumerSlot>,
+}
+
+impl EventLogState {
+    pub(super) fn next_seq(&self) -> u64 {
+        self.next_seq.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn reset_sequence(&mut self) {
+        self.next_seq = Arc::new(AtomicU64::new(1));
+    }
 }
 
 fn new_epoch_nonce() -> String {
@@ -120,7 +164,7 @@ impl Default for EventLogState {
             epoch_counter: 1,
             session_id: None,
             session_epoch,
-            next_seq: 1,
+            next_seq: Arc::new(AtomicU64::new(1)),
             tail_offset: 0,
             total_bytes: 0,
             entries: VecDeque::new(),
@@ -149,15 +193,15 @@ pub(super) struct EventLogInner {
 }
 
 pub(super) fn encode_wire_event(
-    st: &EventLogState,
+    identity: &EventIdentity,
     kind: &str,
     seq: u64,
     turn_id: Option<&str>,
     ignorable: bool,
     data: &Value,
 ) -> Result<Arc<str>, String> {
-    let session_id = st.session_id.as_deref();
-    let session_epoch = &st.session_epoch;
+    let session_id = identity.session_id.as_deref();
+    let session_epoch = &identity.session_epoch;
     let mut buf = Vec::with_capacity(128);
     let write_field = |buf: &mut Vec<u8>, key: &str, val: &str| -> Result<(), serde_json::Error> {
         buf.extend_from_slice(key.as_bytes());
@@ -187,9 +231,9 @@ pub(super) fn encode_wire_event(
     Ok(Arc::<str>::from(json))
 }
 
-pub(super) fn record_drop_for_matching_locked(st: &mut EventLogState, event: &str) {
+pub(super) fn record_drop_for_identity_locked(st: &mut EventLogState, event: &str, identity: &EventIdentity) {
     let tail = st.tail_offset;
-    let sid = st.session_id.as_deref();
+    let sid = identity.session_id.as_deref();
     for c in &mut st.consumers {
         if c.alive && c.target.matches(sid) && c.filter.select(event).is_some_and(|(selected, _)| selected) {
             c.record_drop(tail);
@@ -199,7 +243,7 @@ pub(super) fn record_drop_for_matching_locked(st: &mut EventLogState, event: &st
 
 pub(super) fn latest_session_epoch_and_tail(st: &EventLogState, target: &SessionTarget) -> (String, u64) {
     if target.matches(st.session_id.as_deref()) {
-        return (st.session_epoch.clone(), st.next_seq.saturating_sub(1));
+        return (st.session_epoch.clone(), st.next_seq().saturating_sub(1));
     }
     if let Some(last) = st.entries.iter().rev().find(|e| target.matches(e.session_id.as_deref())) {
         return (last.session_epoch.clone(), last.seq);
@@ -222,7 +266,7 @@ pub(super) fn latest_session_epoch_and_tail(st: &EventLogState, target: &Session
             }
         }
         SessionTarget::NoSession => ("#0".to_string(), 0),
-        SessionTarget::Any => (st.session_epoch.clone(), st.next_seq.saturating_sub(1)),
+        SessionTarget::Any => (st.session_epoch.clone(), st.next_seq().saturating_sub(1)),
     }
 }
 
@@ -254,28 +298,68 @@ pub(super) fn collect_retained_locked(
     }
     map.iter_mut()
         .filter(|(name, _)| retain_filter(name))
-        .map(|(name, cached)| {
-            refresh_projected_payload(projector.as_ref(), cached);
-            (name.clone(), cached.value.clone())
+        .map(|(name, retained)| {
+            let value = match retained {
+                RetainedPayload::Last(cached) => {
+                    refresh_projected_payload(projector.as_ref(), cached);
+                    cached.value.clone()
+                }
+                RetainedPayload::Keyed(values) => Value::Array(
+                    values
+                        .values_mut()
+                        .map(|cached| {
+                            refresh_projected_payload(projector.as_ref(), cached);
+                            cached.value.clone()
+                        })
+                        .collect(),
+                ),
+            };
+            (name.clone(), value)
         })
         .collect()
 }
 
-pub(super) fn record_retained_locked(st: &mut EventLogState, event: &str, payload: &ProjectedPayload) {
-    let key = st.session_id.clone();
+pub(super) fn record_retained_locked(
+    st: &mut EventLogState,
+    event: &str,
+    key: &Option<String>,
+    payload: &ProjectedPayload,
+) {
+    let session_id = st.session_id.clone();
     let epoch = st.session_epoch.clone();
-    let entry = st.retained_by_session.entry(key).or_insert_with(|| (epoch.clone(), Default::default()));
+    let entry = st.retained_by_session.entry(session_id).or_insert_with(|| (epoch.clone(), Default::default()));
     if entry.0 != epoch {
         entry.0 = epoch;
         entry.1.clear();
     }
-    entry.1.insert(event.to_string(), payload.clone());
+    if let Some(key) = key {
+        let retained = entry.1.entry(event.to_string()).or_insert_with(|| RetainedPayload::Keyed(Default::default()));
+        if let RetainedPayload::Keyed(values) = retained {
+            values.insert(key.clone(), payload.clone());
+        } else {
+            *retained = RetainedPayload::Keyed([(key.clone(), payload.clone())].into_iter().collect());
+        }
+    } else {
+        entry.1.insert(event.to_string(), RetainedPayload::Last(payload.clone()));
+    }
+}
+
+pub(super) fn clear_retained_locked(st: &mut EventLogState, event: &str, key: &str) {
+    if let Some((_, retained)) = st.retained_by_session.get_mut(&st.session_id)
+        && let Some(RetainedPayload::Keyed(values)) = retained.get_mut(event)
+    {
+        values.remove(key);
+        if values.is_empty() {
+            retained.remove(event);
+        }
+    }
+    st.pending_retained.retain(|pending| !(pending.name == event && pending.key.as_deref() == Some(key)));
 }
 
 pub(super) fn rotate_epoch(st: &mut EventLogState, next_session_id: Option<String>) {
     st.epoch_counter += 1;
     set_current_epoch(st, next_session_id);
-    st.next_seq = 1;
+    st.reset_sequence();
     st.pending_retained.clear();
     let current_sid = st.session_id.clone();
     st.retained_by_session
@@ -357,9 +441,16 @@ pub(super) fn flush_retained_locked(st: &mut EventLogState, reserve_bytes: Optio
         evict_unpinned(st, needed, limit_cap.saturating_sub(extra_slot), limit_bytes);
         if st.entries.len() + extra_slot < limit_cap && st.total_bytes.saturating_add(needed) <= limit_bytes {
             let mut item = st.pending_retained.remove(0);
-            if let CommitOutcome::Full(needed) =
-                commit_entry_locked(st, &item.name, &item.payload, item.ignorable, reserve_bytes, &mut item.projected)
-            {
+            let identity = EventIdentity::current(st);
+            if let CommitOutcome::Full(needed) = commit_entry_locked(
+                st,
+                &identity,
+                &item.name,
+                &item.payload,
+                item.ignorable,
+                reserve_bytes,
+                &mut item.projected,
+            ) {
                 item.encoded_bytes = needed;
                 st.pending_retained.insert(0, item);
                 break;
@@ -413,6 +504,7 @@ fn refresh_projected_payload(
 /// Project only when an event can be committed, so deferred events see current registrations.
 pub(super) fn commit_entry_locked(
     st: &mut EventLogState,
+    identity: &EventIdentity,
     event: &str,
     payload: &Value,
     ignorable: bool,
@@ -421,18 +513,18 @@ pub(super) fn commit_entry_locked(
 ) -> CommitOutcome {
     project_payload(st, payload, cache);
     let payload = &cache.as_ref().expect("projection cache initialized").value;
-    let seq = st.next_seq;
+    let seq = identity.next_seq();
     let turn_id = payload_turn_id(payload);
-    let wire_json = match encode_wire_event(st, event, seq, turn_id.as_deref(), ignorable, payload) {
+    let wire_json = match encode_wire_event(identity, event, seq, turn_id.as_deref(), ignorable, payload) {
         Ok(wire) => wire,
         Err(_) => {
-            record_drop_for_matching_locked(st, event);
+            record_drop_for_identity_locked(st, event, identity);
             return CommitOutcome::Dropped;
         }
     };
     let needed = wire_json.len();
     if needed > st.limits.max_event_bytes || needed > st.limits.max_bytes {
-        record_drop_for_matching_locked(st, event);
+        record_drop_for_identity_locked(st, event, identity);
         return CommitOutcome::Dropped;
     }
     let extra_slot = usize::from(reserve_bytes.is_some());
@@ -444,7 +536,7 @@ pub(super) fn commit_entry_locked(
         return CommitOutcome::Full(needed);
     }
 
-    st.next_seq += 1;
+    identity.next_seq.fetch_add(1, Ordering::Relaxed);
     let offset = st.tail_offset;
     st.tail_offset += 1;
 
@@ -452,15 +544,18 @@ pub(super) fn commit_entry_locked(
     st.entries.push_back(LogEntry {
         offset,
         name: event.to_string(),
-        session_id: st.session_id.clone(),
-        session_epoch: st.session_epoch.clone(),
+        session_id: identity.session_id.clone(),
+        session_epoch: identity.session_epoch.clone(),
         seq,
         turn_id,
         ignorable,
         wire_json,
     });
 
-    let current_sid = st.session_id.as_deref();
+    st.epoch_meta
+        .entry(identity.session_epoch.clone())
+        .or_insert((identity.session_id.clone(), identity.epoch_counter));
+    let current_sid = identity.session_id.as_deref();
     for c in &mut st.consumers {
         if !c.alive {
             continue;

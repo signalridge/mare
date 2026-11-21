@@ -1548,6 +1548,8 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 
 **三、命名。** `<契约根>/<kebab-name>`。起止成对用 `started` / `completed`；状态变化以 `changed` 结尾并声明 `retain`。载荷字段 snake_case，id 写作 `<资源>_id`。
 
+`retain = "last"` 保留该事件的最近一个载荷；`retain = { key, cleared_by }` 按载荷的 `key` 字段分别保留实例，收到 `cleared_by` 事件时用同一字段删除对应实例。基线 `retained.events` 以事件名为键：前者对应一个载荷，后者对应当前实例载荷数组。拥塞时的 lossy 合并也按相同的键分别进行。
+
 **四、派发与订阅。**（2026-11-17 用户拍板：完全对齐 Cordis；引擎就是 cordis-lua 的事件服务，Rust 里没有普通事件的分发，Rust 自己的事件经总线调进 Lua 的 root。2026-11-18 终裁，协调记录 handoff/ck2-interface.md 第 14.12 节①：mare 的事件经同一入口发射。）插件订阅用 `ctx:on` / `ctx:once`（下表）。发 mare 的事件（公开事件清单上的）一律经宿主 spi 服务 `ctx.bus`：`ctx.bus:emit / emit_checked / bail / waterfall / waterfall_checked` 走 Rust 的唯一入口，做被阻塞 turn 检查、记录事件、喂 taps（`must_deliver` 背压在这里等待；同步的 `internal/dispatch` 钩子等不了，所以不用它），再在树根上按 mare 的语义派发：`emit` 逐个等待全部监听者，某个失败只报告、不打断其余；`emit_checked` 第一个失败即停止并交回发出者（checked 的监听者返回 nil）；`bail` 取第一个非 nil 的回答，失败的监听者报告后问下一个；`waterfall` 是传值的环绕式 `fn(value, ..., next)`，用 `next(value, ...)` 放行，失败保留原值；`waterfall_checked` 失败交回发出者。裸 `ctx:emit` / `parallel` / `serial` / `bail` / `waterfall` 是上游语义（下表），只用于插件自己的、监听者全是原生插件的进程内事件；`check_lua_public_api` 对用裸调用发公开事件名的字面量报错。发射方由宿主从当前执行 scope 取（scope 的 owner fiber；Rust 从 root 发射记为 host），不可伪造；服务方法在调用方的任务里执行，守卫在方法入口把 owner 切到提供者的 fiber（第 3.2 节“服务”），所以 agent 调 `ctx.tools:execute()` 时 tools 发出的 `tool/*` 的发射方是 tools，RPC 调进服务方法同样如此。
 
 | 项 | 规则（上游语义） |
@@ -1573,6 +1575,8 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 **五、信封与日志。** 线上 `event {type, session_id, session_epoch, seq, turn_id?, ignorable?, data}`，由内核和宿主填写：公开事件在 Rust 的唯一发射入口（`ctx.bus` 与 Rust 自己的发射都经它，第四部分）派发之前写进 Rust 的事件日志并交给各个流；`required` 事件的背压就在这个入口等待（下面的“最多 5 秒”），所以经 `ctx.bus` 发射的一方可能被背压挡住，裸 `ctx:emit` 发的进程内事件不进日志、不受背压。宿主为每个会话保留有界事件日志（默认 4096 条 / 8 MiB），所有线上消费者都是它上面的游标；`seq` 在事件入日志时分配，每会话每 epoch 从 1 连续递增。`seq`、`session_epoch` 和日志不落盘。单条事件超过上限（默认 1 MiB）或不能编码时不入日志、不占 `seq`，对本来会收到该事件的外部流消费者记为 `dropped {count}`，永远不向发射方或主循环抛错，进程内派发（`tree_emit` 与 Lua 监听者）照常进行。日志满且有固定游标的消费者（headless）未读走时：`required` 事件让生产方等待，最多 5 秒，超时该流失败；`lossy` 事件不入日志，有 `retain` 的稍后以最新值补发，其余计数后以 `dropped {count}` 报告。被订阅过滤掉的事件照常占 `seq`。
 
 **六、续接。** `events.subscribe {session_id, session_epoch?, last_seq?}`：epoch 相同且其后的事件仍在日志里就补发；否则建立基线。基线是同一会话实例的一个切面 `seq = S`：宿主在不让出的一步里记下 `S`、全部 `retain` 值、条目视图的标记和活动 item 截至 `S` 的内容，发 `snapshot {session_epoch, seq, baseline_id, retained, parts}`；条目和活动 item 内容用 `baseline.read {baseline_id, part, cursor}` 分页读取，都固定在该切面。`S` 之后的事件照常发送，客户端先缓存，读完基线后按序应用。基线过期（读完、空闲超时、连接关闭、epoch 改变）后读取返回 `stale`；收到 `stale`，或基线期间游标被淘汰收到 `lagged {from_seq, to_seq}`，客户端重新订阅。`snapshot`、`lagged`、`dropped` 是保留的流记录，不是事件。创建或加载会话的连接默认订阅该会话（`subscribe: false` 关闭）。
+
+单个条目超过基线页的字节或节点上限时，`baseline.read` 返回 `baseline.item_too_large`，不消费该页或释放句柄；调用方可以缩小条目后重新订阅获取新基线。其他结果在严格 JSON 编码和契约校验成功后才消费末页。
 
 **七、进程外边界。** 远程调用方只能订阅公开事件和它有权访问的会话，信封字段不接受调用方的值，协议里没有发射事件的方法。进程内的 owner 检查是注册表完整性检查，不是安全边界。
 

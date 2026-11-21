@@ -10,7 +10,9 @@ return {
 		local baseline = {}
 
 		function baseline.read(_, _, baseline_id, part, cursor)
-			return ctx.host_internal:baseline_read(baseline_id, part, cursor)
+			return ctx.host_internal:baseline_read(baseline_id, part, cursor, function(page)
+				mare.contracts.validate("baseline", "read", page)
+			end)
 		end
 
 		require("mare_lib").service(ctx, "baseline", baseline)

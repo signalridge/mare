@@ -75,8 +75,9 @@ function HostInternal:request_lease() end
 ---@param baseline_id string
 ---@param part string
 ---@param cursor? string
+---@param validate fun(page: table)
 ---@return table
-function HostInternal:baseline_read(baseline_id, part, cursor) end
+function HostInternal:baseline_read(baseline_id, part, cursor, validate) end
 
 ---@class mare.SessionSpi : mare.SessionService
 local SessionSpi = {}
