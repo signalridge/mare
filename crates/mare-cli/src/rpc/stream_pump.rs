@@ -470,16 +470,17 @@ pub(super) async fn handle_events_subscribe(
     let filter_only = ep.session_epoch.is_none() && ep.last_seq.is_none();
 
     if let Some(ref requested) = ep.session_id {
-        let (rt, _) = require_session_target(conn, requested, None).await?;
-        let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
-        if filter_only && filter_change && conn.subscriptions.borrow().contains_key(&rt.session_id) {
-            let target = conn.rpc.cursor_target(&rt.session_id, true);
+        let (rt, identity) = require_session_target(conn, requested, None).await?;
+        let target_sid = &identity.id;
+        let ctx_id = conn.ensure_session_ctx(target_sid, &rt.host).await?;
+        if filter_only && filter_change && conn.subscriptions.borrow().contains_key(target_sid) {
+            let target = conn.rpc.cursor_target(target_sid, true);
             let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
             activations.push(PendingActivation::Filter {
-                session_ids: vec![rt.session_id.clone()],
+                session_ids: vec![target_sid.clone()],
                 filter: new_filter,
                 default_subscribe_all: Some(false),
-                narrow_to_session: Some(rt.session_id.clone()),
+                narrow_to_session: Some(target_sid.clone()),
             });
             return Ok(proto::EventsSubscribeResult {
                 mode: proto::SubscribeMode::Live,
@@ -488,7 +489,7 @@ pub(super) async fn handle_events_subscribe(
             });
         }
         let (mode, session_epoch, seq, activation) = conn.open_subscription_on(
-            &rt.session_id,
+            target_sid,
             &rt.host,
             ctx_id,
             ep.session_epoch.as_deref(),
@@ -504,15 +505,15 @@ pub(super) async fn handle_events_subscribe(
 
     if filter_only && conn.is_owner() {
         let sessions = conn.rpc.active_sessions();
+        let preferred_sid =
+            conn.rpc.default_session_id.borrow().clone().or_else(|| sessions.first().map(|f| f.session_id.clone()));
         let mut reply: Option<proto::EventsSubscribeResult> = None;
         let mut filter_ids = Vec::new();
         for rt in &sessions {
+            let is_preferred = preferred_sid.as_deref() == Some(rt.session_id.as_str());
             if conn.subscriptions.borrow().contains_key(&rt.session_id) {
                 filter_ids.push(rt.session_id.clone());
-                if reply.is_none()
-                    && (conn.rpc.default_session_id.borrow().as_deref() == Some(rt.session_id.as_str())
-                        || sessions.first().is_some_and(|f| f.session_id == rt.session_id))
-                {
+                if reply.is_none() && is_preferred {
                     let target = conn.rpc.cursor_target(&rt.session_id, false);
                     let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
                     reply = Some(proto::EventsSubscribeResult {
@@ -535,10 +536,21 @@ pub(super) async fn handle_events_subscribe(
                     false,
                 )?;
                 activations.push(activation);
-                if reply.is_none() {
+                if reply.is_none() && is_preferred {
                     reply = Some(proto::EventsSubscribeResult { mode, session_epoch, seq });
                 }
             }
+        }
+        if reply.is_none()
+            && let Some(rt) = sessions.first()
+        {
+            let target = conn.rpc.cursor_target(&rt.session_id, false);
+            let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
+            reply = Some(proto::EventsSubscribeResult {
+                mode: proto::SubscribeMode::Live,
+                session_epoch: cur_epoch,
+                seq: cur_tail + 1,
+            });
         }
         if !filter_ids.is_empty() {
             activations.push(PendingActivation::Filter {

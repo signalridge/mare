@@ -868,9 +868,13 @@ impl Conn {
         activations: &[PendingActivation],
     ) {
         let Ok(value) = outcome else { return };
+        let default_sid = self.rpc.default_session_id.borrow().clone();
         for act in activations {
             if let PendingActivation::Filter { session_ids, narrow_to_session, .. } = act
-                && let Some(sid) = session_ids.first()
+                && let Some(sid) = default_sid
+                    .as_deref()
+                    .filter(|d| session_ids.iter().any(|s| s == d))
+                    .or_else(|| session_ids.first().map(String::as_str))
                 && let Ok(rt) = self.rpc.manager.session(sid)
             {
                 let target = self.rpc.cursor_target(sid, narrow_to_session.is_some());

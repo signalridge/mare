@@ -609,7 +609,16 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 .and_then(J::as_str)
                 .ok_or_else(|| invalid("session_id is required"))?
                 .to_owned();
-            let (rt, instance) = require_session_target(conn, &named, None).await?;
+            let (rt, instance) = {
+                let cancel_tok = conn.rpc.manager.session(&named).ok().map(|rt| rt.host.session_cancel_token());
+                mare_shared::cancel::or_cancel_both(
+                    require_session_target(conn, &named, None),
+                    &request_cancel(),
+                    cancel_tok.as_ref(),
+                )
+                .await
+                .map_err(|_| failure("cancelled", "connection closed"))??
+            };
             if service == "agent" {
                 if matches!(method, "prompt" | "continue") {
                     if conn.is_owner() && rt.host.kernel.service_method("agent", "cancel").is_none() {
@@ -1233,8 +1242,11 @@ impl mare_kernel::CallbackChannel for ConnCallbacks {
             let host = weak_host.upgrade().unwrap_or_else(|| conn.host.clone());
             let session_id = match CALL_SESSION.try_with(Clone::clone) {
                 Ok(id) => Some(id),
-                Err(_) if !sid.is_empty() => Some(sid),
-                Err(_) => open_session(&host).await.map(|(id, _)| id),
+                Err(_) => match open_session(&host).await {
+                    Some((id, _)) => Some(id),
+                    None if !sid.is_empty() => Some(sid),
+                    None => None,
+                },
             };
             let turn_id = host.state().await.get("turn_id").and_then(J::as_str).map(str::to_owned);
             let params = serde_json::to_value(proto::CallbackCallParams {
