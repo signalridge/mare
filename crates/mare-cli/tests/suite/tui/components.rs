@@ -1033,3 +1033,158 @@ async fn m9_w1_w2_chrome_modal_and_row_widgets_use_lua_and_fallback_cleanly() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn m9_w2_optional_frame_titles_keep_the_original_title() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(&t.vt.host, r#"function mare.ui.InfoModal:frame() return {border = "MareBorder"} end
+            mare.ui.overlay("Info original title", "info body")"#).await;
+        t.until("info body", |s| s.contains("info body")).await;
+        assert!(t.screen().contains("Info original title"), "missing optional title must preserve the info title: {}", t.screen());
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("info closed", |s| !s.contains("info body")).await;
+
+        exec(&t.vt.host, r#"function mare.ui.InputModal:frame() return {} end
+            mare.task.spawn(function() _G.__optional_input = mare.ui.input({title = "Input original title", default = "input body"}) end)"#).await;
+        t.until("input body", |s| s.contains("input body")).await;
+        assert!(t.screen().contains("Input original title"), "empty frame must preserve the input title: {}", t.screen());
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("input closed", |s| !s.contains("input body")).await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return _G.__optional_input").await.as_deref(), Some("input body"));
+    }).await
+}
+
+#[tokio::test]
+async fn m9_w2_secret_input_is_masked_and_ignores_lua_frame_overrides() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(&t.vt.host, r#"_G.__original_input_frame = mare.ui.InputModal.frame
+            _G.__secret_frame_calls = 0
+            function mare.ui.InputModal:frame()
+              _G.__secret_frame_calls = _G.__secret_frame_calls + 1
+              return {title = "UNSAFE OVERRIDE", border = "MareNotifyError"}
+            end"#).await;
+        for (title, secret, restore) in [("Secret custom", "smoke-password", false), ("Secret default", "páss密", true)] {
+            if restore {
+                exec(&t.vt.host, "mare.ui.InputModal.frame = _G.__original_input_frame").await;
+            }
+            exec(&t.vt.host, &format!(r#"mare.task.spawn(function() _G.__secret_result = mare.ui.input({{title = "{title}", secret = true}}) end)"#)).await;
+            t.until("secret input opened", |s| s.contains(title) || s.contains("UNSAFE OVERRIDE")).await;
+            t.vt.type_str(secret);
+            t.until("secret input masked", |s| s.matches('•').count() == secret.chars().count()).await;
+            let screen = t.screen();
+            assert!(screen.contains(title), "the core must retain the protected title: {screen}");
+            assert!(!screen.contains("UNSAFE OVERRIDE") && !screen.contains(secret), "secret leaked or Lua changed its frame: {screen}");
+            assert_eq!(screen.matches('•').count(), secret.chars().count(), "mask count: {screen}");
+            t.key(KeyCode::Enter, Modifiers::NONE);
+            t.until("secret input closed", |s| !s.contains(title) && !s.contains("UNSAFE OVERRIDE")).await;
+            assert_eq!(eval::<Option<String>>(&t.vt.host, "return _G.__secret_result").await.as_deref(), Some(secret));
+        }
+        assert_eq!(eval::<i64>(&t.vt.host, "return _G.__secret_frame_calls").await, 0, "secret frames must not call Lua");
+    }).await
+}
+
+#[tokio::test]
+async fn m9_w2_select_row_cache_keeps_indices_and_survives_large_lists() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"_G.__row_calls = 0
+            function mare.ui.SelectRow:render(item)
+              _G.__row_calls = _G.__row_calls + 1
+              return mare.ui.Line(tostring(item.index) .. ":duplicate")
+            end
+            local items = {}
+            for i = 1, 520 do items[i] = "duplicate" end
+            mare.task.spawn(function() mare.ui.select({title = "Large list", items = items}) end)"#,
+        )
+        .await;
+        t.until("indexed large list", |s| s.contains("1:duplicate") && s.contains("2:duplicate")).await;
+        assert!(t.screen().contains("3:duplicate"), "identical labels must retain their own index: {}", t.screen());
+        let first: i64 = eval(&t.vt.host, "return _G.__row_calls").await;
+        assert!(first > 0, "visible rows must have been rendered");
+        t.step().await;
+        let stable: i64 = eval(&t.vt.host, "return _G.__row_calls").await;
+        assert!(
+            stable - first < 256,
+            "a large list must retain cache hits instead of clearing every frame: {first} -> {stable}"
+        );
+
+        t.resize(40, 16).await;
+        let resized: i64 = eval(&t.vt.host, "return _G.__row_calls").await;
+        assert!(resized > stable, "width changes must invalidate row rendering: {stable} -> {resized}");
+        assert!(t.screen().contains("1:duplicate"));
+        exec(&t.vt.host, r##"mare.ui.style("MareDim", {fg = "#21ab43"})"##).await;
+        t.step().await;
+        let themed: i64 = eval(&t.vt.host, "return _G.__row_calls").await;
+        assert!(themed > resized, "theme changes must invalidate row rendering: {resized} -> {themed}");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn m9_w1_completion_cache_hits_and_invalidates_for_inputs_and_display() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"_G.__completion_calls = 0
+            local render = mare.ui.CompletionPopup.render
+            function mare.ui.CompletionPopup:render(props)
+              _G.__completion_calls = _G.__completion_calls + 1
+              return render(self, props)
+            end"#,
+        )
+        .await;
+        t.vt.type_str("/");
+        t.until("completion open", |s| s.contains("Commands") && s.contains("/add-dir")).await;
+        let first: i64 = eval(&t.vt.host, "return _G.__completion_calls").await;
+        assert!(first > 0);
+        for _ in 0..3 {
+            t.step().await;
+        }
+        let stable: i64 = eval(&t.vt.host, "return _G.__completion_calls").await;
+        assert_eq!(stable, first, "unchanged completion must hit the cache");
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        let selected: i64 = eval(&t.vt.host, "return _G.__completion_calls").await;
+        assert!(selected > stable, "selection change must invalidate completion");
+        t.resize(40, 16).await;
+        let resized: i64 = eval(&t.vt.host, "return _G.__completion_calls").await;
+        assert!(resized > selected, "resize must invalidate completion");
+        exec(&t.vt.host, r##"mare.ui.style("MareDim", {fg = "#21ab43"})"##).await;
+        t.step().await;
+        let themed: i64 = eval(&t.vt.host, "return _G.__completion_calls").await;
+        assert!(themed > resized, "theme change must invalidate completion");
+        t.vt.type_str("hel");
+        t.until("updated completion", |s| s.contains("/hel") && s.contains("/help")).await;
+        let changed: i64 = eval(&t.vt.host, "return _G.__completion_calls").await;
+        assert!(changed > themed, "changed items must invalidate completion");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn m9_w2_select_row_nil_empty_and_yield_fall_back_without_blocking() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        for (title, body) in [("Nil row", "return nil"), ("Empty row", "return {}"), ("Yield row", "coroutine.yield()") ] {
+            exec(&t.vt.host, &format!(r#"function mare.ui.SelectRow:render(_) {body} end
+              mare.task.spawn(function() _G.__fallback_choice = mare.ui.select({{title = "{title}", items = {{"alpha", "beta"}}}}) end)"#)).await;
+            t.until("fallback rows", |s| s.contains(title) && s.contains("alpha") && s.contains("beta")).await;
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.key(KeyCode::Enter, Modifiers::NONE);
+            t.until("fallback closed", |s| !s.contains(title)).await;
+            assert_eq!(eval::<Option<i64>>(&t.vt.host, "return _G.__fallback_choice").await, Some(2), "{title}");
+            t.vt.dismiss_notices();
+        }
+    }).await
+}

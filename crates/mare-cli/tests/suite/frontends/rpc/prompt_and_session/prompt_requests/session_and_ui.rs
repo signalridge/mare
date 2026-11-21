@@ -15,13 +15,19 @@ fn rpc_prompt_fails_while_startup_is_blocked() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let refused = c.call_raw("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let refused = c.call_raw(
+        "agent.prompt",
+        json!({ "session_id": init["result"]["session_id"].as_str().unwrap_or("blocked"), "input": "hi" }),
+        |_| json!(null),
+    );
     let msg = refused["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(msg.starts_with("startup blocked:") && msg.contains("session.create"), "{refused}");
-    c.call_raw("session.create", json!({}), |_| json!(null));
-    let ok = c.call_raw("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
-    assert!(ok["result"]["turnId"].is_string(), "{ok}");
+    let created = c.call_raw("session.create", json!({}), |_| json!(null));
+    let sid = created["result"]["session_id"].as_str().expect("session_id").to_string();
+    let ok = c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi" }), |_| json!(null));
+    assert!(ok["result"]["turn_id"].is_string(), "{ok}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": ok["result"]["turn_id"] }), |_| json!(null));
     c.shutdown_and_wait();
 }
 
@@ -100,7 +106,7 @@ fn rpc_select_forwards_string_and_list_bodies() {
 }
 
 #[test]
-fn rpc_compact_with_nothing_to_summarize_returns_empty_result() {
+fn rpc_compact_run_replaces_compact_and_returns_structured_status() {
     let home = tempfile::tempdir().unwrap();
     let mut cmd = mare_cmd();
     cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
@@ -108,8 +114,47 @@ fn rpc_compact_with_nothing_to_summarize_returns_empty_result() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let res = c.call_raw("compact", json!({}), |_| json!(null));
-    assert_eq!(res["result"], json!({}), "{res}");
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
+    assert!(methods.iter().any(|v| v == "compact.run"), "missing compact.run in methods");
+    assert!(!methods.iter().any(|v| v == "compact"), "legacy compact method must be gone");
+
+    let legacy = c.call_raw("compact", json!({}), |_| json!(null));
+    assert!(legacy.get("error").is_some(), "legacy compact must fail: {legacy}");
+
+    let missing_sid = c.call_raw("compact.run", json!({}), |_| json!(null));
+    assert_eq!(missing_sid["error"]["data"]["code"], "invalid_arguments", "{missing_sid}");
+
+    let state = c.call_raw("state.get", json!({}), |_| json!(null));
+    let session_id = state["result"]["session_id"].as_str().unwrap().to_string();
+
+    let res = c.call_raw("compact.run", json!({ "session_id": session_id }), |_| json!(null));
+    assert!(res.get("error").is_none(), "{res}");
+    assert_eq!(res["result"]["status"], json!("nothing_to_compact"), "{res}");
+    assert!(res["result"]["tokens_before"].is_i64(), "{res}");
+    assert_eq!(res["result"]["tokens_after"], res["result"]["tokens_before"], "{res}");
+
+    let empty_sum =
+        c.call_raw("compact.run", json!({ "session_id": session_id, "summarize_only": true, "messages": [] }), |_| {
+            json!(null)
+        });
+    assert_eq!(empty_sum["error"]["data"]["code"], "compact.not_compacted", "{empty_sum}");
+
+    let unknown_sid = c.call_raw("compact.run", json!({ "session_id": "nonexistent-session" }), |_| json!(null));
+    assert_eq!(unknown_sid["error"]["data"]["code"], "unknown_session", "{unknown_sid}");
+
+    for internal_reason in ["auto", "overflow", "model_switch"] {
+        let rejected =
+            c.call_raw("compact.run", json!({ "session_id": session_id, "reason": internal_reason }), |_| json!(null));
+        assert_eq!(
+            rejected["error"]["data"]["code"], "invalid_arguments",
+            "internal reason `{internal_reason}` must be rejected on external RPC: {rejected}"
+        );
+    }
+
+    let manual_res =
+        c.call_raw("compact.run", json!({ "session_id": session_id, "reason": "manual" }), |_| json!(null));
+    assert!(manual_res.get("error").is_none(), "explicit manual reason should succeed: {manual_res}");
+
     c.shutdown_and_wait();
 }

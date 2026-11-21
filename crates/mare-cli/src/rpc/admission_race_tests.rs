@@ -129,12 +129,11 @@ async fn call_req(cr: &mut Reader, cw: &mut Writer, seen: &mut Events, id: &str,
 }
 
 #[tokio::test]
-async fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
+async fn rpc_prompt_session_hold_blocks_concurrent_session_switch() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _guard = HOST_LOCK.lock().await;
-            let (mut rig, entered, release) =
-                start_race_rig(json!([{ "text": "ran once" }, { "text": "ran twice" }]), 1).await;
+            let (mut rig, entered, release) = start_race_rig(json!([{ "text": "ran once" }]), 1).await;
             let mut seen = Events::default();
             let init = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "init", "initialize", json!({})).await;
             assert!(init["error"].is_null(), "{init}");
@@ -150,166 +149,26 @@ async fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
             let old = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "snew1", "session.create", json!({})).await;
             let old_id = old["result"]["session_id"].as_str().expect("session.create returns session_id").to_string();
 
-            let params = json!({ "text": "run me", "wait": false, "requestId": "req-session-moved" });
-            rpc_send(&mut rig.cw, json!({"jsonrpc":"2.0","id":"req-a","method":"prompt","params":params})).await;
+            let params = json!({ "session_id": old_id, "input": "run me", "request_id": "req-session-hold" });
+            rpc_send(&mut rig.cw, json!({"jsonrpc":"2.0","id":"req-a","method":"agent.prompt","params":params})).await;
             entered.notified().await;
 
-            let new = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "snew2", "session.create", json!({})).await;
-            assert_ne!(new["result"]["session_id"].as_str(), Some(old_id.as_str()), "{new}");
+            // SessionHold prevents concurrent session switch/load while agent.prompt is paused in flight.
+            let switch_busy = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "snew2", "session.create", json!({})).await;
+            assert_eq!(switch_busy["error"]["data"]["code"], "busy", "{switch_busy}");
             release.notify_one();
 
             let resp_a = seen.wait_reply(&mut rig.cr, "req-a").await;
-            let msg = resp_a["error"]["message"].as_str().unwrap_or_default();
-            assert!(msg.contains("session changed"), "A must be refused: {resp_a}");
-            assert_eq!(
-                (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
-                (Some(-32000), Some("stale_session")),
-                "{resp_a}"
-            );
-
-            let retry = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "retry", "prompt", params.clone()).await;
-            assert_eq!(retry["result"]["started"], true, "{retry}");
-            assert!(retry["result"].get("duplicate").is_none(), "{retry}");
+            assert_eq!(resp_a["result"]["status"], "started", "{resp_a}");
             while seen.ends < 1 {
                 let m = rpc_read(&mut rig.cr).await;
                 seen.note(&m);
             }
-            let again = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "again", "prompt", params).await;
-            assert_eq!(again["result"]["duplicate"], true, "{again}");
-            assert_eq!(seen.starts, 1, "the prompt ran once across both sessions");
-            finish_rig(rig).await;
-        })
-        .await;
-}
-
-#[tokio::test]
-async fn rpc_prompt_is_refused_when_the_same_session_is_reloaded_before_admission() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let _guard = HOST_LOCK.lock().await;
-            let (mut rig, entered, release) =
-                start_race_rig(json!([{ "text": "first" }, { "text": "ran once" }]), 2).await;
-            let mut seen = Events::default();
-            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "init", "initialize", json!({})).await;
-            call_req(
-                &mut rig.cr,
-                &mut rig.cw,
-                &mut seen,
-                "sub",
-                "events.subscribe",
-                json!({ "include": ["turn/started", "turn/completed"] }),
-            )
-            .await;
-            let s1 = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s1", "session.create", json!({})).await["result"]
-                .clone();
-            let s1_epoch = rig.host.kernel.event_log().session_identity().1;
-            call_req(
-                &mut rig.cr,
-                &mut rig.cw,
-                &mut seen,
-                "p0",
-                "prompt",
-                json!({ "text": "persist me", "wait": true }),
-            )
-            .await;
-            while seen.ends < 1 {
-                let m = rpc_read(&mut rig.cr).await;
-                seen.note(&m);
-            }
-
-            let params = json!({ "text": "run me", "wait": false, "requestId": "req-reloaded" });
-            rpc_send(&mut rig.cw, json!({"jsonrpc":"2.0","id":"req-a","method":"prompt","params":params})).await;
-            entered.notified().await;
-
-            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s2", "session.create", json!({})).await;
-            let back = call_req(
-                &mut rig.cr,
-                &mut rig.cw,
-                &mut seen,
-                "res",
-                "session.load",
-                json!({ "session_id": s1["session_id"] }),
-            )
-            .await;
-            assert_eq!(back["result"]["session_id"], s1["session_id"], "{back}");
-            assert!(back["result"].get("generation").is_none(), "{back}");
-            assert_ne!(rig.host.kernel.event_log().session_identity().1, s1_epoch, "{back}");
-            seen.starts = 0;
-            seen.ends = 0;
-            release.notify_one();
-
-            let resp_a = seen.wait_reply(&mut rig.cr, "req-a").await;
-            let msg = resp_a["error"]["message"].as_str().unwrap_or_default();
-            assert!(msg.contains("session changed"), "{resp_a}");
-            assert_eq!(
-                (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
-                (Some(-32000), Some("stale_session")),
-                "{resp_a}"
-            );
-
-            let retry = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "retry", "prompt", params.clone()).await;
-            assert_eq!(retry["result"]["started"], true, "{retry}");
-            while seen.ends < 1 {
-                let m = rpc_read(&mut rig.cr).await;
-                seen.note(&m);
-            }
-            let again = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "again", "prompt", params).await;
+            let again = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "again", "agent.prompt", params).await;
             assert_eq!(again["result"]["duplicate"], true, "{again}");
             assert_eq!(seen.starts, 1, "the prompt ran once");
-            finish_rig(rig).await;
-        })
-        .await;
-}
-
-#[tokio::test]
-async fn rpc_prompt_is_not_queued_into_a_busy_session_it_was_not_keyed_to() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let _guard = HOST_LOCK.lock().await;
-            let (mut rig, entered, release) = start_race_rig(
-                json!([{ "text": "slow turn ".repeat(200), "delay_ms": 20 }, { "text": "queued reply" }]),
-                1,
-            )
-            .await;
-            let mut seen = Events::default();
-            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "init", "initialize", json!({})).await;
-            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s1", "session.create", json!({})).await;
-
-            let params = json!({ "text": "follow me", "wait": false, "requestId": "req-busy" });
-            rpc_send(&mut rig.cw, json!({"jsonrpc":"2.0","id":"req-a","method":"prompt","params":params})).await;
-            entered.notified().await;
-
-            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s2", "session.create", json!({})).await;
-            let busy = call_req(
-                &mut rig.cr,
-                &mut rig.cw,
-                &mut seen,
-                "b",
-                "prompt",
-                json!({ "text": "busy turn", "wait": false }),
-            )
-            .await;
-            assert_eq!(busy["result"]["started"], true, "{busy}");
-            release.notify_one();
-
-            let resp_a = seen.wait_reply(&mut rig.cr, "req-a").await;
-            let msg = resp_a["error"]["message"].as_str().unwrap_or_default();
-            assert!(msg.contains("session changed"), "{resp_a}");
-            assert_eq!(
-                (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
-                (Some(-32000), Some("stale_session")),
-                "{resp_a}"
-            );
-
-            let retry = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "retry", "prompt", params.clone()).await;
-            assert_eq!(retry["result"]["queued"], true, "{retry}");
-            assert!(retry["result"].get("duplicate").is_none(), "{retry}");
-            let again = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "again", "prompt", params).await;
-            assert_eq!(again["result"]["duplicate"], true, "{again}");
-            let aborted = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "abort", "abort", json!({})).await;
-            let drafts = aborted["result"]["cancelled"].as_array().cloned().unwrap_or_default();
-            let copies = drafts.iter().filter(|d| d.to_string().contains("follow me")).count();
-            assert_eq!(copies, 1, "the follow-up was queued once: {aborted}");
+            let switched = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "snew3", "session.create", json!({})).await;
+            assert_ne!(switched["result"]["session_id"].as_str(), Some(old_id.as_str()), "{switched}");
             finish_rig(rig).await;
         })
         .await;
@@ -360,11 +219,12 @@ async fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
                 json!({ "include": ["item/delta", "turn/completed"] }),
             )
             .await;
-            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s1", "session.new", json!({})).await;
+            let s1 = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s1", "session.create", json!({})).await;
+            let sid = s1["result"]["session_id"].as_str().unwrap().to_string();
 
             rpc_send(
                 &mut rig.cw,
-                json!({"jsonrpc":"2.0","id":"req-a","method":"prompt","params":{ "text": "req-A", "wait": true, "requestId": "req-A-cross" }}),
+                json!({"jsonrpc":"2.0","id":"req-a","method":"agent.prompt","params":{ "session_id": sid, "input": "req-A", "when_busy": "queue", "request_id": "req-A-cross" }}),
             )
             .await;
             entered.notified().await;
@@ -374,11 +234,11 @@ async fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
                 &mut rig.cw,
                 &mut seen,
                 "req-b",
-                "prompt",
-                json!({ "text": "req-B", "wait": false, "requestId": "req-B-cross" }),
+                "agent.prompt",
+                json!({ "session_id": sid, "input": "req-B", "request_id": "req-B-cross" }),
             )
             .await;
-            assert_eq!(resp_b["result"]["started"], true, "req-B must succeed: {resp_b}");
+            assert_eq!(resp_b["result"]["status"], "started", "req-B must succeed: {resp_b}");
             while seen.streams < 1 {
                 let m = rpc_read(&mut rig.cr).await;
                 seen.note(&m);
@@ -392,15 +252,15 @@ async fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
                 &mut rig.cw,
                 &mut seen,
                 "retry-a",
-                "prompt",
-                json!({ "text": "req-A", "wait": true, "requestId": "req-A-cross" }),
+                "agent.prompt",
+                json!({ "session_id": sid, "input": "req-A", "when_busy": "queue", "request_id": "req-A-cross" }),
             )
             .await;
             assert!(
                 retry_a.get("error").is_some(),
                 "retry of denied req-A must fail, not return forged started receipt: {retry_a}"
             );
-            let _ = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "abort", "abort", json!({})).await;
+            let _ = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "abort", "agent.cancel", json!({ "session_id": sid })).await;
             finish_rig(rig).await;
         })
         .await;

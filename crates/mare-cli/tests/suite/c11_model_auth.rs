@@ -490,6 +490,7 @@ fn c11_get_model_by_ref_over_real_rpc() {
                 name = "probe", no_key = true,
                 models = {
                     { id = "ready-model", context_window = 64000, max_output = 4096 },
+                    { id = "selected-model", context_window = 128000, max_output = 4096 },
                     { id = "secret-model", hidden = true, reasoning = true },
                 },
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
@@ -539,6 +540,26 @@ fn c11_get_model_by_ref_over_real_rpc() {
         rpc.call_raw("llm.get_model", json!({ "session_id": session, "ref": "nowhere/missing" }), |_| json!(null));
     assert_eq!(unknown["error"]["data"]["code"], "llm.unknown_model", "{unknown}");
     assert_eq!(get(&mut rpc, json!({ "session_id": session }))["ref"], "probe/ready-model", "selection unchanged");
+    // Retired option keys are rejected at the RPC boundary, before changing the selection.
+    for (method, params) in [
+        ("llm.set_model", json!({ "session_id": session, "ref": "probe/selected-model", "scope": "session" })),
+        ("llm.set_effort", json!({ "session_id": session, "effort": "high", "persistence": "session" })),
+        ("llm.set_effort", json!({ "session_id": session, "effort": "high", "scope": "session" })),
+    ] {
+        let rejected = rpc.call_raw(method, params, |_| json!(null));
+        assert_eq!(rejected["error"]["code"], -32602, "{method}: {rejected}");
+        assert_eq!(rejected["error"]["data"]["code"], "invalid_arguments", "{method}: {rejected}");
+    }
+    assert_eq!(get(&mut rpc, json!({ "session_id": session }))["ref"], "probe/ready-model");
+    let selected = rpc.call_raw(
+        "llm.set_model",
+        json!({ "session_id": session, "ref": "probe/selected-model", "target": "session" }),
+        |_| json!(null),
+    );
+    assert!(selected["error"].is_null(), "{selected}");
+    assert_eq!(selected["result"]["ref"], "probe/selected-model", "{selected}");
+    assert_eq!(get(&mut rpc, json!({ "session_id": session }))["ref"], "probe/selected-model");
+
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown["error"].is_null(), "{shutdown}");
     rpc.wait_exit();

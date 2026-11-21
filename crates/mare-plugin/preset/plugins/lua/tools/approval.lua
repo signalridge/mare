@@ -309,7 +309,7 @@ return function(D)
 				info = info,
 				verdict = verdict,
 				schema = mare.projection.project(copy(declaration)),
-				history = D.svc.agent and D.svc.agent:messages() or {},
+				history = D.svc.agent and D.svc.agent:list_messages().data or {},
 			}, check_policy, answer, cancel, req_opts)
 		end)
 		if cancel and cancel:is_cancelled() then

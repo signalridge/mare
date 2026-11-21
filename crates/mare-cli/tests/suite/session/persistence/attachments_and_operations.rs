@@ -70,7 +70,7 @@ async fn full_attachment_digest_keeps_colliding_short_prefixes_as_distinct_objec
         h.shutdown().await;
         let h=env.host().resume().build().await;
         expose(&h);
-        let data:Vec<String>=eval(&h,"local out={};for _,m in ipairs(A:messages()) do for _,b in ipairs(m.content or {}) do if b.type=='image' then out[#out+1]=mare.crypto.base64_decode(b.data) end end end;return out").await;
+        let data:Vec<String>=eval(&h,"local out={};for _,m in ipairs(A:list_messages().data) do for _,b in ipairs(m.content or {}) do if b.type=='image' then out[#out+1]=mare.crypto.base64_decode(b.data) end end end;return out").await;
         assert_eq!(data,vec![FIRST.to_owned(),SECOND.to_owned()],"both image references survive the short-prefix collision and restart with their own bytes");
         h.shutdown().await;
     }).await
@@ -130,7 +130,7 @@ async fn failed_image_staging_cannot_remove_a_concurrent_committed_message() {
         h.shutdown().await;
         let h=env.host().resume().build().await;
         expose(&h);
-        let history:String=eval(&h,"return mare.json.encode(A:messages())").await;
+        let history:String=eval(&h,"return mare.json.encode(A:list_messages().data)").await;
         assert!(history.contains("committed B") && !history.contains("failed A"),"journal and in-memory commit must agree after restart: {history}");
         h.shutdown().await;
     }).await
@@ -143,11 +143,26 @@ async fn generic_operation_receipt_is_atomic_detached_and_restored_before_a_comp
         let h=env.host().build().await;
         expose(&h);
         let (replayed,queued,path):(bool,i64,String)=eval(&h,r#"
-            A:follow_up('cancelled image',{images={{type='image',mime='image/png',data='AQIDBA=='}}})
+            local held_tx, held_rx = mare.task.channel()
+            local rel_tx, rel_rx = mare.task.channel()
+            C.cordis:get('policy'):voter('request/ready', function()
+                if held_tx then
+                    local tx = held_tx; held_tx = nil
+                    tx:send(true)
+                    rel_rx:recv()
+                    return { decision = 'deny', reason = 'gate' }
+                end
+            end)
+            local held_turn = A:prompt('hold')
+            held_rx:recv()
+            A:submit('cancelled image',{when_busy='queue',images={{type='image',mime='image/png',data='AQIDBA=='}}})
             local identity={request_id='operation-1',kind='test/clear',fingerprint=mare.crypto.sha256('{}')}
             local claim=assert(S:claim_operation(identity,mare.task.token()))
             assert(claim.status=='claimed')
-            local input=A:queued().follow
+            local canceled = A:cancel({ turn_id = held_turn.turn_id, clear_queue = true })
+            rel_tx:send(true)
+            A:wait(held_turn.turn_id)
+            local input=canceled.removed
             local result={ok=true,cancelled=mare.json.array(input)}
             local operation={request_id=identity.request_id,kind=identity.kind,fingerprint=identity.fingerprint,claim_id=claim.claim_id,result=result}
             assert(S:commit({version=1,messages={},inbox={steer={},follow={}},operation=operation},{}))
@@ -156,11 +171,26 @@ async fn generic_operation_receipt_is_atomic_detached_and_restored_before_a_comp
             first.receipt.result.cancelled[1].text='mutated receipt snapshot'
             local second=assert(S:claim_operation(identity,mare.task.token()))
             assert(second.receipt.result.cancelled[1].text=='cancelled image')
-            A:follow_up('newer pending input')
+            local held_tx2, held_rx2 = mare.task.channel()
+            local rel_tx2, rel_rx2 = mare.task.channel()
+            C.cordis:get('policy'):voter('request/ready', function()
+                if held_tx2 then
+                    local tx = held_tx2; held_tx2 = nil
+                    tx:send(true)
+                    rel_rx2:recv()
+                    return { decision = 'deny', reason = 'gate' }
+                end
+            end)
+            local held_turn2 = A:prompt('hold2')
+            held_rx2:recv()
+            A:prompt('newer pending input', { when_busy = 'queue' })
+            A:cancel({ turn_id = held_turn2.turn_id, clear_queue = false })
+            rel_tx2:send(true)
+            A:wait(held_turn2.turn_id)
             local conflict,err=S:claim_operation({request_id=identity.request_id,kind='different',fingerprint=identity.fingerprint},mare.task.token())
             assert(not conflict and err:find('conflict',1,true))
             assert(S:append_compaction('receipt recovery summary',nil,1,{}, {method='local'}))
-            return second.status=='replayed',#A:queued().follow,S:info().path
+            return second.status=='replayed',#A:list_queue().data,S:info().path
         "#).await;
         assert!(replayed);
         assert_eq!(queued,1,"replaying a result cannot clear a newer input");
@@ -182,7 +212,7 @@ async fn generic_operation_receipt_is_atomic_detached_and_restored_before_a_comp
             local replay=assert(S:claim_operation({request_id='operation-1',kind='test/clear',fingerprint=mare.crypto.sha256('{}')},mare.task.token()))
             assert(replay.status=='replayed')
             local input=replay.receipt.result.cancelled[1]
-            return input.text,input.images[1].data,#A:queued().follow
+            return input.text,input.images[1].data,#A:list_queue().data
         "#).await;
         assert_eq!((text,data,queued),("cancelled image".into(),"AQIDBA==".into(),1));
         h.shutdown().await;
@@ -307,7 +337,7 @@ async fn pre_allocated_ids_are_not_leaves_until_committed() {
             local ok_dup, err_dup = sess:record("probe/dup", { x = 2 }, { id = "ext-rec-1" })
             assert(not ok_dup and err_dup, "duplicate external id must fail")
 
-            local res = A:prompt("hi")
+            local res = A:wait(A:prompt("hi").turn_id)
             assert(res and not res.error, tostring(res and res.error))
             local msgs = A:messages()
             local user_msg = msgs[#msgs - 1]
@@ -420,16 +450,16 @@ async fn a_retry_resets_the_id_and_an_aborted_empty_message_leaves_no_hole() {
                 end
             end)
 
-            local r1 = A:prompt("first")
+            local r1 = A:wait(A:prompt("first").turn_id)
             assert(r1 and not r1.error, tostring(r1 and r1.error))
             local msgs1 = A:messages()
             local asst1_id = sess:entry_id(msgs1[#msgs1])
 
-            local r2 = A:prompt("fail-empty")
+            local r2 = A:wait(A:prompt("fail-empty").turn_id)
             assert(r2 and r2.error, "empty failure returns error")
             local leaf_after_empty = sess:leaf()
 
-            local r3 = A:prompt("third")
+            local r3 = A:wait(A:prompt("third").turn_id)
             assert(r3 and not r3.error, tostring(r3 and r3.error))
 
             return mare.json.encode({

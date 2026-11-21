@@ -554,9 +554,8 @@ async fn hard_cancelled_lua_task_emits_paired_cancelled_resolved() {
     .await
 }
 
-/// `agent.edit_queued` must project `text`, `images`, and `image_markers` before entering
-/// `session/commit-ready` or `agent:queued()`, and no-op edits (`changed == false`) must not emit
-/// spurious `agent/queue` events.
+/// `agent.rewrite_queued` must project `text`, `images`, and `image_markers` before entering
+/// `session/commit-ready` or `agent:list_queue()`, and missing ids must not emit spurious `queue/changed` events.
 #[tokio::test]
 async fn edit_queued_projects_registered_values_before_commit_ready_and_noop_skips_queue_event() {
     local(async {
@@ -566,6 +565,19 @@ async fn edit_queued_projects_registered_values_before_commit_ready_and_noop_ski
         let raw: String = eval(
             &h,
             r#"
+            local hold_tx, hold_rx = mare.task.channel()
+            local rel_tx, rel_rx = mare.task.channel()
+            C.cordis:get("policy"):voter("request/ready", function()
+                if hold_tx then
+                    local tx = hold_tx; hold_tx = nil
+                    tx:send(true)
+                    rel_rx:recv()
+                    return { decision = "deny", reason = "gate" }
+                end
+            end)
+            local held_turn = A:prompt("hold")
+            hold_rx:recv()
+
             local secret = "EDIT_QUEUED_SECRET_47"
             local kept = mare.projection.register(secret)
             local commit_ready = {}
@@ -577,35 +589,38 @@ async fn edit_queued_projects_registered_values_before_commit_ready_and_noop_ski
                 table.insert(queues, mare.json.encode(q))
             end)
 
-            assert(A:follow_up("initial queued item"))
-            local queued = A:queued()
-            assert(#queued.follow == 1)
-            local id = queued.follow[1].id
+            assert(A:prompt("initial queued item", { when_busy = "queue" }).status == "queued")
+            local queued = A:list_queue().data
+            assert(#queued == 1)
+            local id = queued[1].input_id
             local commits_before_edit = #commit_ready
             local queues_before_edit = #queues
 
-            local ok = A:edit_queued(
-                id,
-                "edited " .. secret .. " [marker " .. secret .. "] " .. secret,
-                { { type = "image", mime = "image/png", data = "ZGF0YQ==", metadata = { tag = secret } } },
-                { { text = "[marker " .. secret .. "]", offset = #("edited " .. secret .. " ") } }
-            )
-            assert(ok == true)
+            local updated = A:rewrite_queued(id, {
+                input = "edited " .. secret .. " [marker " .. secret .. "] " .. secret,
+                images = { { type = "image", mime = "image/png", data = "ZGF0YQ==", metadata = { tag = secret } } },
+                image_markers = { { text = "[marker " .. secret .. "]", offset = #("edited " .. secret .. " ") } },
+            })
+            assert(updated and updated.input_id == id)
             local commits_after_edit = #commit_ready
             local queues_after_edit = #queues
 
-            local missing_ok = A:edit_queued("missing-id", "noop")
+            local missing_ok = pcall(A.rewrite_queued, A, "missing-id", { input = "noop" })
             assert(missing_ok == false)
             local commits_after_noop = #commit_ready
             local queues_after_noop = #queues
 
-            local after_snapshot = A:queued()
-            local edited_item = after_snapshot.follow[1]
-            local m = edited_item.image_markers[1]
+            local last_batch = mare.json.decode(commit_ready[commits_after_edit])
+            local edited_raw = last_batch.inbox.follow[1]
+            local m = edited_raw.image_markers[1]
             assert(
-                edited_item.text:sub(m.offset + 1, m.offset + #m.text) == m.text,
+                edited_raw.text:sub(m.offset + 1, m.offset + #m.text) == m.text,
                 "image marker offset must track projected text"
             )
+            local after_snapshot = A:list_queue().data
+            A:cancel({ turn_id = held_turn.turn_id, clear_queue = false })
+            rel_tx:send(true)
+            A:wait(held_turn.turn_id)
 
             return mare.json.encode({
                 reference = kept.reference,
@@ -636,7 +651,7 @@ async fn edit_queued_projects_registered_values_before_commit_ready_and_noop_ski
         assert_eq!(
             report["queues_after_noop"].as_i64().unwrap(),
             2,
-            "changed == false edit_queued must not emit queue/changed"
+            "missing update_queued must not emit queue/changed"
         );
         h.shutdown().await;
     })
@@ -655,27 +670,45 @@ async fn session_commit_reprojects_previously_enqueued_inbox_before_commit_ready
         let raw: String = eval(
             &h,
             r#"
+            local hold_tx, hold_rx = mare.task.channel()
+            local rel_tx, rel_rx = mare.task.channel()
+            C.cordis:get("policy"):voter("request/ready", function()
+                if hold_tx then
+                    local tx = hold_tx; hold_tx = nil
+                    tx:send(true)
+                    rel_rx:recv()
+                    return { decision = "deny", reason = "gate" }
+                end
+            end)
+            local held_turn = A:prompt("hold")
+            hold_rx:recv()
+
             local secret = "LATE_QUEUED_SECRET_99"
             local commit_ready = {}
             C.cordis:get("policy"):voter("session/commit-ready", function(batch)
                 table.insert(commit_ready, mare.json.encode(batch))
             end)
 
-            assert(A:follow_up("pre " .. secret .. " [marker " .. secret .. "]", {
+            assert(A:submit("pre " .. secret .. " [marker " .. secret .. "]", {
+                when_busy = "queue",
                 images = { { type = "image", mime = "image/png", data = "ZGF0YQ==", metadata = { tag = secret } } },
                 image_markers = { { text = "[marker " .. secret .. "]", offset = #("pre " .. secret .. " ") } },
-            }))
+            }).status == "queued")
 
             local kept = mare.projection.register(secret)
-            assert(A:follow_up("second trigger item"))
+            assert(A:prompt("second trigger item", { when_busy = "queue" }).status == "queued")
 
-            local snap = A:queued()
-            local first = snap.follow[1]
+            local second_batch = mare.json.decode(commit_ready[2])
+            local first = second_batch.inbox.follow[1]
             local m = first.image_markers[1]
             assert(
                 first.text:sub(m.offset + 1, m.offset + #m.text) == m.text,
                 "reprojected inbox entry marker offset must match projected text"
             )
+            local snap = A:list_queue().data
+            A:cancel({ turn_id = held_turn.turn_id, clear_queue = false })
+            rel_tx:send(true)
+            A:wait(held_turn.turn_id)
 
             return mare.json.encode({
                 reference = kept.reference,

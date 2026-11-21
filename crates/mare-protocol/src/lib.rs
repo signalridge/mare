@@ -71,8 +71,6 @@ pub mod content;
 pub use content::{AUDIO_EXTENSIONS, Attachment, AttachmentKind, ContentPart, MediaKind, VIDEO_EXTENSIONS};
 pub mod services;
 
-mod admission;
-pub use admission::{TryPromptOptions, TryPromptParams, TryPromptResult};
 pub use fs_proc::FsChangedNotification;
 
 /// Structured agent run outcomes.
@@ -348,18 +346,12 @@ pub mod methods {
     pub const PROVIDERS_REGISTER: &str = "providers.register";
     pub const WORKSPACE_GET: &str = "workspace.get";
     pub const WORKSPACE_SET_TRUST: &str = "workspace.set_trust";
-    pub const PROMPT: &str = "prompt";
-    pub const PROMPT_TRY: &str = "prompt.try";
-    pub const STEER: &str = "steer";
-    pub const FOLLOW_UP: &str = "follow_up";
-    pub const ABORT: &str = "abort";
     pub const OPTIONS_GET: &str = "options.get";
     pub const OPTIONS_SET: &str = "options.set";
     pub const CONFIG_DESCRIBE: &str = "config.describe";
     pub const STATE_GET: &str = "state.get";
     pub const STATE_SNAPSHOT: &str = "state.snapshot";
     pub const STATE_COMPARE_EXCHANGE: &str = "state.compare_exchange";
-    pub const COMPACT: &str = "compact";
     pub const SHUTDOWN: &str = "shutdown";
     pub const EVENTS_LIST: &str = "events.list";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
@@ -535,93 +527,16 @@ pub struct WorkspaceSetTrustParams {
 // ---------------------------------------------------------------------------
 // prompting
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PromptParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    pub text: String,
-    #[serde(default)]
-    pub attachments: Vec<Attachment>,
-    /// Optional structured content parts (text, image, video, audio, file) alongside `attachments`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub content: Vec<ContentPart>,
-    /// respond only when the run finished (result in `PromptResult.result`); otherwise respond
-    /// immediately and follow progress through `event` notifications
-    #[serde(default)]
-    pub wait: bool,
-    /// Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns
-    /// the original `turnId` instead of starting another turn; the same id with different
-    /// content is an error (`REQUEST_ID_CONFLICT`). Non-empty and at most `PROMPT_REQUEST_ID_MAX_BYTES`
-    /// (1024) UTF-8 bytes; an empty or longer id is rejected with `INVALID_PARAMS` before anything runs
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = PROMPT_REQUEST_ID_MAX_BYTES))]
-    pub request_id: Option<String>,
-    /// Optional JSON Schema that the final assistant output must conform to (`-32602` if malformed or agent is busy; final answer is validated into `result.structured` or fails with `error_kind = "invalid_output"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_schema: Option<Value>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PromptResult {
-    /// a new run started
-    #[serde(default)]
-    pub started: bool,
-    /// the agent was busy: the message was queued as a follow-up
-    #[serde(default)]
-    pub queued: bool,
-    /// with `wait`: `{text, messages, usage, structured?, error?, error_kind?, termination_reason, not_sent?}` of the finished run
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<AgentRunResult>,
-    /// id of the run this prompt started (events of that run carry the same `turnId`)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct QueueInputParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    pub text: String,
-    #[serde(default)]
-    pub attachments: Vec<Attachment>,
-    /// Optional structured content parts (text, image, video, audio, file) alongside `attachments`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub content: Vec<ContentPart>,
-}
+// empty params
+// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EmptyParams {}
 
 // ---------------------------------------------------------------------------
-// options / state / compaction
+// options / state
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CompactParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub instructions: Option<String>,
-}
-
-/// Interrupt the active turn and cancel any pending `callback.call`.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct AbortParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// Idempotency key: a repeated `abort` with the same `requestId` in the same session
-    /// returns the original cancelled inputs without cancelling a newer turn or clearing
-    /// newer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_id: Option<String>,
-}
 
 /// Empty object result for side-effect methods with no resource payload (`{}`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -632,25 +547,6 @@ pub struct EmptyResult {}
 #[serde(deny_unknown_fields)]
 pub struct RegistrationResult {
     pub registration_id: String,
-}
-
-/// Complete durable input transferred back to an RPC caller by cancellation.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct CancelledInput {
-    pub id: String,
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub images: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content: Option<Vec<Value>>,
-    #[serde(flatten)]
-    pub extra: serde_json::Map<String, Value>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct AbortResult {
-    pub ok: bool,
-    pub cancelled: Vec<CancelledInput>,
 }
 
 // ---------------------------------------------------------------------------
@@ -737,6 +633,7 @@ pub struct PeerMessageStatus {
 
 /// `events.subscribe`: subscribe to (or filter) a session's event stream (`SPEC §5.8.3`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EventsSubscribeParams {
     /// session id to subscribe to (when omitted, updates the filter on the connection's current session)
     #[serde(default, skip_serializing_if = "Option::is_none")]

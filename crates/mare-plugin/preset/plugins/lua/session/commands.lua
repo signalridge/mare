@@ -33,7 +33,7 @@ return function(D)
 				ui.notify("A new session is already waiting for the current turn to stop", "warning")
 				return
 			end
-			local was_busy = ctx.agent:busy()
+			local was_busy = ctx.agent:activity().busy
 			local turn_active = D.store.turn_active()
 			local side_pending = D.store.requests_pending(S.id)
 			if turn_active or side_pending then
@@ -374,7 +374,8 @@ return function(D)
 				ui.notify("Nothing saved to archive")
 				return
 			end
-			if ctx.agent:busy() then
+			if ctx.agent:activity().busy then
+				ctx.agent:cancel()
 				ctx.agent:cancel()
 			end
 			local name = S.name or string.match(S.path, "([^/\\]+)$")
@@ -450,7 +451,8 @@ return function(D)
 					return
 				end
 				local p, id = S.path, S.id
-				if ctx.agent:busy() then
+				if ctx.agent:activity().busy then
+					ctx.agent:cancel()
 					ctx.agent:cancel()
 				end
 				-- Explicitly switch first: `session.delete` never switches implicitly and cannot remove
@@ -484,13 +486,16 @@ return function(D)
 		availability = { "idle", "session" },
 		run = function()
 			ctx:spawn(function()
-				local res = ctx.agent:continue()
-				if res and res.error == "nothing to continue" then
+				local ok, err = pcall(ctx.agent.continue, ctx.agent)
+				if not ok and type(err) == "table" and err.code == "agent.no_pending_work" then
 					ui.notify("Nothing to continue: the last turn completed", "info")
+				elseif not ok then
+					ui.notify(tostring(type(err) == "table" and err.message or err), "warning")
 				end
 			end)
 		end,
 	})
+
 	reg("session", {
 		description = "Show session info (/session id copies the id)",
 		run = function(args)

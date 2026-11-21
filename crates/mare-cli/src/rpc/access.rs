@@ -9,8 +9,15 @@ pub(super) const PEER_DEFAULT_EVENTS: &[&str] = &[proto::event_registry::EVENT_S
 /// Protocol methods that hand work to the agent. The grant of the method is their authorization;
 /// the turn that follows is the agent's own work (its tools go through the sandbox and
 /// approvals), so it does not run in the peer's caller scope.
-pub(super) const AGENT_WORK: &[&str] =
-    &[methods::PROMPT, methods::PROMPT_TRY, methods::STEER, methods::FOLLOW_UP, methods::ABORT, methods::COMPACT];
+pub(super) const AGENT_WORK: &[&str] = &[
+    "agent.prompt",
+    "agent.steer",
+    "agent.cancel",
+    "agent.continue",
+    "agent.update_queued",
+    "agent.delete_queued",
+    "compact.run",
+];
 
 pub(super) fn has_method(method: &str) -> bool {
     mare_protocol::protocol_methods().contains_key(method)

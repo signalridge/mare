@@ -151,13 +151,76 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         }
         mare_kernel::contracts::Scope::Session => {
             // There is no current session on the wire: the caller names it. The call is bound to
-            // that session instance `(id, session_epoch)` and cancelled/rejected if it switches.
+            // that session instance `(id, session_epoch)` and holds it: no switch starts until
+            // the call ends, so it never acts on or reports another session.
             let named = object
                 .remove("session_id")
                 .as_ref()
                 .and_then(J::as_str)
                 .ok_or_else(|| invalid("session_id is required"))?
                 .to_owned();
+            if service == "agent" {
+                if matches!(method, "prompt" | "continue") {
+                    if conn.is_owner() && conn.host.kernel.service_method("agent", "cancel").is_none() {
+                        return Err(failure("unsupported", "agent does not support turn-scoped cancellation"));
+                    }
+                    if conn.output_lost.get() {
+                        return Err(proto::RpcError::core(proto::ErrorCode::Internal, "RPC output disconnected"));
+                    }
+                    if let Some(err) = mare_shared::cancel::or_cancel_both(
+                        crate::headless::resume_error(&conn.host),
+                        &request_cancel(),
+                        Some(&conn.host.session_cancel_token()),
+                    )
+                    .await
+                    .map_err(|_| failure("cancelled", "connection closed"))?
+                    {
+                        return Err(failure(
+                            "unavailable",
+                            format!("startup blocked: {err} — session.create or session.load can fix it"),
+                        ));
+                    }
+                    if let Some(schema) = object.get("output_schema").filter(|s| !s.is_null()) {
+                        mare_shared::schema::OutputSchema::compile(schema.clone())
+                            .map_err(|e| anyhow::anyhow!("{e}"))
+                            .and_then(|_| {
+                                mare_shared::lua::json_to_lua_lossless(conn.host.lua(), schema)
+                                    .map_err(|e| anyhow::anyhow!("{e}"))
+                            })
+                            .map_err(|e| invalid(&format!("invalid output_schema: {e}")))?;
+                    }
+                }
+                if matches!(method, "prompt" | "steer" | "update_queued")
+                    && let Some(J::Array(parts)) = object.get_mut("input")
+                {
+                    for part in parts.iter_mut() {
+                        let Some(part_obj) = part.as_object_mut() else { continue };
+                        if part_obj.get("type").and_then(J::as_str) == Some("image")
+                            && part_obj.get("data").and_then(J::as_str).is_none_or(str::is_empty)
+                            && let Some(path) = part_obj.get("path").and_then(J::as_str).map(str::to_owned)
+                        {
+                            if !conn.is_owner() {
+                                return Err(invalid(
+                                    "peer connections cannot attach image paths; pass inline base64 `data` instead",
+                                ));
+                            }
+                            let encoded = super::dispatch::read_policy_image(conn, &path).await?;
+                            part_obj.insert("mime".into(), J::String(encoded.mime.to_string()));
+                            part_obj.insert("data".into(), J::String(encoded.data));
+                            part_obj.remove("path");
+                        }
+                    }
+                }
+                if matches!(method, "prompt" | "steer") {
+                    if !conn.is_owner() {
+                        object.insert("source".into(), J::String("peer".into()));
+                    } else if object.get("source").is_none_or(J::is_null) {
+                        object.insert("source".into(), J::String("rpc".into()));
+                    }
+                }
+            }
+            let allow_poisoned = conn.host.kernel.allows_when_poisoned(service, method);
+            let hold = SessionHold::take(conn, allow_poisoned)?;
             let instance = require_session_target(conn, &named, None).await?;
             let before = (instance.id, instance.session_epoch);
             let session_cancel = conn.host.session_cancel_token();
@@ -170,15 +233,54 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             {
                 Ok(res) => res.map_err(error),
                 Err(_) => Err(failure("cancelled", format!("`{service}.{method}` cancelled"))),
-            }?;
+            };
             let after = open_session(conn).await;
+            drop(hold);
+            let value = value?;
             if after.as_ref() != Some(&before) {
                 return Err(failure(
                     "stale_session",
                     format!("session `{named}` changed while `{service}.{method}` ran"),
                 ));
             }
+            if service == "agent"
+                && method == "cancel"
+                && value.get("turn_id").and_then(J::as_str).is_some()
+                && value.get("duplicate").and_then(J::as_bool) != Some(true)
+            {
+                conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "turn cancelled");
+                conn.cancel_pending(Some(methods::MCP_ELICITATION), "turn cancelled");
+            }
             Ok(value)
+        }
+    }
+}
+
+/// A hold on the current session for one bound call; released however the call ends. There is
+/// no unbound way through: without a session provider that can hold, the call is refused.
+struct SessionHold(Option<Function>);
+impl SessionHold {
+    fn take(conn: &Conn, allow_poisoned: bool) -> Result<Self, proto::RpcError> {
+        if allow_poisoned && mare_binding::exec_gate::poison_reason(conn.host.lua()).is_some() {
+            return Ok(Self(None));
+        }
+        let unavailable = |why: String| failure("unavailable", why);
+        let session = conn
+            .host
+            .service_table("session")
+            .ok_or_else(|| unavailable("session-scoped calls need a session service".into()))?;
+        let hold = session
+            .get::<Function>("hold")
+            .map_err(|_| unavailable("the session service cannot bind a call to its session (no `hold`)".into()))?;
+        hold.call::<Function>(session)
+            .map(|release| Self(Some(release)))
+            .map_err(|e| failure("stale_session", e.to_string()))
+    }
+}
+impl Drop for SessionHold {
+    fn drop(&mut self) {
+        if let Some(release) = self.0.take() {
+            let _ = release.call::<()>(());
         }
     }
 }

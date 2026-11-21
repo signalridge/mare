@@ -32,16 +32,19 @@ fn primary_rpc_prompt_resets_jobs_max_wakeups() {
         .stderr(Stdio::piped());
     let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let mut c = RpcClient::timed(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.call_raw("events.subscribe", json!({ "include": ["turn/completed", "notice", "turn/started"] }), |_| json!(null));
 
-    let p1 = c.call_raw("prompt", json!({ "text": "start 1", "wait": true }), |_| json!(null));
+    let p1 = c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "start 1" }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": p1["result"]["turn_id"] }), |_| json!(null));
     wait_end(&mut c, &mut child.0, "woke-1", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
 
     // Exhausted max_wakeups=1; a second primary RPC prompt must reset the counter.
-    let p2 = c.call_raw("prompt", json!({ "text": "start 2", "wait": true }), |_| json!(null));
+    let p2 = c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "start 2" }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": p2["result"]["turn_id"] }), |_| json!(null));
     wait_end(&mut c, &mut child.0, "woke-2", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
 
     c.call_raw("shutdown", json!({}), |_| json!(null));

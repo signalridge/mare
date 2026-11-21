@@ -278,7 +278,9 @@ async fn verify_contract(id: ArtifactId) {
             )
             .await;
             global(&h, "K", h.service_table("compact").unwrap());
-            let ok: bool = eval(&h, r#"return K:run(nil, { reason = "auto" })"#).await;
+            let ok: bool =
+                eval(&h, r#"return C.cordis:get("bus"):waterfall("compact/overflow", {}).res.status == "compacted""#)
+                    .await;
             assert!(ok);
             h.shutdown().await;
             let att = find_first_matching(&env.home.path().join("state"), ".bin")

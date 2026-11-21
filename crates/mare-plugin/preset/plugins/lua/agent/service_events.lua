@@ -1,4 +1,4 @@
--- agent.service_events: dispose hook, service publication, orphan recovery, and frontend event handlers.
+-- agent.service_events: dispose hook, service publication, and orphan recovery.
 return function(S)
 	local ctx, A, orphans, agent = S.ctx, S.A, S.orphans, S.agent
 

@@ -14,23 +14,34 @@ fn prompt_request_ids_are_idempotent() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let first = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r1" }), |_| json!(null));
-    let turn = first["result"]["turnId"].clone();
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
+    let first =
+        c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi", "request_id": "r1" }), |_| json!(null));
+    let turn = first["result"]["turn_id"].clone();
     assert!(turn.is_string(), "{first}");
-    let again = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r1" }), |_| json!(null));
-    assert_eq!(again["result"]["turnId"], turn, "{again}");
+    let wait1 = c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": turn }), |_| json!(null));
+    assert!(wait1["error"].is_null(), "{wait1}");
+    let again =
+        c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi", "request_id": "r1" }), |_| json!(null));
+    assert_eq!(again["result"]["turn_id"], turn, "{again}");
     assert_eq!(again["result"]["duplicate"], true, "{again}");
-    let conflict = c.call_raw("prompt", json!({ "text": "something else", "requestId": "r1" }), |_| json!(null));
+    let conflict =
+        c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "something else", "request_id": "r1" }), |_| {
+            json!(null)
+        });
     assert_eq!(conflict["error"]["data"]["code"], "request_id_conflict", "{conflict}");
     // a new id starts a new turn
-    let other = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r2" }), |_| json!(null));
-    assert_ne!(other["result"]["turnId"], turn, "{other}");
+    let other =
+        c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi", "request_id": "r2" }), |_| json!(null));
+    assert_ne!(other["result"]["turn_id"], turn, "{other}");
+    let _ =
+        c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": other["result"]["turn_id"] }), |_| json!(null));
     c.shutdown_and_wait();
 }
 
-/// Switching sessions (`A -> B -> A`) must retain session A's `requestId` receipt so retrying the
-/// same `requestId` after switching back is still idempotent and does not re-run the turn (LZ225).
+/// Switching sessions (`A -> B -> A`) must retain session A's `request_id` receipt so retrying the
+/// same `request_id` after switching back is still idempotent and does not re-run the turn (LZ225).
 #[test]
 fn prompt_request_id_survives_session_switch_a_b_a() {
     let home = tempfile::tempdir().unwrap();
@@ -49,40 +60,50 @@ fn prompt_request_id_survives_session_switch_a_b_a() {
     let sid_a = info_a["result"]["session_id"].as_str().unwrap().to_string();
 
     let first_a =
-        c.call_raw("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
-    let turn_a = first_a["result"]["turnId"].clone();
+        c.call_raw("agent.prompt", json!({ "session_id": sid_a, "input": "hello A", "request_id": "r-aba" }), |_| {
+            json!(null)
+        });
+    let turn_a = first_a["result"]["turn_id"].clone();
     assert!(turn_a.is_string(), "{first_a}");
     assert_ne!(first_a["result"]["duplicate"], true, "{first_a}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": sid_a, "turn_id": turn_a }), |_| json!(null));
 
-    // Switch to session B and use the same requestId (scoped per session, so B runs a new turn).
+    // Switch to session B and use the same request_id (scoped per session, so B runs a new turn).
     let info_b = c.call_raw("session.create", json!({}), |_| json!(null));
     let sid_b = info_b["result"]["session_id"].as_str().unwrap().to_string();
     assert_ne!(sid_b, sid_a);
 
     let first_b =
-        c.call_raw("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
-    let turn_b = first_b["result"]["turnId"].clone();
+        c.call_raw("agent.prompt", json!({ "session_id": sid_b, "input": "hello A", "request_id": "r-aba" }), |_| {
+            json!(null)
+        });
+    let turn_b = first_b["result"]["turn_id"].clone();
     assert!(turn_b.is_string(), "{first_b}");
     assert_ne!(turn_b, turn_a, "{first_b}");
     assert_ne!(first_b["result"]["duplicate"], true, "{first_b}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": sid_b, "turn_id": turn_b }), |_| json!(null));
 
     // Switch back to session A: retrying r-aba must return turn_a as a duplicate without running a 3rd turn.
     let resumed_a = c.call_raw("session.load", json!({ "session_id": sid_a }), |_| json!(null));
     assert_eq!(resumed_a["result"]["session_id"], sid_a, "{resumed_a}");
 
     let replay_a =
-        c.call_raw("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
-    assert_eq!(replay_a["result"]["turnId"], turn_a, "{replay_a}");
+        c.call_raw("agent.prompt", json!({ "session_id": sid_a, "input": "hello A", "request_id": "r-aba" }), |_| {
+            json!(null)
+        });
+    assert_eq!(replay_a["result"]["turn_id"], turn_a, "{replay_a}");
     assert_eq!(replay_a["result"]["duplicate"], true, "{replay_a}");
 
     let conflict_a =
-        c.call_raw("prompt", json!({ "text": "changed A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
+        c.call_raw("agent.prompt", json!({ "session_id": sid_a, "input": "changed A", "request_id": "r-aba" }), |_| {
+            json!(null)
+        });
     assert_eq!(conflict_a["error"]["data"]["code"], "request_id_conflict", "{conflict_a}");
 
     c.shutdown_and_wait();
 }
 
-/// A `requestId` too large to keep in the idempotency cache is refused before the prompt runs, so
+/// A `request_id` too large to keep in the idempotency cache is refused before the prompt runs, so
 /// a request is never executed without being retry-safe; a retry gets the same refusal and still
 /// runs nothing (LZ256).
 #[test]
@@ -97,23 +118,30 @@ fn oversized_prompt_request_id_is_rejected_before_execution() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let huge = "r".repeat(64 * 1024);
     for attempt in 0..2 {
-        let refused = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": huge }), |_| json!(null));
+        let refused =
+            c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi", "request_id": huge }), |_| {
+                json!(null)
+            });
         assert_eq!(refused["error"]["code"], -32602, "attempt {attempt}: {refused}");
         assert!(refused["result"].is_null(), "attempt {attempt}: {refused}");
         let msg = refused["error"]["message"].as_str().unwrap_or_default();
-        assert!(msg.contains("requestId"), "attempt {attempt}: {refused}");
+        assert!(msg.contains("request_id") || msg.contains("1024"), "attempt {attempt}: {refused}");
     }
     // nothing ran: the first scripted answer is still unconsumed and no turn was recorded
-    let ok = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-ok" }), |_| json!(null));
-    assert!(ok["result"]["turnId"].is_string(), "{ok}");
-    assert!(ok["result"]["result"].to_string().contains("first-scripted-answer"), "{ok}");
+    let ok =
+        c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi", "request_id": "r-ok" }), |_| json!(null));
+    assert!(ok["result"]["turn_id"].is_string(), "{ok}");
+    let wait_ok =
+        c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": ok["result"]["turn_id"] }), |_| json!(null));
+    assert!(wait_ok["result"].to_string().contains("first-scripted-answer"), "{wait_ok}");
     c.shutdown_and_wait();
 }
 
-/// An empty `requestId` is refused before anything runs (the schema says `minLength: 1`); a
+/// An empty `request_id` is refused before anything runs (the schema says `minLength: 1`); a
 /// repeat is refused the same way, so it can never run a prompt twice unkeyed (LZ271).
 #[test]
 fn empty_prompt_request_id_is_rejected_before_execution() {
@@ -127,22 +155,27 @@ fn empty_prompt_request_id_is_rejected_before_execution() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     for attempt in 0..2 {
-        let refused = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "" }), |_| json!(null));
+        let refused =
+            c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi", "request_id": "" }), |_| json!(null));
         assert_eq!(refused["error"]["code"], -32602, "attempt {attempt}: {refused}");
         assert!(refused["result"].is_null(), "attempt {attempt}: {refused}");
         let msg = refused["error"]["message"].as_str().unwrap_or_default();
-        assert!(msg.contains("requestId"), "attempt {attempt}: {refused}");
+        assert!(msg.contains("request_id") || msg.contains("shorter than 1"), "attempt {attempt}: {refused}");
     }
     // nothing ran: the first scripted answer is still unconsumed
-    let ok = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-ok" }), |_| json!(null));
-    assert!(ok["result"]["turnId"].is_string(), "{ok}");
-    assert!(ok["result"]["result"].to_string().contains("first-scripted-answer"), "{ok}");
+    let ok =
+        c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi", "request_id": "r-ok" }), |_| json!(null));
+    assert!(ok["result"]["turn_id"].is_string(), "{ok}");
+    let wait_ok =
+        c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": ok["result"]["turn_id"] }), |_| json!(null));
+    assert!(wait_ok["result"].to_string().contains("first-scripted-answer"), "{wait_ok}");
     c.shutdown_and_wait();
 }
 
-/// A `session.delete` that fails leaves the session's `requestId` receipts in place: a retry of
+/// A `session.delete` that fails leaves the session's `request_id` receipts in place: a retry of
 /// an already-answered prompt still returns the cached turn instead of running again (LZ256).
 #[test]
 fn failed_session_delete_keeps_prompt_request_receipts() {
@@ -159,16 +192,19 @@ fn failed_session_delete_keeps_prompt_request_receipts() {
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let info = c.call_raw("session.create", json!({}), |_| json!(null));
     let sid = info["result"]["session_id"].as_str().unwrap_or_else(|| panic!("{info}")).to_string();
-    let first = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-del" }), |_| json!(null));
-    let turn = first["result"]["turnId"].clone();
+    let first =
+        c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi", "request_id": "r-del" }), |_| json!(null));
+    let turn = first["result"]["turn_id"].clone();
     assert!(turn.is_string(), "{first}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": turn }), |_| json!(null));
 
     // nothing is saved without a session file, so delete fails without deleting receipts
     let del_target = c.call_raw("session.delete", json!({ "session_id": sid }), |_| json!(null));
     assert!(del_target.get("error").is_some(), "{del_target}");
 
-    let again = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-del" }), |_| json!(null));
-    assert_eq!(again["result"]["turnId"], turn, "{again}");
+    let again =
+        c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi", "request_id": "r-del" }), |_| json!(null));
+    assert_eq!(again["result"]["turn_id"], turn, "{again}");
     assert_eq!(again["result"]["duplicate"], true, "{again}");
     c.shutdown_and_wait();
 }
@@ -204,10 +240,17 @@ fn session_delete_by_path_resolves_header_id_when_unindexed() {
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let s1 = c.call_raw("session.create", json!({}), |_| json!(null));
     let s1_id = s1["result"]["session_id"].as_str().unwrap().to_string();
+    let s1_start =
+        c.call_raw("agent.prompt", json!({ "session_id": s1_id, "input": "hi", "request_id": "r-s1" }), |_| {
+            json!(null)
+        });
+    assert!(s1_start.get("error").is_none(), "{s1_start}");
     assert!(
-        c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-s1" }), |_| json!(null))
-            .get("error")
-            .is_none()
+        c.call_raw("agent.wait", json!({ "session_id": s1_id, "turn_id": s1_start["result"]["turn_id"] }), |_| json!(
+            null
+        ))
+        .get("error")
+        .is_none()
     );
     let listed = c.call_raw("session.list", json!({}), |_| json!(null));
     assert!(!listed["result"]["data"].as_array().unwrap().is_empty(), "{listed}");

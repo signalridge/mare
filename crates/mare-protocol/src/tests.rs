@@ -46,11 +46,11 @@ fn host_tool_results_require_typed_content() {
 
 #[test]
 fn envelopes_roundtrip() {
-    let line = r#"{"jsonrpc":"2.0","id":7,"method":"prompt","params":{"text":"hi"}}"#;
+    let line = r#"{"jsonrpc":"2.0","id":7,"method":"registrations.release","params":{"registration_id":"reg-1"}}"#;
     let m: Message = serde_json::from_str(line).unwrap();
     assert_eq!(m.id, Some(RequestId::Number(7)));
-    let p: PromptParams = serde_json::from_value(m.params.unwrap()).unwrap();
-    assert_eq!(p.text, "hi");
+    let p: services::ReleaseParams = serde_json::from_value(m.params.unwrap()).unwrap();
+    assert_eq!(p.registration_id, "reg-1");
     assert!(compatible("3.0") && compatible("3.1") && !compatible("2.0"));
 }
 
@@ -114,10 +114,11 @@ fn schema_omits_realtime_and_media_capabilities_while_keeping_attachment_kinds()
     for field in ["video", "realtime", "media"] {
         assert!(server_caps.get(field).is_none(), "ServerCapabilities unexpectedly has {field}");
     }
-    let attachment = &cat["methods"]["prompt"]["params"]["$defs"]["Attachment"]["properties"];
+    let attachment_schema = serde_json::to_value(schemars::schema_for!(Attachment)).unwrap();
+    let attachment = &attachment_schema["properties"];
     assert!(attachment["kind"].is_object());
     assert!(attachment["url"].is_object());
-    let kind_enum = cat["methods"]["prompt"]["params"]["$defs"]["AttachmentKind"]["enum"].as_array().unwrap();
+    let kind_enum = attachment_schema["$defs"]["AttachmentKind"]["enum"].as_array().unwrap();
     assert!(kind_enum.iter().any(|v| v == "audio"), "{kind_enum:?}");
     assert!(kind_enum.iter().any(|v| v == "video"), "{kind_enum:?}");
 }

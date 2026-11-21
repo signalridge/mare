@@ -32,35 +32,55 @@ impl Pressure {
         let prepare = configure(home.path());
         let notice_count = if timeout { "16" } else { "6000" };
         std::fs::write(config.join("plugins/pressure.lua"), r#"
-            return { name = "pressure", inject = { "bus" }, provide = { "agent" }, apply = function(ctx)
-                local noop = function() return {} end
+            return { name = "pressure", provide = { "agent" }, inject = { "bus", "task" }, apply = function(ctx)
+                local done_tx, done_rx = mare.task.channel()
+                local active_turn, finished_res
                 local svc = {}
                 for _, m in ipairs({
-                    "try_prompt", "steer", "follow_up", "queued", "edit_queued",
-                    "move_queued", "queue_list", "delete_queued", "queue_clear", "prepare_commit",
-                    "messages", "activity", "register_activity", "set_messages",
-                    "adopt_session", "session_revision", "check_session_revision",
-                    "set_tool_states", "set_pending_request", "pending_request", "append",
-                    "persist_error", "notify", "interrupted", "set_session_id", "set_queued",
-                    "baseline_cut",
-                }) do svc[m] = noop end
-                function svc:list_messages() return { data = mare.json.array() } end
-                function svc:cancel() return {cancelled=mare.json.array()} end
-                function svc:busy() return false end
-                function svc:state() return { busy = false } end
-                function svc:prompt(_, text, opts)
-                    opts = opts or {}
-                    __PREPARE__
-                    local turn_id = opts.turn_id or "pressure-turn"
-                    ctx.bus:emit("turn/started", {turn_id=turn_id,trigger="prompt",text=text})
-                    ctx.bus:emit("notice", {level="info",text="pressure-block:" .. string.rep("x",524288)})
-                    for i=1,__NOTICE_COUNT__ do ctx.bus:emit("notice", {level="info",text="pressure:" .. i}) end
-                    mare.http.request({ url = __FLOOD_BARRIER__, timeout_ms = 15000 })
-                    local message = {id="pressure-final",role="assistant",content=mare.json.array({{type="text",text="pressure-done"}})}
-                    ctx.bus:emit("item/completed", {turn_id=turn_id,item_id="pressure-final",status="completed",item={id="pressure-final",type="assistant_message",message=message}})
-                    ctx.bus:emit("turn/completed", {turn_id=turn_id,status="completed",text="pressure-done",usage={},termination_reason="completed"})
-                    return {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"}
+                    "prompt", "steer", "cancel", "continue", "wait", "get", "list_queue",
+                    "update_queued", "delete_queued", "list_messages", "submit",
+                    "steer_input", "resume", "rewrite_queued", "messages",
+                    "prepare_commit", "activity", "register_activity", "set_messages",
+                    "adopt_session", "session_revision", "check_session_revision", "set_tool_states",
+                    "set_pending_request", "pending_request", "append", "persist_error", "notify",
+                    "interrupted", "set_session_id", "set_queued", "baseline_cut",
+                }) do
+                    svc[m] = function() return {} end
                 end
+                svc.get = function() return { busy = active_turn ~= nil, queued = 0 } end
+                svc.activity = function() return { version = 1, busy = active_turn ~= nil, queued = 0, turn_cancelled = false } end
+                svc.interrupted = function() return false end
+                svc.cancel = function()
+                    local had = active_turn
+                    if not finished_res then
+                        finished_res = { turn_id = active_turn or "pressure-turn", status = "cancelled", termination_reason = "aborted", error = "aborted", started_at = 0 }
+                        done_tx:send(finished_res)
+                    end
+                    return { turn_id = had, removed = mare.json.array() }
+                end
+                svc.wait = function()
+                    return finished_res or done_rx:recv()
+                end
+                svc.submit = function(_, _, text, opts)
+                    local tid = (opts and opts.turn_id) or "pressure-turn"
+                    active_turn = tid
+                    finished_res = nil
+                    __PREPARE__
+                    ctx:spawn(function()
+                        ctx.bus:emit("turn/started", {turn_id=tid,trigger="prompt",text=text})
+                        ctx.bus:emit("notice", {level="info",text="pressure-block:" .. string.rep("x",524288)})
+                        for i=1,__NOTICE_COUNT__ do ctx.bus:emit("notice", {level="info",text="pressure:" .. i}) end
+                        mare.http.request({ url = __FLOOD_BARRIER__, timeout_ms = 15000 })
+                        local message = {id="pressure-final",role="assistant",content=mare.json.array({{type="text",text="pressure-done"}})}
+                        ctx.bus:emit("item/completed", {turn_id=tid,item_id="pressure-final",status="completed",item={id="pressure-final",type="assistant_message",message=message}})
+                        ctx.bus:emit("turn/completed", {turn_id=tid,status="completed",text="pressure-done",usage={},termination_reason="completed"})
+                        finished_res = {turn_id=tid,status="completed",text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed",started_at=0}
+                        active_turn = nil
+                        done_tx:send(finished_res)
+                    end)
+                    return { status = "started", turn_id = tid }
+                end
+                svc.prompt = svc.submit
                 require("mare_lib").service(ctx, "agent", svc)
             end }
         "# .replace("__PREPARE__", &prepare).replace("__NOTICE_COUNT__", notice_count).replace("__FLOOD_BARRIER__", &json!(flood_url).to_string())).unwrap();

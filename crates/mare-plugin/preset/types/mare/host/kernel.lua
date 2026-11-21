@@ -91,3 +91,7 @@ function KernelService:reload_barrier() end
 --- that reload until its `kernel/reloaded`.
 ---@return integer
 function KernelService:reload_generation() end
+
+--- The current event stream session epoch (rotates on session create/resume/fork/switch).
+---@return string
+function KernelService:session_epoch() end

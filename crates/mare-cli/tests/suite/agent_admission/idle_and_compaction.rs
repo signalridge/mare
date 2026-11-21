@@ -10,18 +10,19 @@ async fn idle_admission_reserves_before_spawn_and_never_queues_busy_work() {
             &h,
             r#"
             local info = S:info()
-            OWNER = { session_id = info.id, generation = info.generation }
+            OWNER = { session_id = info.id, session_epoch = info.session_epoch }
             STARTS = {}; C.cordis:on("turn/started", function(e) STARTS[#STARTS+1] = e end)
             ENDS = {}; C.cordis:on("turn/completed", function(e) ENDS[#ENDS+1] = e end)
-            FIRST = A:try_prompt("automatic", OWNER, {source="test"})
-            SECOND = A:try_prompt("must never queue", OWNER)
-            return mare.json.encode({ first=FIRST, second=SECOND, busy=A:busy() })
+            FIRST = A:prompt("automatic", {when_busy="reject", expected_session=OWNER, source="test"})
+            local second_ok, second_err = pcall(A.prompt, A, "must never queue", {when_busy="reject", expected_session=OWNER})
+            return mare.json.encode({ first=FIRST, second_ok=second_ok, second_code=type(second_err)=="table" and second_err.code or tostring(second_err), busy=A:get().busy })
         "#,
         )
         .await;
         let result: serde_json::Value = serde_json::from_str(&result_json).unwrap();
         assert_eq!(result["first"]["status"], "started", "{result}");
-        assert_eq!(result["second"]["status"], "busy", "{result}");
+        assert_eq!(result["second_ok"], false, "{result}");
+        assert_eq!(result["second_code"], "busy", "{result}");
         assert_eq!(result["busy"], true);
         wait_until(10, "owned turn to finish", || {
             let h = h.clone();
@@ -29,7 +30,7 @@ async fn idle_admission_reserves_before_spawn_and_never_queues_busy_work() {
         })
         .await;
         let (start_turn, end_turn, text, count): (String, String, String, usize) =
-            eval(&h, "return STARTS[1].turn_id, ENDS[1].turn_id, ENDS[1].text, #A:messages()").await;
+            eval(&h, "return STARTS[1].turn_id, ENDS[1].turn_id, ENDS[1].text, #A:list_messages().data").await;
         assert_eq!(Some(start_turn.as_str()), result["first"]["turn_id"].as_str());
         assert_eq!(Some(end_turn.as_str()), result["first"]["turn_id"].as_str());
         assert_eq!(text, "accepted");
@@ -48,20 +49,27 @@ async fn idle_admission_fences_generation_and_validates_options_without_side_eff
         let statuses: Vec<String> = eval(
             &h,
             r#"
-            local info = S:info(); local owner = {session_id=info.id,generation=info.generation}
-            local a = A:try_prompt("old",{session_id=info.id,generation="old"})
-            local b = A:try_prompt(" ",owner)
-            local c = A:try_prompt("x",owner,{turn_id="forged"})
-            local d = A:try_prompt("x",owner,"bad")
-            local e = A:try_prompt("x",owner,{tools={42}})
-            local f = A:try_prompt("x",{session_id="wrong",generation=info.generation})
-            return {a.status,b.status,c.status,d.status,e.status,f.status}
+            local info = S:info(); local owner = {session_id=info.id,session_epoch=info.session_epoch}
+            local ok_a, err_a = pcall(A.prompt, A, "old",{when_busy="reject", expected_session={session_id=info.id,session_epoch="old"}})
+            local ok_b = pcall(A.prompt, A, " ", {when_busy="reject", expected_session=owner})
+            local ok_c = pcall(A.prompt, A, "x", {when_busy="reject", expected_session=owner, turn_id="forged"})
+            local ok_d = pcall(A.prompt, A, "x", "bad")
+            local ok_e = pcall(A.prompt, A, "x", {when_busy="reject", expected_session=owner, tools={42}})
+            local ok_f, err_f = pcall(A.prompt, A, "x",{when_busy="reject", expected_session={session_id="wrong",session_epoch=info.session_epoch}})
+            return {
+                (not ok_a and type(err_a) == "table" and err_a.code) or "unexpected",
+                ok_b and "accepted" or "rejected",
+                ok_c and "accepted" or "rejected",
+                ok_d and "accepted" or "rejected",
+                ok_e and "accepted" or "rejected",
+                (not ok_f and type(err_f) == "table" and err_f.code) or "unexpected",
+            }
         "#,
         )
         .await;
-        assert_eq!(statuses, ["stale", "rejected", "rejected", "rejected", "rejected", "stale"]);
-        assert!(!eval::<bool>(&h, "return A:busy()").await);
-        assert_eq!(eval::<usize>(&h, "return #A:messages()").await, 0);
+        assert_eq!(statuses, ["stale_session", "rejected", "rejected", "rejected", "rejected", "stale_session"]);
+        assert!(!eval::<bool>(&h, "return A:get().busy").await);
+        assert_eq!(eval::<usize>(&h, "return #A:list_messages().data").await, 0);
         h.shutdown().await;
     })
     .await
@@ -87,11 +95,12 @@ async fn idle_admission_owned_turn_can_be_cancelled_and_re_admitted_after_settle
                 ENDS[#ENDS + 1] = e
                 if #ENDS == 1 then
                     local i = S:info()
-                    CANCELLED_ADMISSION = A:try_prompt('cancelled successor', {session_id=i.id, generation=i.generation}).status
+                    local ok_ca, err_ca = pcall(A.prompt, A, 'cancelled successor', {when_busy="reject", expected_session={session_id=i.id, session_epoch=i.session_epoch}})
+                    CANCELLED_ADMISSION = (not ok_ca and type(err_ca) == "table" and err_ca.code) or "unexpected"
                 end
             end)
             local info = S:info()
-            START = A:try_prompt("run", {session_id=info.id, generation=info.generation})
+            START = A:prompt("run", {when_busy="reject", expected_session={session_id=info.id, session_epoch=info.session_epoch}})
         "#,
         )
         .await;
@@ -101,7 +110,7 @@ async fn idle_admission_owned_turn_can_be_cancelled_and_re_admitted_after_settle
         })
         .await;
         exec(&h, r#"A:cancel({turn_id="wrong"})"#).await;
-        assert!(eval::<bool>(&h, "return A:busy()").await);
+        assert!(eval::<bool>(&h, "return A:get().busy").await);
         exec(&h, r#"A:cancel({turn_id=START.turn_id})"#).await;
         wait_until(10, "cancelled run", || {
             let h = h.clone();
@@ -109,13 +118,13 @@ async fn idle_admission_owned_turn_can_be_cancelled_and_re_admitted_after_settle
         })
         .await;
         assert!(eval::<bool>(&h, "return ENDS[1].turn_id == START.turn_id").await);
-        assert_eq!(eval::<String>(&h, "return CANCELLED_ADMISSION").await, "rejected");
+        assert_eq!(eval::<String>(&h, "return CANCELLED_ADMISSION").await, "agent.rejected");
 
         let next_status: String = eval(
             &h,
             r#"
             local i = S:info()
-            NEXT = A:try_prompt("after cancel", {session_id=i.id, generation=i.generation})
+            NEXT = A:prompt("after cancel", {when_busy="reject", expected_session={session_id=i.id, session_epoch=i.session_epoch}})
             return NEXT.status
         "#,
         )
@@ -138,10 +147,14 @@ async fn idle_admission_rejects_identity_after_session_replacement() {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "unused" }])).no_session().build().await;
         expose(&h);
-        exec(&h, "local i=S:info(); OLD={session_id=i.id,generation=i.generation}; S:create()").await;
-        let status: String = eval(&h, "return A:try_prompt('old work',OLD).status").await;
-        assert_eq!(status, "stale");
-        assert!(!eval::<bool>(&h, "return A:busy()").await);
+        exec(&h, "local i=S:info(); OLD={session_id=i.id,session_epoch=i.session_epoch}; S:create()").await;
+        let code: String = eval(
+            &h,
+            "local ok, err = pcall(A.prompt, A, 'old work',{when_busy='reject', expected_session=OLD}); return (not ok and type(err) == 'table' and err.code) or 'unexpected'",
+        )
+        .await;
+        assert_eq!(code, "stale_session");
+        assert!(!eval::<bool>(&h, "return A:get().busy").await);
         h.shutdown().await;
     })
     .await
@@ -161,41 +174,58 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
-    assert!(init["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "prompt.try"));
+    assert!(init["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "agent.prompt"));
     let info = rpc.call_raw("session.create", json!({}), |_| json!(null));
     let owner = &info["result"];
     assert!(owner.get("generation").is_none(), "{info}");
+    let sid = owner["session_id"].as_str().unwrap();
     let sub = rpc.call_raw("events.subscribe", json!({ "include": ["turn/*"] }), |_| json!(null));
     let epoch = sub["result"]["session_epoch"].as_str().expect("events.subscribe returns session_epoch");
     let stale = rpc.call_raw(
-        "prompt.try",
-        json!({"text":"old","session_id":owner["session_id"],"expected_epoch":"old"}),
+        "agent.prompt",
+        json!({
+            "session_id": sid,
+            "input": "old",
+            "when_busy": "reject",
+            "expected_session": { "session_id": sid, "session_epoch": "old" }
+        }),
         |_| json!(null),
     );
-    assert_eq!(stale["result"]["status"], "stale");
+    assert_eq!(
+        (stale["error"]["code"].as_i64(), stale["error"]["data"]["code"].as_str()),
+        (Some(-32000), Some("stale_session")),
+        "{stale}"
+    );
     let invalid_opt = rpc.call_raw(
-        "prompt.try",
+        "agent.prompt",
         json!({
-            "text": "bad opt",
-            "session_id": owner["session_id"],
-            "expected_epoch": epoch,
-            "options": { "turnId": "forged" }
+            "session_id": sid,
+            "input": "bad opt",
+            "when_busy": "reject",
+            "expected_session": { "session_id": sid, "session_epoch": epoch },
+            "turn_id": "forged"
         }),
         |_| json!(null),
     );
     assert_eq!(invalid_opt["error"]["code"], -32602, "{invalid_opt}");
     let params = json!({
-        "text": "start",
-        "session_id": owner["session_id"],
-        "expected_epoch": epoch,
-        "options": { "source": "rpc-test", "system": "be brief" }
+        "session_id": sid,
+        "input": "start",
+        "when_busy": "reject",
+        "expected_session": { "session_id": sid, "session_epoch": epoch },
+        "source": "rpc-test",
+        "system": "be brief"
     });
-    let started = rpc.call_raw("prompt.try", params.clone(), |_| json!(null));
+    let started = rpc.call_raw("agent.prompt", params.clone(), |_| json!(null));
     assert_eq!(started["result"]["status"], "started", "{started}");
     assert!(started["result"]["turn_id"].is_string(), "{started}");
-    let busy = rpc.call_raw("prompt.try", params, |_| json!(null));
-    assert_eq!(busy["result"]["status"], "busy", "{busy}");
-    rpc.call_raw("abort", json!({}), |_| json!(null));
+    let busy = rpc.call_raw("agent.prompt", params, |_| json!(null));
+    assert_eq!(
+        (busy["error"]["code"].as_i64(), busy["error"]["data"]["code"].as_str()),
+        (Some(-32000), Some("busy")),
+        "{busy}"
+    );
+    rpc.call_raw("agent.cancel", json!({ "session_id": sid }), |_| json!(null));
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
     rpc.wait_exit();
 }
@@ -212,7 +242,7 @@ async fn idle_admission_freezes_images_before_async_execution() {
             IMAGE_END=nil; C.cordis:on("turn/completed",function(e) IMAGE_END=e end)
             local i=S:info()
             local images={{type="image",data="original",mime="image/png"}}
-            local result=A:try_prompt("image input",{session_id=i.id,generation=i.generation},{images=images})
+            local result=A:submit("image input",{when_busy="reject", expected_session={session_id=i.id,session_epoch=i.session_epoch}, images=images})
             assert(result.status == "started")
             images[1].data="mutated"
         "#,
@@ -223,7 +253,7 @@ async fn idle_admission_freezes_images_before_async_execution() {
             async move { eval::<bool>(&h, "return IMAGE_END ~= nil").await }
         })
         .await;
-        let data: String = eval(&h, "return A:messages()[1].content[2].data").await;
+        let data: String = eval(&h, "return A:list_messages().data[1].content[2].data").await;
         assert_eq!(data, "original");
         h.shutdown().await;
     })
@@ -245,7 +275,7 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
         let h = env.host().faux(json!([{ "text": "unused" }])).build().await;
         expose(&h);
         global(&h, "LOCKED_PATH", path.to_string_lossy().to_string());
-        let status: String = eval(
+        let code: String = eval(
             &h,
             r#"
             mare.ui.connected=function() return true end
@@ -255,12 +285,13 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
             mare.ui.select=function() return 2 end
             S:load({ path = LOCKED_PATH })
             local i=S:info(); assert(i.readonly)
-            return A:try_prompt("should reject",{session_id=i.id,generation=i.generation}).status
+            local ok_r, err_r = pcall(A.prompt, A, "should reject",{when_busy="reject", expected_session={session_id=i.id,session_epoch=i.session_epoch}})
+            return (not ok_r and type(err_r) == "table" and err_r.code) or "unexpected"
         "#,
         )
         .await;
-        assert_eq!(status, "rejected");
-        assert!(!eval::<bool>(&h, "return A:busy()").await);
+        assert_eq!(code, "agent.rejected");
+        assert!(!eval::<bool>(&h, "return A:get().busy").await);
         drop(lock);
 
         let poisoned_json: String = eval(
@@ -269,18 +300,13 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
             S:create()
             local i = S:info()
             mare.task.fail_session("disk full")
-            -- refused at the published agent's call boundary (raised, the barrier's error) or by
-            -- the admission itself (status rejected): either way the provider does not run
-            local ok, res = pcall(A.try_prompt, A, "after poison", {session_id=i.id, generation=i.generation})
-            if not ok then
-                res = { status = "rejected", error = tostring(res) }
-            end
-            return mare.json.encode(res)
+            local ok, res = pcall(A.prompt, A, "after poison", {when_busy="reject", expected_session={session_id=i.id, session_epoch=i.session_epoch}})
+            return mare.json.encode({ ok = ok, error = tostring(res) })
         "#,
         )
         .await;
         let poisoned: serde_json::Value = serde_json::from_str(&poisoned_json).unwrap();
-        assert_eq!(poisoned["status"], "rejected", "{poisoned}");
+        assert_eq!(poisoned["ok"], false, "{poisoned}");
         assert!(poisoned["error"].as_str().unwrap_or("").contains("disk full"), "{poisoned}");
         h.shutdown().await;
     })
@@ -297,27 +323,37 @@ async fn idle_admission_rejects_unsupported_media_in_images_and_content() {
             &h,
             r#"
             local i = S:info()
-            local owner = { session_id = i.id, generation = i.generation }
-            local vid_img = A:try_prompt("watch", owner, {
+            local owner = { session_id = i.id, session_epoch = i.session_epoch }
+            local ok_vid_img, err_vid_img = pcall(A.submit, A, "watch", {
+                when_busy = "reject",
+                expected_session = owner,
                 images = { { type = "video", mime = "video/mp4", data = "AAAA" } },
             })
-            local vid_content = A:try_prompt("watch", owner, {
+            local ok_vid_content, err_vid_content = pcall(A.submit, A, "watch", {
+                when_busy = "reject",
+                expected_session = owner,
                 content = { { type = "video", mime = "video/mp4", data = "AAAA" } },
             })
-            local aud_img = A:try_prompt("listen", owner, {
+            local ok_aud_img, err_aud_img = pcall(A.submit, A, "listen", {
+                when_busy = "reject",
+                expected_session = owner,
                 images = { { type = "audio", mime = "audio/wav", data = "AAAA" } },
             })
-            return mare.json.encode({ vid_img = vid_img, vid_content = vid_content, aud_img = aud_img })
+            return mare.json.encode({
+                ok_vid_img = ok_vid_img, err_vid_img = tostring(err_vid_img),
+                ok_vid_content = ok_vid_content, err_vid_content = tostring(err_vid_content),
+                ok_aud_img = ok_aud_img, err_aud_img = tostring(err_aud_img),
+            })
         "#,
         )
         .await;
         let reply: serde_json::Value = serde_json::from_str(&reply_json).unwrap();
-        assert_eq!(reply["vid_img"]["status"], "rejected", "{reply}");
-        assert!(reply["vid_img"]["error"].as_str().unwrap_or("").contains("video"), "{reply}");
-        assert_eq!(reply["vid_content"]["status"], "rejected", "{reply}");
-        assert!(reply["vid_content"]["error"].as_str().unwrap_or("").contains("video"), "{reply}");
-        assert_eq!(reply["aud_img"]["status"], "rejected", "{reply}");
-        assert!(reply["aud_img"]["error"].as_str().unwrap_or("").contains("audio"), "{reply}");
+        assert_eq!(reply["ok_vid_img"], false, "{reply}");
+        assert!(reply["err_vid_img"].as_str().unwrap_or("").contains("video"), "{reply}");
+        assert_eq!(reply["ok_vid_content"], false, "{reply}");
+        assert!(reply["err_vid_content"].as_str().unwrap_or("").contains("video"), "{reply}");
+        assert_eq!(reply["ok_aud_img"], false, "{reply}");
+        assert!(reply["err_aud_img"].as_str().unwrap_or("").contains("audio"), "{reply}");
         h.shutdown().await;
     })
     .await
@@ -359,8 +395,8 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
             C.cordis:on("item/delta", function() STREAM = true end)
             C.cordis:on("turn/completed", function(e) ENDS[#ENDS + 1] = e end)
             local info = S:info()
-            OWNER = { session_id = info.id, generation = info.generation }
-            START = A:try_prompt("busy turn", OWNER)
+            OWNER = { session_id = info.id, session_epoch = info.session_epoch }
+            START = A:prompt("busy turn", {when_busy="reject", expected_session=OWNER})
             assert(START.status == "started")
         "#,
         )
@@ -373,8 +409,8 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
         let (compact_ok, compact_err): (bool, String) = eval(
             &h,
             r#"
-            local ok, err = K:run()
-            return ok == true, tostring(err)
+            local ok, res = pcall(K.run, K)
+            return ok and res.status == "compacted", tostring(res)
         "#,
         )
         .await;
@@ -429,28 +465,31 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
             &h2,
             r#"
             local info = S:info()
-            local owner = { session_id = info.id, generation = info.generation }
-            local try_res = A:try_prompt("during compact", owner)
-            local prompt_res = A:prompt("during compact")
-            local cont_res = A:continue()
+            local owner = { session_id = info.id, session_epoch = info.session_epoch }
+            local ok_try, err_try = pcall(A.prompt, A, "during compact", {when_busy="reject", expected_session=owner})
+            local ok_prompt, err_prompt = pcall(A.prompt, A, "during compact")
+            local ok_cont, err_cont = pcall(A.continue, A)
             return mare.json.encode({
-                try_res = try_res,
-                prompt_res = prompt_res,
-                cont_res = cont_res,
-                agent_busy = A:busy(),
+                ok_try = ok_try,
+                try_code = type(err_try) == "table" and err_try.code or tostring(err_try),
+                ok_prompt = ok_prompt,
+                err_prompt = tostring(err_prompt),
+                ok_cont = ok_cont,
+                cont_code = type(err_cont) == "table" and err_cont.code or tostring(err_cont),
+                agent_busy = A:get().busy,
             })
         "#,
         )
         .await;
         let blocked: serde_json::Value = serde_json::from_str(&blocked_json).unwrap();
-        assert_eq!(blocked["try_res"]["status"], "busy", "try_prompt must not start during compaction: {blocked}");
-        assert!(
-            blocked["prompt_res"]["error"].is_string(),
-            "prompt must be rejected during compaction: {blocked}"
-        );
-        assert!(
-            blocked["cont_res"]["error"].is_string(),
-            "continue must be rejected during compaction: {blocked}"
+        assert_eq!(blocked["ok_try"], false, "{blocked}");
+        assert_eq!(blocked["try_code"], "busy", "when_busy=reject must return busy during compaction: {blocked}");
+        assert_eq!(blocked["ok_prompt"], false, "prompt must be rejected during compaction: {blocked}");
+        assert!(blocked["err_prompt"].as_str().unwrap_or("").contains("compaction"), "{blocked}");
+        assert_eq!(blocked["ok_cont"], false, "{blocked}");
+        assert_eq!(
+            blocked["cont_code"], "busy",
+            "continue must report busy during compaction: {blocked}"
         );
         assert_eq!(blocked["agent_busy"], false, "{blocked}");
 
@@ -495,7 +534,10 @@ async fn agent_abort_cancels_in_progress_compaction() {
             C.cordis:on("compact/started", function() COMPACT_STARTED = true end)
             C.cordis:on("compact/completed", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
             mare.task.spawn(function()
-                COMPACT_OK, COMPACT_ERR, COMPACT_KIND = K:run()
+                local ok, res = pcall(K.run, K)
+                COMPACT_OK = ok and res.status == "compacted"
+                COMPACT_ERR = not ok and tostring(res) or nil
+                COMPACT_KIND = (not ok and type(res) == "table" and res.data) and res.data.kind or nil
             end)
         "#,
         )
@@ -576,6 +618,7 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     let id = rpc.request("session.create", json!({}));
     let info = inbox.reply(&mut lines, id);
     let owner = info["result"].clone();
+    let sid = owner["session_id"].as_str().unwrap().to_string();
     let sub_id = rpc.request(
         "events.subscribe",
         json!({ "include": ["item/delta", "turn/completed", "compact/started", "compact/completed"] }),
@@ -585,31 +628,33 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
 
     // Build enough history for compaction.
     for text in ["msg 1", "msg 2", "msg 3"] {
-        let id = rpc.request("prompt", json!({ "text": text, "wait": true }));
-        inbox.reply(&mut lines, id);
+        let id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": text }));
+        let st = inbox.reply(&mut lines, id);
+        let wid = rpc.request("agent.wait", json!({ "session_id": sid, "turn_id": st["result"]["turn_id"] }));
+        inbox.reply(&mut lines, wid);
     }
     inbox.clear_events();
 
     // (a) A slow turn (long enough that it cannot end on its own here), then compact -> rejected.
-    let id = rpc.request("prompt", json!({ "text": "slow", "wait": false }));
+    let id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": "slow" }));
     let started = inbox.reply(&mut lines, id);
-    assert_eq!(started["result"]["started"], true, "{started}");
+    assert_eq!(started["result"]["status"], "started", "{started}");
     inbox.event(&mut lines, "item/delta");
-    let id = rpc.request("compact", json!({}));
+    let id = rpc.request("compact.run", json!({ "session_id": owner["session_id"] }));
     let compact_while_busy = inbox.reply(&mut lines, id);
-    assert!(
-        compact_while_busy.get("error").is_some() || compact_while_busy["result"]["ok"] == false,
-        "RPC compact must be rejected while agent turn is busy: {compact_while_busy}"
+    assert_eq!(
+        compact_while_busy["error"]["data"]["code"], "compact.not_compacted",
+        "RPC compact.run must be rejected while agent turn is busy: {compact_while_busy}"
     );
-    let id = rpc.request("abort", json!({}));
+    let id = rpc.request("agent.cancel", json!({ "session_id": sid }));
     inbox.reply(&mut lines, id);
     inbox.event(&mut lines, "turn/completed");
 
-    // (b) & (c) A slow compaction: prompt is rejected, prompt.try reports busy, abort cancels it.
-    let compact_id = rpc.request("compact", json!({}));
+    // (b) & (c) A slow compaction: prompt is rejected, when_busy=reject reports busy, agent.cancel cancels it.
+    let compact_id = rpc.request("compact.run", json!({ "session_id": owner["session_id"] }));
     inbox.event(&mut lines, "compact/started");
     assert!(inbox.take_reply(compact_id).is_none(), "compact finished before its abort");
-    let id = rpc.request("prompt", json!({ "text": "during compact", "wait": false }));
+    let id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": "during compact" }));
     let prompt_during_compact = inbox.reply(&mut lines, id);
     assert!(
         prompt_during_compact.get("error").is_some(),
@@ -621,20 +666,29 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         "{prompt_during_compact}"
     );
     let id = rpc.request(
-        "prompt.try",
-        json!({ "text": "during compact", "session_id": owner["session_id"], "expected_epoch": epoch }),
+        "agent.prompt",
+        json!({
+            "session_id": sid,
+            "input": "during compact",
+            "when_busy": "reject",
+            "expected_session": { "session_id": sid, "session_epoch": epoch }
+        }),
     );
     let try_during_compact = inbox.reply(&mut lines, id);
     assert_eq!(
-        try_during_compact["result"]["status"], "busy",
-        "RPC prompt.try must report busy while compaction is running: {try_during_compact}"
+        (try_during_compact["error"]["code"].as_i64(), try_during_compact["error"]["data"]["code"].as_str()),
+        (Some(-32000), Some("busy")),
+        "RPC agent.prompt when_busy=reject must report busy while compaction is running: {try_during_compact}"
     );
-    let abort_id = rpc.request("abort", json!({}));
+    let abort_id = rpc.request("agent.cancel", json!({ "session_id": sid }));
     // either reply may come first; both are kept
     let abort_res = inbox.reply(&mut lines, abort_id);
-    assert_eq!(abort_res["result"]["ok"], true, "{abort_res}");
+    assert!(abort_res.get("error").is_none(), "{abort_res}");
     let compact_res = inbox.reply(&mut lines, compact_id);
-    assert_eq!(compact_res["result"], json!({}), "aborted compaction must return EmptyResult: {compact_res}");
+    assert_eq!(
+        compact_res["error"]["data"]["code"], "compact.not_compacted",
+        "aborted compaction must fail with compact.not_compacted: {compact_res}"
+    );
 
     let id = rpc.request("shutdown", json!({}));
     inbox.reply(&mut lines, id);

@@ -18,27 +18,27 @@ async fn failed_cancelled_or_concurrent_compactions_replace_nothing() {
         let h = env.host().faux(script).config(cfg).no_session().build().await;
         expose(&h);
         exec(&h, &long_history(3)).await;
-        exec(&h, r#"local m = A:messages() m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } } A:set_messages(m)"#).await;
+        exec(&h, r#"local m = A:list_messages().data m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } } A:set_messages(m)"#).await;
         global(&h, "K", h.service_table("compact").unwrap());
         for want in ["empty", "token cap"] {
             let (ok, err, n): (bool, String, i64) =
-                eval(&h, "local ok, e = K:run() return ok == true, tostring(e), #A:messages()").await;
+                eval(&h, "local ok, e = pcall(K.run, K) return ok and e.status == 'compacted', tostring(e), #A:list_messages().data").await;
             assert!(!ok && err.contains(want), "{want}: {err}");
             assert_eq!(n, 7, "{want}: history untouched");
         }
         let (ok, concurrent, n): (bool, String, i64) = eval(
             &h,
             r#"local second
-               local t = mare.task.spawn(function() mare.task.sleep(20) local _, e = K:run() second = e K:abort() end)
-               local ok = K:run()
+               local t = mare.task.spawn(function() mare.task.sleep(20) local _, e = pcall(K.run, K) second = e K:cancel() end)
+               local ok = pcall(K.run, K)
                t:wait()
-               return ok == true, tostring(second), #A:messages()"#,
+               return ok == true, tostring(second), #A:list_messages().data"#,
         )
         .await;
         assert!(!ok, "the cancelled compaction failed");
         assert!(concurrent.contains("already compacting"), "{concurrent}");
         assert_eq!(n, 7, "cancelled: history untouched");
-        let (ok, text): (bool, String) = eval(&h, "local ok = K:run() return ok == true, mare.json.encode(A:messages())").await;
+        let (ok, text): (bool, String) = eval(&h, "local r = K:run() return r.status == 'compacted', mare.json.encode(A:list_messages().data)").await;
         assert!(ok && text.contains("AFTER-TOOL-RETRY"), "{text}");
         h.shutdown().await;
     })
@@ -63,9 +63,9 @@ async fn oversized_candidates_are_not_persisted() {
         let (ok, before, after, path): (bool, String, String, String) = eval(
             &h,
             r#"
-            local before = mare.json.encode(A:messages())
-            local ok = K:run()
-            return ok == true, before, mare.json.encode(A:messages()), S:info().path"#,
+            local before = mare.json.encode(A:list_messages().data)
+            local ok, res = pcall(K.run, K)
+            return ok and res.status == "compacted", before, mare.json.encode(A:list_messages().data), S:info().path"#,
         )
         .await;
         assert!(!ok);
@@ -75,7 +75,7 @@ async fn oversized_candidates_are_not_persisted() {
         assert!(!raw.lines().any(|line| line.contains(r#""type":"compaction""#)), "no rejected candidate is recorded");
         let h = env.host().faux(json!([])).config(cfg).resume().build().await;
         expose(&h);
-        let resumed: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let resumed: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert_eq!(resumed, before, "resume rebuilds the original history");
         h.shutdown().await;
     })
@@ -100,14 +100,14 @@ async fn auto_compaction_waits_for_context_growth() {
             K:register_stage("local", function() COUNT = COUNT + 1 return true end, { summary = true })
             A:set_messages({ { role = "user", content = { { type = "text", text = string.rep("x", 400) } } } })
             local m = L:current()
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:messages(), model = m })
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = m })
             local initial = COUNT
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:messages(), model = m })
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = m })
             local unchanged = COUNT
-            local messages = A:messages()
+            local messages = A:list_messages().data
             messages[#messages + 1] = { role = "assistant", content = { { type = "text", text = string.rep("y", 100) } } }
             A:set_messages(messages)
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:messages(), model = m })
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = m })
             return initial, unchanged, COUNT"#).await;
         assert_eq!((initial, unchanged, grown), (1, 1, 2));
         h.shutdown().await;
@@ -141,12 +141,12 @@ async fn provider_failure_does_not_trip_compaction_circuit_breaker() {
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1600) } } },
                 { role = "user", content = { { type = "text", text = string.rep("last ", 1600) } } },
             })
-            local before = mare.json.encode(A:messages())
+            local before = mare.json.encode(A:list_messages().data)
             local model = L:current()
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:messages(), model = model })
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = model })
             local first = CALLS
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:messages(), model = model })
-            return CALLS, STALLED, before ~= mare.json.encode(A:messages()), tostring(LAST_ERROR), first, CALLS"#,
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = model })
+            return CALLS, STALLED, before ~= mare.json.encode(A:list_messages().data), tostring(LAST_ERROR), first, CALLS"#,
         )
         .await;
         assert_eq!((calls, first, second), (1, 1, 1), "provider failures must use the existing backoff");
@@ -178,8 +178,8 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
         let (ok, attempts, used, path): (bool, i64, i64, String) = eval(
             &h,
             r#"
-            local ok = K:run()
-            return ok == true, ATTEMPTS, K:measure(), S:info().path"#,
+            local r = K:run()
+            return r.status == "compacted", ATTEMPTS, K:measure(), S:info().path"#,
         )
         .await;
         assert!(ok, "a smaller retained portion should converge");
@@ -197,7 +197,7 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
         assert!(entries[0]["summary"].as_str().unwrap().contains("CONVERGED"));
         let h = env.host().faux(json!([])).config(cfg).resume().build().await;
         expose(&h);
-        let resumed: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let resumed: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert!(resumed.contains("CONVERGED"), "resume restores the accepted summary: {resumed}");
         h.shutdown().await;
     })
@@ -229,14 +229,17 @@ async fn last_compaction_tier_keeps_the_latest_user_message_truncated() {
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1000) } } },
                 { role = "user", content = { { type = "text", text = "LATEST-USER-START " .. string.rep("latest ", 15000) } } },
             })
-            local ok, err = K:run(nil, { reason = "auto" })
+            local after = nil
+            C.cordis:on("compact/completed", function(ev) after = ev end)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = L:current() })
+            local ok, err = after and after.status == "completed", after and tostring(after.error or "") or "missing compact/completed"
             local kept = ""
-            for _, m in ipairs(A:messages()) do
+            for _, m in ipairs(A:list_messages().data) do
                 if m.preserved and m.role == "user" then
                     for _, b in ipairs(m.content or {}) do kept = kept .. (b.text or "") end
                 end
             end
-            return ok == true, tostring(err), kept, K:measure(), REQUESTS"#).await;
+            return ok, err, kept, K:measure(), REQUESTS"#).await;
         assert!(ok, "{err}");
         assert!(latest.contains("LATEST-USER-START"), "latest user message must remain: {latest}");
         assert!(latest.contains("truncated"), "large latest user message should be truncated: {latest}");
@@ -281,11 +284,13 @@ async fn mid_turn_reuses_a_summary_when_only_user_retention_changes() {
                 local msgs = data.messages
                 if msgs[#msgs].role ~= "tool_result" or DONE then return ev.next() end
                 DONE = true
-                COMPACT_OK, COMPACT_ERROR = K:run(nil, { reason = "overflow" })
-                for _, m in ipairs(A:messages()) do
+                local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
+                COMPACT_OK, COMPACT_ERROR = reply.succeeded == true, reply.res
+                COMPACT_OK = COMPACT_OK and COMPACT_ERROR.status == "compacted"
+                for _, m in ipairs(A:list_messages().data) do
                     if m.preserved and m.role == "user" then KEPT = m.content[1].text end
                 end
-                if COMPACT_OK then data.messages = table.copy(A:messages()) end
+                if COMPACT_OK then data.messages = table.copy(A:list_messages().data) end
                 return ev.next(data)
             end)"#,
         )
@@ -343,8 +348,10 @@ async fn in_place_history_change_discards_the_stale_summary() {
                 local msgs = data.messages
                 if msgs[#msgs].role ~= "tool_result" or DONE then return ev.next() end
                 DONE = true
-                COMPACT_OK, COMPACT_ERROR = K:run(nil, { reason = "overflow" })
-                if COMPACT_OK then data.messages = table.copy(A:messages()) end
+                local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
+                COMPACT_OK, COMPACT_ERROR = reply.succeeded == true, reply.res
+                COMPACT_OK = COMPACT_OK and COMPACT_ERROR.status == "compacted"
+                if COMPACT_OK then data.messages = table.copy(A:list_messages().data) end
                 return ev.next(data)
             end)"#,
         )
@@ -354,7 +361,7 @@ async fn in_place_history_change_discards_the_stale_summary() {
         let (ok, err, requests, summaries): (bool, String, i64, i64) = eval(
             &h,
             r#"local n = 0
-                for _, m in ipairs(A:messages()) do if m.compaction then n = n + 1 end end
+                for _, m in ipairs(A:list_messages().data) do if m.compaction then n = n + 1 end end
                 return COMPACT_OK == true, tostring(COMPACT_ERROR), #INPUTS, n"#,
         )
         .await;
@@ -386,8 +393,8 @@ async fn tier_preflight_does_not_reject_an_image_that_can_be_offloaded() {
                 { role = "assistant", content = { { type = "text", text = string.rep("work ", 1200) } } },
                 { role = "user", content = { { type = "text", text = "tail request" } } },
             })
-            local ok, err = K:run()
-            return ok == true, tostring(err), mare.json.encode(A:messages())"#,
+            local ok, err = pcall(K.run, K)
+            return ok and err.status == "compacted", tostring(err), mare.json.encode(A:list_messages().data)"#,
         )
         .await;
         assert!(ok, "an offloadable image must not make a feasible tier look impossible: {err}");

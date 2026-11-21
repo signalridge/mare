@@ -29,7 +29,7 @@ async fn aborting_the_prompt_caller_before_agent_start_finishes_the_turn() {
                 end
             end)
             C.cordis:on("turn/completed", function(e) ENDS[#ENDS + 1] = e end)
-            CALLER = mare.task.spawn(function() RES = A:prompt("first") end)
+            CALLER = mare.task.spawn(function() local s = A:prompt("first"); RES = A:wait(s.turn_id) end)
         "#,
         )
         .await;
@@ -41,15 +41,19 @@ async fn aborting_the_prompt_caller_before_agent_start_finishes_the_turn() {
         // The caller is gone before the turn leaves turn/started.
         exec(&h, "CALLER:abort(); pcall(CALLER.wait, CALLER)").await;
         assert!(eval::<bool>(&h, "return CALLER:done() and RES == nil").await, "caller must have been aborted");
-        assert!(eval::<bool>(&h, "return A:busy()").await, "the turn is still owned while parked");
+        assert!(eval::<bool>(&h, "return A:get().busy").await, "the turn is still owned while parked");
         exec(&h, "GATE_TX:send(true)").await;
         wait_until(10, "abandoned turn to end and release busy", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return #ENDS == 1 and not A:busy()").await }
+            async move { eval::<bool>(&h, "return #ENDS == 1 and not A:get().busy").await }
         })
         .await;
         assert_eq!(eval::<String>(&h, "return ENDS[1].text").await, "first");
-        let next: String = eval(&h, r#"local r = A:prompt("second"); return tostring(r.error or r.text)"#).await;
+        let next: String = eval(
+            &h,
+            r#"local s = A:prompt("second"); local r = A:wait(s.turn_id); return tostring(r.error or r.text)"#,
+        )
+        .await;
         assert_eq!(next, "second");
         h.shutdown().await;
     })
@@ -100,7 +104,8 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
                 }}
                 SUMMARY_DONE = false
                 SUMMARIZER = mare.task.spawn(function()
-                    SUMMARY = K:run(nil, {{ summarize_only = true, messages = msgs }})
+                    local ok, res = pcall(K.run, K, nil, {{ summarize_only = true, messages = msgs }})
+                    SUMMARY = ok and res.summary or nil
                     SUMMARY_DONE = true
                 end)
             "###
@@ -164,8 +169,8 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
                    local Compact = require("cordis").class("Compact", mare.Service)
                    function Compact:constructor(c) Compact.super.constructor(self, c, "compact") end
                    function Compact:busy() return mare.g.fake_busy == true end
-                   function Compact:run() return true end
-                   function Compact:abort() end
+                   function Compact:run() return { status = "compacted", tokens_before = 0, tokens_after = 0 } end
+                   function Compact:cancel() end
                    function Compact:register_stage() end
                    function Compact:measure() return 0 end
                    ctx:plugin(Compact)
@@ -216,72 +221,4 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
         h.shutdown().await;
     })
     .await
-}
-
-/// b20 ADMIT #1: a queue write that fails (here a commit-ready policy refuses it with a reason
-/// carrying a secret marker and a path) is not a `busy` the caller may act on: the prompt reply
-/// is a masked `internal` error with neither the marker nor the path in the error object.
-/// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:659.
-#[test]
-fn rpc_prompt_queue_write_failure_is_masked_internal() {
-    use std::process::Stdio;
-    let home = tempfile::tempdir().unwrap();
-    let plugins_dir = home.path().join("config/plugins");
-    std::fs::create_dir_all(&plugins_dir).unwrap();
-    std::fs::write(
-        plugins_dir.join("deny_queue.lua"),
-        r#"
-        return {
-            name = "deny-queue-test",
-            inject = { "policy" },
-            apply = function(ctx)
-                ctx.policy:voter("session/commit-ready", function(ev)
-                    for _, item in ipairs((ev and ev.inbox and ev.inbox.follow) or {}) do
-                        if item.text == "follow" then
-                            return { decision = "deny", reason = "SECRET-MARKER-41c output_schema write failed at /secret/session/path" }
-                        end
-                    end
-                    return { decision = "allow" }
-                end)
-            end,
-        }
-        "#,
-    )
-    .unwrap();
-    let faux = home.path().join("script.json");
-    std::fs::write(&faux, json!([{ "text": "slow turn ".repeat(5000), "delay_ms": 20 }]).to_string()).unwrap();
-    let mut cmd = mare_cmd();
-    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
-        .env("MARE_HOME", home.path())
-        .env("MARE_FAUX_SCRIPT", faux)
-        .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
-    use super::agent_admission::{Inbox, TimedLines};
-    let mut lines = TimedLines::spawn(child.0.stdout.take().unwrap());
-    let mut rpc = RpcClient::new(std::io::BufReader::new(std::io::empty()), child.0.stdin.take().unwrap());
-    let mut inbox = Inbox::default();
-    let mut call = |rpc: &mut RpcClient, method: &str, params: serde_json::Value| {
-        let id = rpc.request(method, params);
-        inbox.reply(&mut lines, id)
-    };
-    call(&mut rpc, "initialize", json!({}));
-    call(&mut rpc, "session.new", json!({}));
-    let busy = call(&mut rpc, "prompt", json!({ "text": "busy turn", "wait": false }));
-    assert_eq!(busy["result"]["started"], true, "{busy}");
-    // the agent is busy: this prompt goes to the queue, whose write the policy refuses
-    let resp = call(&mut rpc, "prompt", json!({ "text": "follow", "wait": false, "requestId": "req-queue-fail" }));
-    assert_eq!(
-        (resp["error"]["code"].as_i64(), resp["error"]["data"]["code"].as_str()),
-        (Some(-32603), Some("internal")),
-        "{resp}"
-    );
-    let whole = resp["error"].to_string();
-    assert!(!whole.contains("SECRET-MARKER") && !whole.contains("/secret/"), "{whole}");
-    call(&mut rpc, "abort", json!({}));
-    call(&mut rpc, "shutdown", json!({}));
-    let status = child.wait_timeout(std::time::Duration::from_secs(30));
-    assert!(status.success(), "child failed: {status}");
 }

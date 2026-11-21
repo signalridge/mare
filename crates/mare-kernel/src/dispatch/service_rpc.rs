@@ -26,11 +26,19 @@ tokio::task_local! {
     /// Caller context id (`conn.ctx_id`) of the currently running JSON export; preserved across
     /// `take_export` so host-internal services (`baseline.read`) remain scoped to the caller.
     static EXPORT_CALLER: u64;
+    /// Set once a service export crosses its durable commit point so client disconnect no longer
+    /// aborts post-commit publication or cleanup.
+    static CALL_COMMITTED: Rc<Cell<bool>>;
 }
 
 /// Caller context id of the currently running JSON export (`conn.ctx_id`), if any.
 pub(crate) fn export_caller() -> Option<u64> {
     EXPORT_CALLER.try_with(|caller| *caller).ok()
+}
+
+/// Mark the running service export call as past its commit boundary.
+pub fn mark_service_call_committed() {
+    let _ = CALL_COMMITTED.try_with(|c| c.set(true));
 }
 
 /// Take the export permit for `service.method`: true once, for the export's own target.
@@ -593,31 +601,49 @@ impl Kernel {
         })?;
         let reloading = Rc::new(Cell::new(false));
         let reloaded_provider = Rc::new(Cell::new(false));
-        let result = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(ServiceCallError::Cancelled),
-            _ = caller_cancel.cancelled() => return Err(ServiceCallError::CallerDisposed),
-            _ = async {
-                provider_cancel.cancelled().await;
-                if reloading.get() {
-                    reloaded_provider.set(true);
-                    std::future::pending::<()>().await;
-                }
-            } => return Err(ServiceCallError::Unavailable),
-            result = EXPORT_CALLER.scope(
-                caller,
-                EXPORT_CALL.scope(
-                    RefCell::new(ExportCallState {
-                        target: Some((name.to_string(), method.to_string())),
-                        allow_provider_reload: reloading.clone(),
-                    }),
+        let committed = Rc::new(Cell::new(false));
+        if cancel.is_cancelled() {
+            return Err(ServiceCallError::Cancelled);
+        }
+        let mut honor_cancel = true;
+        let call_fut = EXPORT_CALLER.scope(
+            caller,
+            EXPORT_CALL.scope(
+                RefCell::new(ExportCallState {
+                    target: Some((name.to_string(), method.to_string())),
+                    allow_provider_reload: reloading.clone(),
+                }),
+                CALL_COMMITTED.scope(
+                    committed.clone(),
                     mare_shared::lua::call_async::<(bool, Value)>(
                         self.lua(),
                         &definition.invoke,
                         (bind, definition.handler, implementation, arguments),
                     ),
                 ),
-            ) => result?,
+            ),
+        );
+        tokio::pin!(call_fut);
+        let result = loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled(), if honor_cancel => {
+                    if committed.get() {
+                        honor_cancel = false;
+                    } else {
+                        return Err(ServiceCallError::Cancelled);
+                    }
+                }
+                _ = caller_cancel.cancelled() => return Err(ServiceCallError::CallerDisposed),
+                _ = async {
+                    provider_cancel.cancelled().await;
+                    if reloading.get() {
+                        reloaded_provider.set(true);
+                        std::future::pending::<()>().await;
+                    }
+                } => return Err(ServiceCallError::Unavailable),
+                result = &mut call_fut => break result?,
+            }
         };
         let result = match result {
             (true, value) => value,
@@ -625,7 +651,7 @@ impl Kernel {
                 return Err(super::service_error::settle_error(self.lua(), name, method, &errors, raised));
             }
         };
-        let cancelled = if cancel.is_cancelled() {
+        let cancelled = if cancel.is_cancelled() && !committed.get() {
             Some(ServiceCallError::Cancelled)
         } else if caller_cancel.is_cancelled() {
             Some(ServiceCallError::CallerDisposed)

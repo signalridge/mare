@@ -153,18 +153,36 @@ pub(super) async fn run_rpc_compact_async(
         }
 
         stdin
-            .write_all(
-                b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"compact\",\"params\":{\"instructions\":\"Preserve the summary of corpus.txt.\"}}\n",
-            )
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"state.get\",\"params\":{}}\n")
             .await
-            .map_err(|e| format!("failed writing compact: {e}"))?;
-        stdin.flush().await.map_err(|e| format!("failed flushing compact: {e}"))?;
+            .map_err(|e| format!("failed writing state.get: {e}"))?;
+        stdin.flush().await.map_err(|e| format!("failed flushing state.get: {e}"))?;
+        let state_reply = read_rpc_reply_with_deadline(&mut reader, 10, deadline).await?;
+        let session_id = state_reply
+            .pointer("/result/session_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| format!("RPC state.get missing session_id: {state_reply}"))?
+            .to_string();
+
+        let compact_req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "compact.run",
+            "params": {
+                "session_id": session_id,
+                "instructions": "Preserve the summary of corpus.txt."
+            }
+        });
+        let mut line = serde_json::to_vec(&compact_req).unwrap();
+        line.push(b'\n');
+        stdin.write_all(&line).await.map_err(|e| format!("failed writing compact.run: {e}"))?;
+        stdin.flush().await.map_err(|e| format!("failed flushing compact.run: {e}"))?;
         let compact_reply = read_rpc_reply_with_deadline(&mut reader, 2, deadline).await?;
         if compact_reply.get("error").is_some() {
-            return Err(format!("RPC compact returned error: {compact_reply}"));
+            return Err(format!("RPC compact.run returned error: {compact_reply}"));
         }
-        if compact_reply.get("result") != Some(&serde_json::json!({})) {
-            return Err(format!("RPC compact did not succeed: {compact_reply}"));
+        if compact_reply.pointer("/result/status").and_then(|v| v.as_str()) != Some("compacted") {
+            return Err(format!("RPC compact.run did not succeed: {compact_reply}"));
         }
 
         stdin

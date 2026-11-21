@@ -27,7 +27,7 @@ return function(D)
 		end)
 		model = okm and model or nil
 		local window = model and model.context_window or nil
-		local msgs = A and A:messages() or {}
+		local msgs = A and A:list_messages().data or {}
 		local b
 		if K then
 			b = K:measure({ by_source = true })

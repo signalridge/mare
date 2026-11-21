@@ -41,7 +41,10 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
                 if seen == 1 then
                     seed_msgs()
                     mare.task.spawn(function()
-                        SECOND_OK, SECOND_ERR, SECOND_KIND = K:run()
+                        local ok, res = pcall(K.run, K)
+                        SECOND_OK = ok and res.status == "compacted"
+                        SECOND_ERR = not ok and tostring(res) or nil
+                        SECOND_KIND = (not ok and type(res) == "table" and res.data) and res.data.kind or nil
                         SECOND_DONE = true
                     end)
                     -- Yield so the second compaction starts and sets S.busy / S.token
@@ -57,7 +60,8 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
                     SECOND_STARTED = true
                 end
             end)
-            FIRST_OK = K:run()
+            local first_ok, first_res = pcall(K.run, K)
+            FIRST_OK = first_ok and first_res.status == "compacted"
         "#,
         )
         .await;
@@ -123,7 +127,7 @@ async fn cancel_during_compact_before_hook_skips_pruning_and_stages() {
             STAGES_RAN = 0
             ENDS = {}
             C.cordis:on("compact/before", function()
-                K:abort()
+                K:cancel()
             end)
             C.cordis:on("compact/stage", function()
                 STAGES_RAN = STAGES_RAN + 1
@@ -131,13 +135,16 @@ async fn cancel_during_compact_before_hook_skips_pruning_and_stages() {
             C.cordis:on("compact/completed", function(e)
                 ENDS[#ENDS + 1] = e
             end)
-            OK, ERR, KIND = K:run()
+            local ok, res = pcall(K.run, K)
+            OK = ok and res.status == "compacted"
+            ERR = not ok and tostring(res) or nil
+            KIND = (not ok and type(res) == "table" and res.data) and res.data.kind or nil
         "#,
         )
         .await;
         let (ok, kind, stages_ran, cancelled, encoded): (bool, Option<String>, i64, bool, String) = eval(
             &h,
-            "return OK == true, KIND, STAGES_RAN, #ENDS == 1 and ENDS[1].cancelled == true, mare.json.encode(A:messages())",
+            "return OK == true, KIND, STAGES_RAN, #ENDS == 1 and ENDS[1].cancelled == true, mare.json.encode(A:list_messages().data)",
         )
         .await;
         assert!(!ok);
@@ -239,8 +246,14 @@ async fn ui_input_execution_failure_does_not_restore_draft() {
             AGENT_ENDS = {}
             PROMPT_DONE = false
             local orig_prompt = A.prompt
+            local orig_submit = A.submit
             A.prompt = function(...)
                 local r = orig_prompt(...)
+                PROMPT_DONE = true
+                return r
+            end
+            A.submit = function(...)
+                local r = orig_submit(...)
                 PROMPT_DONE = true
                 return r
             end

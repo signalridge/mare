@@ -19,16 +19,18 @@ fn rpc_session_resume_resolves_by_id_prefix_and_name_without_path_substring() {
 
     let s1 = c.call_raw("session.create", json!({}), |_| json!(null));
     let id1 = s1["result"]["session_id"].as_str().unwrap().to_string();
-    let p1 = c.call_raw("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null));
+    let p1 = c.call_raw("agent.prompt", json!({ "session_id": id1, "input": "hi 1" }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": id1, "turn_id": p1["result"]["turn_id"] }), |_| json!(null));
     let r1 = c.call_raw("session.update", json!({ "session_id": id1, "name": "Alpha-Work" }), |_| json!(null));
     assert_eq!(r1["result"]["name"], "Alpha-Work", "{r1}");
     let path1 = r1["result"]["path"].as_str().unwrap().to_string();
 
     let s2 = c.call_raw("session.create", json!({}), |_| json!(null));
     let id2 = s2["result"]["session_id"].as_str().unwrap().to_string();
-    let p2 = c.call_raw("prompt", json!({ "text": "hi 2", "wait": true }), |_| json!(null));
+    let p2 = c.call_raw("agent.prompt", json!({ "session_id": id2, "input": "hi 2" }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": id2, "turn_id": p2["result"]["turn_id"] }), |_| json!(null));
     let r2 = c.call_raw("session.update", json!({ "session_id": id2, "name": "Beta-Work" }), |_| json!(null));
     assert_eq!(r2["result"]["name"], "Beta-Work", "{r2}");
 
@@ -259,12 +261,16 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
     // Two sessions whose names differ only by whitespace ("release  plan" vs "release plan").
     let s1 = c.call_raw("session.create", json!({}), |_| json!(null));
     let id1 = s1["result"]["session_id"].as_str().unwrap().to_string();
-    assert!(c.call_raw("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null)).get("error").is_none());
+    let p1 = c.call_raw("agent.prompt", json!({ "session_id": id1, "input": "hi 1" }), |_| json!(null));
+    assert!(p1.get("error").is_none(), "{p1}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": id1, "turn_id": p1["result"]["turn_id"] }), |_| json!(null));
     c.call_raw("session.update", json!({ "session_id": id1, "name": "release  plan" }), |_| json!(null));
 
     let s2 = c.call_raw("session.create", json!({}), |_| json!(null));
     let id2 = s2["result"]["session_id"].as_str().unwrap().to_string();
-    assert!(c.call_raw("prompt", json!({ "text": "hi 2", "wait": true }), |_| json!(null)).get("error").is_none());
+    let p2 = c.call_raw("agent.prompt", json!({ "session_id": id2, "input": "hi 2" }), |_| json!(null));
+    assert!(p2.get("error").is_none(), "{p2}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": id2, "turn_id": p2["result"]["turn_id"] }), |_| json!(null));
     c.call_raw("session.update", json!({ "session_id": id2, "name": "release plan" }), |_| json!(null));
 
     let amb_ws = c.call_raw("session.load", json!({ "session_id": "release plan" }), |_| json!(null));
@@ -287,7 +293,9 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
     // Archived session matched by name must be rejected.
     let s3 = c.call_raw("session.create", json!({}), |_| json!(null));
     let id3 = s3["result"]["session_id"].as_str().unwrap().to_string();
-    assert!(c.call_raw("prompt", json!({ "text": "hi 3", "wait": true }), |_| json!(null)).get("error").is_none());
+    let p3 = c.call_raw("agent.prompt", json!({ "session_id": id3, "input": "hi 3" }), |_| json!(null));
+    assert!(p3.get("error").is_none(), "{p3}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": id3, "turn_id": p3["result"]["turn_id"] }), |_| json!(null));
     c.call_raw("session.update", json!({ "session_id": id3, "name": "archived-target" }), |_| json!(null));
 
     // Archived session whose name overlaps its own unique id prefix is still rejected.
@@ -306,7 +314,9 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
         .max()
         .unwrap_or(0);
     let prefix4: String = id4.chars().take(max_shared + 1).collect();
-    assert!(c.call_raw("prompt", json!({ "text": "hi 4", "wait": true }), |_| json!(null)).get("error").is_none());
+    let p4 = c.call_raw("agent.prompt", json!({ "session_id": id4, "input": "hi 4" }), |_| json!(null));
+    assert!(p4.get("error").is_none(), "{p4}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": id4, "turn_id": p4["result"]["turn_id"] }), |_| json!(null));
     let ren4 = c.call_raw("session.update", json!({ "session_id": id4, "name": prefix4 }), |_| json!(null));
     assert_eq!(ren4["result"]["name"], prefix4, "{ren4}");
     c.call_raw("session.create", json!({}), |_| json!(null));
@@ -339,13 +349,17 @@ fn rpc_session_resume_ignores_incomplete_trailing_line_and_truncated_utf8() {
 
     let s1 = c.call_raw("session.create", json!({}), |_| json!(null));
     let id1 = s1["result"]["session_id"].as_str().unwrap().to_string();
-    assert!(c.call_raw("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null)).get("error").is_none());
+    let p1 = c.call_raw("agent.prompt", json!({ "session_id": id1, "input": "hi 1" }), |_| json!(null));
+    assert!(p1.get("error").is_none(), "{p1}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": id1, "turn_id": p1["result"]["turn_id"] }), |_| json!(null));
     let r1 = c.call_raw("session.update", json!({ "session_id": id1, "name": "beta" }), |_| json!(null));
     let path1 = r1["result"]["path"].as_str().unwrap().to_string();
 
     let s2 = c.call_raw("session.create", json!({}), |_| json!(null));
     let id2 = s2["result"]["session_id"].as_str().unwrap().to_string();
-    assert!(c.call_raw("prompt", json!({ "text": "hi 2", "wait": true }), |_| json!(null)).get("error").is_none());
+    let p2 = c.call_raw("agent.prompt", json!({ "session_id": id2, "input": "hi 2" }), |_| json!(null));
+    assert!(p2.get("error").is_none(), "{p2}");
+    let _ = c.call_raw("agent.wait", json!({ "session_id": id2, "turn_id": p2["result"]["turn_id"] }), |_| json!(null));
     c.call_raw("session.update", json!({ "session_id": id2, "name": "beta" }), |_| json!(null));
 
     // Switch away to a fresh session so session 1 is not locked, then append an unterminated
@@ -505,14 +519,19 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
     // Create two sessions so both peer name/id load and primary path load can be verified.
     let s1 = primary.call_raw("session.create", json!({}), |_| json!(null));
     let id1 = s1["result"]["session_id"].as_str().unwrap().to_string();
-    let p1 = primary.call_raw("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null));
+    let p1 = primary.call_raw("agent.prompt", json!({ "session_id": id1, "input": "hi 1" }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
+    let _ = primary
+        .call_raw("agent.wait", json!({ "session_id": id1, "turn_id": p1["result"]["turn_id"] }), |_| json!(null));
     let r1 = primary.call_raw("session.update", json!({ "session_id": id1, "name": "Peer-Target" }), |_| json!(null));
     let path1 = r1["result"]["path"].as_str().unwrap().to_string();
 
-    let _s2 = primary.call_raw("session.create", json!({}), |_| json!(null));
-    let p2 = primary.call_raw("prompt", json!({ "text": "hi 2", "wait": true }), |_| json!(null));
+    let s2 = primary.call_raw("session.create", json!({}), |_| json!(null));
+    let id2 = s2["result"]["session_id"].as_str().unwrap().to_string();
+    let p2 = primary.call_raw("agent.prompt", json!({ "session_id": id2, "input": "hi 2" }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
+    let _ = primary
+        .call_raw("agent.wait", json!({ "session_id": id2, "turn_id": p2["result"]["turn_id"] }), |_| json!(null));
 
     let stream = UnixStream::connect(&sock).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();

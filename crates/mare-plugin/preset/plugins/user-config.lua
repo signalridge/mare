@@ -77,7 +77,7 @@ return {
 			-- hides the section in every scope, including agent-specific ones and sections
 			-- registered later (e.g. after a plugin reload)
 			for name in pairs(C.prompt_removed or {}) do
-				ctx.context:remove(name)
+				ctx.context:suppress(name)
 			end
 		end)
 		-- registered while the optional `commands` service is up (a child fiber)

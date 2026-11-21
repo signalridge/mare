@@ -218,7 +218,10 @@ fn primary_and_readonly_peer_audits_never_expose_rewrite_only_execution_data() {
     let _wd = watchdog(session.pid(), 45);
     let mut peer = session.peer();
     peer.call_raw("events.subscribe",json!({"include":["tool/before","tool/approval","approval/requested","approval/resolved","item/started","item/completed"]}),|_|json!(null));
-    let id = session.primary.request("prompt", json!({"text":"go","wait":true}));
+    let sid = session.sid();
+    let started = session.primary.call_raw("agent.prompt", json!({"session_id": sid, "input":"go"}), |_| json!(null));
+    assert!(started["error"].is_null(), "{started}");
+    let id = session.primary.request("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}));
     let mut primary_audit = false;
     loop {
         let line = session.primary.read();
@@ -455,7 +458,7 @@ fn peer_ui_allow_permits_readonly_and_refuses_mutating_and_lua_only_methods() {
 fn peer_session_list_and_primary_session_mutations() {
     let mut s = session_persisted(json!([]), r#"allow = { "session.list" }"#);
     let _wd = watchdog(s.pid(), 45);
-    let p_res = s.primary.call_raw("prompt", json!({ "text": "hello-peer", "wait": true }), |_| json!(null));
+    let p_res = s.prompt_wait("hello-peer");
     assert!(p_res.get("error").is_none(), "{p_res}");
 
     let primary_list = s.primary.call_raw("session.list", json!({}), |_| json!(null));
@@ -504,7 +507,7 @@ fn peer_session_list_and_primary_session_mutations() {
 fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
     let mut s = session_persisted(json!([]), r#"allow = { "session.list", "session.get" }"#);
     let _wd = watchdog(s.pid(), 45);
-    let p_res = s.primary.call_raw("prompt", json!({ "text": "host-proj", "wait": true }), |_| json!(null));
+    let p_res = s.prompt_wait("host-proj");
     assert!(p_res.get("error").is_none(), "{p_res}");
 
     let work_dir = dunce::canonicalize(s._home.path().join("work")).unwrap();
@@ -521,10 +524,22 @@ fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
         .current_dir(&other_dir)
         .stderr(Stdio::null());
     let mut other_rpc = RpcClient::spawn_cmd(&mut other_cmd);
-    assert!(other_rpc.call_raw("initialize", json!({}), |_| json!(null)).get("error").is_none());
+    let init_other = other_rpc.call_raw("initialize", json!({}), |_| json!(null));
+    assert!(init_other.get("error").is_none());
+    let other_init_sid = init_other["result"]["session_id"].as_str().unwrap().to_string();
+    let other_p = other_rpc.call_raw(
+        "agent.prompt",
+        json!({ "session_id": other_init_sid, "input": "other-proj-secret" }),
+        |_| json!(null),
+    );
+    assert!(other_p.get("error").is_none(), "{other_p}");
     assert!(
         other_rpc
-            .call_raw("prompt", json!({ "text": "other-proj-secret", "wait": true }), |_| json!(null))
+            .call_raw(
+                "agent.wait",
+                json!({ "session_id": other_init_sid, "turn_id": other_p["result"]["turn_id"] }),
+                |_| json!(null)
+            )
             .get("error")
             .is_none()
     );
@@ -656,11 +671,18 @@ return {
     let mut s = session_env_args(script, "", true, &[], &[("rpc_poison_trigger.lua", poison_plugin)], false, false);
     let _wd = watchdog(s.pid(), 45);
 
-    let ok_turn = s.primary.call_raw("prompt", json!({ "text": "hello healthy", "wait": true }), |_| json!(null));
-    assert!(ok_turn.get("error").is_none(), "{ok_turn}");
-
     let pre = s.primary.call_raw("state.get", json!({}), |_| json!(null));
     let sid = pre["result"]["session_id"].as_str().unwrap().to_string();
+
+    let ok_start =
+        s.primary.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hello healthy" }), |_| json!(null));
+    assert!(ok_start.get("error").is_none(), "{ok_start}");
+    let ok_turn = s.primary.call_raw(
+        "agent.wait",
+        json!({ "session_id": sid, "turn_id": ok_start["result"]["turn_id"] }),
+        |_| json!(null),
+    );
+    assert!(ok_turn.get("error").is_none(), "{ok_turn}");
 
     let rec_res = s.primary.call_raw(
         "session.add_record",
@@ -708,4 +730,35 @@ return {
     assert!(!msgs["result"]["data"].as_array().unwrap().is_empty(), "{msgs}");
 
     s.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn peer_compact_run_requires_grant_and_respects_lua_only_methods() {
+    let mut denied_session = session(json!([]), "");
+    let _wd = watchdog(denied_session.pid(), 45);
+    let state = denied_session.primary.call_raw("state.get", json!({}), |_| json!(null));
+    let sid = state["result"]["session_id"].as_str().unwrap().to_string();
+    let mut ungranted_peer = denied_session.peer();
+    let denied = ungranted_peer.call_raw("compact.run", json!({ "session_id": sid }), |_| json!(null));
+    assert_eq!(denied["error"]["data"]["code"], "denied", "ungranted peer compact.run must be refused: {denied}");
+    drop(ungranted_peer);
+    denied_session.shutdown();
+
+    let mut allowed_session = session(json!([]), r#"allow = { "compact.run" }"#);
+    let _wd2 = watchdog(allowed_session.pid(), 45);
+    let state = allowed_session.primary.call_raw("state.get", json!({}), |_| json!(null));
+    let sid2 = state["result"]["session_id"].as_str().unwrap().to_string();
+    let mut peer = allowed_session.peer();
+    let res = peer.call_raw("compact.run", json!({ "session_id": sid2 }), |_| json!(null));
+    assert!(res.get("error").is_none(), "granted peer compact.run should succeed: {res}");
+    assert_eq!(res["result"]["status"], "nothing_to_compact", "{res}");
+
+    for lua_only in ["compact.measure", "compact.threshold", "compact.cancel"] {
+        let resp = peer.call_raw(lua_only, json!({}), |_| json!(null));
+        assert_eq!(err_code(&resp), METHOD_NOT_FOUND, "Lua-only {lua_only} must not be RPC-callable: {resp}");
+    }
+
+    drop(peer);
+    allowed_session.shutdown();
 }

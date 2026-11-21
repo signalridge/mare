@@ -67,7 +67,7 @@ function mare.log(level, msg) end
 --- frames first (a helper names its caller's line, not its own). nil when there is none.
 ---@param skip? integer
 ---@return string|nil
-function mare._where(skip) end
+function mare.caller_site(skip) end
 ---@param fmt? string strftime format
 ---@param ms? number epoch milliseconds
 ---@return string

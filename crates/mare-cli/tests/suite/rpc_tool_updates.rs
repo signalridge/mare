@@ -63,6 +63,7 @@ fn host_tool_update_streams_live_and_rejects_late_unknown_or_invalid_updates() {
         |_| json!(null),
     );
     assert!(init.get("error").is_none(), "{init}");
+    let sid = init["result"]["session_id"].as_str().unwrap().to_owned();
     let reg = p.rpc.call_raw(
         "tools.register",
         json!({
@@ -76,8 +77,8 @@ fn host_tool_update_streams_live_and_rejects_late_unknown_or_invalid_updates() {
     );
     assert!(reg.get("error").is_none(), "{reg}");
 
-    let prompt_reply = p.rpc.call_raw("prompt", json!({ "text": "go", "wait": false }), |_| json!(null));
-    assert_eq!(prompt_reply["result"]["started"], true, "{prompt_reply}");
+    let prompt_reply = p.rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "go" }), |_| json!(null));
+    assert_eq!(prompt_reply["result"]["status"], "started", "{prompt_reply}");
 
     let mut events = Vec::new();
     let call_msg = read_until_method(&mut p.rpc, "callback.call", &mut events);
@@ -144,11 +145,12 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
         { "tool_calls": [{ "name": "slow_tool", "arguments": {} }] },
         { "text": "after revoke" }
     ]));
-    p.rpc.call_raw(
+    let init = p.rpc.call_raw(
         "initialize",
         json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true }, "callbackTimeoutMs": 10_000 }),
         |_| json!(null),
     );
+    let sid = init["result"]["session_id"].as_str().unwrap().to_owned();
     p.rpc.call_raw(
         "tools.register",
         json!({
@@ -161,8 +163,8 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
         |_| json!(null),
     );
 
-    // Part A: cancellation via `abort` drops all subsequent `callback.update` notifications.
-    p.rpc.call_raw("prompt", json!({ "text": "first", "wait": false }), |_| json!(null));
+    // Part A: cancellation via `agent.cancel` drops all subsequent `callback.update` notifications.
+    p.rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "first" }), |_| json!(null));
     let mut events = Vec::new();
     let call_msg = read_until_method(&mut p.rpc, "callback.call", &mut events);
     assert_eq!(call_msg["params"]["callback"], "execute", "{call_msg}");
@@ -181,7 +183,7 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
     };
     assert_eq!(live["data"]["partial"]["output"], "before-abort", "{live}");
 
-    let abort_id = p.rpc.request("abort", json!({}));
+    let abort_id = p.rpc.request("agent.cancel", json!({ "session_id": sid }));
     let mut saw_end = false;
     loop {
         let msg = p.rpc.read();
@@ -191,7 +193,7 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
             }
             events.push(msg["params"].clone());
         } else if msg["id"] == abort_id {
-            assert_eq!(msg["result"]["ok"], true, "{msg}");
+            assert!(msg.get("error").is_none(), "{msg}");
             break;
         }
     }
@@ -201,7 +203,7 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
     }
 
     // Part B: withdrawing `capabilities.callbacks` via re-initialize drops updates for in-flight calls.
-    p.rpc.call_raw("prompt", json!({ "text": "second", "wait": false }), |_| json!(null));
+    p.rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "second" }), |_| json!(null));
     let call2 = read_until_method(&mut p.rpc, "callback.call", &mut events);
     assert_eq!(call2["params"]["callback"], "execute", "{call2}");
     let cb2_req_id = call2["id"].clone();

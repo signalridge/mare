@@ -48,7 +48,7 @@
 --- Allow an active UI or side-conversation mode to intercept agent frontend operations.
 --- `agent/frontend-route` (`mode = bail`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.agent__frontend_route
----@field op "prompt"|"continue"|"steer"|"follow_up"|"cancel"|"busy"|"state"
+---@field op "prompt"|"continue"|"steer"|"follow_up"|"cancel"|"busy"|"state"|"get"
 ---@field opts? table<string, any>
 ---@field text? string
 
@@ -161,6 +161,10 @@
 --- Compaction became idle after clearing or settling state.
 --- `compact/idle` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.compact__idle table
+
+--- Request overflow compaction recovery after a context-overflow response.
+--- `compact/overflow` (`mode = waterfall`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.compact__overflow table<string, any>
 
 --- Best-effort compaction pipeline stage diagnostic.
 --- `compact/stage` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
@@ -1140,6 +1144,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "compact/before", listener: (fun(data: mare.event.compact__before, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/completed", listener: (fun(data: mare.event.compact__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/idle", listener: (fun(data: mare.event.compact__idle, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "compact/overflow", listener: (fun(data: mare.event.compact__overflow, ev: mare.EventEnvelope): ({handled?: boolean, succeeded?: boolean, [string]: any}|nil)), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/stage", listener: (fun(data: mare.event.compact__stage, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/started", listener: (fun(data: mare.event.compact__started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/summary-error", listener: (fun(data: mare.event.compact__summary_error, ev: mare.EventEnvelope): ({summary?: string, [string]: any}|nil)), options?: boolean|mare.OnOptions): fun()

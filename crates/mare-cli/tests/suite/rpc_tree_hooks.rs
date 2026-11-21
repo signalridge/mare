@@ -50,23 +50,28 @@ fn request_build_requires_an_explicit_waterfall_reply() {
         let mut rpc = RpcClient::spawn_cmd(&mut cmd);
         let init = rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true}}), |_| json!(null));
         assert!(init["error"].is_null(), "{init}");
+        let sid = init["result"]["session_id"].as_str().unwrap().to_string();
         let sub =
             rpc.call_raw("hooks.subscribe", json!({"event":"request/build","callbacks":["handle"]}), |_| json!(null));
         assert!(sub["error"].is_null(), "{sub}");
         let mut called = false;
-        let prompt = rpc.call_raw("prompt", json!({"text":"hello", "wait":true}), |call| {
+        let mut on_hook = |call: &serde_json::Value| {
             assert_eq!(call["method"], "callback.call", "{call}");
             assert_eq!(call["params"]["callback"], "handle", "{call}");
             assert_eq!(call["params"]["arguments"]["event"], "request/build", "{call}");
             called = true;
             answer.clone()
-        });
+        };
+        let started = rpc.call_raw("agent.prompt", json!({"session_id": sid, "input":"hello"}), &mut on_hook);
+        let prompt = if started["error"].is_null() {
+            rpc.call_raw("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}), on_hook)
+        } else {
+            started
+        };
         assert!(called, "the request/build hook did not run: {prompt}");
         if valid {
             assert!(
-                prompt["error"].is_null()
-                    && prompt["result"]["result"].is_object()
-                    && prompt["result"]["result"]["error"].is_null(),
+                prompt["error"].is_null() && prompt["result"].is_object() && prompt["result"]["error"].is_null(),
                 "{prompt}"
             );
         } else {

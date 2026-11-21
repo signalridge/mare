@@ -89,6 +89,28 @@ local AgentSpi = {}
 --- Cut a non-yielding active-items/state snapshot handle (`baseline = true` SPI).
 ---@return table
 function AgentSpi:baseline_cut() end
+--- Submit prompt or queued input with internal host, UI, and transition options.
+---@param input string|table[]
+---@param opts? table
+---@return table
+function AgentSpi:submit(input, opts) end
+--- Inject steering input with internal attachment and custom-message options.
+---@param input string|table[]
+---@param opts? table
+---@return table
+function AgentSpi:steer_input(input, opts) end
+--- Resume an interrupted turn or follow-up queue with internal transition options.
+---@param opts? table
+---@return table
+function AgentSpi:resume(opts) end
+--- Update a queued input item with internal image attachment options.
+---@param input_id string
+---@param opts table
+---@return table
+function AgentSpi:rewrite_queued(input_id, opts) end
+--- Raw lossless conversation messages array for bounded in-process host inspection.
+---@return mare.Message[]
+function AgentSpi:messages() end
 --- Run a policy-bound history query under host cwd policy when outside tool context (built-in `session` only).
 ---@async
 ---@param fn function

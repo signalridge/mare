@@ -389,7 +389,9 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
         "disposing old owner must not clear newer preview owner"
     );
     client.call("theme.cancel_preview", json!({}));
-    client.call("prompt", json!({ "text": "before", "wait": true }));
+    let sid = client.call("state.get", json!({}))["session_id"].as_str().expect("session_id").to_string();
+    let p1 = client.call("agent.prompt", json!({ "session_id": sid, "input": "before" }));
+    client.call("agent.wait", json!({ "session_id": sid, "turn_id": p1["turn_id"] }));
 
     let registered = client.call(
         "theme.register",
@@ -438,7 +440,8 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
         client.call_err(method, params);
     }
     assert_eq!(client.call("theme.get", json!({}))["active"], "rpc-custom");
-    client.call("prompt", json!({ "text": "after", "wait": true }));
+    let p2 = client.call("agent.prompt", json!({ "session_id": sid, "input": "after" }));
+    client.call("agent.wait", json!({ "session_id": sid, "turn_id": p2["turn_id"] }));
     client.call("registrations.release", json!({ "registration_id": registered["registration_id"] }));
     assert_eq!(client.call("theme.get", json!({}))["preference"], "auto");
     client.shutdown_and_wait();

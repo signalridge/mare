@@ -141,7 +141,8 @@ return {
 			end
 		end)
 		ctx:on("app/ready", function()
-			local r = ctx.agent:prompt("run subagent", {})
+			local started = ctx.agent:prompt("run subagent", {})
+			local r = ctx.agent:wait(started.turn_id)
 			assert(not r.error, tostring(r.error))
 			local msg = rx:recv()
 			local ok = utf8.len(msg) ~= nil
@@ -209,7 +210,8 @@ return {
 				end
 				return f
 			end
-			local p = ctx.agent:prompt("hello before archive", {})
+			local started = ctx.agent:prompt("hello before archive", {})
+			local p = ctx.agent:wait(started.turn_id)
 			mare.store.open = orig_open
 			assert(not p.error, tostring(p.error))
 			local before = ctx.session:info()
@@ -268,7 +270,8 @@ return {
 				end
 				return f
 			end
-			local p = ctx.agent:prompt("hello before archive", {})
+			local started = ctx.agent:prompt("hello before archive", {})
+			local p = ctx.agent:wait(started.turn_id)
 			mare.store.open = orig_open
 			assert(not p.error, tostring(p.error))
 			local before = ctx.session:info()
@@ -355,7 +358,7 @@ return {
 			assert(ctx.session:load({ path = path }))
 			rx:recv()
 			local recs = ctx.session:records("session/transition-initial")
-			local msgs = ctx.agent:messages()
+			local msgs = ctx.agent:list_messages().data
 			mare.fs.write("__OUT_PATH__", mare.json.encode({
 				ev_kind = ev_got.kind,
 				initial_status = ev_got.ev and ev_got.ev.initial_status,

@@ -126,17 +126,17 @@ To change behaviour without replacing a service, prefer an event listener, or ch
 
 | Service | Provided by | What it does |
 |---|---|---|
-| `agent` | `agent` | Runs the agent loop: `prompt`, `try_prompt`, `steer`, `follow_up`, `abort`, `busy`, `list_messages`. |
+| `agent` | `agent` | Runs the agent loop: `prompt`, `steer`, `follow_up`, `abort`, `busy`, `messages`. |
 | `llm` | `llm` | Provider registry, model catalog and parameters: `current`, `set_model`, `resolve`, `recent`, `cycle_param`. |
-| `session` | `session` | The session tree on disk: `info`, `create`, `load`, `fork`, `list`, `list_items`, `add_record`, `list_records`. |
-| `context` | `context` | System prompt assembly: `section`, `remove`, `variable`, `system_prompt`, `skills`, `templates`. |
+| `session` | `session` | The session tree on disk: `info`, `new`, `load`, `fork`, `list`, `entries`, `record`, `records`. |
+| `context` | `context` | System prompt assembly: `section`, `suppress`, `variable`, `system_prompt`, `skills`, `templates`. |
 | `compact` | `compact` | Staged context compaction: `run`, `register_stage`, `measure`, `threshold`. |
 | `tools` | `tools` | The tool registry and the one guarded execution path: `register`, `shadow`, `command`, `get`, `list`, `execute`, `disable`, `enable`. |
 | `permissions` | `permissions` | Sandbox and approval presets: `preset`, `request`, `grants`. |
 | `approvals` | `approvals` | Independent approval policy and reviewers: `policy`, `set`, `request`, `register_reviewer`. |
 | `commands` | `commands` | Slash commands: `register` (with `alias_of`), `run`, `list`, `get`. |
 | `ui` | `ui` | Plugin-scoped interface pieces: `widget`, `status`, `invalidate`, `key`, `action`, `renderer`, `style`. |
-| `theme` | `theme-default` | Themes: `list`, `get`, `register`, `select`, `preview`, `override`, `reset`. |
+| `theme` | `theme-default` | Themes: `list`, `get`, `register`, `select`, `preview`, `register_override`, `reset`. |
 | `jobs` | `jobs` | Background processes: `start`, `track`, `get`, `list`, `background`, `kill`, `read`. |
 | `usage` | `usage` | Token and cost totals: `totals`, `context_tokens`, `cost_text`, `rate_limits`. |
 | `status` | `status` | The unified agent state: `get`. |
@@ -159,11 +159,11 @@ ctx:on("model/changed", function(ev)
 end)
 ```
 
-A listener receives `(data, ev)`. For a waterfall, `ev.next(data)` runs the later listeners with that payload table (`ev.next()` keeps the current one) and returns their result; what the listener returns is the result. A listener that does not call `ev.next` ends the chain there.
+A listener of a waterfall gets the current value and the event's other arguments, and `next` last. `next(value)` runs the later listeners with that value (`next()` keeps the current one) and returns their result; what the listener returns is the result. A listener that does not call `next` ends the chain there.
 
 ```lua
-ctx:on("context/system", function(data, ev)
-  return ev.next({ text = data.text .. "\nAnswer in English.", model = data.model })
+ctx:on("context/system", function(text, model, next)
+  return next(text .. "\nAnswer in English.")
 end)
 ```
 
@@ -226,10 +226,10 @@ Public stream and protocol events are generated from the registry in [Event refe
 |---|---|---|
 | `app/ready` | notify | The UI is ready. |
 | `app/shutdown` | notify | Clean exit; listeners are awaited. |
-| `session/started` | notify | `{ id, path, resumed }` |
+| `session/start` | notify | `{ id, path, resumed }` |
 | `agent/step-ready` | policy | `{ id, step, cancel, turn_id }` before each model request; a deny stops the run. |
 | `agent/step-committed` | notify | `{ id, step, turn_id }` after a step's participant state was committed. |
-| `agent/settled` | notify | `{ turn_id, busy }`, after every `turn/completed` listener of that run returned; `busy` is true while another run or an outer `turn/completed` dispatch is still in progress. |
+| `agent/settled` | notify | `{ turn_id, busy }`, after every `agent/end` listener of that run returned; `busy` is true while another run or an outer `agent/end` dispatch is still in progress. |
 | `agent/turn-stopping` | bail | Return a message to keep the loop going. |
 | `request/prepare` | checked notify | `{ model, cancel }`, before the first request of a prompt. An error stops the request. |
 | `request/ready` | policy | A deny stops the request: shown as `not sent: <reason>`. |
@@ -252,7 +252,7 @@ Public stream and protocol events are generated from the registry in [Event refe
 | `theme/palette` | waterfall | Adjust a flavor's palette before styles are built. |
 | `ui/caps` | waterfall | Add or override terminal capabilities. |
 | `ui/commit:before` | waterfall | `{ lines }` about to enter the scrollback. |
-| `pkg/completed` | notify | `{ action, name?, status }` after a package operation. |
+| `pkg/done` | notify | `{ action, ok }` after a package operation. |
 | `reload/done` | notify | `{ added, removed, replaced, reloaded, notices }` after `/reload`. |
 | `kernel/reloaded` | notify | Plugins were reloaded. |
 | `kernel/error` | notify | `{ message, plugin, event, what, error }`: a listener, task, timer or dispose hook failed. |

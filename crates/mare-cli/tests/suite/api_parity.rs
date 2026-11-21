@@ -114,19 +114,8 @@ const PROTOCOL_LAYER: &[&str] = &[
 /// Domain methods that still have their own RPC code. Each leaves this list when its domain
 /// moves to a contract: tools, commands, providers, web, message, markdown and entry with the
 /// unified registration model (API5); the rest with API6. Nothing may be added here.
-const AWAITING_CONTRACT: &[&str] = &[
-    "abort",
-    "compact",
-    "follow_up",
-    "models.list",
-    "prompt",
-    "prompt.try",
-    "providers.register",
-    "state.get",
-    "steer",
-    "tools.register",
-    "ui.select.highlight",
-];
+const AWAITING_CONTRACT: &[&str] =
+    &["models.list", "providers.register", "state.get", "tools.register", "ui.select.highlight"];
 
 #[test]
 fn rpc_has_no_domain_methods_outside_contracts() {
@@ -705,8 +694,6 @@ fn declared_primitives() -> BTreeSet<String> {
 
 /// Declared primitives that do not exist in a plugin's runtime, and why.
 const NOT_IN_PLUGIN_RUNTIME: &[(&str, &str)] = &[
-    // underscore names in the public types break SPEC 5.8.1; they go with the API6 renames
-    ("mare._where", "underscore name in public types (API6)"),
     // installed by the host's approval path when an agent runs tools
     ("mare.subagent.permission_commit", "installed by the host approval path"),
     ("mare.subagent.permission_lift", "installed by the host approval path"),
@@ -720,8 +707,9 @@ const NOT_IN_PLUGIN_RUNTIME: &[(&str, &str)] = &[
     ("ui.select", "installed with a frontend"),
 ];
 
-/// Declared primitives that exist only while init.lua runs (checked there below).
+/// Declared config primitives checked in init.lua. `caller_site` is also used to track runtime writes.
 const CONFIG_ONLY: &[&str] = &[
+    "mare.caller_site",
     "mare.command.alias",
     "mare.model",
     "mare.params",
@@ -732,13 +720,6 @@ const CONFIG_ONLY: &[&str] = &[
     "mare.tool.command",
     "mare.tool.describe",
     "mare.tools.disable",
-];
-
-/// Runtime functions without a type, and why.
-const UNTYPED_RUNTIME: &[(&str, &str)] = &[
-    // the io/os wrappers' path checks inside tool calls; to be made private (API6)
-    ("mare.exec.check_process_path", "internal helper of the sandboxed io wrappers (API6: private)"),
-    ("mare.exec.reject_nul_path", "internal helper of the sandboxed io wrappers (API6: private)"),
 ];
 
 /// The last line of the init.lua checks: reaching it proves every check before it ran and held.
@@ -772,6 +753,36 @@ async fn a_missing_config_time_function_fails_the_init_lua_checks() {
         assert!(!error.contains(INIT_RAN), "{error}");
     })
     .await
+}
+
+#[tokio::test]
+async fn exec_path_helpers_are_not_public_runtime_functions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).no_session().build().await;
+        let (process_private, nul_private): (bool, bool) =
+            eval(&host, "return mare.exec.check_process_path == nil, mare.exec.reject_nul_path == nil").await;
+        assert!(process_private, "the stdlib process-path checker must not be on mare.exec");
+        assert!(nul_private, "the stdlib NUL-path checker must not be on mare.exec");
+        host.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn caller_site_replaces_the_legacy_underscore_helper() {
+    local(async {
+        let error = init_lua_checks(&["mare.caller_site"]).await;
+        assert!(error.contains(INIT_RAN) && !error.contains("is not a function"), "{error}");
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).no_session().build().await;
+        let (new_exists, old_absent): (bool, bool) =
+            eval(&host, "return type(mare.caller_site) == 'function', mare._where == nil").await;
+        assert!(new_exists, "runtime option-source tracking still needs caller_site");
+        assert!(old_absent, "the old underscore alias must be removed");
+        host.shutdown().await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -810,18 +821,13 @@ async fn primitive_types_match_the_runtime_both_ways() {
         let declared = declared_primitives();
         let absent: BTreeSet<&str> =
             NOT_IN_PLUGIN_RUNTIME.iter().map(|(n, _)| *n).chain(CONFIG_ONLY.iter().copied()).collect();
-        let untyped: BTreeSet<&str> = UNTYPED_RUNTIME.iter().map(|(n, _)| *n).collect();
         let lies: Vec<_> = declared.iter().filter(|n| !runtime.contains(*n) && !absent.contains(n.as_str())).collect();
-        let hidden: Vec<_> =
-            runtime.iter().filter(|n| !declared.contains(*n) && !untyped.contains(n.as_str())).collect();
+        let hidden: Vec<_> = runtime.iter().filter(|n| !declared.contains(*n)).collect();
         assert!(lies.is_empty(), "typed but not in the runtime: {lies:?}");
         assert!(hidden.is_empty(), "public at runtime but untyped: {hidden:?}");
         // the exemptions stay true: they shrink, never rot
         for name in &absent {
             assert!(declared.contains(*name), "exemption `{name}` is no longer declared: drop it");
-        }
-        for name in &untyped {
-            assert!(runtime.contains(*name), "exemption `{name}` no longer exists: drop it");
         }
         host.shutdown().await;
     })
@@ -1153,6 +1159,22 @@ fn jobs_contract_declares_derived_rpc_and_access_levels() {
             "jobs.{method} must leave AWAITING_CONTRACT"
         );
     }
+}
+
+#[test]
+fn compact_contract_exposes_cancel_without_abort() {
+    let all = contracts();
+    let methods = &all["compact"].methods;
+    assert!(methods.contains_key("cancel"));
+    assert!(!methods.contains_key("abort"));
+}
+
+#[test]
+fn context_contract_exposes_suppress_without_remove() {
+    let all = contracts();
+    let methods = &all["context"].methods;
+    assert!(methods.contains_key("suppress"));
+    assert!(!methods.contains_key("remove"));
 }
 
 #[test]
@@ -1598,6 +1620,7 @@ fn contract_vocabulary_and_shape_invariants() {
 
     const BANNED_BOOL_RESULT_PROPS: &[&str] = &["ok", "cancelled", "killed", "delivered", "removed", "stopped"];
     const WORK_STATUS_VOCAB: &[&str] = &["running", "completed", "failed", "cancelled", "interrupted"];
+    const COMPACT_RUN_RESULTS: &[&str] = &["compacted", "nothing_to_compact", "unchanged", "summarized"];
     const BANNED_METHOD_NAMES: &[&str] = &[
         "spawn",
         "open",
@@ -1640,6 +1663,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "subscribe",
         "render",
         "reset",
+        "run",
         "status",
         "catalog",
         "background",
@@ -1647,6 +1671,8 @@ fn contract_vocabulary_and_shape_invariants() {
         "signal",
         "resize",
         "steer",
+        "prompt",
+        "continue",
         "save",
         "write",
         "stat",
@@ -1811,20 +1837,27 @@ fn contract_vocabulary_and_shape_invariants() {
             }
             const ACCEPTED_DELIVERY_STATUS: &[&str] = &["appended", "queued", "deferred", "triggered"];
             let mut bad_status = false;
-            for root in [&spec.params, &spec.result] {
-                walk_schema_properties(root, &mut |prop, prop_schema| {
-                    if prop == "status"
-                        && let Some(vals) = prop_schema.get("enum").and_then(Value::as_array)
-                        && vals.iter().any(|v| {
-                            !v.as_str().is_some_and(|s| {
-                                WORK_STATUS_VOCAB.contains(&s)
-                                    || (fq == "message.append" && ACCEPTED_DELIVERY_STATUS.contains(&s))
+            if fq != "agent.prompt" {
+                let result_statuses = if fq == "compact.run" { COMPACT_RUN_RESULTS } else { WORK_STATUS_VOCAB };
+                for (root, allowed) in [(&spec.params, WORK_STATUS_VOCAB), (&spec.result, result_statuses)] {
+                    walk_schema_properties(root, &mut |prop, prop_schema| {
+                        if prop == "status"
+                            && let Some(vals) = prop_schema.get("enum").and_then(Value::as_array)
+                            && vals.iter().any(|v| {
+                                !v.as_str().is_some_and(|s| {
+                                    allowed.contains(&s)
+                                        || (fq == "message.append" && ACCEPTED_DELIVERY_STATUS.contains(&s))
+                                })
                             })
-                        })
-                    {
-                        bad_status = true;
-                    }
-                });
+                        {
+                            bad_status = true;
+                        }
+                    });
+                }
+            } else {
+                // SPEC §5.8.1 explicitly specifies `agent.prompt` acceptance statuses `started | queued`.
+                let st_vals = spec.result["properties"]["status"]["enum"].as_array().unwrap();
+                assert_eq!(st_vals, &vec![json!("started"), json!("queued")]);
             }
             if bad_status {
                 obs_status_enum.insert(fq.clone());
@@ -1896,5 +1929,96 @@ fn a1_access_unification_invariants() {
             Some("primary"),
             "{primary_method} must be primary"
         );
+    }
+}
+
+#[test]
+fn agent_contract_is_full_and_derived() {
+    use mare_kernel::contracts::{Access, Expose, Scope};
+
+    let all = contracts();
+    let agent = all.get("agent").expect("agent contract must exist");
+    assert!(agent.full, "agent must have a full contract");
+
+    for name in [
+        "prompt",
+        "steer",
+        "cancel",
+        "continue",
+        "wait",
+        "get",
+        "list_queue",
+        "update_queued",
+        "delete_queued",
+        "list_messages",
+    ] {
+        let method = agent.methods.get(name).unwrap_or_else(|| panic!("agent.{name} missing from contract"));
+        assert_eq!(method.expose, Expose::Both, "agent.{name} must be expose=both");
+        let expected_access =
+            if matches!(name, "update_queued" | "delete_queued") { Access::Primary } else { Access::Peer };
+        assert_eq!(method.access, expected_access, "agent.{name} access mismatch");
+        assert_eq!(method.scope, Scope::Session, "agent.{name} must be scope=session");
+    }
+
+    for spi in ["submit", "steer_input", "resume", "rewrite_queued", "messages"] {
+        let method = agent.methods.get(spi).unwrap_or_else(|| panic!("agent.{spi} missing from contract"));
+        assert_eq!(method.expose, Expose::Spi, "agent.{spi} must be expose=spi");
+        assert!(!method.access_declared, "agent.{spi} SPI must not declare access");
+    }
+
+    for read_or_cancel in ["cancel", "get", "list_queue", "list_messages", "wait"] {
+        assert_eq!(
+            agent.methods[read_or_cancel].poisoned,
+            Some(true),
+            "agent.{read_or_cancel} must allow poisoned sessions"
+        );
+    }
+
+    for removed in [
+        "abort",
+        "abort_turn",
+        "follow_up",
+        "try_prompt",
+        "queued",
+        "queue_list",
+        "queue_remove",
+        "queue_clear",
+        "edit_queued",
+        "move_queued",
+        "state",
+        "busy",
+        "prompt_internal",
+        "steer_internal",
+        "continue_internal",
+        "update_queued_internal",
+        "list_messages_internal",
+    ] {
+        assert!(!agent.methods.contains_key(removed), "legacy agent.{removed} must be removed");
+    }
+
+    let derived_methods = derived();
+    for name in [
+        "agent.prompt",
+        "agent.steer",
+        "agent.cancel",
+        "agent.continue",
+        "agent.wait",
+        "agent.get",
+        "agent.list_queue",
+        "agent.update_queued",
+        "agent.delete_queued",
+        "agent.list_messages",
+    ] {
+        assert!(derived_methods.contains_key(name), "{name} must be derived");
+    }
+    for removed in ["agent.abort", "agent.follow_up", "agent.try_prompt"] {
+        assert!(!derived_methods.contains_key(removed), "{removed} must not be derived");
+    }
+
+    let proto_schema = mare_protocol::schema();
+    let proto_methods = proto_schema["methods"].as_object().unwrap();
+    for legacy in ["prompt", "prompt.try", "steer", "follow_up", "abort"] {
+        assert!(!proto_methods.contains_key(legacy), "{legacy} must leave mare-protocol schema");
+        assert!(!AWAITING_CONTRACT.contains(&legacy), "{legacy} must leave AWAITING_CONTRACT");
     }
 }

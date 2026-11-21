@@ -248,7 +248,8 @@ async fn mcp_prompt_image_preserves_type_and_reaches_provider_request() {
                     seen_type = tostring(ev.images[1].type)
                 end
                 ev.handled = true
-                C.cordis:get("agent"):prompt(ev.text, { images = ev.images })
+                local ag = C.cordis:get("agent")
+                ag:wait(ag:submit(ev.text, { images = ev.images }).turn_id)
             end)
             assert(C.cordis:get("commands"):run("/mcp__fake__img_prompt"))
             off()

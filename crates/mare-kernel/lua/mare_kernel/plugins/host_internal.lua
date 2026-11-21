@@ -64,5 +64,9 @@ return function(prims)
 		return enter(owner, call_async, "session", "run_query", fn, ...)
 	end
 
+	function HostInternalService:mark_committed()
+		return call_internal(self, "mark_committed", "agent")
+	end
+
 	return HostInternalService
 end

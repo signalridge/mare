@@ -109,7 +109,9 @@ fn kernel() -> Kernel {
     };
     lua::install(&l, &env).unwrap();
     let k = Kernel::new(l, Default::default()).unwrap();
-    let contracts = k
+    let hooks_contract: mlua::Value =
+        k.lua().load(lua::service_contracts_lua().as_ref()).eval::<mlua::Table>().unwrap().get("hooks").unwrap();
+    let contracts: mlua::Table = k
         .lua()
         .load(
             r#"return {
@@ -119,6 +121,7 @@ fn kernel() -> Kernel {
         )
         .eval()
         .unwrap();
+    contracts.set("hooks", hooks_contract).unwrap();
     k.install_service_contracts(contracts).unwrap();
     k
 }

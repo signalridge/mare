@@ -43,7 +43,7 @@ async fn the_approval_dialog_allows_and_denies() {
         t.idle().await;
         assert!(!cwd.join("b.txt").exists(), "denied write must not run");
         global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
-        let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:list_messages().data)").await;
         assert!(messages.contains("denied by the user: use the scratch dir. Do not retry"), "{messages}");
     })
     .await

@@ -206,6 +206,25 @@ impl Session {
         let e: Value = serde_json::from_str(&std::fs::read_to_string(&self.json_path).unwrap()).unwrap();
         e["name"].as_str().unwrap().to_string()
     }
+    fn sid(&mut self) -> String {
+        self.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+    fn prompt_wait(&mut self, text: &str) -> Value {
+        let sid = self.sid();
+        let started =
+            self.primary.call_raw("agent.prompt", json!({ "session_id": sid, "input": text }), |_| json!(null));
+        if started.get("error").is_some() {
+            return started;
+        }
+        self.primary.call_raw(
+            "agent.wait",
+            json!({ "session_id": sid, "turn_id": started["result"]["turn_id"] }),
+            |_| json!(null),
+        )
+    }
     fn shutdown(mut self) {
         self.primary.call_raw("shutdown", json!({}), |_| json!(null));
         self.primary.wait_exit();

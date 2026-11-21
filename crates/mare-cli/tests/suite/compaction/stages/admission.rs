@@ -29,7 +29,7 @@ async fn auto_compaction_summarizes_and_resume_sees_the_same_context() {
         assert!(last.contains("SUMMARY-MARKER"), "summary must lead the next request: {last}");
         assert!(!last.contains("first answer"), "compacted turns are not resent verbatim: {last}");
         assert!(last.contains("<recovery>"), "the summary says where the originals are: {last}");
-        let (count, path): (i64, String) = eval(&h, "return #A:messages(), S:info().path").await;
+        let (count, path): (i64, String) = eval(&h, "return #A:list_messages().data, S:info().path").await;
         h.shutdown().await;
 
         let entries: Vec<serde_json::Value> =
@@ -62,10 +62,13 @@ async fn manual_compact_command_rewrites_history() {
         h.prompt(&"one detailed request ".repeat(200), json!({})).await.unwrap();
         h.prompt("two", json!({})).await.unwrap();
         expose(&h);
-        let before: i64 = eval(&h, "return #A:messages()").await;
+        let before: i64 = eval(&h, "return #A:list_messages().data").await;
         global(&h, "K", h.service_table("compact").unwrap());
-        let (ok, after, text): (bool, i64, String) =
-            eval(&h, "local ok = K:run(); return ok == true, #A:messages(), mare.json.encode(A:messages())").await;
+        let (ok, after, text): (bool, i64, String) = eval(
+            &h,
+            "local r = K:run(); return r.status == 'compacted', #A:list_messages().data, mare.json.encode(A:list_messages().data)",
+        )
+        .await;
         assert!(ok);
         assert!(after < before, "{before} → {after}");
         assert!(text.contains("MANUAL-SUMMARY"), "{text}");
@@ -177,8 +180,8 @@ async fn auto_compaction_impossible_budget_stalls_without_summary_requests() {
         let (attempts, requests, stalled, count, summaries, history): (i64, i64, bool, i64, i64, String) = eval(
             &h,
             r#"
-            local n = 0 for _, m in ipairs(A:messages()) do if m.compaction then n = n + 1 end end
-            return ATTEMPTS, REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1, n, mare.json.encode(A:messages())"#,
+            local n = 0 for _, m in ipairs(A:list_messages().data) do if m.compaction then n = n + 1 end end
+            return ATTEMPTS, REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1, n, mare.json.encode(A:list_messages().data)"#,
         )
         .await;
         assert_eq!((attempts, requests), (0, 0), "impossible candidates must not request summaries: {res}");
@@ -228,9 +231,11 @@ async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1000) } } },
                 { role = "user", content = { { type = "text", text = "LATEST " .. string.rep("last ", 1000) } } },
             })
-            local before = mare.json.encode(A:messages())
-            local ok = K:run(nil, { reason = "auto" })
-            return ok == true, REQUESTS, STALLED, before == mare.json.encode(A:messages())"#).await;
+            local before = mare.json.encode(A:list_messages().data)
+            local after = nil
+            C.cordis:on("compact/completed", function(ev) after = ev end)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = L:current() })
+            return after and after.status == "completed", REQUESTS, STALLED, before == mare.json.encode(A:list_messages().data)"#).await;
         assert!(!ok && stalled && unchanged, "unreachable budget must fail without changing the history");
         assert_eq!(requests, 0, "even the minimum retained user message cannot fit");
         h.shutdown().await;
@@ -265,11 +270,13 @@ async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
                 { role = "tool_result", tool_call_id = "call-1", content = {
                     { type = "text", text = string.rep("result ", 400) } } },
             })
-            A.busy = function() return true end
-            local before = mare.json.encode(A:messages())
-            local ok = K:run(nil, { reason = "auto" })
-            return ok == true, REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1,
-                before == mare.json.encode(A:messages())"#,
+            A.activity = function() return { busy = true } end
+            local before = mare.json.encode(A:list_messages().data)
+            local after = nil
+            C.cordis:on("compact/completed", function(ev) after = ev end)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = L:current() })
+            return after and after.status == "completed", REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1,
+                before == mare.json.encode(A:list_messages().data)"#,
         )
         .await;
         assert!(!ok && stalled && unchanged, "ok={ok} stalled={stalled} unchanged={unchanged} requests={requests}");
@@ -292,7 +299,7 @@ async fn provider_usage_is_void_after_compaction() {
         exec(&h, r#"C.cordis:get("bus"):emit("item/completed", { item_id = "it-usage", status = "completed", item = { id = "it-usage", type = "assistant_message", message = { role = "assistant", usage = { input = 90000, output = 0, cache_read = 0, cache_write = 0 } } } })"#).await;
         let stale: i64 = eval(&h, "return K:measure()").await;
         assert!(stale >= 90000, "usage of the current context counts: {stale}");
-        let (ok, fresh): (bool, i64) = eval(&h, "local ok = K:run(); return ok == true, K:measure()").await;
+        let (ok, fresh): (bool, i64) = eval(&h, "local r = K:run(); return r.status == 'compacted', K:measure()").await;
         assert!(ok);
         assert!(fresh < 90000, "the old high-water mark no longer applies (new context version): {fresh}");
         h.shutdown().await;
@@ -319,7 +326,8 @@ async fn a_prune_stays_persisted_when_the_later_summary_fails() {
         h.prompt("read big.txt", json!({})).await.unwrap();
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, text, path): (bool, String, String) =
-            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages()), S:info().path").await;
+            eval(&h, "local ok, res = pcall(K.run, K); return ok and res.status == 'compacted', mare.json.encode(A:list_messages().data), S:info().path")
+                .await;
         assert!(!ok, "the summary failed");
         assert!(
             text.contains("tool result middle pruned"),
@@ -346,7 +354,8 @@ async fn a_model_without_a_pressure_budget_is_a_configuration_error() {
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, &long_history(3)).await;
         global(&h, "K", h.service_table("compact").unwrap());
-        let (ok, err): (bool, String) = eval(&h, "local ok, err = K:run(); return ok == true, tostring(err)").await;
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, err = pcall(K.run, K); return ok and err.status == 'compacted', tostring(err)").await;
         assert!(!ok);
         assert!(err.contains("no pressure budget") && err.contains("headroom"), "{err}");
         // selecting the model reports it right away

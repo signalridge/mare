@@ -32,13 +32,13 @@ async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
         let pre_compact_context: i64 = eval(&h, "return U:get().context_tokens").await;
 
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, { reason = 'manual' }); return ok == true, tostring(err)").await;
+            eval(&h, "local ok, r = pcall(K.run, K, nil, { reason = 'manual' }); return ok and r.status == 'compacted', tostring(r)").await;
         assert!(ok, "manual compaction failed: {err}");
 
         let (post_compact_usage, post_compact_measure, has_kept_assistant): (i64, i64, bool) = eval(
             &h,
             r#"local kept = false
-               for _, m in ipairs(A:messages()) do
+               for _, m in ipairs(A:list_messages().data) do
                    if m.role == "assistant" and m.usage then
                        kept = true
                    end
@@ -76,7 +76,7 @@ async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
         assert!(res["error"].is_null(), "{res}");
         let (after_prompt_usage, fresh_last_usage): (i64, i64) = eval(
             &h,
-            r#"local msgs = A:messages()
+            r#"local msgs = A:list_messages().data
                local last = msgs[#msgs]
                local u = last.usage
                return U:get().context_tokens, (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)"#,
@@ -107,7 +107,7 @@ async fn resume_after_prune_invalidates_stale_pre_prune_usage() {
         h.prompt("read the big file", json!({})).await.unwrap();
         let pre_prune_context: i64 = eval(&h, "return U:get().context_tokens").await;
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, { reason = 'overflow' }); return ok == true, tostring(err)").await;
+            eval(&h, "local reply = C.cordis:get('bus'):waterfall('compact/overflow', {}); local ok, r = reply.succeeded == true, reply.res; return ok and r.status == 'compacted', tostring(r)").await;
         assert!(ok, "prune compaction failed: {err}");
         let (post_prune_usage, post_prune_measure): (i64, i64) =
             eval(&h, "return U:get().context_tokens, K:measure()").await;
@@ -153,13 +153,13 @@ async fn fork_after_prune_then_reply_keeps_the_reply_usage() {
 
         h.prompt("read the big file", json!({})).await.unwrap();
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, { reason = 'overflow' }); return ok == true, tostring(err)")
+            eval(&h, "local reply = C.cordis:get('bus'):waterfall('compact/overflow', {}); local ok, r = reply.succeeded == true, reply.res; return ok and r.status == 'compacted', tostring(r)")
                 .await;
         assert!(ok, "prune failed: {err}");
         h.prompt("one more turn", json!({})).await.unwrap();
         let (reply_context, reply_usage): (i64, i64) = eval(
             &h,
-            r#"local msgs = A:messages()
+            r#"local msgs = A:list_messages().data
                local u = msgs[#msgs].usage
                return U:get().context_tokens, (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)"#,
         )
@@ -203,7 +203,7 @@ async fn resume_after_compaction_without_compact_plugin_estimates_context() {
         h.prompt("turn 2", json!({})).await.unwrap();
         let pre_compact_context: i64 = eval(&h, "return U:get().context_tokens").await;
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, { reason = 'manual' }); return ok == true, tostring(err)").await;
+            eval(&h, "local ok, r = pcall(K.run, K, nil, { reason = 'manual' }); return ok and r.status == 'compacted', tostring(r)").await;
         assert!(ok, "manual compaction failed: {err}");
         h.shutdown().await;
 
@@ -212,7 +212,7 @@ async fn resume_after_compaction_without_compact_plugin_estimates_context() {
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         assert!(h.service_table("compact").is_none(), "precondition: compact plugin is off");
-        let (resumed, n_msgs): (i64, i64) = eval(&h, "return U:get().context_tokens, #A:messages(nil)").await;
+        let (resumed, n_msgs): (i64, i64) = eval(&h, "return U:get().context_tokens, #A:list_messages().data").await;
         assert!(n_msgs > 0, "precondition: the resumed context is not empty");
         assert!(resumed > 0, "non-empty resumed context must not report 0 context tokens");
         assert!(

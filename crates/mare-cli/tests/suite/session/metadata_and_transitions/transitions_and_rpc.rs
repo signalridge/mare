@@ -196,7 +196,7 @@ async fn clean_context_new_transition_commits_records_and_runs_initial_input() {
             r#"
             local info = C.cordis:get("session"):info()
             local recs = C.cordis:get("session"):records('handoff/context')
-            local msgs = C.cordis:get("agent"):messages()
+            local msgs = C.cordis:get("agent"):list_messages().data
             if TRANSITION_EVENT ~= nil
                 and TRANSITION_EVENT.mode == 'new'
                 and TRANSITION_EVENT.initial_status == 'settled'
@@ -323,8 +323,8 @@ async fn initial_handoff_failure_surfaces_as_rejected_and_does_not_emit_finished
 
             -- the seam: a method replaced on the published agent service is what every caller,
             -- the provider's own calls included, runs (mare_lib.service)
-            local orig_prompt = A.prompt
-            A.prompt = function()
+            local orig_prompt = A.submit
+            A.submit = function()
                 return { error = 'provider unavailable', not_sent = true }
             end
 
@@ -334,7 +334,7 @@ async fn initial_handoff_failure_surfaces_as_rejected_and_does_not_emit_finished
                 initial = { kind = 'input', content = 'implement plan', source = 'handoff' },
             }, { session_id = info.id, generation = info.generation })
 
-            A.prompt = orig_prompt
+            A.submit = orig_prompt
             assert(res.status == 'rejected', tostring(res.status))
             assert(tostring(res.error):find('provider unavailable', 1, true), tostring(res.error))
             assert(COMMITTED_EV ~= nil and COMMITTED_EV.has_initial == true)
@@ -377,7 +377,10 @@ fn rpc_session_metadata_and_transition_parity() {
 
     let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
     let s1_id = s1["session_id"].as_str().unwrap().to_string();
-    let p1 = rpc.call_raw("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
+    let p1s = rpc.call_raw("agent.prompt", json!({ "session_id": s1_id, "input": "first" }), |_| json!(null));
+    assert!(p1s.get("error").is_none(), "{p1s}");
+    let p1 = rpc
+        .call_raw("agent.wait", json!({ "session_id": s1_id, "turn_id": p1s["result"]["turn_id"] }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
 
     let ren = rpc.call_raw("session.update", json!({ "session_id": s1_id, "name": "rpc-renamed" }), |_| json!(null));
@@ -435,7 +438,10 @@ fn rpc_session_rewind_summarize_failure_reports_error_with_leaf() {
     let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
     let s1_id = s1["session_id"].as_str().unwrap().to_string();
 
-    let p1 = rpc.call_raw("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
+    let p1s = rpc.call_raw("agent.prompt", json!({ "session_id": s1_id, "input": "first" }), |_| json!(null));
+    assert!(p1s.get("error").is_none(), "{p1s}");
+    let p1 = rpc
+        .call_raw("agent.wait", json!({ "session_id": s1_id, "turn_id": p1s["result"]["turn_id"] }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
     let entries1 = rpc.call_raw("session.list_items", json!({ "session_id": s1_id }), |_| json!(null));
     let target_leaf = entries1["result"]["leaf_id"]
@@ -443,7 +449,10 @@ fn rpc_session_rewind_summarize_failure_reports_error_with_leaf() {
         .unwrap_or_else(|| panic!("expected leaf_id in session.list_items: {entries1}"))
         .to_owned();
 
-    let p2 = rpc.call_raw("prompt", json!({ "text": "second", "wait": true }), |_| json!(null));
+    let p2s = rpc.call_raw("agent.prompt", json!({ "session_id": s1_id, "input": "second" }), |_| json!(null));
+    assert!(p2s.get("error").is_none(), "{p2s}");
+    let p2 = rpc
+        .call_raw("agent.wait", json!({ "session_id": s1_id, "turn_id": p2s["result"]["turn_id"] }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
 
     let rew = rpc.call_raw(
@@ -485,7 +494,11 @@ fn rpc_session_archive_does_not_self_cancel_on_session_changed() {
     let _ = rpc.call_raw("initialize", json!({}), |_| json!(null));
 
     let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
-    let p1 = rpc.call_raw("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
+    let s1_id = s1["session_id"].as_str().unwrap().to_string();
+    let p1s = rpc.call_raw("agent.prompt", json!({ "session_id": s1_id, "input": "first" }), |_| json!(null));
+    assert!(p1s.get("error").is_none(), "{p1s}");
+    let p1 = rpc
+        .call_raw("agent.wait", json!({ "session_id": s1_id, "turn_id": p1s["result"]["turn_id"] }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
 
     // Switch explicitly and verify archiving an inactive session works cleanly without self-cancelling.
@@ -565,7 +578,13 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
 
     let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
     let s1_id = s1["session_id"].as_str().unwrap().to_string();
-    assert!(rpc.call_raw("prompt", json!({ "text": "one", "wait": true }), |_| json!(null)).get("error").is_none());
+    let p1 = rpc.call_raw("agent.prompt", json!({ "session_id": s1_id, "input": "one" }), |_| json!(null));
+    assert!(p1.get("error").is_none(), "{p1}");
+    assert!(
+        rpc.call_raw("agent.wait", json!({ "session_id": s1_id, "turn_id": p1["result"]["turn_id"] }), |_| json!(null))
+            .get("error")
+            .is_none()
+    );
 
     // session.update validates session_id, expected_revision, and returns Session.
     let updated = rpc.call_raw(
@@ -608,7 +627,13 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
     // Switch to a second session explicitly, then list/archive/unarchive/delete s1 via {session_id} -> {}.
     let s2 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
     let s2_id = s2["session_id"].as_str().unwrap().to_string();
-    assert!(rpc.call_raw("prompt", json!({ "text": "two", "wait": true }), |_| json!(null)).get("error").is_none());
+    let p2 = rpc.call_raw("agent.prompt", json!({ "session_id": s2_id, "input": "two" }), |_| json!(null));
+    assert!(p2.get("error").is_none(), "{p2}");
+    assert!(
+        rpc.call_raw("agent.wait", json!({ "session_id": s2_id, "turn_id": p2["result"]["turn_id"] }), |_| json!(null))
+            .get("error")
+            .is_none()
+    );
 
     let listed = rpc.call_raw("session.list", json!({}), |_| json!(null));
     let data = listed["result"]["data"].as_array().expect("session.list must return { data }");
@@ -805,12 +830,24 @@ fn b18d_session_lifecycle_create_get_load_fork_close_rewind_contract() {
         rpc.call_raw("session.create", json!({ "name": "other", "request_id": "create-1" }), |_| json!(null));
     assert_eq!(s1_conflict["error"]["data"]["code"], "request_id_conflict", "{s1_conflict}");
 
-    assert!(rpc.call_raw("prompt", json!({ "text": "one", "wait": true }), |_| json!(null)).get("error").is_none());
+    let p1 = rpc.call_raw("agent.prompt", json!({ "session_id": s1_id, "input": "one" }), |_| json!(null));
+    assert!(p1.get("error").is_none(), "{p1}");
+    assert!(
+        rpc.call_raw("agent.wait", json!({ "session_id": s1_id, "turn_id": p1["result"]["turn_id"] }), |_| json!(null))
+            .get("error")
+            .is_none()
+    );
     let first_leaf = rpc.call_raw("session.get", json!({ "session_id": s1_id }), |_| json!(null))["result"]["leaf_id"]
         .as_str()
         .unwrap()
         .to_string();
-    assert!(rpc.call_raw("prompt", json!({ "text": "two", "wait": true }), |_| json!(null)).get("error").is_none());
+    let p2 = rpc.call_raw("agent.prompt", json!({ "session_id": s1_id, "input": "two" }), |_| json!(null));
+    assert!(p2.get("error").is_none(), "{p2}");
+    assert!(
+        rpc.call_raw("agent.wait", json!({ "session_id": s1_id, "turn_id": p2["result"]["turn_id"] }), |_| json!(null))
+            .get("error")
+            .is_none()
+    );
 
     // session.rewind: { session_id, before_item_id } -> mare.Session; `text` parameter dropped.
     let bad_rew = rpc.call_raw(
@@ -835,8 +872,12 @@ fn b18d_session_lifecycle_create_get_load_fork_close_rewind_contract() {
         bad_fork["error"]["data"]["code"], "session.unknown_entry",
         "invalid before_item_id must fail with session.unknown_entry: {bad_fork}"
     );
+    let p3 = rpc.call_raw("agent.prompt", json!({ "session_id": s1_id, "input": "two-again" }), |_| json!(null));
+    assert!(p3.get("error").is_none(), "{p3}");
     assert!(
-        rpc.call_raw("prompt", json!({ "text": "two-again", "wait": true }), |_| json!(null)).get("error").is_none()
+        rpc.call_raw("agent.wait", json!({ "session_id": s1_id, "turn_id": p3["result"]["turn_id"] }), |_| json!(null))
+            .get("error")
+            .is_none()
     );
     let items_after = rpc.call_raw("session.list_items", json!({ "session_id": s1_id }), |_| json!(null));
     let items_arr = items_after["result"]["data"].as_array().unwrap();

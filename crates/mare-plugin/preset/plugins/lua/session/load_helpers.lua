@@ -314,7 +314,8 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 			end
 		end)
 		attempt(function()
-			ctx.bus:emit("agent/messages-replaced", { messages = ctx.agent:messages() })
+			local ag = ctx.agent --[[@as mare.AgentSpi]]
+			ctx.bus:emit("agent/messages-replaced", { messages = ag:messages() })
 		end)
 		-- A request that never got a reply (crash mid-request): the agent records `aborted`
 		-- and retries it with the same request id (SPEC §3.6 part four).
@@ -330,9 +331,11 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 			changed(made_fork and "fork" or "resume")
 		end)
 		attempt(function()
-			local compacted = ctx.agent:messages() ~= msgs or nil
+			local ag = ctx.agent --[[@as mare.AgentSpi]]
+			local current_msgs = ag:messages()
+			local compacted = current_msgs ~= msgs or nil
 			D.emit_loaded({
-				messages = ctx.agent:messages(),
+				messages = current_msgs,
 				path = path,
 				name = S.name,
 				shell_cwd = S.shell_cwd,

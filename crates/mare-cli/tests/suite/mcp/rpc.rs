@@ -139,24 +139,23 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
     let init =
         rpc.call_raw("initialize", json!({"capabilities":{"elicitation":true,"approvals":true}}), |_| json!(null));
     assert_eq!(init["result"]["capabilities"]["callbacks"]["elicitation"], true, "{init}");
+    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
     // 1. Form mode elicitation -> accept with content
     let mut form_reqs = vec![];
-    let form_res = rpc.call_raw("prompt", json!({"text":"form","wait":true}), |m| {
-        if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
-            form_reqs.push(m["params"].clone());
-            json!({"action":"accept","content":{"name":"Ada"}})
-        } else {
-            json!(null)
-        }
-    });
-    assert_eq!(form_res["result"]["result"]["text"], "form done", "{form_res}");
-    let tool = form_res["result"]["result"]["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|msg| msg["role"] == "tool_result")
-        .unwrap();
+    let form_started = rpc.call_raw("agent.prompt", json!({"session_id": sid, "input": "form"}), |_| json!(null));
+    let form_res =
+        rpc.call_raw("agent.wait", json!({"session_id": sid, "turn_id": form_started["result"]["turn_id"]}), |m| {
+            if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
+                form_reqs.push(m["params"].clone());
+                json!({"action":"accept","content":{"name":"Ada"}})
+            } else {
+                json!(null)
+            }
+        });
+    assert_eq!(form_res["result"]["text"], "form done", "{form_res}");
+    let tool =
+        form_res["result"]["messages"].as_array().unwrap().iter().find(|msg| msg["role"] == "tool_result").unwrap();
     assert_eq!(tool["content"][0]["text"], "accept", "{tool}");
     assert_eq!(form_reqs.len(), 1);
     assert_eq!(form_reqs[0]["server"], "human");
@@ -166,21 +165,19 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
 
     // 2. URL mode elicitation -> decline
     let mut url_reqs = vec![];
-    let url_res = rpc.call_raw("prompt", json!({"text":"url","wait":true}), |m| {
-        if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
-            url_reqs.push(m["params"].clone());
-            json!({"action":"decline"})
-        } else {
-            json!(null)
-        }
-    });
-    assert_eq!(url_res["result"]["result"]["text"], "url done", "{url_res}");
-    let tool = url_res["result"]["result"]["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|msg| msg["role"] == "tool_result")
-        .unwrap();
+    let url_started = rpc.call_raw("agent.prompt", json!({"session_id": sid, "input": "url"}), |_| json!(null));
+    let url_res =
+        rpc.call_raw("agent.wait", json!({"session_id": sid, "turn_id": url_started["result"]["turn_id"]}), |m| {
+            if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
+                url_reqs.push(m["params"].clone());
+                json!({"action":"decline"})
+            } else {
+                json!(null)
+            }
+        });
+    assert_eq!(url_res["result"]["text"], "url done", "{url_res}");
+    let tool =
+        url_res["result"]["messages"].as_array().unwrap().iter().find(|msg| msg["role"] == "tool_result").unwrap();
     assert_eq!(tool["content"][0]["text"], "decline", "{tool}");
     assert_eq!(url_reqs.len(), 1);
     assert_eq!(url_reqs[0]["mode"], "url");
@@ -188,23 +185,35 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
     assert_eq!(url_reqs[0]["elicitationId"], "elicit-url-1");
 
     // 3. Abort while mcp.elicitation is pending sends $/cancelRequest for its request id
-    let p_id = rpc.request("prompt", json!({"text":"slow","wait":true}));
+    let p_id = rpc.request("agent.prompt", json!({"session_id": sid, "input": "slow"}));
+    let mut turn4_id = None;
     let elicit_id = loop {
         let m = rpc.read();
-        if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
+        if m["id"] == p_id {
+            turn4_id = Some(m["result"]["turn_id"].clone());
+        } else if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
             break m["id"].clone();
         }
     };
-    let a_id = rpc.request("abort", json!({}));
-    let (mut saw_cancel, mut saw_prompt_done, mut saw_abort_done) = (false, false, false);
-    while !(saw_cancel && saw_prompt_done && saw_abort_done) {
+    let a_id = rpc.request("agent.cancel", json!({"session_id": sid, "turn_id": turn4_id}));
+    let (mut saw_cancel, mut saw_abort_done, mut wait_id) = (false, false, None::<u64>);
+    if let Some(tid) = turn4_id.clone() {
+        wait_id = Some(rpc.request("agent.wait", json!({"session_id": sid, "turn_id": tid})));
+    }
+    let mut saw_wait_done = false;
+    while !(saw_cancel && saw_abort_done && saw_wait_done) {
         let m = rpc.read();
         if m.get("method").and_then(Value::as_str) == Some("$/cancelRequest") && m["params"]["id"] == elicit_id {
             saw_cancel = true;
         } else if m["id"] == p_id {
-            saw_prompt_done = true;
+            let tid = m["result"]["turn_id"].clone();
+            if wait_id.is_none() {
+                wait_id = Some(rpc.request("agent.wait", json!({"session_id": sid, "turn_id": tid})));
+            }
         } else if m["id"] == a_id {
             saw_abort_done = true;
+        } else if wait_id.is_some_and(|w| m["id"] == w) {
+            saw_wait_done = true;
         }
     }
     rpc.shutdown_and_wait();

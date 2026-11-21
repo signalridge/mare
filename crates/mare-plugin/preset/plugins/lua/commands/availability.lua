@@ -10,8 +10,12 @@ function M.busy(ctx)
 	if not ok or not a then
 		return false
 	end
-	local okb, b = pcall(a.busy, a)
-	return okb and b == true
+	local okb, st = pcall(a.activity, a)
+	if okb and type(st) == "table" then
+		return st.busy == true
+	end
+	local okb2, b = pcall(a.busy, a)
+	return okb2 and b == true
 end
 
 --- nil when the session store can be used, else why not ("without a saved session …")

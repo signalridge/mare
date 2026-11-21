@@ -6,45 +6,210 @@ use super::forward_approvals::set_approvals;
 use super::forward_ui::forward_ui;
 use super::host_tools::register_tools_batch;
 use super::inbound::inbound_message;
-use super::input_media::dispatch_queue_input;
 use super::options::{config_describe, options_get, options_set};
-use super::prompt_dispatch::{handle_prompt, handle_prompt_try};
 use super::stream_pump::{handle_events_subscribe, maybe_finish_session_switch};
 use super::*;
-
-#[cfg(test)]
-use super::prompt_dispatch::TEST_PROMPT_SPAWNED_HOOK;
 
 pub(super) fn rpc_err(code: proto::ErrorCode, message: impl Into<String>) -> proto::RpcError {
     proto::RpcError::core(code, message)
 }
+const MAX_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
 
-pub(super) struct AbortLink(Option<tokio::task::AbortHandle>);
-
-impl Drop for AbortLink {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
+fn effective_verdict_policy(
+    host: &Host,
+    verdict: &mlua::Table,
+) -> Result<Option<mare_binding::ossandbox::Policy>, proto::RpcError> {
+    let lua = host.lua();
+    let grant_val: Value = verdict.get("sandbox_grant").unwrap_or(Value::Nil);
+    let mut policy = if !grant_val.is_nil() {
+        mare_binding::ossandbox::Policy::from_lua(lua, &grant_val, &host.cwd).map_err(|e| {
+            rpc_err(
+                proto::ErrorCode::InvalidArguments,
+                format!("image path attachment denied: invalid sandbox_grant: {e}"),
+            )
+        })?
+    } else {
+        mare_binding::ossandbox::current(lua)
+    };
+    if let Ok(Some(sandboxes)) = verdict.get::<Option<mlua::Table>>("sandboxes") {
+        for pair in sandboxes.sequence_values::<Value>() {
+            let v = pair.map_err(|e| {
+                rpc_err(
+                    proto::ErrorCode::InvalidArguments,
+                    format!("image path attachment denied: invalid sandbox: {e}"),
+                )
+            })?;
+            if v.is_nil() {
+                continue;
+            }
+            let constraint = mare_binding::ossandbox::Policy::from_lua(lua, &v, &host.cwd).map_err(|e| {
+                rpc_err(
+                    proto::ErrorCode::InvalidArguments,
+                    format!("image path attachment denied: invalid sandbox: {e}"),
+                )
+            })?;
+            policy = match (policy, constraint) {
+                (Some(a), Some(b)) => Some(a.intersect(&b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
         }
+    }
+    let ceilinged = mare_binding::ossandbox::enforce_ceiling(lua, policy);
+    Ok(mare_binding::deny_read::keep(lua, ceilinged))
+}
+
+async fn check_permissions_read(
+    host: &Host,
+    path: &std::path::Path,
+) -> Result<Option<mare_binding::ossandbox::Policy>, proto::RpcError> {
+    let Some((provider_plugin, _)) = host.kernel.service_provider("permissions") else {
+        return Err(rpc_err(
+            proto::ErrorCode::InvalidArguments,
+            "image path attachment denied: permissions policy cannot adjudicate read access",
+        ));
+    };
+    // a voter of tool/before adjudicates the read: a plain observer of it does not (a-rnh4 #3)
+    if host.kernel.voter_count("tool/before") == 0 {
+        return Err(rpc_err(
+            proto::ErrorCode::InvalidArguments,
+            "image path attachment denied: permissions policy cannot adjudicate read access",
+        ));
+    }
+    let lua = host.lua();
+    let lua_err = |e: mlua::Error| rpc_err(proto::ErrorCode::Internal, e.to_string());
+    let args = lua.create_table().map_err(lua_err)?;
+    args.set("path", path.to_string_lossy().into_owned()).map_err(lua_err)?;
+    let call = lua.create_table().map_err(lua_err)?;
+    call.set("id", "rpc-image-attachment").map_err(lua_err)?;
+    call.set("name", "read").map_err(lua_err)?;
+    call.set("arguments", args).map_err(lua_err)?;
+    call.set("cwd", host.cwd.to_string_lossy().into_owned()).map_err(lua_err)?;
+
+    let info = lua.create_table().map_err(lua_err)?;
+    info.set("side_effect", "read").map_err(lua_err)?;
+    info.set("read_only", true).map_err(lua_err)?;
+    info.set("unconfined", false).map_err(lua_err)?;
+
+    let verdict = host
+        .kernel
+        .policy("tool/before", MultiValue::from_vec(vec![Value::Table(call), Value::Table(info)]))
+        .await
+        .map_err(|e| rpc_err(proto::ErrorCode::InvalidArguments, format!("image path attachment denied: {e}")))?;
+    let decision: Option<String> = verdict.get("decision").ok();
+    if decision.as_deref() != Some("allow") {
+        let reason: Option<String> = verdict.get("reason").ok();
+        return Err(rpc_err(
+            proto::ErrorCode::InvalidArguments,
+            reason.unwrap_or_else(|| "image path attachment denied by permissions policy".into()),
+        ));
+    }
+    let approved_by_provider = verdict
+        .get::<mlua::Table>("approved_by")
+        .ok()
+        .map(|t| t.sequence_values::<String>().any(|r| r.as_deref().ok() == Some(provider_plugin.as_str())))
+        .unwrap_or(false);
+    if !approved_by_provider {
+        return Err(rpc_err(
+            proto::ErrorCode::InvalidArguments,
+            "image path attachment denied: permissions provider did not adjudicate read access",
+        ));
+    }
+    effective_verdict_policy(host, &verdict)
+}
+
+fn same_opened_path(opened: &std::path::Path, expected: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        dunce::simplified(opened).as_os_str().eq_ignore_ascii_case(dunce::simplified(expected).as_os_str())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if opened == expected {
+            return true;
+        }
+        for alias in ["var", "tmp", "etc"] {
+            if let Ok(rest) = expected.strip_prefix(std::path::Path::new("/").join(alias)) {
+                return opened == std::path::Path::new("/private").join(alias).join(rest);
+            }
+        }
+        false
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        opened == expected
     }
 }
 
-pub(super) fn link_cancel(
-    primary: &tokio_util::sync::CancellationToken,
-    secondary: &tokio_util::sync::CancellationToken,
-) -> (tokio_util::sync::CancellationToken, AbortLink) {
-    let combined = primary.child_token();
-    if secondary.is_cancelled() {
-        combined.cancel();
-        return (combined, AbortLink(None));
+pub(super) async fn read_policy_image(
+    conn: &Conn,
+    raw_path: &str,
+) -> Result<mare_binding::image::Encoded, proto::RpcError> {
+    if !conn.is_owner() {
+        return Err(rpc_err(
+            proto::ErrorCode::InvalidArguments,
+            "peer connections cannot attach image paths; pass inline base64 `data` instead",
+        ));
     }
-    let c = combined.clone();
-    let s = secondary.clone();
-    let handle = tokio::task::spawn_local(async move {
-        s.cancelled().await;
-        c.cancel();
-    });
-    (combined, AbortLink(Some(handle.abort_handle())))
+    let unresolved = mare_binding::fs::resolve_path(&conn.host.cwd, raw_path);
+    let path = mare_binding::fs::normalize_lexical(&unresolved);
+    let policy = check_permissions_read(&conn.host, &path).await?;
+    mare_binding::fs::check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)
+        .map_err(|m| proto::RpcError::coded("invalid_arguments", m))?;
+
+    let cwd = conn.host.cwd.clone();
+    let path_for_open = unresolved.clone();
+    let file = tokio::task::spawn_blocking(move || mare_binding::fs::open_no_follow(&path_for_open, Some(&cwd)))
+        .await
+        .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?
+        .map_err(|e| rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot open image `{raw_path}`: {e}")))?;
+
+    let opened = mare_binding::fs::opened_path(&file).map_err(|e| {
+        rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot verify opened image path `{raw_path}`: {e}"))
+    })?;
+    if !same_opened_path(&opened, &path) {
+        return Err(rpc_err(
+            proto::ErrorCode::InvalidArguments,
+            format!("image path `{raw_path}` resolved to unexpected target `{}`", opened.display()),
+        ));
+    }
+    mare_binding::fs::check_policy(policy.as_ref(), "read", &opened, &conn.host.cwd)
+        .map_err(|m| proto::RpcError::coded("invalid_arguments", m))?;
+    let reopened = mare_binding::fs::opened_path(&file).map_err(|e| {
+        rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot re-verify opened image path `{raw_path}`: {e}"))
+    })?;
+    if !same_opened_path(&reopened, &opened) {
+        return Err(rpc_err(
+            proto::ErrorCode::InvalidArguments,
+            format!("image path `{raw_path}` changed during policy check"),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let handle_meta = file.metadata().map_err(|e| {
+            rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot stat opened image `{raw_path}`: {e}"))
+        })?;
+        let path_meta = std::fs::symlink_metadata(&opened).map_err(|e| {
+            rpc_err(proto::ErrorCode::InvalidArguments, format!("image path `{raw_path}` changed on disk: {e}"))
+        })?;
+        if handle_meta.dev() != path_meta.dev() || handle_meta.ino() != path_meta.ino() {
+            return Err(rpc_err(
+                proto::ErrorCode::InvalidArguments,
+                format!("image path `{raw_path}` identity changed during policy check"),
+            ));
+        }
+    }
+
+    let shown = raw_path.to_string();
+    let bytes = tokio::task::spawn_blocking(move || {
+        mare_binding::fs::read_file_capped(file, Some(MAX_ATTACHMENT_BYTES), &shown)
+    })
+    .await
+    .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?
+    .map_err(|e| rpc_err(proto::ErrorCode::InvalidArguments, e.to_string()))?;
+    mare_binding::image::load_bytes(&bytes, 2000).map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))
 }
 
 /// Handle one host → mare request and return any stream cursor activations to install after sending the reply.
@@ -211,33 +376,6 @@ async fn handle(
             target.set_workspace_trust(wp.trusted, wp.save.unwrap_or(true)).await.map_err(internal)?;
             Ok(json!({}))
         }
-        methods::PROMPT_TRY => handle_prompt_try(conn, host, p).await,
-        methods::PROMPT => handle_prompt(conn, host, p).await,
-        methods::STEER => dispatch_queue_input(conn, host, p, true).await,
-        methods::FOLLOW_UP => dispatch_queue_input(conn, host, p, false).await,
-        methods::ABORT => {
-            let ap: proto::AbortParams = params(p).map_err(invalid)?;
-            resolve_session_target(conn, ap.session_id.as_deref(), None).await?;
-            let mut reply = host.abort_with_inputs_for(ap.request_id.as_deref()).await.map_err(|e| {
-                let msg = e.to_string();
-                if let Some(rest) = msg.strip_prefix("REQUEST_ID_CONFLICT: ") {
-                    proto::RpcError::coded("request_id_conflict", rest.to_string())
-                } else {
-                    internal(e)
-                }
-            })?;
-            let replayed = reply.get("replayed").and_then(J::as_bool) == Some(true);
-            let side_only = reply.get("side_only").and_then(J::as_bool) == Some(true);
-            if let Some(obj) = reply.as_object_mut() {
-                obj.remove("replayed");
-                obj.remove("side_only");
-            }
-            if !replayed && !side_only {
-                conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "turn cancelled");
-                conn.cancel_pending(Some(methods::MCP_ELICITATION), "turn cancelled");
-            }
-            Ok(reply)
-        }
         methods::OPTIONS_GET => {
             let gp: proto::OptionsGetParams = params(p).map_err(invalid)?;
             resolve_session_target(conn, gp.session_id.as_deref(), None).await?;
@@ -275,17 +413,6 @@ async fn handle(
             };
             let current = cur.get("ref").and_then(|v| v.as_str()).map(str::to_string);
             Ok(serde_json::to_value(proto::ModelsListResult { models, current }).unwrap_or(J::Null))
-        }
-        methods::COMPACT => {
-            let cp: proto::CompactParams = params(p).map_err(invalid)?;
-            resolve_session_target(conn, cp.session_id.as_deref(), None).await?;
-            if host.is_busy().await {
-                return Err(rpc_err(proto::ErrorCode::Internal, "agent is busy; cannot compact"));
-            }
-            let _r = call_service(host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])
-                .await
-                .map_err(internal)?;
-            Ok(ok())
         }
         methods::SHUTDOWN => {
             conn.cancel_pending(None, "shutdown");

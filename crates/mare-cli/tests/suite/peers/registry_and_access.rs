@@ -180,7 +180,10 @@ fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
     );
     assert!(reg.get("error").is_none(), "{reg}");
     // still not allowed: what the session didn't list
-    assert_eq!(err_code(&a.call_raw("prompt", json!({ "text": "x" }), |_| json!(null))), METHOD_NOT_FOUND);
+    assert_eq!(
+        a.call_raw("agent.prompt", json!({ "session_id": "s", "input": "x" }), |_| json!(null))["error"]["data"]["code"],
+        "denied"
+    );
     assert_eq!(err_code(&a.call_raw("options.get", json!({}), |_| json!(null))), METHOD_NOT_FOUND);
     assert_eq!(err_code(&a.call_raw("config.describe", json!({}), |_| json!(null))), METHOD_NOT_FOUND);
 
@@ -197,15 +200,15 @@ fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
         a.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "content": "from-peer" } }));
         a
     });
-    let r = s.primary.call_raw("prompt", json!({ "text": "go", "wait": true }), |_| json!(null));
+    let r = s.prompt_wait("go");
     let a = a_thread.join().unwrap();
-    assert!(r["result"]["result"].to_string().contains("from-peer"), "{r}");
+    assert!(r["result"].to_string().contains("from-peer"), "{r}");
 
     drop(a);
     // sleep-ok: allow server loop to process peer disconnect and dispose owned tools
     std::thread::sleep(Duration::from_millis(300));
-    let r = s.primary.call_raw("prompt", json!({ "text": "again", "wait": true }), |_| json!(null));
-    let dump = r["result"]["result"].to_string();
+    let r = s.prompt_wait("again");
+    let dump = r["result"].to_string();
     assert!(!dump.contains("from-peer") && dump.to_lowercase().contains("peer_tool"), "{r}");
     s.shutdown();
 }
@@ -217,6 +220,7 @@ fn peer_tool_update_is_isolated_to_owning_connection() {
     // Re-initialize primary with callbacks capability enabled.
     let init = s.primary.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
+    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
     let reg = s.primary.call_raw(
         "tools.register",
         json!({ "tools": [{ "name": "primary_tool", "description": "primary", "parameters": { "type": "object" } }] }),
@@ -225,7 +229,7 @@ fn peer_tool_update_is_isolated_to_owning_connection() {
     assert!(reg.get("error").is_none(), "{reg}");
 
     let mut peer = s.peer_with(json!({ "callbacks": true }));
-    let prompt_id = s.primary.request("prompt", json!({ "text": "go", "wait": false }));
+    let prompt_id = s.primary.request("agent.prompt", json!({ "session_id": sid, "input": "go" }));
     let mut events = Vec::new();
     let call_msg = loop {
         let m = s.primary.read();
@@ -235,7 +239,7 @@ fn peer_tool_update_is_isolated_to_owning_connection() {
             assert_eq!(m["params"]["callback"], "execute", "{m}");
             break m;
         } else if m["id"] == prompt_id {
-            assert_eq!(m["result"]["started"], true, "{m}");
+            assert_eq!(m["result"]["status"], "started", "{m}");
         }
     };
     let cb_req_id = call_msg["id"].clone();

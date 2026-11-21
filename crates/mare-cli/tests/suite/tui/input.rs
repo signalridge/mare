@@ -172,7 +172,7 @@ async fn ctrl_s_and_alt_enter_run_commands_and_shell_lines_like_enter() {
         t.until("the /hotkeys overlay", |s| s.contains("Input editor")).await;
         assert_eq!(t.vt.turns_ended(), 0, "nothing went to the model");
         global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
-        let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:list_messages().data)").await;
         assert!(!messages.contains("/hotkeys") && !messages.contains("!echo"), "{messages}");
         assert!(messages.contains("steered-42"), "the !cmd output is context: {messages}");
     })
@@ -263,7 +263,7 @@ async fn a_refused_prompt_goes_back_into_the_input_box() {
         t.idle().await;
         t.until("the refusal", |s| s.contains("not sent: held by the test hook")).await;
         assert_eq!(t.vt.editor_text(), "please refactor");
-        let messages: String = eval(&t.vt.host, "return mare.json.encode(A:messages())").await;
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(A:list_messages().data)").await;
         assert!(!messages.contains("please refactor"), "a refused prompt is not in the conversation: {messages}");
         // typed meanwhile: the refused text goes in front of it
         t.key(KeyCode::Char('c'), Modifiers::CONTROL);

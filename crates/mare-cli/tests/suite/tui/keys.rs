@@ -754,7 +754,7 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
                 t.key(KeyCode::Enter,Modifiers::NONE);
                 t.until("queued input",|screen|screen.contains(text)).await;
             }
-            let before:String=eval(&t.vt.host,"local q=A:queued().follow;return q[1].id..','..q[2].id").await;
+            let before:String=eval(&t.vt.host,"local q=A:list_queue().data;return q[1].input_id..','..q[2].input_id").await;
             exec(&t.vt.host,"MENU_PENDING=true").await;
             t.key(KeyCode::Enter,Modifiers::NONE);
             t.until("queue menu",|screen|screen.contains("Steer now") && screen.contains("Interrupt and send")).await;
@@ -763,9 +763,9 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
             exec(&t.vt.host,"MOVED:recv()").await;
             if selection==1 {
                 t.until("both steering entries",|screen|screen.matches("(steering)").count()==2).await;
-                let after:String=eval(&t.vt.host,"local q=A:queued();assert(#q.follow==0 and #q.steer==2);return q.steer[1].id..','..q.steer[2].id").await;
+                let after:String=eval(&t.vt.host,"local q=A:list_queue().data;assert(#q==2 and q[1].lane=='steer' and q[2].lane=='steer');return q[1].input_id..','..q[2].input_id").await;
                 assert_eq!(after,before,"Steer now must move the whole batch without replacing identities");
-                exec(&t.vt.host,"A:cancel({keep_inbox=true});RELEASE:send(true)").await;
+                exec(&t.vt.host,"A:cancel({clear_queue=false});RELEASE:send(true)").await;
                 t.until_vt("cancelled held turn",|t|!t.vt.busy()).await;
             } else {
                 exec(&t.vt.host,"RELEASE:send(true);CONSUME:recv()").await;
@@ -778,10 +778,10 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
             let h=t._env.host().resume().build().await;
             expose(&h);
             if selection==1 {
-                let after:String=eval(&h,"local q=A:queued().follow;assert(#q==2);return q[1].id..','..q[2].id").await;
+                let after:String=eval(&h,"local q=A:list_queue().data;assert(#q==2);return q[1].input_id..','..q[2].input_id").await;
                 assert_eq!(after,before,"every moved item survives restart");
             } else {
-                let (queued,delivered):(i64,i64)=eval(&h,"local n=0;for _,m in ipairs(A:messages()) do if m._queue_id then n=n+1 end end;return #A:queued().follow,n").await;
+                let (queued,delivered):(i64,i64)=eval(&h,"local n=0;for _,m in ipairs(A:list_messages().data) do if m._queue_id then n=n+1 end end;return #A:list_queue().data,n").await;
                 assert_eq!((queued,delivered),(0,2),"sent menu inputs never replay after restart");
             }
             h.shutdown().await;
@@ -1467,6 +1467,145 @@ async fn m9_u7_plugin_action_default_keys_no_ui_key_and_no_key_event_fallback() 
         })
         .await;
         assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.phantom").await, 0, "must not emit key/<name>");
+    })
+    .await
+}
+
+/// Existing user and runtime bindings survive plugin defaults and are restored after unload.
+#[tokio::test]
+async fn m9_u7_existing_bindings_survive_plugin_load_and_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"mare.keymap.action("u7.user", function() mare.g.u7_user = (mare.g.u7_user or 0) + 1 end)
+               mare.keymap.set("editor", "<M-9>", "u7.user")"#,
+        )
+        .unwrap();
+        let mut b = env
+            .host()
+            .user_config(false)
+            .faux(json!([]))
+            .no_session()
+            .config(json!({ "logo": false, "plugins": { "onboarding": { "extras": false } } }));
+        b.opts.mode = Mode::Tui;
+        let owned = OwnedVt::new(env, b.opts, 80, 24).await;
+        let mut t = Term { owned, parser: vt100::Parser::new(nz(24), nz(80), 2000), ended: 0 };
+        t.step().await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"mare.g.u7_user, mare.g.u7_earlier, mare.g.u7_plugin = 0, 0, 0
+               mare.keymap.action("u7.earlier", function() mare.g.u7_earlier = (mare.g.u7_earlier or 0) + 1 end)
+               mare.keymap.set("editor", "<M-8>", "u7.earlier")"#,
+        )
+        .await;
+        t.step().await;
+        assert!(eval::<bool>(&t.vt.host, r#"for _, e in ipairs(mare.keymap._maps["alt+9"]) do if e.action == "u7.user" and e.rank == 2 then return true end end return false"#).await, "init.lua binding must have user rank");
+        assert_eq!(eval::<Vec<String>>(&t.vt.host, r#"return mare.keymap.hint("u7.user", "editor")"#).await, vec!["alt+9"]);
+        t.key(KeyCode::Char('9'), Modifiers::ALT);
+        t.step().await;
+        t.key(KeyCode::Char('8'), Modifiers::ALT);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_user").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_earlier").await, 1);
+
+        let plugin_path = plugins.join("u7_layers.lua");
+        std::fs::write(&plugin_path, r#"return {name = "u7-layers", inject = {"ui"}, apply = function(ctx)
+            ctx.ui:action("u7.plugin", function() mare.g.u7_plugin = (mare.g.u7_plugin or 0) + 1 end,
+                {keys = {editor = {"<M-8>", "<M-9>"}}})
+        end}"#).unwrap();
+        t.vt.host.reload_all().await.unwrap();
+        t.step().await;
+        assert_eq!(eval::<Vec<String>>(&t.vt.host, r#"return mare.keymap.hint("u7.user", "editor")"#).await, vec!["alt+9"]);
+        let plugin_hints: Vec<String> = eval(&t.vt.host, r#"return mare.keymap.hint("u7.plugin", "editor")"#).await;
+        assert!(plugin_hints.iter().any(|key| key == "alt+8"), "plugin default hint: {plugin_hints:?}");
+        t.key(KeyCode::Char('9'), Modifiers::ALT);
+        t.step().await;
+        t.key(KeyCode::Char('8'), Modifiers::ALT);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_user").await, 2, "user rank survives plugin load");
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_plugin").await, 1, "newer runtime default wins over the older runtime binding");
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_earlier").await, 1);
+
+        std::fs::remove_file(&plugin_path).unwrap();
+        t.vt.host.reload_all().await.unwrap();
+        t.step().await;
+        assert!(eval::<Vec<String>>(&t.vt.host, r#"return mare.keymap.hint("u7.plugin", "editor")"#).await.is_empty());
+        assert_eq!(eval::<Vec<String>>(&t.vt.host, r#"return mare.keymap.hint("u7.user", "editor")"#).await, vec!["alt+9"]);
+        assert_eq!(eval::<Vec<String>>(&t.vt.host, r#"return mare.keymap.hint("u7.earlier", "editor")"#).await, vec!["alt+8"]);
+        t.key(KeyCode::Char('9'), Modifiers::ALT);
+        t.step().await;
+        t.key(KeyCode::Char('8'), Modifiers::ALT);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_user").await, 3);
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_earlier").await, 2, "unload restores the pre-existing lower binding");
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_plugin").await, 1);
+    }).await
+}
+
+#[tokio::test]
+async fn m9_u7_ctrl_b_declines_on_empty_input_and_reaches_the_editor() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"local invoke = mare.keymap._invoke
+            mare.keymap._invoke = function(name, ev)
+              local result = invoke(name, ev)
+              if name == "background" then mare.g.bg_seen, mare.g.bg_result = true, result end
+              return result
+            end"#,
+        )
+        .await;
+        assert_eq!(t.vt.editor_text(), "");
+        t.ctrl('b');
+        t.step().await;
+        assert!(eval::<bool>(&t.vt.host, "return mare.g.bg_seen == true and mare.g.bg_result == false").await);
+        assert_eq!(t.vt.editor_text(), "");
+        t.vt.type_str("ab");
+        t.ctrl('b');
+        t.vt.type_str("X");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "aXb", "declined background action must leave Ctrl+B to the editor");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn m9_u7_action_rebinds_each_updated_key_once() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"local a = mare.keymap.set("editor", "<M-9>", "u7.count")
+            local b = mare.keymap.set("editor", "<M-8>", "u7.count")
+            local old, calls = mare.ui._set_bindings, {}
+            mare.ui._set_bindings = function(ctx, key, list)
+              if ctx == "editor" then calls[key] = (calls[key] or 0) + 1 end
+              return old(ctx, key, list)
+            end
+            local ok, err = pcall(function()
+              local h = mare.keymap.action("u7.count", function() end, {keys = {editor = "<M-9>"}})
+              assert(calls["alt+9"] == 1 and calls["alt+8"] == 1, "registration: " .. mare.json.encode(calls))
+              calls = {}
+              h:remove()
+              assert(calls["alt+9"] == 1 and calls["alt+8"] == 1, "removal: " .. mare.json.encode(calls))
+              calls = {}
+              local registered = pcall(mare.keymap.action, "u7.count", function() end,
+                {keys = {editor = {"<M-9>", "<C-c>"}}})
+              assert(not registered, "reserved key must roll back the action")
+              assert(calls["alt+9"] == 2 and calls["alt+8"] == 1, "rollback: " .. mare.json.encode(calls))
+            end)
+            mare.ui._set_bindings = old
+            a:remove(); b:remove()
+            assert(ok, err)"#,
+        )
+        .await;
     })
     .await
 }

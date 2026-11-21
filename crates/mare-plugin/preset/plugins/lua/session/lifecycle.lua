@@ -279,7 +279,7 @@ return function(D)
 					end
 				end
 			end
-			local msgs = ctx.agent:messages()
+			local msgs = (ctx.agent --[[@as mare.AgentSpi]]):messages()
 			local source_unknown = false
 			if requested and not source_model and #msgs > 0 then
 				source_unknown = true

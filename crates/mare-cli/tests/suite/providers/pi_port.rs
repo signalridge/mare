@@ -118,8 +118,7 @@ async fn pi_overflow_litellm_openrouter_and_parenthesized_trigger_compaction() {
                 json!({ "retry_base_ms": 1, "retries": 1 }),
                 Some(
                     r#"COMPACTED = 0
-                       K = C.cordis:get("compact")
-                       K.run = function() COMPACTED = COMPACTED + 1 return true end"#,
+                       C.cordis:on("compact/overflow", function() COMPACTED = COMPACTED + 1 return { handled = true, succeeded = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } } end, { prepend = true })"#,
                 ),
             )
             .await;
@@ -146,8 +145,7 @@ async fn pi_bedrock_service_unavailable_is_retried_not_overflow() {
             json!({ "retry_base_ms": 1, "retries": 1 }),
             Some(
                 r#"COMPACTED = 0
-                   K = C.cordis:get("compact")
-                   K.run = function() COMPACTED = COMPACTED + 1 return true end"#,
+                   C.cordis:on("compact/overflow", function() COMPACTED = COMPACTED + 1 return { handled = true, succeeded = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } } end, { prepend = true })"#,
             ),
         )
         .await;

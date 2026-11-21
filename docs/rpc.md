@@ -306,7 +306,7 @@ llm.set_effort, checked before the session is published), or is an internal read
 `access = "peer"`. options.set model/effort need llm.set_model/llm.set_effort; any other option is writable by a
 peer only when its definition declares `peer = true` (today: reduce_motion). `commands.run` is
 never granted to a peer: a slash command can do anything the user can. prompt, steer, follow_up,
-abort and compact hand work to the agent: their grant is the authorization, and the turn runs
+abort and compact.run hand work to the agent: their grant is the authorization, and the turn runs
 as the agent's own work.
 Registering a service also requires service-register:<name> and the callback capability.
 Remote code is unconfined and cannot bypass a local sandbox through a wrapper.

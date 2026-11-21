@@ -430,7 +430,7 @@ return function(deps)
 	--- (SPEC §5.3.2): the running turn would write its messages under the moved leaf, and a
 	--- concurrent switch would fail inside `begin_switch` without surfacing a UI notice
 	local function refuse_busy(cmd)
-		if ctx.agent:busy() then
+		if ctx.agent:activity().busy then
 			ui.notify(("A turn is running — interrupt it first (Esc), then %s"):format(cmd), "warning")
 			return true
 		end

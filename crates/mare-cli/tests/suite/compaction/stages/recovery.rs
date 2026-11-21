@@ -21,7 +21,7 @@ async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() 
         let (first, first_error, second, second_error, path, replies): (bool, String, bool, String, String, String) = eval(
             &h,
             r#"
-            local first, first_error = K:run()
+            local first, first_error = pcall(K.run, K)
             local replies, complete = {}, L.complete
             L.complete = function(self, req)
                 local res = complete(self, req)
@@ -30,7 +30,7 @@ async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() 
             end
             -- A smaller target now recompresses the checkpoint during model admission.
             local second, second_error = pcall(L.set_model, L, "faux/echo2")
-            return first == true, tostring(first_error), second == true, tostring(second_error), S:info().path, mare.json.encode(replies)"#,
+            return first and first_error.status == "compacted", tostring(first_error), second == true, tostring(second_error), S:info().path, mare.json.encode(replies)"#,
         )
         .await;
         assert!(first && second, "first: {first_error}; second: {second_error}; reply lengths: {replies}");
@@ -51,7 +51,7 @@ async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() 
         );
         let h = env.host().faux(json!([])).config(cfg).resume().build().await;
         expose(&h);
-        let resumed: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let resumed: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert!(resumed.contains("SHORT-SUMMARY") && resumed.contains(old_id), "{resumed}");
         h.shutdown().await;
     })
@@ -92,8 +92,10 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 3000) } } },
                 { role = "user", content = { { type = "text", text = string.rep("last ", 300) } } },
             })
-            local ok = K:run(nil, { reason = "auto" })
-            return ok == true, ATTEMPTS, RESCUED, STALLED, #requests,
+            local after = nil
+            C.cordis:on("compact/completed", function(ev) after = ev end)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = L:current() })
+            return after and after.status == "completed", ATTEMPTS, RESCUED, STALLED, #requests,
                 #requests == 2 and requests[1] ~= requests[2]"#,
         )
         .await;
@@ -199,7 +201,7 @@ async fn overflow_retries_when_prune_persisted_progress_even_if_summary_fails() 
         assert_eq!(res["text"], "after-prune-retry", "{res}");
         let (pruned, path): (bool, String) = eval(
             &h,
-            "return mare.json.encode(A:messages()):find('tool result middle pruned', 1, true) ~= nil, S:info().path",
+            "return mare.json.encode(A:list_messages().data):find('tool result middle pruned', 1, true) ~= nil, S:info().path",
         )
         .await;
         assert!(pruned, "the pruned tool result must stay in effect");
@@ -262,7 +264,7 @@ async fn overflow_reports_a_stage_exception_even_after_persisted_progress() {
         assert_eq!(eval::<i64>(&h, "return AGENT_REQUESTS").await, 1, "no model request after the failed compaction");
         let (pruned, path): (bool, String) = eval(
             &h,
-            "return mare.json.encode(A:messages()):find('tool result middle pruned', 1, true) ~= nil, S:info().path",
+            "return mare.json.encode(A:list_messages().data):find('tool result middle pruned', 1, true) ~= nil, S:info().path",
         )
         .await;
         assert!(pruned, "the committed pruning stays in effect");
@@ -380,8 +382,8 @@ async fn compaction_clears_busy_when_post_stage_measure_throws_and_allows_retry(
                end)
                local ok1, err1 = pcall(K.run, K, nil)
                fail_measure = false
-               local ok2, err2 = K:run()
-               return ok1, tostring(err1), ok2 == true, tostring(err2), mare.json.encode(A:messages())"#,
+               local ok2, err2 = pcall(K.run, K)
+               return ok1, tostring(err1), ok2 and err2.status == "compacted", tostring(err2), mare.json.encode(A:list_messages().data)"#,
         )
         .await;
         assert!(
@@ -432,9 +434,10 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                })
                local before_est = K:measure()
                U:set_context(50000)
-               local ok, err = K:run(nil, { reason = "overflow" })
+               local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
+               local ok, err = reply.succeeded == true, reply.res
                local after_est = K:measure()
-               return ok == true, tostring(err), before_est, after_est"#,
+               return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err), before_est, after_est"#,
         )
         .await;
         assert!(
@@ -463,14 +466,15 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                    { role = "assistant", content = { { type = "text", text = "reply world" } } }
                })
                K:register_stage("same_proj", function()
-                   local msgs = A:messages()
+                   local msgs = A:list_messages().data
                    A:set_messages(msgs)
                    U:set_context(1000)
                    return true
                end)
                U:set_context(50000)
-               local ok, err = K:run(nil, { reason = "overflow" })
-               return ok == true, tostring(err)"#,
+               local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
+               local ok, err = reply.succeeded == true, reply.res
+               return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err)"#,
         )
         .await;
         assert!(!ok_same, "overflow must NOT report progress when local estimate is unchanged: {err_same}");
@@ -504,9 +508,10 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                })
                local b = K:measure()
                U:set_context(50000)
-               local ok, err = K:run(nil, { reason = "overflow" })
+               local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
+               local ok, err = reply.succeeded == true, reply.res
                local a = K:measure()
-               return ok == true, tostring(err), b, a"#,
+               return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err), b, a"#,
         )
         .await;
         assert!(a3 < b3, "expected tool result to shrink: {b3} -> {a3}");

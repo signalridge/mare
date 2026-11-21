@@ -86,10 +86,17 @@ return function(D)
 		end
 		local ok, st = pcall(function()
 			local agent = D.svc.agent
-			return agent and agent:state()
+			return agent and agent:activity()
 		end)
 		if ok and st and st.session_id then
 			env.MARE_SESSION_ID = st.session_id
+		else
+			local ok_s, info = pcall(function()
+				return D.svc.session and D.svc.session:info()
+			end)
+			if ok_s and info and info.id then
+				env.MARE_SESSION_ID = info.id
+			end
 		end
 		-- this session's peer socket, when it has one: `mare peer send` from a tool reaches
 		-- it (SPEC §5.11; injected after the env scrub like every MARE_* value)

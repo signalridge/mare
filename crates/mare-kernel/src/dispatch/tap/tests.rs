@@ -67,6 +67,30 @@ async fn single_log_assigns_contiguous_seq_and_rotates_epoch_on_session_switch()
 }
 
 #[tokio::test]
+async fn headless_dropped_counts_only_events_selected_for_that_stream() {
+    let log = EventLog::with_limits(EventLogLimits { capacity: 1, ..EventLogLimits::default() });
+    let (_handle, mut headless) = log.open_headless_cursor(Arc::new(|name| match name {
+        "agent/start" => Some(HeadlessSelection { selected: true, required: true }),
+        "agent/notice" => Some(HeadlessSelection { selected: true, required: false }),
+        "probe/tracked" => Some(HeadlessSelection { selected: false, required: false }),
+        _ => None,
+    }));
+    let mut hooks = log.open_cursor(Arc::new(|name| matches!(name, "hook/start" | "hook/end").then_some(true)));
+
+    // The required event pins the ring while each consumer sees a different set of lossy events.
+    log.admit_json("agent/start", serde_json::json!({"turn_id": "t1"})).await.unwrap();
+    for name in ["hook/start", "hook/end", "probe/tracked", "agent/notice", "agent/notice"] {
+        log.admit_json(name, serde_json::json!({})).await.unwrap();
+    }
+
+    assert!(matches!(headless.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "agent/start"));
+    let dropped = headless.try_recv().unwrap().record;
+    assert!(matches!(&dropped, HeadlessRecord::Dropped { count: 2 }), "headless drops: {dropped:?}");
+    assert!(headless.try_recv().is_none());
+    assert!(matches!(hooks.try_recv().unwrap(), Some(CursorRecord::Dropped { count: 2 })));
+}
+
+#[tokio::test]
 async fn lossy_retain_coalesces_while_blocked_and_unretained_counts_dropped() {
     let log = EventLog::with_limits(EventLogLimits {
         capacity: 2,

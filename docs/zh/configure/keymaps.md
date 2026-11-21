@@ -104,7 +104,7 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 
 ## 动作
 
-字符串动作按以下顺序查找：先是核心动作，然后是具名的 Lua 动作。两者都不是的字符串会触发一个 `key/<name>` 事件，插件可以监听它；`background` 就是这样到达 tools 插件的。核心动作声明了自己支持的上下文；把核心动作绑定到不支持的上下文属于错误。`mare.keymap.actions()` 列出已登记的核心和 Lua 动作。
+字符串动作按以下顺序查找：先是核心动作，然后是具名的 Lua 动作。未注册的动作会将按键交给下一条绑定或编辑器。核心动作声明了自己支持的上下文；把核心动作绑定到不支持的上下文属于错误。`mare.keymap.actions()` 列出已登记的核心和 Lua 动作。
 
 `editor` 上下文下的核心动作：
 
@@ -126,7 +126,6 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | `suspend` | 挂起 mare（Windows 上不可用）。 |
 | `select-mode` | 用鼠标选择动态区域中的文本。 |
 | `keymap-help` | 打开所有绑定的可搜索列表。 |
-| `background` | 把正在运行的命令移到后台。 |
 | `editor.submit` | 发送输入（前有 `\` 时插入换行）。 |
 
 在 `text` 上下文下（由 `editor` 和 `input` 共用），行编辑动作有 `text.newline`、`text.left`、`text.right`、`text.word_left`、`text.word_right`、`text.line_start`、`text.line_end`、`text.up`、`text.down`、`text.delete_back`、`text.delete_word_back`、`text.delete_forward`、`text.delete_word_forward`、`text.kill_line_start`、`text.kill_line_end`、`text.yank`、`text.yank_pop` 和 `text.undo`。

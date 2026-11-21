@@ -2,7 +2,7 @@
 -- part of the `compact` plugin (plugins/compact.lua).
 local M = {}
 
-local function setup_model_admission(ctx, S, metrics, compact)
+local function setup_model_admission(ctx, S, metrics, run_compact)
 	-- Admission precedes changes to the model, pinned parameters and saved defaults.
 	ctx:on("llm/model-changing", function(ev)
 		-- refusals are expected outcomes: ev.refuse makes them the declared llm.model_unavailable
@@ -28,7 +28,8 @@ local function setup_model_admission(ctx, S, metrics, compact)
 		end
 		-- An explicit auto threshold cannot waive the target request pressure budget.
 		b.limit = math.min(b.limit, b.pressure)
-		if metrics.estimate(ctx.agent:messages()) + metrics.overhead(ev.model, true) < b.limit then
+		local ag = ctx.agent --[[@as mare.AgentSpi]]
+		if metrics.estimate(ag:messages()) + metrics.overhead(ev.model, true) < b.limit then
 			return
 		end
 		if ev.source_unknown then
@@ -38,7 +39,7 @@ local function setup_model_admission(ctx, S, metrics, compact)
 					.. ": context exceeds the target budget and no source model is recorded; select a larger context window or restore an explicit source model first"
 			)
 		end
-		local original = ctx.agent:messages()
+		local original = ag:messages()
 		local hash = mare.crypto.sha256(mare.json.encode(original))
 		local cleanup <close> = setmetatable({}, {
 			__close = function()
@@ -59,16 +60,23 @@ local function setup_model_admission(ctx, S, metrics, compact)
 			model = { ref = ev.model.ref, effort = ev.effort },
 			target_model = ev.model,
 		}
-		local called, ok, why = pcall(compact.run, compact, ctx, nil, { reason = "model_switch" })
+		local called, res = pcall(run_compact, nil, { reason = "model_switch" })
+		local ok = called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged")
+		local why = nil
 		if called and ok and metrics.estimate(S.transaction.messages) + metrics.overhead(ev.model, true) >= b.limit then
-			ok, why = nil, "the context is still above the target model threshold"
-		end
-		if not called or not ok then
-			-- compaction reporting why it failed is an expected refusal and says why; compaction
-			-- raising is unexpected and goes on as it is (outside callers see `internal`)
-			if not called then
-				error(ok, 0)
+			ok, why = false, "the context is still above the target model threshold"
+		elseif not called then
+			-- compaction reporting `not_compacted` is an expected refusal and says why; compaction
+			-- raising an unexpected internal error goes on as it is (outside callers see `internal`)
+			if type(res) == "table" and res.code == "compact.not_compacted" then
+				why = res.message
+			else
+				error(res, 0)
 			end
+		elseif not ok then
+			why = "nothing to compact"
+		end
+		if not ok then
 			refuse(
 				"Cannot switch to "
 					.. ev.model.ref
@@ -92,7 +100,7 @@ local function setup_model_admission(ctx, S, metrics, compact)
 	end, { timeout_ms = false })
 end
 
-local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
+local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 	-- after a failed auto-compaction, wait before trying again (doubling backoff)
 	local fail_backoff, retry_at = nil, 0
 
@@ -122,10 +130,10 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 				and (not S.last_compacted or metrics.estimate(msgs) + metrics.overhead(model) > S.last_compacted)
 				and mare.task.clock() >= retry_at
 			then
-				local ok = compact.run(compact, ctx, nil, { reason = "auto" })
-				if ok then
+				local called, res = pcall(run_compact, nil, { reason = "auto" })
+				if called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged") then
 					fail_backoff, retry_at = nil, 0
-					msgs = table.copy(ctx.agent:messages())
+					msgs = table.copy((ctx.agent --[[@as mare.AgentSpi]]):messages())
 					data = { messages = msgs, model = model }
 					S.last_compacted = metrics.estimate(msgs) + metrics.overhead(model)
 				else
@@ -157,10 +165,18 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 			reset_compaction_guard()
 		end
 	end)
+	ctx:on("compact/overflow", function(req)
+		local called, res = pcall(run_compact, nil, {
+			cancel = req and req.cancel,
+			reason = "overflow",
+		})
+		return { handled = true, succeeded = called, res = res }
+	end)
+
 	ctx:on("compact/completed", function(ev)
 		if ev.reason ~= "auto" and ev.status == "completed" then
 			reset_compaction_guard()
-			S.last_compacted = metrics.estimate(ctx.agent:messages()) + metrics.overhead()
+			S.last_compacted = metrics.estimate((ctx.agent --[[@as mare.AgentSpi]]):messages()) + metrics.overhead()
 		end
 	end)
 end
@@ -209,7 +225,7 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 	ctx:inject({ "ui" }, function(sub)
 		sub.ui:handler("interrupt", "compact", { order = 20 }, function()
 			if S.token and not S.token:is_cancelled() then
-				compact.abort(compact, ctx)
+				compact.cancel(compact, ctx)
 				return true
 			end
 			return false
@@ -224,15 +240,25 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 			description = "Compact the conversation (/compact [focus])",
 			availability = "idle",
 			run = function(args)
+				if ctx.agent:activity().busy then
+					ui.notify("Wait for the current run to finish", "warning")
+					return false, "Wait for the current run to finish"
+				end
 				local session = S.svc.session
 				local owner = session and session.info and session:info().id or nil
 				ctx:spawn(function()
 					if owner and (not session or session:info().id ~= owner) then
 						return
 					end
-					local ok, err, kind = compact.run(compact, ctx, args)
-					if not ok and kind ~= "cancelled" then
-						ui.notify("Compaction skipped: " .. tostring(err), "warning")
+					local ok, res = pcall(compact.run, compact, ctx, args)
+					if not ok then
+						local kind = type(res) == "table" and res.data and res.data.kind or nil
+						if kind ~= "cancelled" then
+							local msg = type(res) == "table" and res.message or res
+							ui.notify("Compaction skipped: " .. tostring(msg), "warning")
+						end
+					elseif type(res) == "table" and res.status == "nothing_to_compact" then
+						ui.notify("Compaction skipped: nothing to compact", "warning")
 					end
 					mare.ui.working(nil)
 				end)
@@ -249,9 +275,9 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 	end)
 end
 
-function M.setup(ctx, cfg, S, metrics, compact)
-	setup_model_admission(ctx, S, metrics, compact)
-	setup_auto_compaction(ctx, cfg, S, metrics, compact)
+function M.setup(ctx, cfg, S, metrics, compact, run_compact)
+	setup_model_admission(ctx, S, metrics, run_compact)
+	setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 	setup_ui_and_command(ctx, S, metrics, compact)
 end
 

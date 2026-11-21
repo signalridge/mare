@@ -117,7 +117,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 | グループ | メソッド |
 |---|---|
 | セッション | `session.create`、`session.load` `{session_id}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_entry?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
-| プロンプト | `prompt`、`prompt.try`、`steer` `{text}`、`follow_up` `{text}`、`abort`、`compact` `{instructions?}`、`agent.list_messages` `{session_id}`、`agent.queue_*` |
+| プロンプト | `agent.prompt` `{session_id, input}`、`agent.wait` `{session_id, turn_id?}`、`agent.steer` `{session_id, input}`、`agent.cancel` `{session_id}`、`agent.continue` `{session_id}`、`agent.get` `{session_id}`、`agent.list_messages` `{session_id}`、`agent.list_queue` / `agent.update_queued` / `agent.delete_queued`、`compact.run` `{session_id, instructions?}` |
 | 状態 | `state.get`、`state.snapshot`、`state.compare_exchange`、`status.get`、`models.list`、`flags.list`、`flags.get`、`workspace.get` `{cwd}`、`workspace.set_trust` `{cwd, trusted, save?}`、`commands.run` `{line}` |
 | オプション | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
 | 拡張 | `events.list`、`events.subscribe` `{session_id?, session_epoch?, last_seq?, include?, exclude?}`、`baseline.read`、`tools.register` `{tools, scope?, session_id?}`、`hooks.subscribe` `{event, callbacks: ["handle"], ...}`、`providers.register` |

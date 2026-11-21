@@ -333,23 +333,24 @@ pub(super) async fn serve_inner<R, W>(
                     // a request that reaches the plugin tree waits out a reload in progress, so it
                     // never runs against a tree half reloaded (the kernel's reload barrier; the
                     // whole Host::reload_all holds it); cancelling the request ends the wait
-                    let settled = envelope::reload_settled(&c, &method, cancel.clone());
+                    let agent_work = super::access::AGENT_WORK.contains(&method.as_str())
+                        || envelope::is_agent_service_work(&method, &params);
+                    let settled = envelope::reload_settled(&c, &method, &params, cancel.clone());
                     let request = REQUEST_CANCEL.scope(cancel, async {
                         settled.await?;
                         Ok::<_, proto::RpcError>(handle_with_activations(&c, &method, &params).await)
                     });
-                    let (mut outcome, activations) =
-                        if c.is_owner() || super::access::AGENT_WORK.contains(&method.as_str()) {
-                            match request.await {
-                                Ok((res, acts)) => (res, acts),
-                                Err(e) => (Err(e), Vec::new()),
-                            }
-                        } else {
-                            match mare_shared::authority::scope(super::services::grant(&c), request).await {
-                                Ok((res, acts)) => (res, acts),
-                                Err(e) => (Err(e), Vec::new()),
-                            }
-                        };
+                    let (mut outcome, activations) = if c.is_owner() || agent_work {
+                        match request.await {
+                            Ok((res, acts)) => (res, acts),
+                            Err(e) => (Err(e), Vec::new()),
+                        }
+                    } else {
+                        match mare_shared::authority::scope(super::services::grant(&c), request).await {
+                            Ok((res, acts)) => (res, acts),
+                            Err(e) => (Err(e), Vec::new()),
+                        }
+                    };
                     if !c.closed.get() && c.flush_events().await {
                         c.refresh_post_flush_filter_outcome(&mut outcome, &activations);
                         let reply = match outcome {
@@ -442,7 +443,7 @@ pub(super) async fn serve_inner<R, W>(
                 };
                 if conn.output_lost.get() && busy {
                     if let Some(id) = state.get("turn_id").and_then(J::as_str)
-                        && host.supports_abort_turn()
+                        && host.kernel.service_method("agent", "cancel").is_some()
                     {
                         let _ = host.abort_turn(id).await;
                     } else {

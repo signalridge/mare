@@ -1,8 +1,8 @@
 //! `request/build` through RPC host hooks on the real agent path: primary and fallback requests,
 //! model descriptions with functional parameter rules, numeric re-encoding by the hook client,
 //! fail-closed conversion (checked waterfall), and the RPC event stream (`events.subscribe`).
+pub(super) use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 pub(super) use super::*;
-pub(super) use crate::rpc::rpc_harness::{HOST_LOCK, TestRpc, rpc_read, rpc_send};
 
 pub(super) type Reader = BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>;
 pub(super) type Writer = tokio::io::WriteHalf<tokio::io::DuplexStream>;
@@ -30,7 +30,8 @@ pub(super) async fn rig_with_peer_hooks(events: Option<serde_json::Value>, peer_
             "model": "primary/m",
             "fallback_models": ["fallback/m"],
             "plugins": { "permissions": { "enabled": false } },
-            "peer": { "allow": if peer_hooks { vec!["prompt", "hooks.subscribe"] } else { vec!["prompt"] } },
+            "peer": { "allow": if peer_hooks { vec!["agent.prompt", "agent.wait", "hooks.subscribe"] } else { vec!["agent.prompt", "agent.wait"] } },
+            "public_events": if peer_hooks { vec!["request/build"] } else { vec![] },
         }),
         load_init: false,
         project_trusted: false,
@@ -39,7 +40,11 @@ pub(super) async fn rig_with_peer_hooks(events: Option<serde_json::Value>, peer_
     })
     .await
     .unwrap();
-    let TestRpc { server, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
+    let (client, server) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server);
+    let server = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+    let (cr, mut cw) = tokio::io::split(client);
+    let mut cr = BufReader::new(cr);
     let mut call = async |id: i64, method: &str, params: serde_json::Value, cr: &mut Reader| {
         rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await;
         loop {
@@ -201,7 +206,7 @@ async fn rpc_request_build_preserves_model_functional_rules_and_streams_events()
             );
             // Barrier: every reply waits until the events queued before it are delivered
             // (`flush_events`), and a failed stream sends `stream.failed` and never this reply.
-            // So everything the finished request queued (turn/completed included) is read up to here.
+            // So everything the finished request queued (agent/end included) is read up to here.
             stream_intact_through_reply(&mut cr, &mut cw).await;
             finish(host, server).await;
         })
@@ -329,16 +334,24 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
             in_request.set("output_schema", compiled).unwrap();
             assert!(mare_shared::lua::strict_lua_to_json(lua, mlua::Value::Table(in_request)).is_err());
 
-            let TestRpc { server: peer_task, cr: mut pr, cw: mut pw, .. } = TestRpc::connect_peer(host.clone(), None);
+            let (client, peer_server) = tokio::io::duplex(1 << 20);
+            let (sr, sw) = tokio::io::split(peer_server);
+            let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
+            let (pr, mut pw) = tokio::io::split(client);
+            let mut pr = BufReader::new(pr);
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
             while rpc_read(&mut pr).await["id"] != 1 {}
             rpc_send(
                 &mut pw,
-                json!({"jsonrpc":"2.0","id":2,"method":"prompt",
-                       "params":{"text":"go","wait":true,"outputSchema":schema}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt",
+                       "params":{"session_id":sid,"input":"go","output_schema":schema}}),
             )
             .await;
-            let reply = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            let start_reply = tokio::time::timeout(std::time::Duration::from_secs(60), async {
                 loop {
                     let msg = read_until_eof(&mut pr).await.expect("EOF before the prompt reply");
                     if msg["id"] == 2 {
@@ -348,9 +361,34 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
             })
             .await
             .expect("no prompt reply");
+            let reply = if let Some(turn_id) = start_reply["result"]["turn_id"].as_str() {
+                rpc_send(
+                    &mut pw,
+                    json!({"jsonrpc":"2.0","id":3,"method":"agent.wait",
+                           "params":{"session_id":sid,"turn_id":turn_id}}),
+                )
+                .await;
+                tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                    loop {
+                        let msg = read_until_eof(&mut pr).await.expect("EOF before the wait reply");
+                        if msg["id"] == 3 {
+                            return msg;
+                        }
+                    }
+                })
+                .await
+                .expect("no wait reply")
+            } else {
+                start_reply
+            };
             let text = reply.to_string();
-            assert!(!text.contains("invalid outputSchema"), "the schema itself is valid: {reply}");
-            assert!(text.contains("request/build") && text.contains("conversion failed"), "{reply}");
+            assert!(!text.contains("invalid output_schema"), "the schema itself is valid: {reply}");
+            assert!(
+                (text.contains("request/build") && text.contains("conversion failed"))
+                    || (reply["error"]["data"]["code"] == "invalid_arguments"
+                        && text.contains("schema validation resource limit exceeded")),
+                "{reply}"
+            );
             let sent: Vec<String> = lua.load("return SENT").eval().unwrap();
             assert!(sent.is_empty(), "provider requests were sent: {sent:?}");
 

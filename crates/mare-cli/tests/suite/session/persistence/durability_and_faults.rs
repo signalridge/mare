@@ -970,7 +970,7 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
                 "expected M8 error on duplicate id: " .. tostring(err_dup))
 
             -- Real prompt goes through SPI, never agent/persist bus listener
-            local res = A:prompt("via spi")
+            local res = A:wait(A:prompt("via spi").turn_id)
             assert(res and not res.error, tostring(res and res.error))
             assert(not bus_called, "agent/persist listener must never be invoked")
 
@@ -1052,7 +1052,7 @@ async fn partial_session_stays_unexpanded_across_agent_writes_and_tool_normaliza
             local orig_read = mare.store.read
             mare.store.read_snapshot = function(...) full_reads = full_reads + 1; return orig_snap(...) end
             mare.store.read = function(...) full_reads = full_reads + 1; return orig_read(...) end
-            local res = A:prompt("next turn with tool")
+            local res = A:wait(A:prompt("next turn with tool").turn_id)
             assert(S:record("lazy/probe", { x = 1 }, { id = "lazy-custom-1", persist = true }))
             local ok_dup = S:record("lazy/probe", { x = 2 }, { id = "lazy-custom-1" }) == true
             -- Partial entries remain tail-only when expand=false

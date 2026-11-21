@@ -109,19 +109,22 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
         wait_until(WAIT_SECS, "the skill prompt", || {
             let h = h.clone();
             async move {
-                eval::<bool>(&h, r#"return mare.json.encode(A:messages()):find("FULL-SPEC-BODY", 1, true) ~= nil"#)
-                    .await
+                eval::<bool>(
+                    &h,
+                    r#"return mare.json.encode(A:list_messages().data):find("FULL-SPEC-BODY", 1, true) ~= nil"#,
+                )
+                .await
             }
         })
         .await;
-        let sent: String = eval(&h, "return A:messages()[1].content[1].text").await;
+        let sent: String = eval(&h, "return A:list_messages().data[1].content[1].text").await;
         assert!(!sent.contains("argument-hint") && sent.ends_with("42"), "{sent}");
 
         // the skill commands follow the commands service: a new one (/reload commands) gets them
         // again, though context (its optional dependent) does not restart
         wait_until(WAIT_SECS, "the skill prompt's turn to end", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return not A:busy()").await }
+            async move { eval::<bool>(&h, "return not A:get().busy").await }
         })
         .await;
         h.kernel.reload(Some("commands")).await.unwrap();
@@ -265,10 +268,10 @@ async fn prompt_templates_read_yaml_frontmatter_and_show_the_argument_hint() {
         exec(&h, r#"CMD:run("/explain src/a.rs")"#).await;
         wait_until(WAIT_SECS, "the template prompt", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return #A:messages() > 0").await }
+            async move { eval::<bool>(&h, "return #A:list_messages().data > 0").await }
         })
         .await;
-        let sent: String = eval(&h, "return A:messages()[1].content[1].text").await;
+        let sent: String = eval(&h, "return A:list_messages().data[1].content[1].text").await;
         assert_eq!(sent.trim(), "REVIEW src/a.rs now");
         h.shutdown().await;
     })
@@ -374,7 +377,7 @@ async fn context_file_refs_attach_quoted_paths_and_say_why_others_were_not() {
         .await;
         assert!(items.contains(r#"@\"my notes.txt\" "#), "{items}");
         h.prompt(r#"see @"my notes.txt", @missing.txt @bin.dat @huge.txt @second.txt"#, json!({})).await.unwrap();
-        let text: String = eval(&h, "return mare.json.encode(A:messages()[1].content)").await;
+        let text: String = eval(&h, "return mare.json.encode(A:list_messages().data[1].content)").await;
         assert!(text.contains(r#"<file path=\"my notes.txt\">\nNOTES-CONTENT"#), "{text}");
         assert!(text.contains("[@missing.txt not attached: no such file"), "{text}");
         assert!(text.contains("[@bin.dat not attached: binary file"), "{text}");
@@ -456,7 +459,7 @@ async fn context_file_refs_obey_tool_before_when_permissions_disabled() {
         )
         .await;
         h.prompt(r#"check @denied.txt @asked.txt @errored.txt @sandboxed.txt @allowed.txt"#, json!({})).await.unwrap();
-        let text: String = eval(&h, "return mare.json.encode(A:messages()[1].content)").await;
+        let text: String = eval(&h, "return mare.json.encode(A:list_messages().data[1].content)").await;
         assert!(!text.contains("DENIED-SECRET"), "deny hook leaked content: {text}");
         assert!(!text.contains("ASKED-SECRET"), "ask hook leaked content: {text}");
         assert!(!text.contains("ERRORED-SECRET"), "erroring hook leaked content: {text}");
@@ -605,6 +608,42 @@ async fn cfg_root_lua_skips_rejected_mare_symlink_even_with_sibling_mcp() {
         assert!(!has_bad_prompt, "rejected .mare/prompts must not load");
         assert!(mcp_listing.contains("good_top"), "valid .mcp.json must still load: {mcp_listing}");
         assert!(!mcp_listing.contains("evil_dot"), "rejected .mare/mcp.json must not load: {mcp_listing}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// API6 `context` contract: registering methods (`section`, `suppress_runtime`, `suppress`,
+/// `variable`) return idempotent disposers and the full contract omits no live methods.
+#[tokio::test]
+async fn context_contract_registration_methods_return_idempotent_disposers() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = context_host(&env, json!({})).await;
+        let ok: bool = eval(
+            &h,
+            r#"
+            assert(mare.contracts.permitted("context", "report"), "context.report in contract")
+            assert(mare.contracts.permitted("context", "skill_problems"), "context.skill_problems in contract")
+            local m = { id = "echo", provider = "faux" }
+            local rel_var = X:variable("custom_tag", function() return "V1" end)
+            local rel_sec = X:section({ name = "dyn_sec", text = "TAG={{custom_tag}}" })
+            assert(require("mare_lib").callable(rel_var), "context.variable must return a disposer")
+            assert(X:system_prompt(m):find("TAG=V1", 1, true) ~= nil)
+            local rel_rem = X:suppress("dyn_sec")
+            assert(require("mare_lib").callable(rel_rem), "context.suppress must return a disposer")
+            assert(X:system_prompt(m):find("TAG=V1", 1, true) == nil)
+            rel_rem()
+            rel_rem()
+            assert(X:system_prompt(m):find("TAG=V1", 1, true) ~= nil)
+            rel_sec()
+            rel_var()
+            rel_var()
+            return true
+            "#,
+        )
+        .await;
+        assert!(ok);
         h.shutdown().await;
     })
     .await

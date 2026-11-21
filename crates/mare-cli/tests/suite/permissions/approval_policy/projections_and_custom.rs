@@ -15,9 +15,25 @@ async fn queued_follow_up_with_registered_value_stays_projected_after_steer_cons
             C.cordis:on("queue/changed", function(q)
                 queues[#queues + 1] = mare.json.encode(q)
             end)
+            local hold_tx, hold_rx = mare.task.channel()
+            local rel_tx, rel_rx = mare.task.channel()
+            C.cordis:get("policy"):voter("request/ready", function()
+                if hold_tx then
+                    local tx = hold_tx
+                    hold_tx = nil
+                    tx:send(true)
+                    rel_rx:recv()
+                    return { decision = "deny", reason = "gate" }
+                end
+            end)
             local agent = C.cordis:get("agent")
+            local held_turn = agent:prompt("hold")
+            hold_rx:recv()
             agent:steer("steer message")
-            agent:follow_up("follow with " .. secret)
+            agent:prompt("follow with " .. secret, { when_busy = "queue" })
+            agent:cancel({ turn_id = held_turn.turn_id, clear_queue = false })
+            rel_tx:send(true)
+            agent:wait(held_turn.turn_id)
             -- Consume only steer via prompt/consume or check all emitted queue snapshots
             assert(#queues >= 2)
             for _, encoded in ipairs(queues) do
@@ -78,15 +94,12 @@ async fn prompt_content_and_busy_custom_follow_up_project_registered_values_in_p
                 end,
             })
             local agent = C.cordis:get("agent")
-            local done_tx, done_rx = mare.task.channel()
-            mare.task.spawn(function()
-                local res = agent:prompt("ignored", {
-                    content = mare.json.array({ { type = "text", text = "structured " .. secret } }),
-                })
-                done_tx:send(res)
-            end)
+            local turn = agent:submit("ignored", {
+                content = mare.json.array({ { type = "text", text = "structured " .. secret } }),
+            })
             tool_entered_rx:recv()
-            agent:follow_up("follow", {
+            agent:submit("follow", {
+                when_busy = "queue",
                 custom_message = {
                     role = "custom",
                     custom_type = "test/followup",
@@ -95,7 +108,7 @@ async fn prompt_content_and_busy_custom_follow_up_project_registered_values_in_p
                 },
             })
             tool_release_tx:send(true)
-            local res = done_rx:recv()
+            local res = agent:wait(turn.turn_id)
             assert(not res.error, "prompt failed: " .. tostring(res.error))
             for _, entry in ipairs(PUBLIC_PAYLOADS) do
                 assert(not entry:find(secret, 1, true), "raw secret leaked in public event: " .. entry)

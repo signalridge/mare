@@ -73,6 +73,8 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/approvals.lua", mare_macro::preset_text!("types/mare/services/approvals.lua")),
         ("mare/services/agent.lua", mare_macro::preset_text!("types/mare/services/agent.lua")),
         ("mare/services/agent.gen.lua", mare_macro::preset_text!("types/mare/services/agent.gen.lua")),
+        ("mare/services/compact.gen.lua", mare_macro::preset_text!("types/mare/services/compact.gen.lua")),
+        ("mare/services/context.gen.lua", mare_macro::preset_text!("types/mare/services/context.gen.lua")),
         ("mare/services/commands.gen.lua", mare_macro::preset_text!("types/mare/services/commands.gen.lua")),
         ("mare/services/baseline.gen.lua", mare_macro::preset_text!("types/mare/services/baseline.gen.lua")),
         ("mare/services/conversations.lua", mare_macro::preset_text!("types/mare/services/conversations.lua")),
@@ -85,6 +87,8 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/contracts/schema.lua", mare_macro::preset_text!("types/mare/services/contracts/schema.lua")),
         ("mare/services/contracts/events.lua", mare_macro::preset_text!("types/mare/services/contracts/events.lua")),
         ("mare/services/contracts/agent.lua", mare_macro::preset_text!("types/mare/services/contracts/agent.lua")),
+        ("mare/services/contracts/compact.lua", mare_macro::preset_text!("types/mare/services/contracts/compact.lua")),
+        ("mare/services/contracts/context.lua", mare_macro::preset_text!("types/mare/services/contracts/context.lua")),
         (
             "mare/services/contracts/commands.lua",
             mare_macro::preset_text!("types/mare/services/contracts/commands.lua"),
@@ -178,6 +182,8 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
         mare_macro::preset_text!("types/mare/services/contracts/events.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/names.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/agent.lua"),
+        mare_macro::preset_text!("types/mare/services/contracts/compact.lua"),
+        mare_macro::preset_text!("types/mare/services/contracts/context.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/commands.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/fs.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/hooks.lua"),
@@ -399,12 +405,12 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     )
     .set_name("@core/table")
     .exec()?;
-    // mare._where(): "file:line" of the nearest caller outside the core prelude (for `/config`
+    // mare.caller_site(): "file:line" of the nearest caller outside the core prelude (for `/config`
     // sources, Neovim `:verbose set` style). The debug library isn't loaded, so ask mlua.
-    // `mare._where(skip)` skips that many more frames first: a plugin's `config_api` function
+    // `mare.caller_site(skip)` skips that many more frames first: a plugin's `config_api` function
     // names its caller's line, not its own.
     mare.set(
-        "_where",
+        "caller_site",
         lua.create_function(|lua, skip: Option<usize>| {
             for level in 1 + skip.unwrap_or(0).min(16)..32 {
                 let found = lua.inspect_stack(level, |d| {
@@ -880,6 +886,16 @@ mod tests {
         assert!(events_lua.contains("item/started {turn_id?, item_id, step_id?, item}"));
         assert!(events_lua.contains("item/delta {turn_id, item_id, kind, delta, offset, call_id?, partial?, event?}"));
         assert!(events_lua.contains("item/completed {turn_id?, item_id, status, item?, item_omitted?}"));
+    }
+
+    #[test]
+    fn compact_contract_has_one_run_entry() {
+        let lua = super::new_lua().unwrap();
+        let contracts: mlua::Table = lua.load(super::service_contracts_lua().as_ref()).eval().unwrap();
+        let compact: mlua::Table = contracts.get("compact").unwrap();
+        let methods: mlua::Table = compact.get("methods").unwrap();
+        assert!(methods.get::<Option<mlua::Table>>("run").unwrap().is_some());
+        assert!(methods.get::<Option<mlua::Table>>("run_internal").unwrap().is_none());
     }
 
     #[test]

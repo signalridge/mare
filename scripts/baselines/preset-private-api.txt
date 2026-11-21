@@ -27,7 +27,6 @@ crates/mare-config/preset/config_api.lua:mare._sensitive_config:4
 crates/mare-config/preset/config_api.lua:mare._sources:7
 crates/mare-config/preset/config_api.lua:mare._validate_options:1
 crates/mare-config/preset/config_api.lua:mare._warnings:2
-crates/mare-config/preset/config_api.lua:mare._where:2
 crates/mare-config/preset/config_api_ui_layout.lua:mare._closest:1
 crates/mare-config/preset/config_api_validate.lua:mare._check_config:1
 crates/mare-config/preset/config_api_validate.lua:mare._closest:4

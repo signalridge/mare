@@ -5,10 +5,8 @@ crates/mare-host/src/agent/inheritance.rs:permissions
 crates/mare-host/src/agent/runtime.rs:agent
 crates/mare-host/src/agent/runtime.rs:session
 crates/mare-host/src/agent/runtime.rs:tools
-crates/mare-host/src/agent/runtime.rs:tools
 crates/mare-host/src/agent/runtime.rs:usage
 crates/mare-host/src/agent_registry.rs:usage
-crates/mare-host/src/approvals/child.rs:agent
 crates/mare-host/src/approvals/child.rs:approvals
 crates/mare-host/src/approvals/child.rs:approvals
 crates/mare-host/src/approvals/child.rs:session

@@ -27,7 +27,7 @@ async fn startup_input_stays_in_the_editor_until_the_resume_picker_settles() {
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         pump_until(&mut vt, &mut parser, "the prompt never ran", |vt, _| vt.turns_ended() > 0).await;
         global(&vt.host, "AG", vt.host.service_table("agent").unwrap());
-        let messages: String = eval(&vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        let messages: String = eval(&vt.host, "return mare.json.encode(AG:list_messages().data)").await;
         assert!(messages.contains("earlier context") && messages.contains("typed early"), "{messages}");
         vt.host.shutdown().await;
     })
@@ -64,7 +64,7 @@ async fn startup_input_is_not_sent_while_project_trust_is_undecided() {
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         pump_until(&mut vt, &mut parser, "the prompt never ran", |vt, _| vt.turns_ended() > 0).await;
         global(&vt.host, "AG", vt.host.service_table("agent").unwrap());
-        let messages: String = eval(&vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        let messages: String = eval(&vt.host, "return mare.json.encode(AG:list_messages().data)").await;
         assert!(messages.contains("typed while trusting"), "{messages}");
         vt.host.shutdown().await;
     })
@@ -85,7 +85,7 @@ async fn startup_input_is_not_sent_when_resume_fails() {
         assert_eq!(vt.turns_ended(), 0, "prompt ran despite failed resume");
         assert_eq!(vt.editor_text(), "must not be sent", "the text stays in the input box");
         global(&vt.host, "AG", vt.host.service_table("agent").unwrap());
-        let messages: String = eval(&vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        let messages: String = eval(&vt.host, "return mare.json.encode(AG:list_messages().data)").await;
         assert!(!messages.contains("must not be sent"), "{messages}");
         vt.host.shutdown().await;
     })
@@ -180,7 +180,7 @@ async fn cancelled_resume_picker_starts_a_new_session() {
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         pump_until(&mut vt, &mut parser, "the prompt never ran", |vt, _| vt.turns_ended() > 0).await;
         global(&vt.host, "AG", vt.host.service_table("agent").unwrap());
-        let messages: String = eval(&vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        let messages: String = eval(&vt.host, "return mare.json.encode(AG:list_messages().data)").await;
         assert!(messages.contains("after cancel") && !messages.contains("earlier context"), "{messages}");
         vt.host.shutdown().await;
     })
@@ -245,7 +245,7 @@ async fn blocked_startup_runs_slash_commands_and_new_unblocks_it() {
         pump_until(&mut vt, &mut parser, "the prompt never ran", |vt, _| vt.turns_ended() > 0).await;
         assert_eq!(eval::<i64>(&vt.host, "return UI_READY").await, 1, "ui/ready once the block lifted");
         global(&vt.host, "AG", vt.host.service_table("agent").unwrap());
-        let messages: String = eval(&vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        let messages: String = eval(&vt.host, "return mare.json.encode(AG:list_messages().data)").await;
         assert!(messages.contains("after new") && !messages.contains("refused prompt"), "{messages}");
         vt.host.shutdown().await;
     })

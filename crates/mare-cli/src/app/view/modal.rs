@@ -255,7 +255,7 @@ impl App {
             let (list, scroll) = frame::list_items(&rows, highlighted, true, cap_h.min(total.max(1)), inner, theme);
             (list, scroll, n)
         };
-        let decode_frame = |comp: &str, v: mlua::Value| -> Option<super::lua_components::ModalFrameSpec> {
+        let decode_frame = |comp: &str, title: &str, v: mlua::Value| -> Option<super::lua_components::ModalFrameSpec> {
             let mlua::Value::Table(t) = v else {
                 self.record_component_failure(comp, "frame", "expected table");
                 return None;
@@ -264,12 +264,14 @@ impl App {
             let spans = |k: &str| {
                 t.get::<mlua::Value>(k)
                     .ok()
+                    .filter(|v| !v.is_nil())
                     .and_then(|v| mare_binding::ui::node_from(theme, v).ok())
                     .map(super::lua_components::node_spans)
             };
             let st = |k: &str, d: &str| t.get::<Option<String>>(k).ok().flatten().unwrap_or_else(|| d.into());
             Some(super::lua_components::ModalFrameSpec {
-                title: spans("title").unwrap_or_default(),
+                title: spans("title")
+                    .unwrap_or_else(|| vec![Span::styled(title.to_string(), theme.style("MareTitle"))]),
                 border: st("border", "MareBorderActive"),
                 footer_style: st("footer_style", "MareDim"),
                 search: spans("search").unwrap_or_default(),
@@ -467,7 +469,7 @@ impl App {
                 let key = format!("{}|Help|{searching}", mare_shared::style::theme_gen());
                 let arg = serde_json::json!({ "title": "Keys", "tabs": [], "tab": 1, "searching": searching });
                 let fr = super::lua_components::cached(&self.component_caches.modal_frame, key, || {
-                    self.lua_component("HelpModal", "frame", &[arg]).and_then(|v| decode_frame("HelpModal", v))
+                    self.lua_component("HelpModal", "frame", &[arg]).and_then(|v| decode_frame("HelpModal", "Keys", v))
                 });
                 if let Some(fr) = fr {
                     let mut l = Line::new(fr.search.clone());
@@ -512,11 +514,17 @@ impl App {
                     editor.render(iw, theme, &opts)
                 };
                 pop_cursor = Some((r.cursor.0 as usize, r.cursor.1 as usize));
-                let key = format!("{}|Input|{title}|{secret}|{placeholder}", mare_shared::style::theme_gen());
-                let arg = serde_json::json!({ "title": title, "placeholder": placeholder, "secret": secret });
-                if let Some(fr) = super::lua_components::cached(&self.component_caches.modal_frame, key, || {
-                    self.lua_component("InputModal", "frame", &[arg]).and_then(|v| decode_frame("InputModal", v))
-                }) {
+                let fr = if *secret {
+                    None
+                } else {
+                    let key = format!("{}|Input|{title}|{placeholder}", mare_shared::style::theme_gen());
+                    let arg = serde_json::json!({ "title": title, "placeholder": placeholder, "secret": false });
+                    super::lua_components::cached(&self.component_caches.modal_frame, key, || {
+                        self.lua_component("InputModal", "frame", &[arg])
+                            .and_then(|v| decode_frame("InputModal", title, v))
+                    })
+                };
+                if let Some(fr) = fr {
                     let mut o = frame::BoxOpts::new(set, theme.style(&fr.border));
                     o.title = fr.title;
                     boxed = frame::boxed(&r.lines, pop_w, &o);
@@ -548,7 +556,7 @@ impl App {
                 let arg =
                     serde_json::json!({ "title": title, "total": lines.len(), "shown": shown.len(), "scroll": sc });
                 if let Some(fr) = super::lua_components::cached(&self.component_caches.modal_frame, key, || {
-                    self.lua_component("InfoModal", "frame", &[arg]).and_then(|v| decode_frame("InfoModal", v))
+                    self.lua_component("InfoModal", "frame", &[arg]).and_then(|v| decode_frame("InfoModal", title, v))
                 }) {
                     let mut o = frame::BoxOpts::new(set, theme.style(&fr.border));
                     o.title = fr.title;

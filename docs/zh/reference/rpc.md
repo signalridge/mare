@@ -8,18 +8,44 @@
 
 ## 方法（客户端 → mare）
 
-### `abort`
+### agent
 
-Interrupt the active turn and cancel any pending `callback.call`.
+#### `agent.cancel`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `requestId` | `string \| null` |  | Idempotency key: a repeated `abort` with the same `requestId` in the same session returns the original cancelled inputs without cancelling a newer turn or clearing newer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`. |
+| `clear_queue` | `boolean` |  |  |
+| `mode` | `"cancel" \| "halt"` |  |  |
+| `reason` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `turn_id` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
 
-结果: `AbortResult`
+结果:
 
-### agent
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `duplicate` | `boolean` |  |  |
+| `removed` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_id: string, lane: "steer" \| "follow_up", text: string }[]` | 是 |  |
+| `turn_id` | `string` |  |  |
+
+#### `agent.continue`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `effort` | `string` |  |  |
+| `expected_session` | `{ session_epoch: string, session_id: string }` |  |  |
+| `output_schema` | `object` |  |  |
+| `source` | `string` |  |  |
+| `system` | `string` |  |  |
+| `tools` | `string \| object[]` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `turn_id` | `string` | 是 |  |
 
 #### `agent.delete_queued`
 
@@ -28,20 +54,35 @@ Interrupt the active turn and cancel any pending `callback.call`.
 | `input_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
 
+结果: `object`
+
+#### `agent.get`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
 结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped. |
-| `delivery` | `"steer" \| "follow_up"` | 是 | Delivery lane (`steer` or `follow_up`). |
-| `images` | `{ mime: string, path?: string, size?: integer }[]` | 是 | Queued image attachment metadata. |
-| `input_id` | `string` | 是 | Stable queued input id. |
-| `text` | `string` | 是 | Queued input text. |
+| `activity` | `{ extra: object, extra_errors: object }` |  |  |
+| `busy` | `boolean` | 是 |  |
+| `effort` | `string` |  |  |
+| `interrupted` | `boolean` |  |  |
+| `message_count` | `integer` |  |  |
+| `model` | `string` |  |  |
+| `queued` | `integer` | 是 |  |
+| `session_id` | `string` |  |  |
+| `turn_cancelled` | `boolean` |  |  |
+| `turn_id` | `string` |  |  |
 
 #### `agent.list_messages`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
 
 结果:
@@ -49,20 +90,9 @@ Interrupt the active turn and cancel any pending `callback.call`.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `object[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
-#### `agent.queue_clear`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `session_id` | `string` | 是 |  |
-
-结果:
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `cancelled` | `{ content?: object[], delivery: "steer" \| "follow_up", images: { mime: string, path?: string, size?: integer }[], input_id: string, text: string }[]` | 是 |  |
-
-#### `agent.queue_list`
+#### `agent.list_queue`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -72,7 +102,94 @@ Interrupt the active turn and cancel any pending `callback.call`.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `data` | `{ content?: object[], delivery: "steer" \| "follow_up", images: { mime: string, path?: string, size?: integer }[], input_id: string, text: string }[]` | 是 |  |
+| `data` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_id: string, lane: "steer" \| "follow_up", text: string }[]` | 是 |  |
+
+#### `agent.prompt`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `effort` | `string` |  |  |
+| `expected_session` | `{ session_epoch: string, session_id: string }` |  |  |
+| `input` | `string \| object[]` | 是 |  |
+| `output_schema` | `object` |  |  |
+| `request_id` | `string` |  |  |
+| `source` | `string` |  |  |
+| `system` | `string` |  |  |
+| `tools` | `string \| object[]` |  |  |
+| `when_busy` | `"queue" \| "reject"` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `duplicate` | `boolean` |  |  |
+| `input_id` | `string` |  |  |
+| `status` | `"started" \| "queued"` | 是 |  |
+| `turn_id` | `string` |  |  |
+
+#### `agent.steer`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `expected_turn_id` | `string` |  |  |
+| `input` | `string \| object[]` | 是 |  |
+| `request_id` | `string` |  |  |
+| `source` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `duplicate` | `boolean` |  |  |
+| `input_id` | `string` | 是 |  |
+
+#### `agent.update_queued`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `input` | `string \| object[]` |  |  |
+| `input_id` | `string` | 是 |  |
+| `lane` | `"steer" \| "follow_up"` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped (preserved on cancel). |
+| `images` | `{ data?: string, mime: string, path?: string, size?: integer }[]` | 是 | Queued image attachments. |
+| `input_id` | `string` | 是 | Stable queued input id. |
+| `lane` | `"steer" \| "follow_up"` | 是 | Delivery lane (`steer` or `follow_up`). |
+| `text` | `string` | 是 | Queued input text. |
+
+#### `agent.wait`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `timeout_ms` | `integer` |  |  |
+| `turn_id` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `completed_at` | `integer` |  | Unix epoch milliseconds when the turn finished. |
+| `error` | `string` |  | Error message when `status` is `failed` or `cancelled`. |
+| `error_kind` | `string` |  | Classified failure kind when present. |
+| `messages` | `object[]` |  | Session messages visible at turn end. |
+| `not_sent` | `boolean` |  | True when the prompt failed before reaching the provider. |
+| `save_warning` | `string` |  | Quarantine/save failure warning when another error took precedence. |
+| `started_at` | `integer` | 是 | Unix epoch milliseconds when the turn started. |
+| `status` | `"completed" \| "cancelled" \| "failed" \| "running"` | 是 | Turn completion outcome (or `running` when `wait` timed out). |
+| `structured` | `any` |  | Validated structured output when `output_schema` was supplied. |
+| `termination_reason` | `string` |  | Turn termination reason (`stop`, `aborted`, `error`, etc.). |
+| `text` | `string` |  | Final assistant text produced during the turn. |
+| `timed_out` | `boolean` |  | True when `agent.wait` returned on `timeout_ms` before settlement. |
+| `turn_id` | `string` | 是 | Turn identifier. |
+| `usage` | `object` |  | Aggregated token/cost usage for the turn. |
 
 ### baseline
 
@@ -230,14 +347,27 @@ Interrupt the active turn and cancel any pending `callback.call`.
 |---|---|---|---|
 | `result` | `any` |  |  |
 
-### `compact`
+### compact
+
+#### `compact.run`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `instructions` | `string \| null` |  |  |
+| `instructions` | `string` |  |  |
+| `messages` | `object[]` |  |  |
+| `reason` | `"manual"` |  |  |
+| `summarize_only` | `boolean` |  |  |
+| `session_id` | `string` | 是 |  |
 
-结果: `EmptyResult`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `dropped` | `integer` |  |  |
+| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized"` | 是 |  |
+| `summary` | `string` |  |  |
+| `tokens_after` | `integer` | 是 |  |
+| `tokens_before` | `integer` | 是 |  |
 
 ### config
 
@@ -291,17 +421,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 无参数。
 
 结果: `FlagsListResult`
-
-### `follow_up`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `text` | `string` | 是 |  |
-| `attachments` | `Attachment[]` |  | (default `[]`) |
-| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
-
-结果: `EmptyResult`
 
 ### fs
 
@@ -843,36 +962,6 @@ take it over via the `peer/inbound` event. Never an approval.
 | `log` | `string[]` | 是 |  |
 | `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
-### prompt
-
-#### `prompt`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `text` | `string` | 是 |  |
-| `attachments` | `Attachment[]` |  | (default `[]`) |
-| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
-| `wait` | `boolean` |  | respond only when the run finished (result in `PromptResult.result`); otherwise respond immediately and follow progress through `event` notifications (default `false`) |
-| `requestId` | `string \| null` |  | Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns the original `turnId` instead of starting another turn; the same id with different content is an error (`REQUEST_ID_CONFLICT`). Non-empty and at most `PROMPT_REQUEST_ID_MAX_BYTES` (1024) UTF-8 bytes; an empty or longer id is rejected with `INVALID_PARAMS` before anything runs |
-| `outputSchema` | `any` |  | Optional JSON Schema that the final assistant output must conform to (`-32602` if malformed or agent is busy; final answer is validated into `result.structured` or fails with `error_kind = "invalid_output"`). |
-
-结果: `PromptResult`
-
-#### `prompt.try`
-
-Conditional whole-run idle admission. Never queues when the agent is busy.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `text` | `string` | 是 |  |
-| `session_id` | `string` | 是 |  |
-| `expected_epoch` | `string \| null` |  |  |
-| `attachments` | `Attachment[]` |  | (default `[]`) |
-| `options` | `TryPromptOptions` |  | (default `{}`) |
-
-结果: `TryPromptResult`
-
 ### providers
 
 #### `providers.register`
@@ -1364,17 +1453,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 无参数。
 
 结果: `mare.Status`
-
-### `steer`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `text` | `string` | 是 |  |
-| `attachments` | `Attachment[]` |  | (default `[]`) |
-| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
-
-结果: `EmptyResult`
 
 ### subagent
 

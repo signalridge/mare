@@ -164,7 +164,8 @@ return {
 			if require("mare_lib").session_usage_stale(S.svc.session, ev) then
 				S.usage_version = -1
 				if S.svc.usage then
-					local msgs = (ev and ev.messages) or ctx.agent:messages()
+					local ag = ctx.agent --[[@as mare.AgentSpi]]
+					local msgs = (ev and ev.messages) or ag:messages()
 					local ok, oh = pcall(metrics.overhead)
 					S.svc.usage:set_context(metrics.estimate(msgs) + (ok and oh or 0))
 				end
@@ -178,7 +179,7 @@ return {
 			end
 		end)
 
-		local compact = require("compact.service").create(ctx, cfg, S, metrics)
-		require("compact.hooks").setup(ctx, cfg, S, metrics, compact)
+		local compact, run_compact = require("compact.service").create(ctx, cfg, S, metrics)
+		require("compact.hooks").setup(ctx, cfg, S, metrics, compact, run_compact)
 	end,
 }

@@ -45,11 +45,9 @@ mod forward_approvals;
 mod forward_ui;
 mod host_tools;
 mod inbound;
-mod input_media;
 mod mcp;
 mod options;
 mod packages;
-mod prompt_dispatch;
 mod providers;
 #[cfg(test)]
 #[path = "rpc_harness_tests.rs"]
@@ -741,13 +739,11 @@ pub(crate) async fn call_service_checked(host: &Host, service: &str, method: &st
     call_service_inner(host, service, method, args, true).await
 }
 
-/// Active session identity `(id, session_epoch, internal generation)` from `EventLog` + `session.info`.
+/// Active session identity `(id, session_epoch)` from `EventLog` + `session.info`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SessionIdentity {
     pub id: String,
     pub session_epoch: String,
-    /// Internal-only generation token passed to Lua `expected_session` guards; never sent on wire.
-    pub generation: Option<String>,
 }
 
 impl SessionIdentity {
@@ -760,12 +756,17 @@ impl SessionIdentity {
             .and_then(J::as_str)
             .filter(|s| !s.is_empty());
         let id = info_id.map(str::to_string).or(ev_id)?;
-        let generation = info.as_ref().and_then(|v| v.get("generation")).and_then(J::as_str).map(str::to_string);
-        Some(Self { id, session_epoch: ev_epoch, generation })
+        let session_epoch = info
+            .as_ref()
+            .and_then(|v| v.get("session_epoch"))
+            .and_then(J::as_str)
+            .map(str::to_string)
+            .unwrap_or(ev_epoch);
+        Some(Self { id, session_epoch })
     }
 
     pub(super) fn expected_session(&self) -> Option<J> {
-        self.generation.as_deref().map(|generation| json!({ "session_id": self.id, "generation": generation }))
+        Some(json!({ "session_id": self.id, "session_epoch": self.session_epoch }))
     }
 }
 
@@ -880,27 +881,6 @@ async fn validate_registration_scope(
                 Ok(ResolvedRegistrationScope::All)
             }
         }
-    }
-}
-
-pub(crate) async fn call_service_scoped(
-    host: &Host,
-    service: &str,
-    method: &str,
-    args: Vec<J>,
-    session_scoped: bool,
-) -> Result<J, proto::RpcError> {
-    let req_cancel = request_cancel();
-    let session_cancel = session_scoped.then(|| host.session_cancel_token());
-    match mare_shared::cancel::or_cancel_both(
-        call_service(host, service, method, args),
-        &req_cancel,
-        session_cancel.as_ref(),
-    )
-    .await
-    {
-        Ok(res) => res.map_err(failure),
-        Err(_) => Err(proto::RpcError::core(proto::ErrorCode::Cancelled, format!("`{service}.{method}` cancelled"))),
     }
 }
 

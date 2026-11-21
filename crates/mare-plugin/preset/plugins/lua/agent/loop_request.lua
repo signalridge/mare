@@ -364,8 +364,14 @@ return function(D)
 			local max_rounds = cfg.max_overflow_compactions or 3
 			if S.overflow_rounds < max_rounds then
 				S.overflow_rounds = S.overflow_rounds + 1
-				local ok = K:run(nil, { cancel = S.token, reason = "overflow" })
-				if ok then
+				local reply = ctx.bus:waterfall("compact/overflow", {
+					cancel = function()
+						return S.token
+					end,
+				})
+				local called = type(reply) == "table" and reply.succeeded == true
+				local res = type(reply) == "table" and reply.res or nil
+				if called and type(res) == "table" and res.status == "compacted" then
 					if message_started and reset_id then
 						reset_id("failed", msg)
 					end

@@ -62,8 +62,7 @@ async fn minute_rate_limit_429_retries_without_compaction() {
         exec(
             &h,
             r#"COMPACTED = 0
-            K = C.cordis:get("compact")
-            K.run = function(_, opts) COMPACTED = COMPACTED + 1 return true end"#,
+            C.cordis:on("compact/overflow", function() COMPACTED = COMPACTED + 1 return { handled = true, succeeded = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } } end, { prepend = true })"#,
         )
         .await;
 

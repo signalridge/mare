@@ -903,14 +903,14 @@ mod tests {
     #[cfg(unix)]
     fn event_and_reply_in_order(event_first: bool) {
         let event = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"item/started"}}"#;
-        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"started":true}}"#;
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"status":"started"}}"#;
         let (first, second) = if event_first { (event, reply) } else { (reply, event) };
         let script = format!("IFS= read -r request; printf '%s\\n' '{first}' '{second}'");
         let mut cmd = Command::new("sh");
         cmd.args(["-c", &script]).stdin(Stdio::piped()).stdout(Stdio::piped());
         let child = ChildGroup::spawn(&mut cmd).unwrap();
         let mut client = RpcClient::from_child(child);
-        assert_eq!(client.call("prompt", json!({}))["started"], true);
+        assert_eq!(client.call("agent.prompt", json!({}))["status"], "started");
         assert_eq!(client.wait_event("item/started")["type"], "item/started");
         client.wait_exit();
     }

@@ -45,7 +45,7 @@ async fn step_participants_preview_and_commit_atomically() {
                 REQUESTS[#REQUESTS + 1] = { step_id = req.step_id, disclosures = seen }
                 return next()
             end)
-            local res = A:prompt("hello step")
+            local res = A:wait(A:prompt("hello step").turn_id)
             local st = A:step_state("demo.state")
             local tx_st = A:step_state("demo.tx")
             rm_state()
@@ -65,7 +65,7 @@ async fn step_participants_preview_and_commit_atomically() {
                 requests = REQUESTS,
                 state = st,
                 tx_state = tx_st,
-                msg_count = #A:messages(),
+                msg_count = #A:list_messages().data,
                 records = records,
                 disclosed_entries = disclosed_entries,
             })
@@ -113,7 +113,7 @@ async fn step_ready_denial_stops_the_run_before_any_request() {
                 return { decision = "deny", reason = "STEP_POLICY_REFUSAL" }
             end)
             C.cordis:on("request/build", function(req, next) BUILT = BUILT + 1 return next() end)
-            local res = A:prompt("hello")
+            local res = A:wait(A:prompt("hello").turn_id)
             return mare.json.encode({ error = res.error, built = BUILT,
                 records = #S:records("agent/step-state") })
         "#,
@@ -140,12 +140,12 @@ async fn required_participant_failure_fails_the_step_and_defer_failure_does_not(
             BUILT = 0
             C.cordis:on("request/build", function(req, next) BUILT = BUILT + 1 return next() end)
             local rm = A:step_participant("demo.required", function() error("PREPARE_BROKE") end)
-            local failed = A:prompt("first")
+            local failed = A:wait(A:prompt("first").turn_id)
             rm()
             local rm_defer = A:step_participant("demo.defer", function() error("DEFER_BROKE") end,
                 { failure_policy = "defer" })
             local rm_ok = A:step_participant("demo.ok", function(prev) return { n = 1 } end)
-            local ok = A:prompt("second")
+            local ok = A:wait(A:prompt("second").turn_id)
             rm_defer()
             rm_ok()
             return mare.json.encode({
@@ -225,9 +225,9 @@ async fn disclosure_and_step_state_project_registered_secrets() {
                         disclosures = {{ {{ source = "ctx", text = "diff: {raw_secret}" }} }},
                     }}
                 end, {{ output = "transaction" }})
-                local res = A:prompt("hello")
+                local res = A:wait(A:prompt("hello").turn_id)
                 rm()
-                local msgs = A:messages()
+                local msgs = A:list_messages().data
                 return mare.json.encode({{
                     err = res.error,
                     emitted = emitted,
@@ -272,10 +272,10 @@ async fn step_ready_denial_keeps_rejected_prompt_and_queue_out_of_history() {
                 end
                 return { decision = "allow" }
             end)
-            local denied = A:prompt("rejected-first-prompt")
-            local after_deny_len = #A:messages()
+            local denied = A:wait(A:prompt("rejected-first-prompt").turn_id)
+            local after_deny_len = #A:list_messages().data
             allow = true
-            local ok = A:prompt("accepted-second-prompt")
+            local ok = A:wait(A:prompt("accepted-second-prompt").turn_id)
             return mare.json.encode({
                 denied_error = denied.error,
                 after_deny_len = after_deny_len,
@@ -319,13 +319,13 @@ async fn step_committed_sees_disclosure_state_and_fires_for_pure_state_tx() {
                     disclosures = { { source = "hooks", text = "ctx" } },
                 }
             end, { output = "transaction" })
-            local r1 = A:prompt("first")
+            local r1 = A:wait(A:prompt("first").turn_id)
             rm_tx()
 
             local rm_st = A:step_participant("demo.state", function()
                 return { count = 7 }
             end)
-            local r2 = A:prompt("second")
+            local r2 = A:wait(A:prompt("second").turn_id)
             rm_st()
 
             return mare.json.encode({
@@ -353,7 +353,7 @@ async fn readonly_session_commits_required_disclosure_in_memory() {
         let env = TestEnv::new().await;
         let h_owner = env.host().faux(json!([{ "text": "seeded" }])).build().await;
         expose(&h_owner);
-        exec(&h_owner, r#"A:prompt("seed")"#).await;
+        exec(&h_owner, r#"A:wait(A:prompt("seed").turn_id)"#).await;
         let path: String = eval(&h_owner, "return S:info().path").await;
         h_owner.shutdown().await;
 
@@ -380,7 +380,7 @@ async fn readonly_session_commits_required_disclosure_in_memory() {
                     disclosures = { { source = "time", text = "now" } },
                 }
             end, { output = "transaction", failure_policy = "required" })
-            local res = A:prompt("hi")
+            local res = A:wait(A:prompt("hi").turn_id)
             rm()
             return mare.json.encode({ text = res.text, err = res.error })
         "#,
@@ -409,7 +409,7 @@ async fn step_ready_denial_on_second_step_preserves_follow_up_in_queue() {
             C.cordis:on("request/build", function(req, next)
                 if not queued_once then
                     queued_once = true
-                    A:follow_up("queued-follow-up")
+                    A:prompt("queued-follow-up", { when_busy = "queue" })
                 end
                 return next()
             end)
@@ -419,9 +419,12 @@ async fn step_ready_denial_on_second_step_preserves_follow_up_in_queue() {
                 end
                 return { decision = "allow" }
             end)
-            local res = A:prompt("first-step")
-            local q = A:queued().follow
-            local msgs = A:messages()
+            local res = A:wait(A:prompt("first-step").turn_id)
+            local q = {}
+            for _, item in ipairs(A:list_queue().data) do
+                if item.lane == "follow_up" then q[#q + 1] = item end
+            end
+            local msgs = A:list_messages().data
             return mare.json.encode({
                 err = res.error,
                 follow_len = #q,
@@ -470,14 +473,14 @@ async fn terminate_tool_preserves_stopping_and_follow_up_across_step_ready() {
                     return { message = "stopping-continue" }
                 end
             end)
-            local res1 = A:prompt("run-1")
-            local msgs1 = A:messages()
+            local res1 = A:wait(A:prompt("run-1").turn_id)
+            local msgs1 = A:list_messages().data
 
             local queued_once = false
             C.cordis:on("request/build", function(req, next)
                 if not queued_once then
                     queued_once = true
-                    A:follow_up("follow-after-terminate")
+                    A:prompt("follow-after-terminate", { when_busy = "queue" })
                 end
                 return next()
             end)
@@ -489,9 +492,12 @@ async fn terminate_tool_preserves_stopping_and_follow_up_across_step_ready() {
                 end
                 return { decision = "allow" }
             end)
-            local res2 = A:prompt("run-2")
-            local q2 = A:queued().follow
-            local msgs2 = A:messages()
+            local res2 = A:wait(A:prompt("run-2").turn_id)
+            local q2 = {}
+            for _, item in ipairs(A:list_queue().data) do
+                if item.lane == "follow_up" then q2[#q2 + 1] = item end
+            end
+            local msgs2 = A:list_messages().data
             return mare.json.encode({
                 res1_text = res1.text,
                 msgs1 = msgs1,

@@ -1,5 +1,6 @@
 use super::subscribe_replay::{
-    peer_raw_call, read_raw_until_agent_end, read_raw_until_idle, spawn_peer_rpc_fixture, wait_for_peer_raw,
+    peer_raw_call, read_raw_until_agent_end, read_raw_until_idle, rpc_prompt_wait, spawn_peer_rpc_fixture,
+    wait_for_peer_raw,
 };
 
 /// C3 acceptance (dsh `sdk-client.spec.ts:601`; Codex `thread_environments.rs:168`):
@@ -23,14 +24,14 @@ fn c3_filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filte
     );
 
     // Turn 1: capture end seq + epoch cleanly while connected, then disconnect before turn 2.
-    assert!(rpc.call("prompt", json!({ "text": "one", "wait": true })).get("error").is_none());
+    assert!(rpc_prompt_wait(&mut rpc, &session_id, "one").get("error").is_none());
     let live_t1 = read_raw_until_agent_end(&mut live_r);
     let last_t1 = &live_t1.last().unwrap().1["params"];
     let epoch = last_t1["session_epoch"].as_str().unwrap().to_string();
     let seq_t1 = last_t1["seq"].as_u64().unwrap();
 
     // Turn 2 runs while second peer is offline; primary `live_r` captures all unfiltered events.
-    assert!(rpc.call("prompt", json!({ "text": "two", "wait": true })).get("error").is_none());
+    assert!(rpc_prompt_wait(&mut rpc, &session_id, "two").get("error").is_none());
     let live_t2 = read_raw_until_agent_end(&mut live_r);
     let expected_filtered: Vec<(String, u64)> = live_t2
         .iter()
@@ -83,7 +84,7 @@ fn c3_filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filte
     let (narrow_ok, _) =
         peer_raw_call(&mut p_r, &mut p_w, 3, "events.subscribe", json!({ "include": ["turn/completed"] }));
     assert!(narrow_ok.get("error").is_none(), "{narrow_ok}");
-    assert!(rpc.call("prompt", json!({ "text": "three", "wait": true })).get("error").is_none());
+    assert!(rpc_prompt_wait(&mut rpc, &session_id, "three").get("error").is_none());
     let t3 = read_raw_until_agent_end(&mut p_r);
     let t3_types: Vec<&str> = t3.iter().map(|(_, v)| v["params"]["type"].as_str().unwrap()).collect();
     assert_eq!(
@@ -113,7 +114,7 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         cfg.join("init.lua"),
-        r#"mare.setup { peer = { allow = { "events*", "events.subscribe", "prompt" } } }"#,
+        r#"mare.setup { peer = { allow = { "events*", "events.subscribe", "agent.prompt", "agent.wait" } } }"#,
     )
     .unwrap();
     std::fs::write(
@@ -169,12 +170,12 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
             .get("error")
             .is_none()
     );
-    assert!(rpc.call("prompt", json!({ "text": "one", "wait": true })).get("error").is_none());
+    assert!(rpc_prompt_wait(&mut rpc, &session_id, "one").get("error").is_none());
     let (epoch, seq_t1) = read_raw_until_idle(&mut p1_r);
     drop((p1_r, p1_w));
 
     // Exceed the 4096-entry EventLog cap so `seq_t1` is evicted.
-    assert!(rpc.call("prompt", json!({ "text": "burst-evict", "wait": true })).get("error").is_none());
+    assert!(rpc_prompt_wait(&mut rpc, &session_id, "burst-evict").get("error").is_none());
 
     // Reconnecting with the evicted `last_seq = seq_t1` must fall back to `mode = "baseline"` and emit `lagged`.
     let (mut p2_r, mut p2_w) = wait_for_peer_raw(&sock);
@@ -204,7 +205,7 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
     );
 
     // Oversized >1MiB event emits `dropped { count: 1 }` on live RPC peer stream with zero seq gap.
-    assert!(rpc.call("prompt", json!({ "text": "emit-oversized", "wait": true })).get("error").is_none());
+    assert!(rpc_prompt_wait(&mut rpc, &session_id, "emit-oversized").get("error").is_none());
     let mut seq_before = None;
     let mut seq_after = None;
     let mut dropped_count = 0u64;
@@ -240,7 +241,7 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
     );
 
     // Subsequent prompt keeps delivering cleanly after baseline+lagged+dropped.
-    assert!(rpc.call("prompt", json!({ "text": "post-baseline", "wait": true })).get("error").is_none());
+    assert!(rpc_prompt_wait(&mut rpc, &session_id, "post-baseline").get("error").is_none());
     let post = read_raw_until_agent_end(&mut p2_r);
     assert!(post.last().unwrap().1["params"]["seq"].as_u64().unwrap() > seq_after.unwrap());
 
@@ -263,7 +264,7 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::write(
         cfg.join("init.lua"),
-        r#"mare.setup { peer = { allow = { "events*", "events.subscribe", "prompt" } } }"#,
+        r#"mare.setup { peer = { allow = { "events*", "events.subscribe", "agent.prompt", "agent.wait" } } }"#,
     )
     .unwrap();
     let script = home.path().join("faux.json");
@@ -278,7 +279,7 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
     let init1 = rpc1.call("initialize", json!({}));
     let sid = init1["session_id"].as_str().unwrap().to_string();
     rpc1.events.clear();
-    assert!(rpc1.call("prompt", json!({ "text": "proc1", "wait": true })).get("error").is_none());
+    assert!(rpc1.call("agent.prompt", json!({ "session_id": sid, "input": "proc1" })).get("error").is_none());
     while !rpc1.events.iter().any(|e| e["type"] == "turn/completed") {
         let m = rpc1.read();
         rpc1.dispatch(m);
@@ -296,7 +297,7 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
     let res = rpc2.call("session.load", json!({ "session_id": sid }));
     assert_eq!(res["session_id"].as_str(), Some(sid.as_str()), "{res}");
     rpc2.events.clear();
-    assert!(rpc2.call("prompt", json!({ "text": "proc2", "wait": true })).get("error").is_none());
+    assert!(rpc2.call("agent.prompt", json!({ "session_id": sid, "input": "proc2" })).get("error").is_none());
     while !rpc2.events.iter().any(|e| e["type"] == "turn/completed") {
         let m = rpc2.read();
         rpc2.dispatch(m);
@@ -354,7 +355,7 @@ fn c3_cross_process_restart_equal_call_sequence_epoch_collision_bug() {
     let s1 = rpc1.call("session.create", json!({}));
     let sid = s1["session_id"].as_str().unwrap().to_string();
     rpc1.events.clear();
-    assert!(rpc1.call("prompt", json!({ "text": "proc1", "wait": true })).get("error").is_none());
+    assert!(rpc_prompt_wait(&mut rpc1, &sid, "proc1").get("error").is_none());
     while !rpc1.events.iter().any(|e| e["type"] == "turn/completed") {
         let m = rpc1.read();
         rpc1.dispatch(m);
@@ -367,7 +368,7 @@ fn c3_cross_process_restart_equal_call_sequence_epoch_collision_bug() {
     let _ = rpc2.call("initialize", json!({}));
     let _ = rpc2.call("session.load", json!({ "session_id": sid }));
     rpc2.events.clear();
-    assert!(rpc2.call("prompt", json!({ "text": "proc2", "wait": true })).get("error").is_none());
+    assert!(rpc_prompt_wait(&mut rpc2, &sid, "proc2").get("error").is_none());
     while !rpc2.events.iter().any(|e| e["type"] == "turn/completed") {
         let m = rpc2.read();
         rpc2.dispatch(m);
@@ -393,7 +394,7 @@ fn c3_out_of_process_boundary_rejects_cross_session_and_forged_envelope_fields()
     assert!(peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({})).0.get("error").is_none());
 
     // Persist `s1_id` to disk before switching away and deleting it.
-    assert!(rpc.call("prompt", json!({ "text": "one", "wait": true })).get("error").is_none());
+    assert!(rpc_prompt_wait(&mut rpc, &s1_id, "one").get("error").is_none());
 
     // Create & delete a second session, then verify subscribing to deleted/foreign session fails.
     let s2 = rpc.call("session.create", json!({}));
@@ -411,13 +412,17 @@ fn c3_out_of_process_boundary_rejects_cross_session_and_forged_envelope_fields()
         peer_raw_call(&mut pr, &mut pw, 3, "events.emit", json!({ "type": "turn/completed", "seq": 99999 }));
     assert_eq!(emit_err["error"]["code"], -32601, "external events.emit must not exist: {emit_err}");
 
-    // Subscribe to active `s2_id` while passing forged envelope-like fields; host ignores them and assigns real seq=1..
-    let (sub_ok, _) =
+    // Subscribe to active `s2_id` with forged envelope field `seq` is rejected (`-32602` invalid_arguments);
+    // canonical `last_seq = 99999` ignores forged seq and assigns real host `seq=1..`.
+    let (forged_err, _) =
         peer_raw_call(&mut pr, &mut pw, 4, "events.subscribe", json!({ "session_id": s2_id, "seq": 99999 }));
+    assert_eq!(forged_err["error"]["code"], -32602, "forged `seq` must be rejected: {forged_err}");
+    let (sub_ok, _) =
+        peer_raw_call(&mut pr, &mut pw, 5, "events.subscribe", json!({ "session_id": s2_id, "last_seq": 99999 }));
     assert!(sub_ok.get("error").is_none(), "{sub_ok}");
 
     rpc.events.clear();
-    assert!(rpc.call("prompt", json!({ "text": "two", "wait": true })).get("error").is_none());
+    assert!(rpc_prompt_wait(&mut rpc, &s2_id, "two").get("error").is_none());
     let peer_ev = read_raw_until_agent_end(&mut pr);
     assert!(peer_ev.iter().all(|(_, v)| v["params"]["session_id"] == s2_id));
     assert!(

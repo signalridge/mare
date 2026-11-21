@@ -244,6 +244,19 @@ return function(D)
 		end
 		return out
 	end
+
+	function M.extras()
+		local extra, extra_errors = {}, {}
+		for name, row in pairs(providers) do
+			local ok, value = pcall(mare.activity.capture, row.provider)
+			if ok then
+				extra[name] = value
+			else
+				extra_errors[name] = tostring(value)
+			end
+		end
+		return extra, extra_errors
+	end
 	function M.snapshot()
 		local tools = mare.json.array({})
 		for _, row in pairs(running) do
@@ -252,9 +265,12 @@ return function(D)
 		table.sort(tools, function(a, b)
 			return a.call.id < b.call.id
 		end)
+		local extra, extra_errors = M.extras()
 		local s = {
 			version = 1,
 			busy = A.busy,
+			queued = #A.steer + #A.follow,
+			turn_cancelled = A.token ~= nil and A.token:is_cancelled() or false,
 			session_id = A.session_id,
 			turn_id = A.busy and A.turn_id or nil,
 			messages = mare.json.array(copy(A.messages)),
@@ -262,22 +278,14 @@ return function(D)
 			streaming = mare.json.array(copy(streaming)),
 			running_tools = tools,
 
-			extra = {},
-			extra_errors = {},
+			extra = extra,
+			extra_errors = extra_errors,
 		}
 		if s.request then
 			for index, tool in ipairs(s.request.tools) do
 				tool.parameters = mare.activity.capture(function()
 					return request.tools[index].parameters
 				end)
-			end
-		end
-		for name, row in pairs(providers) do
-			local ok, value = pcall(mare.activity.capture, row.provider)
-			if ok then
-				s.extra[name] = value
-			else
-				s.extra_errors[name] = tostring(value)
 			end
 		end
 		return s

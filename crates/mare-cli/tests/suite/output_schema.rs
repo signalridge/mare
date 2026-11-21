@@ -222,11 +222,15 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
     // Invalid schema is rejected with INVALID_PARAMS (-32602).
-    let bad = c
-        .call_raw("prompt", json!({ "text": "hi", "outputSchema": { "type": "nope" }, "wait": true }), |_| json!(null));
+    let bad = c.call_raw(
+        "agent.prompt",
+        json!({ "session_id": sid, "input": "hi", "output_schema": { "type": "nope" } }),
+        |_| json!(null),
+    );
     assert_eq!(bad["error"]["code"], -32602, "{bad}");
 
     // Schema with numbers that cannot be losslessly represented in Lua is rejected with INVALID_PARAMS (-32602)
@@ -235,33 +239,48 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
         r#"{"type":"object","properties":{"n":{"type":"integer","multipleOf":200000000000000000000000000000000000004}}}"#,
     )
     .unwrap();
-    let imprecise =
-        c.call_raw("prompt", json!({ "text": "hi", "outputSchema": imprecise_schema, "wait": true }), |_| json!(null));
+    let imprecise = c.call_raw(
+        "agent.prompt",
+        json!({ "session_id": sid, "input": "hi", "output_schema": imprecise_schema }),
+        |_| json!(null),
+    );
     assert_eq!(imprecise["error"]["code"], -32602, "{imprecise}");
     assert!(imprecise["error"]["message"].as_str().unwrap().contains("losslessly"), "{imprecise}");
 
     // Valid structured turn returns `result.structured`.
     let schema = sample_schema();
-    let ok = c.call_raw(
-        "prompt",
-        json!({ "text": "hi", "outputSchema": schema, "requestId": "req-1", "wait": true }),
+    let started_ok = c.call_raw(
+        "agent.prompt",
+        json!({ "session_id": sid, "input": "hi", "output_schema": schema, "request_id": "req-1" }),
         |_| json!(null),
     );
-    let res = &ok["result"]["result"];
+    assert!(started_ok["error"].is_null(), "{started_ok}");
+    let ok = c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": started_ok["result"]["turn_id"] }), |_| {
+        json!(null)
+    });
+    let res = &ok["result"];
     assert!(res["error"].is_null(), "{ok}");
     assert_eq!(res["structured"], json!({ "answer": "ok", "count": 5 }), "{ok}");
 
-    // Reusing `requestId` with a different `outputSchema` triggers `request_id_conflict`.
+    // Reusing `request_id` with a different `output_schema` triggers `request_id_conflict`.
     let conflict = c.call_raw(
-        "prompt",
-        json!({ "text": "hi", "outputSchema": { "type": "object" }, "requestId": "req-1", "wait": true }),
+        "agent.prompt",
+        json!({ "session_id": sid, "input": "hi", "output_schema": { "type": "object" }, "request_id": "req-1" }),
         |_| json!(null),
     );
     assert_eq!(conflict["error"]["data"]["code"], "request_id_conflict", "{conflict}");
 
     // Output violating schema fails with `error_kind == "invalid_output"`.
-    let failed = c.call_raw("prompt", json!({ "text": "hi", "outputSchema": schema, "wait": true }), |_| json!(null));
-    let fres = &failed["result"]["result"];
+    let started_fail =
+        c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi", "output_schema": schema }), |_| {
+            json!(null)
+        });
+    assert!(started_fail["error"].is_null(), "{started_fail}");
+    let failed =
+        c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": started_fail["result"]["turn_id"] }), |_| {
+            json!(null)
+        });
+    let fres = &failed["result"];
     assert_eq!(fres["error_kind"], "invalid_output", "{failed}");
     assert!(fres["structured"].is_null(), "{failed}");
     assert!(fres["error"].as_str().unwrap().contains("output schema validation failed"), "{failed}");
@@ -282,16 +301,18 @@ fn rpc_prompt_rejects_output_schema_when_busy() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c2 = RpcClient::spawn_cmd(&mut cmd);
-    c2.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let first = c2.call_raw("prompt", json!({ "text": "first", "wait": false }), |_| json!(null));
-    assert_eq!(first["result"]["started"], true, "{first}");
-    let busy =
-        c2.call_raw("prompt", json!({ "text": "second", "outputSchema": sample_schema(), "wait": false }), |_| {
-            json!(null)
-        });
+    let init2 = c2.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let sid2 = init2["result"]["session_id"].as_str().unwrap().to_string();
+    let first = c2.call_raw("agent.prompt", json!({ "session_id": sid2, "input": "first" }), |_| json!(null));
+    assert_eq!(first["result"]["status"], "started", "{first}");
+    let busy = c2.call_raw(
+        "agent.prompt",
+        json!({ "session_id": sid2, "input": "second", "output_schema": sample_schema() }),
+        |_| json!(null),
+    );
     assert_eq!(busy["error"]["code"], -32602, "{busy}");
     assert!(busy["error"]["message"].as_str().unwrap().contains("busy"), "{busy}");
-    c2.call_raw("abort", json!({}), |_| json!(null));
+    c2.call_raw("agent.cancel", json!({ "session_id": sid2 }), |_| json!(null));
     c2.shutdown_and_wait();
 }
 
@@ -388,7 +409,10 @@ async fn lua_agent_prompt_and_llm_request_validate_and_forward_to_all_providers(
                     count = { type = "integer", minimum = 1 },
                 },
             }
-            local bad_agent = A:prompt("hi", { output_schema = { type = "bogus" } })
+            local bad_ok, bad_err = pcall(function()
+                return A:prompt("hi", { output_schema = { type = "bogus" } })
+            end)
+            local bad_agent = { ok = bad_ok, error = bad_err and tostring(bad_err) or nil }
             local bad_llm = LLM:stream({
                 model = assert(LLM:resolve("openai/gpt-6.1-terra")),
                 messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
@@ -396,7 +420,8 @@ async fn lua_agent_prompt_and_llm_request_validate_and_forward_to_all_providers(
             }, function() end)
 
             LLM:set_model("openai/gpt-6.1-terra", { save = false })
-            local ok_openai = A:prompt("hi", { output_schema = schema })
+            local started_openai = A:prompt("hi", { output_schema = schema })
+            local ok_openai = A:wait(started_openai.turn_id)
 
             local function stream_one(ref)
                 return LLM:stream({
@@ -421,7 +446,11 @@ async fn lua_agent_prompt_and_llm_request_validate_and_forward_to_all_providers(
         .await;
         let result = mare_shared::lua::lua_to_json(h.lua(), raw).unwrap();
 
-        assert_eq!(result["bad_agent"]["error_kind"], "invalid", "{result}");
+        assert_eq!(result["bad_agent"]["ok"], false, "{result}");
+        assert!(
+            result["bad_agent"]["error"].as_str().unwrap_or("").contains("invalid output_schema"),
+            "{result}"
+        );
         assert_eq!(result["bad_llm"]["stop_reason"], "error", "{result}");
         assert_eq!(result["bad_llm"]["error_kind"], "invalid", "{result}");
         assert!(result["ok_openai"]["error"].is_null(), "{result}");
@@ -547,18 +576,25 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
-    // Extreme negative exponent in outputSchema (raw JSON literal) must not panic the RPC task
+    // Extreme negative exponent in output_schema (raw JSON literal) must not panic the RPC task
     // and must be rejected because 1.0e-9223372036854775808 cannot be represented losslessly in Lua.
-    let raw_prompt = r#"{"jsonrpc":"2.0","id":9001,"method":"prompt","params":{"text":"hi","wait":true,"outputSchema":{"type":"object","default":1.0e-9223372036854775808,"properties":{"x":{"type":"number","multipleOf":1e-308,"minimum":-1e308,"maximum":1e308}}}}}"#;
-    c.write_raw_line(raw_prompt);
+    let raw_prompt = format!(
+        r#"{{"jsonrpc":"2.0","id":9001,"method":"agent.prompt","params":{{"session_id":{sid_json},"input":"hi","output_schema":{{"type":"object","default":1.0e-9223372036854775808,"properties":{{"x":{{"type":"number","multipleOf":1e-308,"minimum":-1e308,"maximum":1e308}}}}}}}}}}"#,
+        sid_json = json!(sid)
+    );
+    c.write_raw_line(&raw_prompt);
     let resp = c.wait_raw(9001, |_| json!(null));
     assert_eq!(resp["error"]["code"], -32602, "expected invalidParams rejection: {resp}");
 
     // Exponent beyond i128 bounds must also be rejected cleanly without panicking.
-    let raw_huge_exp = r#"{"jsonrpc":"2.0","id":9002,"method":"prompt","params":{"text":"hi","wait":true,"outputSchema":{"type":"object","default":1.0e-999999999999999999999999999999999999999,"properties":{"x":{"type":"number"}}}}}"#;
-    c.write_raw_line(raw_huge_exp);
+    let raw_huge_exp = format!(
+        r#"{{"jsonrpc":"2.0","id":9002,"method":"agent.prompt","params":{{"session_id":{sid_json},"input":"hi","output_schema":{{"type":"object","default":1.0e-999999999999999999999999999999999999999,"properties":{{"x":{{"type":"number"}}}}}}}}}}"#,
+        sid_json = json!(sid)
+    );
+    c.write_raw_line(&raw_huge_exp);
     let huge_resp = c.wait_raw(9002, |_| json!(null));
     assert_eq!(huge_resp["error"]["code"], -32602, "expected invalidParams rejection: {huge_resp}");
 
@@ -586,12 +622,20 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
     assert!(bad_svc.get("error").is_some(), "expected lossless rejection: {bad_svc}");
 
     // Connection remains healthy after rejected extreme-exponent requests:
-    // exact-representable numbers in outputSchema and services.register succeed.
-    let ok_prompt = r#"{"jsonrpc":"2.0","id":9004,"method":"prompt","params":{"text":"hi","wait":true,"outputSchema":{"type":"object","default":{"x":0.5},"properties":{"x":{"type":"number","multipleOf":1e-308,"minimum":-1e308,"maximum":1e308}}}}}"#;
-    c.write_raw_line(ok_prompt);
-    let ok_resp = c.wait_raw(9004, |_| json!(null));
+    // exact-representable numbers in output_schema and services.register succeed.
+    let ok_prompt = format!(
+        r#"{{"jsonrpc":"2.0","id":9004,"method":"agent.prompt","params":{{"session_id":{sid_json},"input":"hi","output_schema":{{"type":"object","default":{{"x":0.5}},"properties":{{"x":{{"type":"number","multipleOf":1e-308,"minimum":-1e308,"maximum":1e308}}}}}}}}}}"#,
+        sid_json = json!(sid)
+    );
+    c.write_raw_line(&ok_prompt);
+    let started_ok = c.wait_raw(9004, |_| json!(null));
+    assert!(started_ok.get("error").is_none(), "{started_ok}");
+    let ok_resp =
+        c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": started_ok["result"]["turn_id"] }), |_| {
+            json!(null)
+        });
     assert!(ok_resp.get("error").is_none(), "{ok_resp}");
-    assert_eq!(ok_resp["result"]["result"]["structured"], json!({ "x": 0 }), "{ok_resp}");
+    assert_eq!(ok_resp["result"]["structured"], json!({ "x": 0 }), "{ok_resp}");
 
     let ok_svc = c.call_raw(
         "services.register",

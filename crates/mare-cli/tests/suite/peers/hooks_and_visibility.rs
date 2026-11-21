@@ -24,7 +24,10 @@ fn a_peer_include_or_hook_never_reaches_non_public_events() {
         });
     assert_eq!(refused_pub["error"]["data"]["code"], "denied", "hooks.subscribe must deny peers: {refused_pub}");
 
-    let id = s.primary.request("prompt", json!({ "text": "go", "wait": true }));
+    let sid = s.sid();
+    let started = s.primary.call_raw("agent.prompt", json!({ "session_id": sid, "input": "go" }), |_| json!(null));
+    assert!(started["error"].is_null(), "{started}");
+    let id = s.primary.request("agent.wait", json!({ "session_id": sid, "turn_id": started["result"]["turn_id"] }));
     let mut seen = Vec::new();
     let mut barrier = None;
     loop {
@@ -42,7 +45,7 @@ fn a_peer_include_or_hook_never_reaches_non_public_events() {
         assert_ne!(m["method"], "stream.failed", "{m}");
     }
     let result = s.primary.wait_raw(id, |_| json!(null));
-    assert_eq!(result["result"]["result"]["text"], "primary done", "{result}");
+    assert_eq!(result["result"]["text"], "primary done", "{result}");
     assert!(seen.contains(&"turn/started".to_string()) && seen.contains(&"turn/completed".to_string()), "{seen:?}");
     assert!(!seen.iter().any(|k| k == "context/transform"), "a non-public event reached the peer: {seen:?}");
     drop(peer);
@@ -292,7 +295,10 @@ end }"#;
         let r = peer.call_raw("hooks.subscribe", hooks, |_| json!(null));
         assert_eq!(r["error"]["data"]["code"], "denied", "peer {event}: {r}");
     }
-    let id = s.primary.request("prompt", json!({ "text": "go", "wait": true }));
+    let sid = s.sid();
+    let started = s.primary.call_raw("agent.prompt", json!({ "session_id": sid, "input": "go" }), |_| json!(null));
+    assert!(started["error"].is_null(), "{started}");
+    let id = s.primary.request("agent.wait", json!({ "session_id": sid, "turn_id": started["result"]["turn_id"] }));
     let mut primary_frames = Vec::new();
     loop {
         let m = s.primary.read();

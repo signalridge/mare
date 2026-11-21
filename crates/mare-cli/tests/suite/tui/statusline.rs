@@ -254,7 +254,7 @@ async fn a_four_method_compact_replacement_preserves_the_statusline_after_a_repl
                 r#"
                 return { name = "compact", override = true, provide = { "compact" },
                   apply = function(ctx)
-                    require("mare_lib").service(ctx, "compact", { run = function() return true end, abort = function() end,
+                    require("mare_lib").service(ctx, "compact", { run = function() return { status = "compacted", tokens_before = 0, tokens_after = 0 } end, cancel = function() end,
                       register_stage = function() end, measure = function() return 0 end })
                   end }
             "#,

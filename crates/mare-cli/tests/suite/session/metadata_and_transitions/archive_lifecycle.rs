@@ -9,7 +9,8 @@ async fn rejected_archive_switch_leaves_zero_archive_records() {
         let (path, blocked_err, archived_after_allow): (String, String, bool) = eval(
             &h,
             r#"
-            local r = C.cordis:get("agent"):prompt('save me before archive', {})
+            local ag = C.cordis:get("agent")
+            local r = ag:wait(ag:prompt('save me before archive', {}).turn_id)
             assert(not r.error, tostring(r.error))
             local before = C.cordis:get("session"):info()
             local last_notice = ""
@@ -60,7 +61,8 @@ async fn archive_and_delete_rollback_bypass_before_switch_policy() {
         let (arch_err, del_err, arch_path): (String, String, String) = eval(
             &h,
             r#"
-            local r = C.cordis:get("agent"):prompt('keep me across rollback', {})
+            local ag = C.cordis:get("agent")
+            local r = ag:wait(ag:prompt('keep me across rollback', {}).turn_id)
             assert(not r.error, tostring(r.error))
             local before = C.cordis:get("session"):info()
             local tx, rx = mare.task.channel()
@@ -134,12 +136,13 @@ async fn archive_rejects_concurrent_switch_during_before_switch_policy() {
         let (path_a, path_b, err): (String, String, String) = eval(
             &h,
             r#"
-            local r_a = C.cordis:get("agent"):prompt('session A', {})
+            local ag = C.cordis:get("agent")
+            local r_a = ag:wait(ag:prompt('session A', {}).turn_id)
             assert(not r_a.error, tostring(r_a.error))
             local info_a = C.cordis:get("session"):info()
 
             C.cordis:get("session"):create()
-            local r_b = C.cordis:get("agent"):prompt('session B', {})
+            local r_b = ag:wait(ag:prompt('session B', {}).turn_id)
             assert(not r_b.error, tostring(r_b.error))
             local info_b = C.cordis:get("session"):info()
 
@@ -215,7 +218,8 @@ async fn archive_close_entry_write_failure_poisons_and_leaves_zero_archive_recor
                 return f
             end
 
-            local r = C.cordis:get("agent"):prompt('keep me before write failure', {})
+            local ag = C.cordis:get("agent")
+            local r = ag:wait(ag:prompt('keep me before write failure', {}).turn_id)
             mare.store.open = orig_open
             assert(not r.error, tostring(r.error))
             local before = C.cordis:get("session"):info()

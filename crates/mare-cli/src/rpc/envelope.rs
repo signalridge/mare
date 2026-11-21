@@ -52,23 +52,34 @@ impl Members {
 pub(super) const RELOAD_EXEMPT: &[&str] = &[
     methods::INITIALIZE,
     methods::SHUTDOWN,
-    methods::PROMPT,
-    methods::PROMPT_TRY,
-    methods::ABORT,
+    "agent.prompt",
+    "agent.cancel",
     "subagent.cancel",
     "cells.cancel",
     methods::STATE_GET,
     "status.get",
 ];
 
+fn agent_service_method<'a>(method: &'a str, _params: &Option<J>) -> Option<&'a str> {
+    method.strip_prefix("agent.")
+}
+
+pub(super) fn is_agent_service_work(method: &str, params: &Option<J>) -> bool {
+    matches!(
+        agent_service_method(method, params),
+        Some("prompt" | "steer" | "cancel" | "continue" | "update_queued" | "delete_queued")
+    )
+}
+
 /// Wait until no reload is in progress before `method` runs (not for [`RELOAD_EXEMPT`]); a
 /// cancelled request stops waiting with a cancelled error.
 pub(super) async fn reload_settled(
     conn: &Rc<Conn>,
     method: &str,
+    params: &Option<J>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<(), proto::RpcError> {
-    if RELOAD_EXEMPT.contains(&method) {
+    if RELOAD_EXEMPT.contains(&method) || matches!(agent_service_method(method, params), Some("prompt" | "cancel")) {
         return Ok(());
     }
     tokio::select! {

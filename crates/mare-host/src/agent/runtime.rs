@@ -317,14 +317,16 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
             }
         }
     });
-    let opts = serde_json::json!({
-        "messages": args.spec.get("messages").cloned().unwrap_or(serde_json::Value::Null),
-        "history_model": args.history_model,
-        "system": args.spec.get("system").cloned().unwrap_or(serde_json::Value::Null),
-        "tools": args.spec.get("tools").cloned().unwrap_or(serde_json::Value::Null),
-        "output_schema": args.spec.get("output_schema").cloned().unwrap_or(serde_json::Value::Null),
-        "source": args.spec.get("source").cloned().unwrap_or(serde_json::Value::Null),
-    });
+    let mut opts = serde_json::Map::new();
+    for key in ["messages", "system", "tools", "output_schema", "source"] {
+        if let Some(v) = args.spec.get(key).filter(|v| !v.is_null()) {
+            opts.insert(key.to_string(), v.clone());
+        }
+    }
+    if let Some(hm) = args.history_model {
+        opts.insert("history_model".to_string(), serde_json::Value::String(hm));
+    }
+    let opts = serde_json::Value::Object(opts);
     let r = tokio::select! {
         biased;
         _ = args.cancel.cancelled() => {

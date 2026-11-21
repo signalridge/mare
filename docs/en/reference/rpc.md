@@ -8,18 +8,44 @@ Protocol version: **3.0**
 
 ## Methods (client → mare)
 
-### `abort`
+### agent
 
-Interrupt the active turn and cancel any pending `callback.call`.
+#### `agent.cancel`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `requestId` | `string \| null` |  | Idempotency key: a repeated `abort` with the same `requestId` in the same session returns the original cancelled inputs without cancelling a newer turn or clearing newer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`. |
+| `clear_queue` | `boolean` |  |  |
+| `mode` | `"cancel" \| "halt"` |  |  |
+| `reason` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `turn_id` | `string` |  |  |
+| `session_id` | `string` | yes |  |
 
-Result: `AbortResult`
+Result:
 
-### agent
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `duplicate` | `boolean` |  |  |
+| `removed` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_id: string, lane: "steer" \| "follow_up", text: string }[]` | yes |  |
+| `turn_id` | `string` |  |  |
+
+#### `agent.continue`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `effort` | `string` |  |  |
+| `expected_session` | `{ session_epoch: string, session_id: string }` |  |  |
+| `output_schema` | `object` |  |  |
+| `source` | `string` |  |  |
+| `system` | `string` |  |  |
+| `tools` | `string \| object[]` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `turn_id` | `string` | yes |  |
 
 #### `agent.delete_queued`
 
@@ -28,20 +54,35 @@ Result: `AbortResult`
 | `input_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
 
+Result: `object`
+
+#### `agent.get`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
 Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped. |
-| `delivery` | `"steer" \| "follow_up"` | yes | Delivery lane (`steer` or `follow_up`). |
-| `images` | `{ mime: string, path?: string, size?: integer }[]` | yes | Queued image attachment metadata. |
-| `input_id` | `string` | yes | Stable queued input id. |
-| `text` | `string` | yes | Queued input text. |
+| `activity` | `{ extra: object, extra_errors: object }` |  |  |
+| `busy` | `boolean` | yes |  |
+| `effort` | `string` |  |  |
+| `interrupted` | `boolean` |  |  |
+| `message_count` | `integer` |  |  |
+| `model` | `string` |  |  |
+| `queued` | `integer` | yes |  |
+| `session_id` | `string` |  |  |
+| `turn_cancelled` | `boolean` |  |  |
+| `turn_id` | `string` |  |  |
 
 #### `agent.list_messages`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
 
 Result:
@@ -49,20 +90,9 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `object[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
-#### `agent.queue_clear`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `session_id` | `string` | yes |  |
-
-Result:
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `cancelled` | `{ content?: object[], delivery: "steer" \| "follow_up", images: { mime: string, path?: string, size?: integer }[], input_id: string, text: string }[]` | yes |  |
-
-#### `agent.queue_list`
+#### `agent.list_queue`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -72,7 +102,94 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | `{ content?: object[], delivery: "steer" \| "follow_up", images: { mime: string, path?: string, size?: integer }[], input_id: string, text: string }[]` | yes |  |
+| `data` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_id: string, lane: "steer" \| "follow_up", text: string }[]` | yes |  |
+
+#### `agent.prompt`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `effort` | `string` |  |  |
+| `expected_session` | `{ session_epoch: string, session_id: string }` |  |  |
+| `input` | `string \| object[]` | yes |  |
+| `output_schema` | `object` |  |  |
+| `request_id` | `string` |  |  |
+| `source` | `string` |  |  |
+| `system` | `string` |  |  |
+| `tools` | `string \| object[]` |  |  |
+| `when_busy` | `"queue" \| "reject"` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `duplicate` | `boolean` |  |  |
+| `input_id` | `string` |  |  |
+| `status` | `"started" \| "queued"` | yes |  |
+| `turn_id` | `string` |  |  |
+
+#### `agent.steer`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `expected_turn_id` | `string` |  |  |
+| `input` | `string \| object[]` | yes |  |
+| `request_id` | `string` |  |  |
+| `source` | `string` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `duplicate` | `boolean` |  |  |
+| `input_id` | `string` | yes |  |
+
+#### `agent.update_queued`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `input` | `string \| object[]` |  |  |
+| `input_id` | `string` | yes |  |
+| `lane` | `"steer" \| "follow_up"` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped (preserved on cancel). |
+| `images` | `{ data?: string, mime: string, path?: string, size?: integer }[]` | yes | Queued image attachments. |
+| `input_id` | `string` | yes | Stable queued input id. |
+| `lane` | `"steer" \| "follow_up"` | yes | Delivery lane (`steer` or `follow_up`). |
+| `text` | `string` | yes | Queued input text. |
+
+#### `agent.wait`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `timeout_ms` | `integer` |  |  |
+| `turn_id` | `string` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `completed_at` | `integer` |  | Unix epoch milliseconds when the turn finished. |
+| `error` | `string` |  | Error message when `status` is `failed` or `cancelled`. |
+| `error_kind` | `string` |  | Classified failure kind when present. |
+| `messages` | `object[]` |  | Session messages visible at turn end. |
+| `not_sent` | `boolean` |  | True when the prompt failed before reaching the provider. |
+| `save_warning` | `string` |  | Quarantine/save failure warning when another error took precedence. |
+| `started_at` | `integer` | yes | Unix epoch milliseconds when the turn started. |
+| `status` | `"completed" \| "cancelled" \| "failed" \| "running"` | yes | Turn completion outcome (or `running` when `wait` timed out). |
+| `structured` | `any` |  | Validated structured output when `output_schema` was supplied. |
+| `termination_reason` | `string` |  | Turn termination reason (`stop`, `aborted`, `error`, etc.). |
+| `text` | `string` |  | Final assistant text produced during the turn. |
+| `timed_out` | `boolean` |  | True when `agent.wait` returned on `timeout_ms` before settlement. |
+| `turn_id` | `string` | yes | Turn identifier. |
+| `usage` | `object` |  | Aggregated token/cost usage for the turn. |
 
 ### baseline
 
@@ -230,14 +347,27 @@ Result:
 |---|---|---|---|
 | `result` | `any` |  |  |
 
-### `compact`
+### compact
+
+#### `compact.run`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `instructions` | `string \| null` |  |  |
+| `instructions` | `string` |  |  |
+| `messages` | `object[]` |  |  |
+| `reason` | `"manual"` |  |  |
+| `summarize_only` | `boolean` |  |  |
+| `session_id` | `string` | yes |  |
 
-Result: `EmptyResult`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `dropped` | `integer` |  |  |
+| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized"` | yes |  |
+| `summary` | `string` |  |  |
+| `tokens_after` | `integer` | yes |  |
+| `tokens_before` | `integer` | yes |  |
 
 ### config
 
@@ -291,17 +421,6 @@ Result: `FlagsGetResult`
 No parameters.
 
 Result: `FlagsListResult`
-
-### `follow_up`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `text` | `string` | yes |  |
-| `attachments` | `Attachment[]` |  | (default `[]`) |
-| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
-
-Result: `EmptyResult`
 
 ### fs
 
@@ -843,36 +962,6 @@ Result:
 | `log` | `string[]` | yes |  |
 | `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
-### prompt
-
-#### `prompt`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `text` | `string` | yes |  |
-| `attachments` | `Attachment[]` |  | (default `[]`) |
-| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
-| `wait` | `boolean` |  | respond only when the run finished (result in `PromptResult.result`); otherwise respond immediately and follow progress through `event` notifications (default `false`) |
-| `requestId` | `string \| null` |  | Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns the original `turnId` instead of starting another turn; the same id with different content is an error (`REQUEST_ID_CONFLICT`). Non-empty and at most `PROMPT_REQUEST_ID_MAX_BYTES` (1024) UTF-8 bytes; an empty or longer id is rejected with `INVALID_PARAMS` before anything runs |
-| `outputSchema` | `any` |  | Optional JSON Schema that the final assistant output must conform to (`-32602` if malformed or agent is busy; final answer is validated into `result.structured` or fails with `error_kind = "invalid_output"`). |
-
-Result: `PromptResult`
-
-#### `prompt.try`
-
-Conditional whole-run idle admission. Never queues when the agent is busy.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `text` | `string` | yes |  |
-| `session_id` | `string` | yes |  |
-| `expected_epoch` | `string \| null` |  |  |
-| `attachments` | `Attachment[]` |  | (default `[]`) |
-| `options` | `TryPromptOptions` |  | (default `{}`) |
-
-Result: `TryPromptResult`
-
 ### providers
 
 #### `providers.register`
@@ -1364,17 +1453,6 @@ Result: `StateSnapshotResult`
 No parameters.
 
 Result: `mare.Status`
-
-### `steer`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `text` | `string` | yes |  |
-| `attachments` | `Attachment[]` |  | (default `[]`) |
-| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
-
-Result: `EmptyResult`
 
 ### subagent
 

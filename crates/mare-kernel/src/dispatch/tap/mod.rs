@@ -339,19 +339,21 @@ impl EventLog {
     }
 
     /// Initialize or update session identity at startup (`#1` reused if log is still empty at seq 1).
-    pub fn set_session(&self, session_id: Option<String>) {
+    pub fn set_session(&self, session_id: Option<String>) -> String {
         let mut st = self.lock();
         if st.entries.is_empty() && st.next_seq == 1 {
             set_current_epoch(&mut st, session_id);
         } else if st.session_id != session_id {
             rotate_epoch(&mut st, session_id);
         }
+        st.session_epoch.clone()
     }
 
     /// Unconditionally rotate `session_epoch` and reset `seq` to 1 on session create/load/switch.
-    pub fn switch_session(&self, session_id: Option<String>) {
+    pub fn switch_session(&self, session_id: Option<String>) -> String {
         let mut st = self.lock();
         rotate_epoch(&mut st, session_id);
+        st.session_epoch.clone()
     }
 
     pub fn session_identity(&self) -> (Option<String>, String) {
@@ -439,12 +441,12 @@ impl Kernel {
         self.0.event_log.set_limits(limits);
     }
 
-    pub fn set_session_identity(&self, session_id: Option<String>) {
-        self.0.event_log.set_session(session_id);
+    pub fn set_session_identity(&self, session_id: Option<String>) -> String {
+        self.0.event_log.set_session(session_id)
     }
 
-    pub fn switch_session_identity(&self, session_id: Option<String>) {
-        self.0.event_log.switch_session(session_id);
+    pub fn switch_session_identity(&self, session_id: Option<String>) -> String {
+        self.0.event_log.switch_session(session_id)
     }
 
     pub fn open_cursor(&self, wants: ReliableFilter) -> EventCursor {

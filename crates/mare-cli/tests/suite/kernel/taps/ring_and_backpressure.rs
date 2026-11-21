@@ -206,7 +206,7 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("init.lua"),
-        r#"mare.setup { peer = { allow = { "events*", "events.subscribe", "events.list", "prompt" } } }"#,
+        r#"mare.setup { peer = { allow = { "events*", "events.subscribe", "events.list", "agent.prompt" } } }"#,
     )
     .unwrap();
     let script = home.path().join("faux.json");
@@ -218,6 +218,7 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
     let mut rpc = RpcClient::spawn(&["--rpc", "--peer", "--model", "faux/echo", "--no-session"], &env, home.path());
     let init = rpc.call("initialize", json!({}));
     assert!(init.get("error").is_none(), "{init}");
+    let init_sid = init["session_id"].as_str().unwrap().to_owned();
     let _ = rpc.call("events.subscribe", json!({ "include": ["*"] }));
 
     let sock = home.path().join("state/peers").join(format!("{}.sock", rpc.pid()));
@@ -260,8 +261,8 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
         }
     }
 
-    let r1 = rpc.call("prompt", json!({ "text": "first" }));
-    assert!(r1["started"].as_bool() == Some(true) || r1["turnId"].is_string(), "{r1}");
+    let r1 = rpc.call("agent.prompt", json!({ "session_id": init_sid, "input": "first" }));
+    assert!(r1["status"].as_str() == Some("started") || r1["turn_id"].is_string(), "{r1}");
     while !rpc.events.iter().any(|e| e["type"] == "turn/completed") {
         let msg = rpc.read();
         rpc.dispatch(msg);

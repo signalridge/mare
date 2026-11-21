@@ -177,7 +177,7 @@ async fn deliver_inbound(
 ) -> Result<(), String> {
     let expected = initial_session.and_then(SessionIdentity::expected_session);
     if queue_only {
-        let mut opts = json!({ "source": "peer", "peer_message": true });
+        let mut opts = json!({ "source": "peer", "peer_message": true, "queue_only": true });
         if let Some(expected) = expected {
             opts["expected_session"] = expected;
         }
@@ -195,21 +195,23 @@ async fn deliver_inbound(
     }
     // a plain prompt (not `submit`: a leading `/` in the text must never run a command)
     // `source`: not the user's prompt (the jobs plugin's wake-up limit doesn't reset)
-    // `wait: false`: atomic admission in Lua — starts, queues as follow-up if busy, or rejects.
+    // `wait: false`: async turn start/queue in Lua.
     let mut opts = json!({ "turn_id": new_turn_id(), "source": "peer", "peer_message": true, "wait": false });
     if let Some(expected) = expected {
         opts["expected_session"] = expected;
     }
-    let r = host.prompt(text, opts).await.map_err(masked)?;
-    if r.get("rejected").and_then(J::as_bool) == Some(true) {
-        let msg = r.get("error").and_then(J::as_str).unwrap_or("prompt rejected");
-        // the reason goes to the sending peer: only refusals marked as the caller's to act on
-        // keep their text (as in the RPC `prompt` reply); anything else stays in the log
-        return Err(match r.get("error_kind").and_then(J::as_str) {
-            Some("busy" | "stale_session" | "unsupported") => msg.to_string(),
-            _ => masked(msg),
-        });
-    }
+    let _ = host.prompt(text, opts).await.map_err(|err| {
+        let msg = err.to_string();
+        if let Some(rest) = msg.strip_prefix("busy: ") {
+            rest.to_string()
+        } else if let Some(rest) = msg.strip_prefix("stale_session: ") {
+            rest.to_string()
+        } else if let Some(rest) = msg.strip_prefix("unsupported: ") {
+            rest.to_string()
+        } else {
+            masked(msg)
+        }
+    })?;
     host.emit_json("peer/message", payload.clone()).await;
     Ok(())
 }

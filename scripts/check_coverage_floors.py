@@ -56,7 +56,6 @@ CORE_LUA_COV_FILES: frozenset[str] = frozenset(
     {
         "crates/mare-plugin/preset/plugins/agent.lua",
         "crates/mare-plugin/preset/plugins/lua/agent/activity.lua",
-        "crates/mare-plugin/preset/plugins/lua/agent/admission.lua",
         "crates/mare-plugin/preset/plugins/lua/agent/inputs.lua",
         "crates/mare-plugin/preset/plugins/lua/agent/loop.lua",
         "crates/mare-plugin/preset/plugins/lua/agent/loop_preflight.lua",
@@ -1577,7 +1576,6 @@ class CoverageFloorsSelfTests(unittest.TestCase):
                 "crates/mare-plugin/preset/plugins/lua/agent/loop_tools.lua",
                 "crates/mare-plugin/preset/plugins/lua/agent/outcome.lua",
                 "crates/mare-plugin/preset/plugins/lua/agent/service_validate.lua",
-                "crates/mare-plugin/preset/plugins/lua/agent/admission.lua",
                 "crates/mare-plugin/preset/plugins/lua/agent/service_session.lua",
                 "crates/mare-plugin/preset/plugins/lua/agent/service_events.lua",
                 "crates/mare-plugin/preset/plugins/lua/agent/model_snapshot.lua",

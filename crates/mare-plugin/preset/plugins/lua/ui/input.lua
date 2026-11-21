@@ -39,16 +39,18 @@ return function(D)
 				return
 			end
 			local ok, err = pcall(function()
-				if i == 1 then
-					ctx:get("agent"):move_queued("steer")
-				else
+				local agent_service = ctx:get("agent")
+				local lane = i == 1 and "steer" or "follow_up"
+				for _, item in ipairs(agent_service:list_queue().data or {}) do
+					agent_service:update_queued(item.input_id, { lane = lane })
+				end
+				if i ~= 1 then
 					-- Keep every stable identity durably queued while the current turn stops.
-					ctx:get("agent"):move_queued("follow")
-					ctx:get("agent"):cancel({ keep_inbox = true })
-					while ctx:get("agent"):busy() do
+					agent_service:cancel({ clear_queue = false })
+					while agent_service:get().busy do
 						mare.task.sleep(20)
 					end
-					ctx:get("agent"):prompt("", { queued = true })
+					agent_service:continue()
 				end
 			end)
 			if not ok then
@@ -68,34 +70,49 @@ return function(D)
 
 	-- Submission transfers editor ownership only after durable acceptance. Merge a rejected
 	-- attempt ahead of any text/images typed while persistence was waiting.
-	local function queue_input(method, ev)
-		local ok, err = pcall(
-			ctx:get("agent")[method],
-			ctx:get("agent"),
-			ev.text,
-			{ images = ev.images, image_markers = ev.image_markers }
-		)
-		if not ok or err ~= true then
-			if ok then
-				err = "input acceptance was not acknowledged"
-			end
-			U.set_editor(ev.text, { prepend = true, images = ev.images, image_markers = ev.image_markers })
-			U.notify("Input was not queued: " .. tostring(err), "error")
-		end
-		refresh_queue()
-		return ok
-	end
-
 	local function submit_prompt(text, ev)
 		ctx:spawn(function()
-			local res = ctx:get("agent"):prompt(text, { images = ev.images, image_markers = ev.image_markers })
-			if type(res) == "table" and res.rejected and res.error then
-				ui.notify(res.error, "warning")
+			local ok, res = pcall(function()
+				return ctx:get("agent"):submit(text, { images = ev.images, image_markers = ev.image_markers })
+			end)
+			if not ok then
+				local msg = type(res) == "table" and res.message or tostring(res)
+				U.notify(msg, "warning")
+				if mare.ui.connected() and type(text) == "string" and text ~= "" then
+					mare.ui.set_editor(text, { prepend = true, images = ev.images, image_markers = ev.image_markers })
+				end
+			elseif type(res) == "table" and res.error then
+				U.notify(res.error, "warning")
 				if mare.ui.connected() and type(text) == "string" and text ~= "" then
 					mare.ui.set_editor(text, { prepend = true, images = ev.images, image_markers = ev.image_markers })
 				end
 			end
 		end)
+	end
+
+	local function queue_input(method, ev)
+		local agent_service = ctx:get("agent")
+		local ok, res = pcall(function()
+			if method == "steer" then
+				return agent_service:steer_input(ev.text, { images = ev.images, image_markers = ev.image_markers })
+			end
+			return agent_service:submit(
+				ev.text,
+				{ when_busy = "queue", images = ev.images, image_markers = ev.image_markers }
+			)
+		end)
+		local accepted = ok
+			and type(res) == "table"
+			and (res.status == "queued" or res.status == "started" or res.input_id ~= nil)
+		if not accepted then
+			local err = ok
+					and (type(res) == "table" and (res.error or res.status) or "input acceptance was not acknowledged")
+				or (type(res) == "table" and res.message or tostring(res))
+			U.set_editor(ev.text, { prepend = true, images = ev.images, image_markers = ev.image_markers })
+			U.notify("Input was not queued: " .. tostring(err), "error")
+		end
+		refresh_queue()
+		return accepted
 	end
 
 	ctx:on("input/submit", function(ev)
@@ -109,7 +126,7 @@ return function(D)
 		if string.match(text, "^%s*$") and not (ev.images and #ev.images > 0) then
 			return
 		end
-		if ctx:get("agent"):busy() then
+		if ctx:get("agent"):get().busy then
 			queue_input("follow_up", ev)
 			return
 		end
@@ -121,7 +138,7 @@ return function(D)
 		if not ctx:get("agent") or not ev.text or string.match(ev.text, "^%s*$") then
 			return
 		end
-		if ctx:get("agent"):busy() then
+		if ctx:get("agent"):get().busy then
 			queue_input("steer", ev)
 		else
 			submit_prompt(ev.text, ev)
@@ -133,7 +150,7 @@ return function(D)
 		if not ctx:get("agent") then
 			return
 		end
-		if ctx:get("agent"):busy() then
+		if ctx:get("agent"):get().busy then
 			queue_input("follow_up", ev)
 		else
 			submit_prompt(ev.text, ev)
@@ -151,7 +168,7 @@ return function(D)
 			return
 		end
 		local agent_service = ctx:get("agent")
-		if agent_service and agent_service:busy() then
+		if agent_service and agent_service:get().busy then
 			agent_service:cancel()
 			last_esc = 0
 			return

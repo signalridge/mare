@@ -106,9 +106,12 @@ return function(D)
 	end
 	local function try_commit(q, messages, cancel, expected, operation)
 		expected.cancel = cancel
-		return D.follow
-			.session()
-			:commit({ version = 1, inbox = q, messages = messages, operation = operation }, expected)
+		local result, err =
+			D.follow.session():commit({ version = 1, inbox = q, messages = messages, operation = operation }, expected)
+		if result and D.ctx and D.ctx.host_internal and D.ctx.host_internal.mark_committed then
+			D.ctx.host_internal:mark_committed()
+		end
+		return result, err
 	end
 	local function commit(q, messages, cancel, expected, operation)
 		local result, err = try_commit(q, messages, cancel, expected, operation)
@@ -281,6 +284,18 @@ return function(D)
 		return list_entries(q, true)
 	end
 
+	local function drain_in_memory()
+		local q = snapshot()
+		local entries, deliveries = drain_entries(q)
+		if #entries > 0 then
+			A.steer, A.follow = q.steer, q.follow
+			revision = revision + 1
+			enqueue_pub(snapshot())
+			flush_pub()
+		end
+		return entries, deliveries
+	end
+
 	local function remove_entry(q, id)
 		local item, kind, i = find_entry(q, id)
 		if item then
@@ -422,6 +437,7 @@ return function(D)
 		find_entry = find_entry,
 		list_entries = list_entries,
 		drain_entries = drain_entries,
+		drain_in_memory = drain_in_memory,
 		remove_entry = remove_entry,
 		build_user = build_user,
 		build_queued = build_queued,

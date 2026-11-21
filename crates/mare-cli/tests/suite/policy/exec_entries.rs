@@ -25,6 +25,60 @@ async fn setup(env: &TestEnv, h: &mare_host::Host) {
     .await;
 }
 
+/// dsh `packages/subprocess/subprocess-local/tests/spawn-runner.spec.ts:327`: every path
+/// containing NUL is rejected before entering the underlying operation.
+#[tokio::test]
+async fn shadowing_private_exec_helpers_cannot_disable_stdlib_checks() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        setup(&env, &h).await;
+        exec(
+            &h,
+            r#"
+            -- Even if code creates these names, stdlib wrappers must use their own checkers.
+            mare.exec.check_process_path = function() end
+            mare.exec.reject_nul_path = function() end
+            local visible = CWD .. "/visible.txt"
+            local secret = CWD .. "/secret/a.txt"
+            local f = assert(io.open(visible, "r"))
+            assert(f:read("*a") == "visible"); f:close()
+            mare.exec.run(DENY, function()
+                local cases = {
+                    open_read = function() local file = assert(io.open(secret, "r")); file:close() end,
+                    lines = function() for _ in io.lines(secret) do break end end,
+                    input = function() return io.input(secret) end,
+                    open_write = function() return io.open(visible, "w") end,
+                    output = function() return io.output(visible) end,
+                    remove = function() return os.remove(visible) end,
+                    rename = function() return os.rename(visible, visible .. ".moved") end,
+                }
+                for name, operation in pairs(cases) do denied(name, operation) end
+            end)
+            local bad = visible .. string.char(0) .. "ignored"
+            local nul_cases = {
+                function() return io.open(bad, "r") end,
+                function() return io.lines(bad) end,
+                function() return io.input(bad) end,
+                function() return io.output(bad) end,
+                function() return os.remove(bad) end,
+                function() return os.rename(bad, visible) end,
+                function() return os.rename(visible, bad) end,
+            }
+            for i, operation in ipairs(nul_cases) do
+                local ok, err = pcall(operation)
+                assert(not ok and tostring(err):find("file path contains NUL", 1, true), i .. ": " .. tostring(err))
+            end
+            "#,
+        )
+        .await;
+        assert_eq!(std::fs::read_to_string(env.cwd.join("visible.txt")).unwrap(), "visible");
+        assert!(!env.cwd.join("visible.txt.moved").exists());
+        h.shutdown().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn file_reads_in_a_denying_context_are_refused() {
     local(async {

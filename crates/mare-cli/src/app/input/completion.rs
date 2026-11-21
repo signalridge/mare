@@ -4,6 +4,7 @@ use mare_binding::ui::completion::{collect_ranked, source_matches};
 
 use crate::app::*;
 
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::app) struct CompletionItem {
     /// Owning source id (for immediate withdrawal on `release()` or dispose).
     pub(in crate::app) source_id: u64,

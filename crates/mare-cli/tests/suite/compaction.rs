@@ -6,6 +6,7 @@
 use crate::common::*;
 use serde_json::json;
 
+mod cancellation;
 mod images;
 mod model_switch;
 mod remote;

@@ -2,7 +2,7 @@
 -- title, RPC `status/changed`, and external tools via shell hooks (SPEC §5.10). Built only from
 -- public events: agent/*, ui/wait-*, jobs/changed, session/*, model/changed.
 --
---   state = { state = "idle"|"working"|"blocked", message, session = { id, path, resume },
+--   state = { state = "idle"|"working"|"blocked", message, session = { session_id, path, resume },
 --             cwd, model, pid, seq }
 --
 -- Events (emit): status/changed {state…}, status/session {state…}, status/exit {state…}

@@ -1,11 +1,15 @@
 -- Tracks parent turn/approval/input status for an open side conversation.
 -- Only observes public agent/*, approval/*, and interaction/* events, ignoring side-owned calls.
-return function(ctx, is_side_call, on_change)
-	local function get_agent()
-		return ctx:get("agent")
+return function(ctx, is_side_call, on_change, is_parent_busy)
+	local function parent_busy()
+		if is_parent_busy then
+			return is_parent_busy()
+		end
+		local ag = ctx:get("agent")
+		return ag and (ag:get() or {}).busy == true or false
 	end
 
-	local initial = get_agent() and get_agent():busy() and "working" or "finished"
+	local initial = parent_busy() and "working" or "finished"
 	local state = {
 		state = initial,
 		detail = nil,
@@ -33,8 +37,7 @@ return function(ctx, is_side_call, on_change)
 			state.detail = state.pending_approvals[first]
 			return
 		end
-		local ag = get_agent()
-		if ag and ag:busy() then
+		if parent_busy() then
 			state.state = "working"
 			state.detail = nil
 		elseif state.state == "working" or state.state == "needs_approval" or state.state == "needs_input" then

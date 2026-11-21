@@ -36,7 +36,9 @@ return function(D)
 			end
 			out.system = math.max(0, sys - out.instructions - out.skills)
 		end
-		for _, m in ipairs(ctx.agent:messages()) do
+		for _, m in
+			ipairs((ctx.agent --[[@as mare.AgentSpi]]):messages())
+		do
 			local imgs = 0
 			for _, b in ipairs(m.content or {}) do
 				if b.type == "image" then

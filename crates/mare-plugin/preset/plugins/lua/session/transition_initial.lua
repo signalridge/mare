@@ -113,7 +113,8 @@ return function(T)
 	end
 
 	local function last_branch_message()
-		local msgs = ctx.agent and ctx.agent.messages and ctx.agent:messages()
+		local ag = ctx.agent --[[@as mare.AgentSpi?]]
+		local msgs = ag and ag.messages and ag:messages()
 		if type(msgs) == "table" and #msgs > 0 then
 			return msgs[#msgs]
 		end
@@ -126,13 +127,20 @@ return function(T)
 		return last
 	end
 
+	local function wait_turn(res)
+		if type(res) == "table" and (res.status == "started" or res.status == nil) and res.turn_id then
+			return ctx.agent:wait(res.turn_id)
+		end
+		return res
+	end
+
 	local function run_action(initial, id, target, turn_id)
 		if has_completed_run(turn_id, target.session_id) then
 			return { already_completed = true, turn_id = turn_id }
 		end
 		if initial.kind == "input" and has_initial_user_message(id) then
 			if ctx.agent.interrupted and ctx.agent:interrupted() then
-				return ctx.agent:continue({ turn_id = turn_id })
+				return wait_turn(ctx.agent:resume({ turn_id = turn_id }))
 			end
 			local last = last_branch_message()
 			if not last or last.role ~= "assistant" or last.interrupted or last.turn_aborted or has_tool_call(last) then
@@ -152,7 +160,7 @@ return function(T)
 				transition_id = id,
 			}
 			if type(initial.content) == "string" then
-				return ctx.agent:prompt(initial.content, opts)
+				return wait_turn(ctx.agent:submit(initial.content, opts))
 			end
 			local parts = {}
 			if type(initial.content) == "table" then
@@ -163,7 +171,7 @@ return function(T)
 				end
 			end
 			opts.content = initial.content
-			return ctx.agent:prompt(table.concat(parts, "\n"), opts)
+			return wait_turn(ctx.agent:submit(table.concat(parts, "\n"), opts))
 		elseif initial.kind == "continue" then
 			local opts = {}
 			if type(initial.opts) == "table" then
@@ -172,7 +180,7 @@ return function(T)
 				end
 			end
 			opts.turn_id = turn_id
-			return ctx.agent:continue(opts)
+			return wait_turn(ctx.agent:resume(opts))
 		end
 		return { error = "unsupported transition initial kind: " .. tostring(initial.kind) }
 	end
@@ -344,7 +352,7 @@ return function(T)
 				if not owner_matches(target) or S.readonly or S.unstable or D.disabled then
 					return
 				end
-				if ctx.agent and ctx.agent:busy() then
+				if ctx.agent and ctx.agent:activity().busy then
 					return
 				end
 				local validated_initial, val_err = validate_recovered_initial(rec)

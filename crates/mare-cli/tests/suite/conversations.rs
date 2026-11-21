@@ -153,11 +153,11 @@ async fn ses_fork_non_switching_snapshot_mid_turn_synthesizes_tools_and_preserve
                 end,
             })
             PARENT_ID = S:info().id
-            A:steer("queued steer must not leak")
             PARENT_TASK = mare.task.spawn(function()
-                return A:prompt("turn 2 mid-flight")
+                return A:wait(A:prompt("turn 2 mid-flight").turn_id)
             end)
             assert(mare.task.timeout(5000, function() return ENTERED_RX:recv() end), "pause_parent never started")
+            A:steer("queued steer must not leak")
             "#,
         )
         .await;
@@ -179,7 +179,7 @@ async fn ses_fork_non_switching_snapshot_mid_turn_synthesizes_tools_and_preserve
             assert(SNAP.name == "snap-mid")
             -- Active session and running turn must be untouched.
             assert(S:info().id == PARENT_ID, "session.snapshot must not switch active session")
-            assert(A:busy() == true, "session.snapshot must not cancel active parent turn")
+            assert(A:get().busy == true, "session.snapshot must not cancel active parent turn")
 
             -- Idempotent replay vs conflict.
             local replay = S:snapshot({
@@ -221,7 +221,14 @@ async fn ses_fork_non_switching_snapshot_mid_turn_synthesizes_tools_and_preserve
             r#"
             RELEASE_TX:send(true)
             local res = PARENT_TASK:wait()
-            assert(res and res.text == "echo: queued steer must not leak", mare.json.encode(res))
+            assert(res and res.text == "parent finished normally", mare.json.encode(res))
+            local saw_steer = false
+            for _, m in ipairs(res.messages or {}) do
+                if m.role == "user" and m.content and m.content[1] and m.content[1].text == "queued steer must not leak" then
+                    saw_steer = true
+                end
+            end
+            assert(saw_steer, mare.json.encode(res.messages))
             assert(S:info().id == PARENT_ID)
             "#,
         )
@@ -433,9 +440,17 @@ return {
         &mut input,
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"approvals":true}}}),
     );
-    while next("initialize", Duration::from_secs(30))["id"] != 1 {}
+    let sid = loop {
+        let m = next("initialize", Duration::from_secs(30));
+        if m["id"] == 1 {
+            break m["result"]["session_id"].as_str().expect("initialize session_id").to_string();
+        }
+    };
 
-    send(&mut input, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"start parent"}}));
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"start parent"}}),
+    );
     let ask = loop {
         let m = next("approval.request", Duration::from_secs(10));
         if m["method"] == "approval.request" {
@@ -454,15 +469,15 @@ return {
         }
     }
 
-    // Stale turn_id on agent.abort_turn must not cancel parent or pending approval.
+    // Stale turn_id on agent.cancel must not cancel parent or pending approval.
     send(
         &mut input,
-        json!({"jsonrpc":"2.0","id":11,"method":"agent.abort_turn","params":{"turn_id":"stale-wrong-turn"}}),
+        json!({"jsonrpc":"2.0","id":11,"method":"agent.cancel","params":{"session_id":sid,"turn_id":"stale-wrong-turn"}}),
     );
-    while next("stale agent.abort_turn", Duration::from_secs(10))["id"] != 11 {}
+    while next("stale agent.cancel", Duration::from_secs(10))["id"] != 11 {}
 
-    // RPC `abort` while side conversation is focused closes side only, preserving parent approval.
-    send(&mut input, json!({"jsonrpc":"2.0","id":12,"method":"abort","params":{}}));
+    // Closing side conversation via `/side close` preserves parent approval.
+    send(&mut input, json!({"jsonrpc":"2.0","id":12,"method":"commands.run","params":{"line":"/side close"}}));
     loop {
         let m = next("abort response", Duration::from_secs(10));
         assert_ne!(m["method"], "$/cancelRequest", "side abort must not cancel parent approval.request: {m}");

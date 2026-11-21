@@ -208,7 +208,7 @@ return function(D)
 		if opts and opts.item_id ~= nil and (type(opts.item_id) ~= "string" or opts.item_id == "") then
 			lib.fail("invalid_arguments", "item_id must be a non-empty string")
 		end
-		if ctx.agent and ctx.agent:busy() then
+		if ctx.agent and ctx.agent:activity().busy then
 			lib.fail("busy", "a turn is running — interrupt it first")
 		end
 		local target = (opts and opts.item_id) or S.leaf

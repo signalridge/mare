@@ -205,8 +205,13 @@ async fn builtin_implementation_modules_load_on_first_use() {
         assert!(loaded("compact.context").await, "loaded by the first /context");
         assert!(eval::<bool>(&h, "return K:measure({ by_source = true }).total > 0").await);
         assert!(!loaded("compact.stages").await, "/context doesn't load the stages");
-        let err: String = eval(&h, "local ok, e = K:run(nil, { summarize_only = true }); return e").await;
-        assert_eq!(err, "nothing to summarize");
+        let (ok, err): (bool, String) = eval(
+            &h,
+            "local ok, e = pcall(function() return K:run(nil, { summarize_only = true }) end); return ok, tostring(e)",
+        )
+        .await;
+        assert!(!ok);
+        assert!(err.contains("nothing to summarize"), "{err}");
         assert!(loaded("compact.stages").await, "loaded by the first run");
         h.kernel.reload(Some("compact")).await.unwrap();
         assert!(!loaded("compact.stages").await && !loaded("compact.context").await, "a reload drops them");

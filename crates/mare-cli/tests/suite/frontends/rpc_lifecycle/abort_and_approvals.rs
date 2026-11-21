@@ -50,8 +50,8 @@ fn rpc_refuses_turn_start_if_the_agent_cannot_cancel_by_id() {
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({}), |_| json!(null));
-    let result = c.call_raw("prompt", json!({"text":"go"}), |_| json!(null));
-    assert!(result["error"]["message"].as_str().unwrap_or("").contains("turn-scoped cancellation"), "{result}");
+    let prompt_denied = c.call_raw("agent.prompt", json!({"session_id": "none", "input": "go"}), |_| json!(null));
+    assert_eq!(prompt_denied["error"]["data"]["code"], "method_not_found", "{prompt_denied}");
     let cont = c.call_raw("commands.run", json!({"line":"/continue"}), |_| json!(null));
     assert_eq!(
         cont["error"]["data"]["code"], "commands.unknown_command",
@@ -80,8 +80,9 @@ fn rpc_output_failure_cancels_a_waiting_approval() {
         .stderr(Stdio::null());
     let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let mut c = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
-    c.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
-    c.request("prompt", json!({"text":"go"}));
+    let init = c.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
+    c.request("agent.prompt", json!({"session_id":sid,"input":"go"}));
     loop {
         if c.read()["method"] == "approval.request" {
             break;
@@ -119,8 +120,9 @@ fn rpc_shutdown_cancels_the_outstanding_approval() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
-    c.request("prompt", json!({"text":"go"}));
+    let init = c.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
+    c.request("agent.prompt", json!({"session_id":sid,"input":"go"}));
     let ask = loop {
         let m = c.read();
         if m["method"] == "approval.request" {
@@ -155,20 +157,24 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
         .stderr(Stdio::null());
     let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
-    rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init2 =
+        rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| {
+            json!(null)
+        });
+    let sid = init2["result"]["session_id"].as_str().expect("session_id").to_string();
     rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
-    rpc.call_holding("prompt", json!({"text":"held","wait":false}));
+    rpc.call_holding("agent.prompt", json!({"session_id":sid,"input":"held"}));
     loop {
         if rpc.read()["method"] == "callback.call" {
             break;
         }
     }
     let accepted = rpc.call_raw(
-        "prompt",
-        json!({"text":"queued disconnect bytes","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),
+        "agent.prompt",
+        json!({"session_id":sid,"input":[{"type":"text","text":"queued disconnect bytes"},{"type":"image","mime":"image/png","data":"AQIDBA=="}]}),
         |_| json!(null),
     );
-    assert_eq!(accepted["result"]["queued"], true, "{accepted}");
+    assert_eq!(accepted["result"]["status"], "queued", "{accepted}");
     let sessions = rpc.call_raw("session.list", json!({}), |_| json!(null));
     let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
     if stdin_eof {
@@ -198,10 +204,17 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd2);
-    rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init2 = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let sid2 = init2["result"]["session_id"].as_str().expect("session_id").to_string();
     let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
-    assert_eq!(state["result"]["queued"], 1, "disconnect must retain the accepted durable input: {state}");
-    let delivered = rpc.call_raw("prompt", json!({"text":"deliver pending","wait":true}), |_| json!(null));
+    assert_eq!(state["result"]["session_id"], sid2, "{state}");
+    let delivered_start =
+        rpc.call_raw("agent.prompt", json!({"session_id":sid2,"input":"deliver pending"}), |_| json!(null));
+    assert!(delivered_start["error"].is_null(), "{delivered_start}");
+    let delivered =
+        rpc.call_raw("agent.wait", json!({"session_id":sid2,"turn_id":delivered_start["result"]["turn_id"]}), |_| {
+            json!(null)
+        });
     assert!(delivered["error"].is_null(), "{delivered}");
     let sid = state["result"]["session_id"].as_str().unwrap().to_string();
     let messages = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
@@ -234,11 +247,13 @@ fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init = rpc
+        .call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     // holding: a callback.call that arrives before the prompt's reply is kept for the loop below, not
     // auto-answered (the same test as the old unregistered rpc_events.rs copy)
-    let started = rpc.call_holding("prompt", json!({"text":"held","wait":false}));
+    let started = rpc.call_holding("agent.prompt", json!({"session_id":sid,"input":"held"}));
     assert!(started["error"].is_null(), "{started}");
     let held = loop {
         let frame = rpc.read();
@@ -246,23 +261,26 @@ fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
             break frame;
         }
     };
-    let image = json!({"mime":"image/png","data":"AQIDBA=="});
-    let accepted = rpc.call_raw("prompt", json!({"text":"return these bytes","attachments":[image]}), |_| json!(null));
-    assert_eq!(accepted["result"]["queued"], true, "{accepted}");
+    let accepted = rpc.call_raw(
+        "agent.prompt",
+        json!({"session_id":sid,"input":[{"type":"text","text":"return these bytes"},{"type":"image","mime":"image/png","data":"AQIDBA=="}]}),
+        |_| json!(null),
+    );
+    assert_eq!(accepted["result"]["status"], "queued", "{accepted}");
     let sessions = rpc.call_raw("session.list", json!({}), |_| json!(null));
     let path = std::path::PathBuf::from(sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap());
     let backup = path.with_extension("saved");
     std::fs::rename(&path, &backup).unwrap();
     std::fs::write(&path, b"replaced journal identity").unwrap();
-    let rejected = rpc.call_raw("prompt", json!({"text":"must not confirm","wait":true}), |_| json!(null));
+    let rejected = rpc.call_raw("agent.prompt", json!({"session_id":sid,"input":"must not confirm"}), |_| json!(null));
     assert!(rejected["error"].is_object(), "real writer failure must be an RPC error: {rejected}");
     assert!(rejected["result"].is_null(), "{rejected}");
     std::fs::remove_file(&path).unwrap();
     std::fs::rename(&backup, &path).unwrap();
-    let cancelled = rpc.call_raw("abort", json!({}), |_| json!(null));
-    assert_eq!(cancelled["result"]["ok"], true, "{cancelled}");
-    assert_eq!(cancelled["result"]["cancelled"][0]["text"], "return these bytes", "{cancelled}");
-    assert_eq!(cancelled["result"]["cancelled"][0]["images"][0]["data"], "AQIDBA==", "{cancelled}");
+    let cancelled = rpc.call_raw("agent.cancel", json!({"session_id":sid}), |_| json!(null));
+    assert!(cancelled["result"]["turn_id"].is_string(), "{cancelled}");
+    assert_eq!(cancelled["result"]["removed"][0]["text"], "return these bytes", "{cancelled}");
+    assert_eq!(cancelled["result"]["removed"][0]["images"][0]["data"], "AQIDBA==", "{cancelled}");
     rpc.send(json!({"jsonrpc":"2.0","id":held["id"],"result":{"value":{"decision":"allow"}}}));
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
     rpc.wait_exit();

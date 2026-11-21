@@ -309,18 +309,18 @@ return {
 						result = lib.copy_deep(res),
 					}
 				end
-			elseif ctx.agent:busy() then
+			elseif ctx.agent:activity().busy then
 				if d.deliver_as == "steer" or (d.deliver_as ~= "follow_up" and d.trigger_turn) then
 					res = { status = "queued", message = canonical }
-					ctx.agent:steer(summary_text(canonical), {
-						custom_message = canonical,
+					ctx.agent:queue_custom(canonical, "steer", {
+						text = summary_text(canonical),
 						operation = make_operation(res),
 					})
 					committed = can_persist_receipt
 				elseif d.deliver_as == "follow_up" then
 					res = { status = "queued", message = canonical }
-					ctx.agent:follow_up(summary_text(canonical), {
-						custom_message = canonical,
+					ctx.agent:queue_custom(canonical, "follow_up", {
+						text = summary_text(canonical),
 						operation = make_operation(res),
 					})
 					committed = can_persist_receipt
@@ -340,7 +340,8 @@ return {
 				if not saved then
 					error(tostring(err or "failed to append custom message"), 0)
 				end
-				local run_res = ctx.agent:continue()
+				local started = ctx.agent:continue()
+				local run_res = started and started.turn_id and ctx.agent:wait(started.turn_id) or started
 				res = { status = "triggered", message = canonical, result = run_res }
 				local op = make_operation(res)
 				if op then

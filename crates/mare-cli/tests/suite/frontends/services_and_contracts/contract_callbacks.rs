@@ -559,9 +559,11 @@ fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers()
     // 4. `turn_id` propagation during an active turn.
     *mode.lock().unwrap() = "ok";
     seen_calls.lock().unwrap().clear();
-    let prompt_res = client.call("prompt", json!({ "text": "go", "wait": true }));
-    let turn_id = prompt_res["turnId"].clone();
+    let sid = client.call("state.get", json!({}))["session_id"].as_str().unwrap().to_string();
+    let prompt_res = client.call("agent.prompt", json!({ "session_id": sid, "input": "go" }));
+    let turn_id = prompt_res["turn_id"].clone();
     assert!(turn_id.is_string(), "{prompt_res}");
+    client.call("agent.wait", json!({ "session_id": sid, "turn_id": turn_id }));
     {
         let calls = seen_calls.lock().unwrap();
         let turn_cb = calls.iter().find(|c| c["params"]["arguments"]["name"] == "from-turn").unwrap();
@@ -755,8 +757,11 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
-    std::fs::write(home.join("config/init.lua"), "mare.setup { peer = { allow = { 'hooks.subscribe', 'prompt' } } }")
-        .unwrap();
+    std::fs::write(
+        home.join("config/init.lua"),
+        "mare.setup { peer = { allow = { 'hooks.subscribe', 'agent.prompt' } } }",
+    )
+    .unwrap();
     std::fs::write(
         home.join("config/plugins/gate.lua"),
         r#"return {
@@ -818,6 +823,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
 
     // Re-initialize with capabilities.callbacks = true.
     let init1 = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let sid = init1["session_id"].as_str().expect("session_id").to_string();
 
     // Old mode/batch methods and hook.call reverse method are gone from schema.
     let schema_out = mare_cmd().args(["rpc", "schema"]).run_output();
@@ -876,7 +882,8 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
         }
         false
     }));
-    let _ = client.call("prompt", json!({ "text": "step 1", "wait": true }));
+    let p1 = client.call("agent.prompt", json!({ "session_id": sid, "input": "step 1" }));
+    let _ = client.call("agent.wait", json!({ "session_id": sid, "turn_id": p1["turn_id"] }));
     assert!(seen_status.load(std::sync::atomic::Ordering::SeqCst) >= 1, "emit hook did not receive callback.call");
     assert!(seen_build.load(std::sync::atomic::Ordering::SeqCst) >= 1, "waterfall hook did not receive callback.call");
 
@@ -885,7 +892,8 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     assert_eq!(client.call("registrations.release", json!({ "registration_id": build_reg })), json!({}));
     let before_rel =
         (seen_status.load(std::sync::atomic::Ordering::SeqCst), seen_build.load(std::sync::atomic::Ordering::SeqCst));
-    let _ = client.call("prompt", json!({ "text": "step 2", "wait": true }));
+    let p2 = client.call("agent.prompt", json!({ "session_id": sid, "input": "step 2" }));
+    let _ = client.call("agent.wait", json!({ "session_id": sid, "turn_id": p2["turn_id"] }));
     assert_eq!(
         (seen_status.load(std::sync::atomic::Ordering::SeqCst), seen_build.load(std::sync::atomic::Ordering::SeqCst),),
         before_rel,
@@ -913,7 +921,8 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
             .to_string();
     client.on_method = None;
     let disconnect_started = std::time::Instant::now();
-    let denied_req = client.request("prompt", json!({ "text": "step 3", "wait": true }));
+    let p3 = client.call("agent.prompt", json!({ "session_id": sid, "input": "step 3" }));
+    let denied_req = client.request("agent.wait", json!({ "session_id": sid, "turn_id": p3["turn_id"] }));
     loop {
         let msg = client.read();
         if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
@@ -933,7 +942,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
         disconnect_started.elapsed()
     );
     assert!(res.is_object(), "{res}");
-    let tool_err = res["result"]["messages"]
+    let tool_err = res["messages"]
         .as_array()
         .unwrap()
         .iter()
@@ -978,8 +987,9 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
     ]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
-    let _ = client
+    let init = client
         .call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 999_999_999u64 }));
+    let sid = init["session_id"].as_str().expect("session_id").to_string();
 
     // `timeout_ms <= 0` is rejected (`invalid_arguments`, schema minimum = 1).
     for bad in [0i64, -10] {
@@ -1008,9 +1018,10 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
     }));
     client.call("events.subscribe", json!({ "include": ["item/completed"] }));
     let t0 = std::time::Instant::now();
-    let res = client.call("prompt", json!({ "text": "read it", "wait": true }));
+    let p0 = client.call("agent.prompt", json!({ "session_id": sid, "input": "read it" }));
+    let res = client.call("agent.wait", json!({ "session_id": sid, "turn_id": p0["turn_id"] }));
     assert!(t0.elapsed() < std::time::Duration::from_secs(3), "clamped policy timeout took {:?}", t0.elapsed());
-    let tool_err = res["result"]["messages"]
+    let tool_err = res["messages"]
         .as_array()
         .unwrap()
         .iter()
@@ -1032,13 +1043,14 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
             .unwrap()
             .to_string();
     let t_rw = std::time::Instant::now();
-    let res_rw = client.call("prompt", json!({ "text": "read rw", "wait": true }));
+    let p_rw = client.call("agent.prompt", json!({ "session_id": sid, "input": "read rw" }));
+    let res_rw = client.call("agent.wait", json!({ "session_id": sid, "turn_id": p_rw["turn_id"] }));
     assert!(
         t_rw.elapsed() < std::time::Duration::from_secs(3),
         "clamped tool/rewrite timeout took {:?}",
         t_rw.elapsed()
     );
-    let rw_tool_err = res_rw["result"]["messages"]
+    let rw_tool_err = res_rw["messages"]
         .as_array()
         .unwrap()
         .iter()
@@ -1058,7 +1070,8 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
             .unwrap()
             .to_string();
     let t1 = std::time::Instant::now();
-    let _ = client.call("prompt", json!({ "text": "trigger status", "wait": true }));
+    let p_bus = client.call("agent.prompt", json!({ "session_id": sid, "input": "trigger status" }));
+    let _ = client.call("agent.wait", json!({ "session_id": sid, "turn_id": p_bus["turn_id"] }));
     assert!(t1.elapsed() < std::time::Duration::from_secs(3), "bus timeout_ms took {:?}", t1.elapsed());
     assert!(seen_cancel.load(std::sync::atomic::Ordering::SeqCst), "expected $/cancelRequest for bus timeout_ms");
     client.call("registrations.release", json!({ "registration_id": bus_sub }));
@@ -1069,7 +1082,8 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
     let _bus_default_sub =
         client.call("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] }));
     let t2 = std::time::Instant::now();
-    let _ = client.call("prompt", json!({ "text": "trigger default bus cap", "wait": true }));
+    let p_def = client.call("agent.prompt", json!({ "session_id": sid, "input": "trigger default bus cap" }));
+    let _ = client.call("agent.wait", json!({ "session_id": sid, "turn_id": p_def["turn_id"] }));
     assert!(
         t2.elapsed() < std::time::Duration::from_secs(3),
         "omitted bus timeout_ms bypassed policy_timeout_ms and took {:?}",

@@ -66,7 +66,7 @@ async fn arguments_are_trimmed_and_idle_only_commands_wait_for_the_turn() {
         exec(&h, r#"mare.task.spawn(function() A:prompt("hi") end)"#).await;
         wait_until(WAIT_SECS, "the turn to start", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return A:busy()").await }
+            async move { eval::<bool>(&h, "return A:get().busy").await }
         })
         .await;
         exec(&h, r#"local ok, e = pcall(CM.run, CM, "/probe now") assert(not ok and e.code == "commands.command_unavailable", tostring(e))"#).await;
@@ -607,7 +607,7 @@ async fn review_runs_a_read_only_session_over_uncommitted_changes_or_a_commit() 
             text.contains("+two") && text.contains("brand-new.txt") && text.contains("+untracked content"),
             "{text}"
         );
-        let msgs: usize = eval(&h, "return #A:messages()").await;
+        let msgs: usize = eval(&h, "return #A:list_messages().data").await;
         assert_eq!(msgs, 0, "the review isn't added to the conversation");
         let head = fixture_git(&env.cwd).args(["rev-parse", "HEAD"]).output().unwrap();
         let sha = String::from_utf8_lossy(&head.stdout).trim().to_string();
@@ -851,7 +851,7 @@ async fn running_and_tui_availability_are_declared_not_hand_written() {
         exec(&h, r#"mare.task.spawn(function() A:prompt("hi") end)"#).await;
         wait_until(WAIT_SECS, "the turn to start", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return A:busy()").await }
+            async move { eval::<bool>(&h, "return A:get().busy").await }
         })
         .await;
         exec(&h, r#"CM:run("/during")"#).await;
@@ -1055,7 +1055,7 @@ async fn alias_completion_hints_status_exemption_and_doctor_redaction() {
         assert!(resume["detail"].as_str().unwrap_or("").contains("(unavailable here)"), "{resume}");
 
         // `/compact` while busy shows `(after this turn)`.
-        exec(&h, r#"A.busy = function() return true end"#).await;
+        exec(&h, r#"A.activity = function() return { version = 1, busy = true, queued = 0, turn_cancelled = false } end"#).await;
         let busy_menu_raw: String = eval(
             &h,
             r#"return mare.json.encode(mare.ui.completion.collect({ token = "/com", start = 0, line_index = 0, force = true }))"#,

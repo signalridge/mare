@@ -7,7 +7,7 @@ return function(ctx, args)
 	end
 	ctx:spawn(function()
 		local out = { "# mare session", "" }
-		for _, m in ipairs(agent:messages()) do
+		for _, m in ipairs(agent:list_messages().data) do
 			local text = {}
 			for _, b in ipairs(m.content or {}) do
 				if b.type == "text" then

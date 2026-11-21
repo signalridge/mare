@@ -311,7 +311,7 @@ return {
 				ui.notify("The session changed while /rewind was open — open it again", "warning")
 				return
 			end
-			if mode ~= "files" and svc.agent and svc.agent:busy() then
+			if mode ~= "files" and svc.agent and svc.agent:activity().busy then
 				ui.notify("A turn is running — interrupt it first (Esc), then /rewind", "warning")
 				return
 			end

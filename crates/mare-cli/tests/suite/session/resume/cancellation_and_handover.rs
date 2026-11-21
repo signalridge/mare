@@ -17,7 +17,7 @@ async fn cancelled_resume_keeps_the_old_session_writable_and_its_context() {
         expose(&h);
         h.prompt("ORIGINAL-PROMPT", json!({})).await.unwrap();
         let (old_id, old_path, old_messages): (String, String, String) =
-            eval(&h, "return S:info().id, S:info().path, mare.json.encode(A:messages())").await;
+            eval(&h, "return S:info().id, S:info().path, mare.json.encode(A:list_messages().data)").await;
         global(&h, "TARGET", target.to_string_lossy().to_string());
         let finished: bool = eval(
             &h,
@@ -31,7 +31,7 @@ async fn cancelled_resume_keeps_the_old_session_writable_and_its_context() {
         .await;
         assert!(!finished, "the load should time out before the cwd selection");
         let (after_id, after_path, messages): (String, String, String) =
-            eval(&h, "return S:info().id, S:info().path, mare.json.encode(A:messages())").await;
+            eval(&h, "return S:info().id, S:info().path, mare.json.encode(A:list_messages().data)").await;
         assert_eq!((after_id, after_path, messages), (old_id, old_path.clone(), old_messages));
         let reply = h.prompt("AFTER-CANCEL-PROMPT", json!({})).await.unwrap();
         assert_eq!(reply["text"], "AFTER-CANCEL-REPLY", "{reply}");
@@ -133,23 +133,20 @@ async fn prompt_during_interactive_resume_is_rejected_and_can_be_retried() {
             async move { eval::<bool>(&h, "return SELECT_WAITING").await }
         })
         .await;
-        let reply = h.prompt("DURING-LOAD-PROMPT", json!({})).await.unwrap();
+        let reply = h.prompt("DURING-LOAD-PROMPT", json!({})).await.unwrap_err().to_string();
         let (other_switch, switch_error): (bool, String) =
             eval(&h, "local ok, err = pcall(S.create, S); return ok, tostring(err)").await;
         assert!(!other_switch && switch_error.contains("switch") && switch_error.contains("retry"), "{switch_error}");
-        let continuing: String = eval(&h, "return mare.json.encode(A:continue())").await;
-        let continuing: serde_json::Value = serde_json::from_str(&continuing).unwrap();
+        let (cont_ok, cont_err): (bool, String) =
+            eval(&h, "local ok, err = pcall(A.continue, A); return ok, tostring(err)").await;
         let (loaded, why) = loading.await.unwrap();
-        let active: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let active: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         let retried = h.prompt("AFTER-LOAD-PROMPT", json!({})).await.unwrap();
         h.shutdown().await;
         let text = std::fs::read_to_string(path).unwrap();
         assert!(loaded, "load failed: {why}");
-        assert!(reply["error"].as_str().is_some_and(|e| e.contains("switch") && e.contains("retry")), "{reply}");
-        assert!(
-            continuing["error"].as_str().is_some_and(|e| e.contains("switch") && e.contains("retry")),
-            "{continuing}"
-        );
+        assert!(reply.contains("switch") && reply.contains("retry"), "{reply}");
+        assert!(!cont_ok && cont_err.contains("switch") && cont_err.contains("retry"), "{cont_err}");
         assert!(!active.contains("DURING-LOAD-PROMPT") && !text.contains("DURING-LOAD-PROMPT"), "{active} / {text}");
         assert!(
             retried.get("error").is_none() && text.contains("AFTER-LOAD-PROMPT") && text.contains("DURING-LOAD-REPLY"),
@@ -193,12 +190,12 @@ async fn notification_wake_waits_until_session_resume_finishes() {
         .await;
         exec(&h, r#"A:notify("DEFERRED-NOTE", {wake=true})"#).await;
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-        let busy: bool = eval(&h, "return A:busy()").await;
+        let busy: bool = eval(&h, "return A:get().busy").await;
         assert!(!busy, "notification must not start a turn during a switch");
         assert!(loading.await.unwrap());
         wait_until(5, "deferred notification", || {
             let h = h.clone();
-            async move { eval::<String>(&h, "return mare.json.encode(A:messages())").await.contains("WAKE-REPLY") }
+            async move { eval::<String>(&h, "return mare.json.encode(A:list_messages().data)").await.contains("WAKE-REPLY") }
         })
         .await;
         h.shutdown().await;
@@ -289,8 +286,8 @@ async fn cancellation_after_publication_finishes_events_and_keeps_new_session() 
         .await;
         assert!(!finished && waiting && switching, "finished={finished} waiting={waiting} switching={switching}");
         assert_eq!(active, path.to_string_lossy());
-        let blocked = h.prompt("TOO-EARLY", json!({})).await.unwrap();
-        assert!(blocked["error"].as_str().is_some_and(|e| e.contains("switch")), "{blocked}");
+        let blocked = h.prompt("TOO-EARLY", json!({})).await.unwrap_err().to_string();
+        assert!(blocked.contains("switch"), "{blocked}");
         wait_until(5, "post-commit notifications", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return not S:switching() and LOADED_COUNT == 1").await }
@@ -659,13 +656,14 @@ async fn malformed_queued_inputs_cannot_partially_adopt_a_session() {
             let h = env.host().faux(json!([{ "text": "OLD" }, { "text": "AFTER" }])).build().await;
             expose(&h);
             h.prompt("ORIGINAL", json!({})).await.unwrap();
-            let (id, before): (String, String) = eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
+            let (id, before): (String, String) =
+                eval(&h, "return S:info().id, mare.json.encode(A:list_messages().data)").await;
             global(&h, "TARGET", target.to_string_lossy().to_string());
             let (ok, err, after_id, after): (bool, String, String, String) = eval(
                 &h,
                 r#"
             local ok, e = pcall(S.load, S, { path = TARGET })
-            return ok, tostring(e), S:info().id, mare.json.encode(A:messages())
+            return ok, tostring(e), S:info().id, mare.json.encode(A:list_messages().data)
         "#,
             )
             .await;
@@ -1197,12 +1195,21 @@ fn cli_continue_and_resume_with_fork_session_succeed_without_resume_error() {
         .as_str()
         .unwrap()
         .to_string();
+    let seed_start =
+        rpc_call(&mut s_out, &mut s_in, 3, "agent.prompt", json!({ "session_id": orig_sid, "input": "hello seed" }));
+    assert!(seed_start.get("error").is_none(), "{seed_start}");
     assert!(
-        rpc_call(&mut s_out, &mut s_in, 3, "prompt", json!({ "text": "hello seed", "wait": true }),)
-            .get("error")
-            .is_none()
+        rpc_call(
+            &mut s_out,
+            &mut s_in,
+            4,
+            "agent.wait",
+            json!({ "session_id": orig_sid, "turn_id": seed_start["result"]["turn_id"] })
+        )
+        .get("error")
+        .is_none()
     );
-    let _ = rpc_call(&mut s_out, &mut s_in, 4, "shutdown", json!({}));
+    let _ = rpc_call(&mut s_out, &mut s_in, 5, "shutdown", json!({}));
     drop(s_in);
     assert!(seed.wait().unwrap().success());
 

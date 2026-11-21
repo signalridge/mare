@@ -257,122 +257,64 @@ fn rpc_audio_and_video_input_is_refused_on_every_entry_and_form() {
 
     let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0" }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
 
     let cases = [
-        // audio x attachments (5 forms)
+        // audio forms via ContentPart[]
         (
             "audio",
-            "attachments",
+            "content",
             "kind",
-            json!({ "text": "listen", "attachments": [{ "kind": "audio", "path": "note.txt" }] }),
+            json!({ "session_id": sid, "input": [{ "type": "audio", "mime": "audio/wav", "data": "AAAA" }] }),
         ),
-        ("audio", "attachments", "extension", json!({ "text": "listen", "attachments": [{ "path": "clip.mp3" }] })),
-        (
-            "audio",
-            "attachments",
-            "mime",
-            json!({ "text": "listen", "attachments": [{ "mime": "audio/wav", "path": "blob.bin" }] }),
-        ),
-        (
-            "audio",
-            "attachments",
-            "data_url",
-            json!({ "text": "listen", "attachments": [{ "url": "data:audio/wav;base64,AAAA" }] }),
-        ),
-        (
-            "audio",
-            "attachments",
-            "base64",
-            json!({ "text": "listen", "attachments": [{ "data": "AAAA", "mime": "audio/ogg" }] }),
-        ),
-        // audio x content (5 forms)
-        ("audio", "content", "kind", json!({ "text": "listen", "content": [{ "type": "audio", "path": "note.txt" }] })),
         (
             "audio",
             "content",
             "extension",
-            json!({ "text": "listen", "content": [{ "type": "file", "path": "clip.mp3" }] }),
+            json!({ "session_id": sid, "input": [{ "type": "file", "path": "clip.mp3" }] }),
         ),
         (
             "audio",
             "content",
             "mime",
-            json!({ "text": "listen", "content": [{ "type": "file", "path": "blob.bin", "mime": "audio/wav" }] }),
-        ),
-        (
-            "audio",
-            "content",
-            "data_url",
-            json!({ "text": "listen", "content": [{ "type": "image", "url": "data:audio/wav;base64,AAAA" }] }),
+            json!({ "session_id": sid, "input": [{ "type": "file", "path": "blob.bin", "mime": "audio/wav" }] }),
         ),
         (
             "audio",
             "content",
             "base64",
-            json!({ "text": "listen", "content": [{ "type": "image", "data": "AAAA", "mime": "audio/ogg" }] }),
+            json!({ "session_id": sid, "input": [{ "type": "image", "data": "AAAA", "mime": "audio/ogg" }] }),
         ),
-        // video x attachments (5 forms)
-        (
-            "video",
-            "attachments",
-            "kind",
-            json!({ "text": "watch", "attachments": [{ "kind": "video", "path": "note.txt" }] }),
-        ),
-        ("video", "attachments", "extension", json!({ "text": "watch", "attachments": [{ "path": "clip.mp4" }] })),
-        (
-            "video",
-            "attachments",
-            "mime",
-            json!({ "text": "watch", "attachments": [{ "mime": "video/mp4", "path": "blob.bin" }] }),
-        ),
-        (
-            "video",
-            "attachments",
-            "data_url",
-            json!({ "text": "watch", "attachments": [{ "url": "data:video/webm;base64,AAAA" }] }),
-        ),
-        (
-            "video",
-            "attachments",
-            "base64",
-            json!({ "text": "watch", "attachments": [{ "data": "AAAA", "mime": "video/mp4" }] }),
-        ),
-        // video x content (5 forms)
+        // video forms via ContentPart[]
         (
             "video",
             "content",
             "kind",
-            json!({ "text": "watch", "content": [{ "type": "video", "url": "https://example.com/clip.mp4" }] }),
+            json!({ "session_id": sid, "input": [{ "type": "video", "mime": "video/mp4", "data": "AAAA" }] }),
         ),
         (
             "video",
             "content",
             "extension",
-            json!({ "text": "watch", "content": [{ "type": "file", "path": "clip.mp4" }] }),
+            json!({ "session_id": sid, "input": [{ "type": "file", "path": "clip.mp4" }] }),
         ),
         (
             "video",
             "content",
             "mime",
-            json!({ "text": "watch", "content": [{ "type": "file", "path": "blob.bin", "mime": "video/mp4" }] }),
-        ),
-        (
-            "video",
-            "content",
-            "data_url",
-            json!({ "text": "watch", "content": [{ "type": "image", "url": "data:video/webm;base64,AAAA" }] }),
+            json!({ "session_id": sid, "input": [{ "type": "file", "path": "blob.bin", "mime": "video/mp4" }] }),
         ),
         (
             "video",
             "content",
             "base64",
-            json!({ "text": "watch", "content": [{ "type": "image", "data": "AAAA", "mime": "video/mp4" }] }),
+            json!({ "session_id": sid, "input": [{ "type": "image", "data": "AAAA", "mime": "video/mp4" }] }),
         ),
     ];
 
     let mut failures = Vec::new();
     for (capability, entry, form, payload) in cases {
-        let res = rpc.call_raw("prompt", payload, |_| json!(null));
+        let res = rpc.call_raw("agent.prompt", payload, |_| json!(null));
         let msg = res["error"]["message"].as_str().unwrap_or("");
         let ok = res.get("result").is_none()
             && res["error"]["code"] == -32000
@@ -392,8 +334,12 @@ fn rpc_audio_and_video_input_is_refused_on_every_entry_and_form() {
     let msgs = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
     assert_eq!(msgs["result"]["data"], json!([]), "refused media prompts must not queue or record messages: {msgs}");
 
-    let ok = rpc.call_raw("prompt", json!({ "text": "hello", "wait": true }), |_| json!(null));
+    let ok_start = rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hello" }), |_| json!(null));
+    assert!(ok_start.get("error").is_none(), "{ok_start}");
+    let ok = rpc.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": ok_start["result"]["turn_id"] }), |_| {
+        json!(null)
+    });
     assert!(ok.get("error").is_none(), "{ok}");
-    assert_eq!(ok["result"]["result"]["text"], "still alive", "{ok}");
+    assert_eq!(ok["result"]["text"], "still alive", "{ok}");
     rpc.shutdown_and_wait();
 }

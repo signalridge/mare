@@ -50,7 +50,7 @@ async fn markdown_transforms_filter_surfaces_and_clean_up_on_dispose() {
         exec(
             &h,
             r#"
-            local r = A:prompt("USER_TAG hello")
+            local r = A:wait(A:prompt("USER_TAG hello").turn_id)
             assert(not r.error, tostring(r.error))
             M:append({ type = "fallback/card", content = "CUSTOM_TAG body", display = true })
             "#,
@@ -139,6 +139,7 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
     });
     let nt1 = rpc.call_raw("message.append", nt_req.clone(), |_| json!(null));
     assert_eq!(nt1["result"]["status"], "queued", "{nt1}");
+    assert!(nt1["result"].get("ok").is_none(), "{nt1}");
     assert!(nt1["result"].get("duplicate").is_none(), "{nt1}");
     let nt_live_dup = rpc.call_raw("message.append", nt_req.clone(), |_| json!(null));
     assert_eq!(nt_live_dup["result"]["duplicate"], true, "{nt_live_dup}");
@@ -146,7 +147,7 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
     // Busy deferred path with request_id also must not write durable operation receipt.
     rpc.call_raw("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }), |_| json!(null));
     let mut held_req: Option<Value> = None;
-    let prompt_id = rpc.request("prompt", json!({ "text": "hold", "wait": false }));
+    let prompt_id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": "hold" }));
     loop {
         let msg = rpc.read();
         if msg["id"] == prompt_id {
@@ -170,7 +171,8 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
     });
     let def1 = rpc.call_raw("message.append", def_req.clone(), |_| json!(null));
     assert_eq!(def1["result"]["status"], "deferred", "{def1}");
-    let abort_id = rpc.request("abort", json!({}));
+    assert!(def1["result"].get("ok").is_none(), "{def1}");
+    let abort_id = rpc.request("agent.cancel", json!({ "session_id": sid }));
     rpc.send(json!({
         "jsonrpc": "2.0",
         "id": held_req.unwrap(),

@@ -100,7 +100,7 @@ async fn cancelled_fork_during_full_history_read_preserves_loaded_session() {
         global(&h, "TARGET", path.to_string_lossy().to_string());
         exec(&h, "S:load({ path = TARGET })").await;
         let (id, old_messages): (String, String) =
-            eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
+            eval(&h, "return S:info().id, mare.json.encode(A:list_messages().data)").await;
         let (finished, entered, switching): (bool, bool, bool) = eval(
             &h,
             r#"
@@ -115,7 +115,7 @@ async fn cancelled_fork_during_full_history_read_preserves_loaded_session() {
         .await;
         assert!(!finished && entered && !switching, "finished={finished}, entered={entered}, switching={switching}");
         let (after_id, messages): (String, String) =
-            eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
+            eval(&h, "return S:info().id, mare.json.encode(A:list_messages().data)").await;
         assert_eq!((after_id, messages), (id, old_messages));
         assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "AFTER");
         h.shutdown().await;
@@ -459,7 +459,8 @@ async fn cancelling_partial_history_expansion_keeps_the_live_session() {
         expose(&h);
         global(&h, "TARGET", path.to_string_lossy().to_string());
         exec(&h, "S:load({ path = TARGET })").await;
-        let (id, messages): (String, String) = eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
+        let (id, messages): (String, String) =
+            eval(&h, "return S:info().id, mare.json.encode(A:list_messages().data)").await;
         let (finished, count): (bool, i64) = eval(
             &h,
             r#"
@@ -476,7 +477,7 @@ async fn cancelling_partial_history_expansion_keeps_the_live_session() {
         )
         .await;
         assert!(!finished && count >= 4);
-        let after: (String, String) = eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
+        let after: (String, String) = eval(&h, "return S:info().id, mare.json.encode(A:list_messages().data)").await;
         assert_eq!(after, (id, messages));
         h.shutdown().await;
     })
@@ -512,14 +513,14 @@ async fn partial_readonly_fork_expands_history_but_copies_only_its_completed_sna
         let (before, expanded, has_m1, forked, fork_path): (String, String, bool, String, String) = eval(
             &h,
             r#"
-            local before = mare.json.encode(A:messages())
+            local before = mare.json.encode(A:list_messages().data)
             local entries = S:entries()
             local has_m1 = false
             for _, entry in ipairs(entries) do if entry.id == 'm1' then has_m1 = true end end
-            local expanded = mare.json.encode(A:messages())
+            local expanded = mare.json.encode(A:list_messages().data)
             local ok, err = pcall(S.fork, S, { session_id = S:info().id })
             assert(ok, tostring(err))
-            return before, expanded, has_m1, mare.json.encode(A:messages()), S:info().path
+            return before, expanded, has_m1, mare.json.encode(A:list_messages().data), S:info().path
         "#,
         )
         .await;
@@ -557,13 +558,13 @@ async fn readonly_history_uses_bound_snapshot_after_source_replacement() {
         global(&h, "TARGET", path.to_string_lossy().to_string());
         exec(&h, "mare.ui.select = function() return 2 end; S:load({ path = TARGET })").await;
         h.prompt("MEMORY PROMPT", json!({})).await.unwrap();
-        let before: (String, String, String) = eval(&h, "return S:info().id, S:leaf(), mare.json.encode(A:messages())").await;
+        let before: (String, String, String) = eval(&h, "return S:info().id, S:leaf(), mare.json.encode(A:list_messages().data)").await;
         let replacement = std::fs::read_to_string(&path).unwrap().replace("ORIGINAL", "FORGED").replace("LATEST", "FORGED LATEST");
         std::fs::rename(&path, path.with_extension("moved")).unwrap();
         std::fs::write(&path, replacement).unwrap();
         let (ok, history, id, leaf, messages): (bool, String, String, String, String) = eval(&h, r#"
             local ok, err = pcall(S.entries, S)
-            return ok, ok and mare.json.encode(err) or tostring(err), S:info().id, S:leaf(), mare.json.encode(A:messages())
+            return ok, ok and mare.json.encode(err) or tostring(err), S:info().id, S:leaf(), mare.json.encode(A:list_messages().data)
         "#).await;
         assert!(ok && history.contains("ORIGINAL") && !history.contains("FORGED"), "{history}");
         assert_eq!((id, leaf, messages), before);
@@ -788,7 +789,7 @@ async fn partial_fork_does_not_carry_shell_directory_from_the_incomplete_tail() 
         assert_eq!(load_cwd, shell.to_string_lossy());
         assert_eq!(fork_cwd, other.to_string_lossy());
         h.prompt("check the shell directory", json!({})).await.unwrap();
-        let messages: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let messages: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         let messages: serde_json::Value = serde_json::from_str(&messages).unwrap();
         let result = messages.as_array().unwrap().iter().find(|m| m["role"] == "tool_result").unwrap();
         assert_eq!(result["is_error"], false, "{result}");

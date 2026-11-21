@@ -79,7 +79,7 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
             &h2,
             r#"
             local recs = C.cordis:get("session"):records('session/transition-initial')
-            local msgs = C.cordis:get("agent"):messages()
+            local msgs = C.cordis:get("agent"):list_messages().data
             return RECOVERED_EV ~= nil
                 and RECOVERED_EV.recovered == true
                 and RECOVERED_EV.initial_status == 'settled'
@@ -170,7 +170,7 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
             &h4,
             r#"
             local recs = C.cordis:get("session"):records('session/transition-initial')
-            local msgs = C.cordis:get("agent"):messages()
+            local msgs = C.cordis:get("agent"):list_messages().data
             return RECOVERED_B_EV ~= nil
                 and RECOVERED_B_EV.recovered == true
                 and RECOVERED_B_EV.initial_status == 'settled'
@@ -206,7 +206,8 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
             C.cordis:on('session/transition-committed', function()
                 if not injected then
                     injected = true
-                    local r = C.cordis:get("agent"):prompt('unrelated message', {})
+                    local ag = C.cordis:get("agent")
+                    local r = ag:wait(ag:prompt('unrelated message', {}).turn_id)
                     assert(not r.error, tostring(r.error))
                 end
             end)
@@ -216,7 +217,7 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
                 initial = { kind = 'input', content = 'run handoff', source = 'handoff' },
             }, { session_id = info.id, generation = info.generation })
             assert(res.status == 'applied' and res.initial_status == 'settled', mare.json.encode(res))
-            local msgs = C.cordis:get("agent"):messages()
+            local msgs = C.cordis:get("agent"):list_messages().data
             return #msgs == 4
                 and msgs[1].content[1].text == 'unrelated message'
                 and msgs[2].content[1].text == 'unrelated-reply'
@@ -237,7 +238,8 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
             &h2,
             r#"
             C.cordis:get("session"):create()
-            local r = C.cordis:get("agent"):prompt('unrelated before restart', {})
+            local ag = C.cordis:get("agent")
+            local r = ag:wait(ag:prompt('unrelated before restart', {}).turn_id)
             assert(not r.error, tostring(r.error))
             local info = C.cordis:get("session"):info()
             return info.id, info.generation, info.path
@@ -299,7 +301,7 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
         let ok_recovery: bool = eval(
             &h3,
             r#"
-            local msgs = C.cordis:get("agent"):messages()
+            local msgs = C.cordis:get("agent"):list_messages().data
             local recs = C.cordis:get("session"):records('session/transition-initial')
             return LZ11_EV ~= nil
                 and LZ11_EV.recovered == true

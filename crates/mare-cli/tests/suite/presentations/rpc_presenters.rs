@@ -273,6 +273,12 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
         json!({ "session_id": session_id, "document_id": "bad", "source": "x", "extra": true }),
     );
     assert_eq!(bad_extra["data"]["code"], "invalid_arguments", "{bad_extra}");
+    let retired_id = client.call_err(
+        "ui.render_markdown",
+        json!({ "session_id": session_id, "document_id": "bad", "id": "legacy", "source": "x" }),
+    );
+    assert_eq!(retired_id["code"], -32602, "{retired_id}");
+    assert_eq!(retired_id["data"]["code"], "invalid_arguments", "{retired_id}");
     let bad_id = client
         .call_err("ui.render_markdown", json!({ "session_id": session_id, "document_id": "bad\nid", "source": "x" }));
     assert_eq!(bad_id["data"]["code"], "invalid_arguments", "{bad_id}");

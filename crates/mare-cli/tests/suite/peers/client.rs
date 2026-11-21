@@ -364,7 +364,18 @@ async fn queue_only_enqueues_without_waking_idle_receiver() {
         let mut receiver = recv_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         let status = receiver.primary.call_raw("status.get", json!({}), |_| json!(null));
         assert_eq!(status["result"]["state"], "idle", "{status}");
-        let prompted = receiver.primary.call_raw("prompt", json!({"text":"next turn","wait":true}), |_| json!(null));
+        let r_sid = receiver.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let p_start =
+            receiver.primary.call_raw("agent.prompt", json!({"session_id":r_sid,"input":"next turn"}), |_| json!(null));
+        assert!(p_start.get("error").is_none(), "{p_start}");
+        let prompted = receiver.primary.call_raw(
+            "agent.wait",
+            json!({"session_id":r_sid,"turn_id":p_start["result"]["turn_id"]}),
+            |_| json!(null),
+        );
         assert!(prompted.get("error").is_none(), "{prompted}");
         let sid = receiver.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
             .as_str()
@@ -440,9 +451,19 @@ fn b20_peer_client_rpc_methods_are_removed_and_idle_uses_status_changed() {
     let mut switch_peer = switch_only.peer();
     let new_res = switch_peer.call_raw("session.create", json!({}), |_| json!(null));
     assert!(new_res["error"].is_null(), "granted session.create failed: {new_res}");
-    let switch_prompt =
-        switch_only.primary.call_raw("prompt", json!({ "text": "turn", "wait": true }), |_| json!(null));
-    assert!(switch_prompt["error"].is_null(), "switch prompt failed: {switch_prompt}");
+    let sw_sid = switch_only.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let switch_start =
+        switch_only.primary.call_raw("agent.prompt", json!({ "session_id": sw_sid, "input": "turn" }), |_| json!(null));
+    assert!(switch_start["error"].is_null(), "switch prompt failed: {switch_start}");
+    let switch_prompt = switch_only.primary.call_raw(
+        "agent.wait",
+        json!({ "session_id": sw_sid, "turn_id": switch_start["result"]["turn_id"] }),
+        |_| json!(null),
+    );
+    assert!(switch_prompt["error"].is_null(), "switch wait failed: {switch_prompt}");
     let probe = switch_peer.request("peer.info", json!({}));
     loop {
         let msg = switch_peer.read();
@@ -460,8 +481,19 @@ fn b20_peer_client_rpc_methods_are_removed_and_idle_uses_status_changed() {
     // Idle wait via M4-1/M4-2 `events.subscribe` on explicit `status/changed` from the default peer socket.
     let sub = peer.call_raw("events.subscribe", json!({ "include": ["status/changed"] }), |_| json!(null));
     assert!(sub["error"].is_null(), "default peer status/changed subscribe failed: {sub}");
-    let prompt_ok = receiver.primary.call_raw("prompt", json!({ "text": "work", "wait": true }), |_| json!(null));
-    assert!(prompt_ok["error"].is_null(), "prompt error: {prompt_ok}");
+    let r_sid = receiver.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let prompt_start =
+        receiver.primary.call_raw("agent.prompt", json!({ "session_id": r_sid, "input": "work" }), |_| json!(null));
+    assert!(prompt_start["error"].is_null(), "prompt error: {prompt_start}");
+    let prompt_ok = receiver.primary.call_raw(
+        "agent.wait",
+        json!({ "session_id": r_sid, "turn_id": prompt_start["result"]["turn_id"] }),
+        |_| json!(null),
+    );
+    assert!(prompt_ok["error"].is_null(), "wait error: {prompt_ok}");
 
     let mut saw_working = false;
     let mut saw_idle = false;
@@ -484,7 +516,11 @@ fn b20_peer_client_rpc_methods_are_removed_and_idle_uses_status_changed() {
 fn start_busy_turn(s: &mut Session) {
     let sub = s.primary.call_raw("events.subscribe", json!({ "include": ["status/changed"] }), |_| json!(null));
     assert!(sub["error"].is_null(), "events.subscribe failed: {sub}");
-    let req_id = s.primary.request("prompt", json!({ "text": "hold", "wait": false }));
+    let sid = s.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let req_id = s.primary.request("agent.prompt", json!({ "session_id": sid, "input": "hold" }));
     let mut saw_prompt = false;
     let mut saw_working = false;
     while !(saw_prompt && saw_working) {

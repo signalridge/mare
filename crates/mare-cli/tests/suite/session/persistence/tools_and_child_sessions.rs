@@ -89,7 +89,8 @@ async fn child_session_from_tool_uses_the_host_writer_without_escaping_sandbox()
         )
         .await;
         h.prompt("create a child record", json!({})).await.unwrap();
-        let (path, results): (String, String) = eval(&h, "return CHILD_PATH, mare.json.encode(A:messages())").await;
+        let (path, results): (String, String) =
+            eval(&h, "return CHILD_PATH, mare.json.encode(A:list_messages().data)").await;
         let contents = std::fs::read_to_string(path).unwrap();
         assert!(contents.contains("child record") && contents.contains("closed"), "{contents}");
         assert!(results.contains("false"), "traversal should be refused: {results}");

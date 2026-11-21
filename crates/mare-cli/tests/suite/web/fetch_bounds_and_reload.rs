@@ -474,7 +474,16 @@ end }"#,
     let _init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     // a saved session, as the e2e has: `/reload` re-establishes it and the client resumes it
     let owner = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
-    let saved = rpc.call_raw("prompt", json!({ "text": "save the session", "wait": true }), |_| json!(null));
+    let s_start =
+        rpc.call_raw("agent.prompt", json!({ "session_id": owner["session_id"], "input": "save the session" }), |_| {
+            json!(null)
+        });
+    assert!(s_start["error"].is_null(), "{s_start}");
+    let saved = rpc.call_raw(
+        "agent.wait",
+        json!({ "session_id": owner["session_id"], "turn_id": s_start["result"]["turn_id"] }),
+        |_| json!(null),
+    );
     assert!(saved["error"].is_null(), "{saved}");
     let url = format!("{}/redirect", server.base);
     let before = rpc.call_raw("web.fetch", json!({ "url": url }), |_| json!(null));
@@ -557,25 +566,27 @@ end }"#,
         ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
     ]);
     let mut rpc = crate::common::rpc::RpcClient::spawn(&["--model", "faux/echo", "--yolo", "--rpc"], &env, home.path());
-    rpc.call("initialize", json!({}));
+    let init = rpc.call("initialize", json!({}));
+    let sid = init["session_id"].as_str().unwrap().to_string();
     rpc.call("events.subscribe", json!({ "include": ["item/started"] }));
-    let started = rpc.call("prompt", json!({ "text": "run a long tool", "wait": false }));
-    assert_eq!(started["started"], true, "{started}");
+    let started = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "run a long tool" }));
+    assert_eq!(started["status"], "started", "{started}");
     // the turn is in its long bash tool (it no longer holds the request lease) before /reload; the
     // timings are measured from t0 after this
     rpc.wait_event("item/started");
     let t0 = std::time::Instant::now();
     rpc.call("commands.run", json!({ "line": "/reload" }));
-    rpc.call("abort", json!({}));
+    rpc.call("agent.cancel", json!({ "session_id": sid }));
     let abort_ms = t0.elapsed().as_millis();
     let sid = rpc.call("state.get", json!({}))["session_id"].as_str().unwrap().to_string();
     rpc.call("agent.list_messages", json!({ "session_id": sid }));
     let info_ms = t0.elapsed().as_millis();
     // the reloaded faux provider plays its script from the start: this time the tool returns
     std::fs::write(home.path().join("reloaded"), "").unwrap();
-    let next = rpc.call("prompt", json!({ "text": "again", "wait": true }));
+    let next_s = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "again" }));
+    let next = rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": next_s["turn_id"] }));
     rpc.shutdown_and_wait();
     assert!(abort_ms < 2000, "abort waited for the reload: {abort_ms} ms");
     assert!(info_ms >= 2500, "agent.list_messages did not wait for the reload: {info_ms} ms");
-    assert_eq!(next["result"]["text"], "after the reload", "the next prompt runs: {next}");
+    assert_eq!(next["text"], "after the reload", "the next prompt runs: {next}");
 }

@@ -33,7 +33,7 @@ pub use dispatch::remote::RemoteChannel;
 pub use dispatch::runtime_fields::{ProjectedEventArgs, answer_to_lua, project_event_args, restore_event_result};
 pub use dispatch::service_rpc::{
     CallbackChannel, ErrorValue, ProviderReloadGuard, SERVICE_SCHEMA_MAX_BYTES, ServiceCallError,
-    allow_provider_reload, internal_error, release_disposer,
+    allow_provider_reload, internal_error, mark_service_call_committed, release_disposer,
 };
 pub use dispatch::tap::{
     CursorRecord, EVENT_MAX_BYTES, EventCursor, EventLog, EventLogLimits, HeadlessCursor, HeadlessEvent,

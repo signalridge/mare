@@ -41,29 +41,31 @@ local function make_register_stage(stages, SUMMARY_STAGES)
 		sync_stage(name)
 		-- the stage goes with whoever registered it (the caller's fiber); the release is the
 		-- effect's disposer (ck2-interface §14.3)
+		local function dispose()
+			if entry.disposed then
+				return
+			end
+			entry.disposed = true
+			local current = stage_stacks[name]
+			if current then
+				for i = #current, 1, -1 do
+					if current[i] == entry then
+						table.remove(current, i)
+						break
+					end
+				end
+				if #current == 0 then
+					stage_stacks[name] = nil
+				end
+			end
+			sync_stage(name)
+		end
 		if caller and caller.effect then
 			return caller:effect(function()
-				return function()
-					if entry.disposed then
-						return
-					end
-					entry.disposed = true
-					local current = stage_stacks[name]
-					if current then
-						for i = #current, 1, -1 do
-							if current[i] == entry then
-								table.remove(current, i)
-								break
-							end
-						end
-						if #current == 0 then
-							stage_stacks[name] = nil
-						end
-					end
-					sync_stage(name)
-				end
+				return dispose
 			end, "compact stage " .. name)
 		end
+		return dispose
 	end
 end
 
@@ -167,8 +169,8 @@ function M.create(ctx, cfg, S, metrics)
 		return ok and (st.offloaded or 1) or 0, (not ok) and err or nil
 	end
 
-	--- abort(): cancel a running compaction
-	function compact.abort(_, _)
+	--- cancel(): cancel a running compaction
+	function compact.cancel(_, _)
 		if S.token then
 			S.token:cancel()
 		end
@@ -179,16 +181,30 @@ function M.create(ctx, cfg, S, metrics)
 		return S.busy
 	end
 
-	--- run(instructions?, opts?) → true | nil, reason
-	--- opts: {cancel, reason = "auto"|"overflow"|"manual" (default manual), summarize_only,
-	--- messages}; see lua/compact/stages.lua
+	local function call_run(instructions, opts)
+		local res, err, kind = I().run(instructions, opts)
+		if res == nil then
+			require("mare_lib").fail(
+				"compact.not_compacted",
+				tostring(err or "compaction failed"),
+				kind ~= nil and { kind = tostring(kind) } or {}
+			)
+		end
+		return res
+	end
+
+	--- run(instructions?, opts?) → {status, tokens_before, tokens_after, summary?, dropped?}
+	--- Public entrypoint: accepts manual compaction or `summarize_only` (`reason` may only be `"manual"`).
 	function compact.run(_, _, instructions, opts)
-		return I().run(instructions, opts)
+		if opts and opts.reason ~= nil and opts.reason ~= "manual" then
+			require("mare_lib").fail("invalid_arguments", "compact.run only accepts manual compaction")
+		end
+		return call_run(instructions, opts)
 	end
 
 	-- a mare.Service (SPEC 3.2, CK-3)
 	require("mare_lib").service(ctx, "compact", compact)
-	return compact
+	return compact, call_run
 end
 
 return M

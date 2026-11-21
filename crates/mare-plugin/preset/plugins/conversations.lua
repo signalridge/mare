@@ -23,6 +23,7 @@ return {
 		local current
 		local live = true
 		local side_calls = {}
+		local bypass_get_route = 0
 		local widget = "conversations:side"
 
 		local function project_value(v)
@@ -55,6 +56,17 @@ return {
 			end
 		end
 
+		local function is_parent_busy()
+			local ag = ctx:get("agent")
+			if not ag then
+				return false
+			end
+			bypass_get_route = bypass_get_route + 1
+			local ok, st = pcall(ag.get, ag)
+			bypass_get_route = bypass_get_route - 1
+			return ok and type(st) == "table" and st.busy == true or false
+		end
+
 		local parent
 		parent = side_parent_mod(ctx, function(id)
 			return (id and side_calls[id] == true) or (id == nil and next(side_calls) ~= nil)
@@ -67,7 +79,7 @@ return {
 					parent_status = parent.get(),
 				})
 			end
-		end)
+		end, is_parent_busy)
 
 		local function render(side)
 			if current ~= side or not side.selected or not ui_connected() then
@@ -208,7 +220,8 @@ return {
 				return nil, "Session switch in progress; retry /side afterwards"
 			end
 			local owner_id = session_id()
-			local agent_msgs = ctx.agent:messages() or {}
+			local agent_spi = ctx.agent --[[@as mare.AgentSpi]]
+			local agent_msgs = agent_spi:messages() or {}
 			local sess_spi = sess --[[@as mare.SessionSpi]]
 			local snap_ctx = sess_spi:snapshot_context({
 				session_id = owner_id,
@@ -424,7 +437,10 @@ return {
 				return { handled = true, result = true }
 			elseif op == "busy" then
 				return { handled = true, result = current.busy }
-			elseif op == "state" then
+			elseif op == "state" or op == "get" then
+				if bypass_get_route > 0 then
+					return
+				end
 				local info = service.info(service, ctx)
 				return {
 					handled = true,
@@ -439,6 +455,12 @@ return {
 						params = info.params,
 						effort = info.params and info.params.effort or nil,
 						queued = #current.queue,
+						turn_cancelled = false,
+						interrupted = false,
+						activity = {
+							extra = {},
+							extra_errors = {},
+						},
 					},
 				}
 			elseif op == "continue" then
@@ -460,7 +482,7 @@ return {
 				close()
 				return {
 					handled = true,
-					result = { ok = true, cancelled = mare.json.array({}), side_only = true },
+					result = { removed = mare.json.array({}), side_only = true },
 				}
 			end
 		end, true)

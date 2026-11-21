@@ -252,29 +252,37 @@ fn published_fields_reach_the_registry_and_stay_current() {
 fn disconnecting_peers_does_not_abort_primary_turn() {
     let mut s = session(json!([{ "text": "finished normally", "delay_ms": 30 }]), "");
     let _wd = watchdog(s.pid(), 45);
+    let sid = s.sid();
     let a = s.peer();
     let b = s.peer();
-    let id = s.primary.request("prompt", json!({"text": "go", "wait": true}));
+    let started = s.primary.call_raw("agent.prompt", json!({"session_id": sid, "input": "go"}), |_| json!(null));
+    assert!(started.get("error").is_none(), "{started}");
+    let id = s.primary.request("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}));
     wait_event(&mut s.primary, "turn/started", "go");
     drop(a);
     drop(b);
     let result = s.primary.wait_raw(id, |_| json!(null));
-    assert_eq!(result["result"]["result"]["text"], "finished normally", "{result}");
+    assert_eq!(result["result"]["text"], "finished normally", "{result}");
     s.shutdown();
 }
 
 #[test]
 fn primary_output_loss_aborts_a_peer_started_turn() {
-    let mut s = session(json!([{ "text": "x".repeat(4000), "delay_ms": 40 }]), "allow = { 'prompt' }");
+    let mut s =
+        session(json!([{ "text": "x".repeat(4000), "delay_ms": 40 }]), "allow = { 'agent.prompt', 'agent.wait' }");
     let _wd = watchdog(s.pid(), 45);
+    let sid = s.sid();
     s.primary.call_raw("events.subscribe", json!({"include":["turn/started","item/delta"]}), |_| json!(null));
     let mut peer = s.peer();
-    let id = peer.request("prompt", json!({"text":"peer owns this turn", "wait":true}));
+    let started =
+        peer.call_raw("agent.prompt", json!({"session_id": sid, "input":"peer owns this turn"}), |_| json!(null));
+    assert!(started.get("error").is_none(), "{started}");
+    let id = peer.request("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}));
     wait_event(&mut s.primary, "turn/started", "peer owns this turn");
     let Session { mut primary, _home, .. } = s;
     primary.close_reader(); // close stdout while stdin stays open to isolate output-loss handling
     let result = peer.wait_raw(id, |_| json!(null));
-    assert_eq!(result["result"]["result"]["error"], "aborted", "{result}");
+    assert_eq!(result["result"]["error"], "aborted", "{result}");
     drop(peer);
     let _ = primary.wait_exit_status();
 }
@@ -301,11 +309,14 @@ fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
         &[("unencodable.lua", unencodable)],
     );
     let _wd = watchdog(s.pid(), 45);
+    let sid = s.sid();
     // the primary does not select the broken event; only the peer's stream meets it
     s.primary.call_raw("events.subscribe", json!({ "include": ["turn/completed"] }), |_| json!(null));
     let mut peer = s.peer();
     peer.call_raw("events.subscribe", json!({"include":["*"]}), |_| json!(null));
-    let id = s.primary.request("prompt", json!({"text":"go", "wait":true}));
+    let started = s.primary.call_raw("agent.prompt", json!({"session_id": sid, "input":"go"}), |_| json!(null));
+    assert!(started.get("error").is_none(), "{started}");
+    let id = s.primary.request("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}));
     let mut dropped_count = 0u64;
     while dropped_count == 0 {
         let line = peer.read();
@@ -315,7 +326,7 @@ fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
         }
     }
     let result = s.primary.wait_raw(id, |_| json!(null));
-    assert_eq!(result["result"]["result"]["text"], "primary completed", "{result}");
+    assert_eq!(result["result"]["text"], "primary completed", "{result}");
     let status = peer.call_raw("status.get", json!({}), |_| json!(null));
     assert!(status.get("result").is_some(), "peer connection must remain alive after dropped event: {status}");
     drop(peer);
@@ -338,8 +349,8 @@ fn a_peer_that_stops_reading_is_disconnected_without_stopping_primary() {
             break;
         }
     }
-    let primary = s.primary.call_raw("prompt", json!({"text":"go", "wait":true}), |_| json!(null));
-    assert_eq!(primary["result"]["result"]["text"], "primary still works", "{primary}");
+    let primary = s.prompt_wait("go");
+    assert_eq!(primary["result"]["text"], "primary still works", "{primary}");
     // Once the peer is shut down, its already-written prefix may be drained, followed by EOF.
     let mut data = [0u8; 8192];
     loop {
@@ -355,7 +366,7 @@ fn a_peer_that_stops_reading_is_disconnected_without_stopping_primary() {
 
 #[test]
 fn peer_requires_successful_initialize_before_business_methods() {
-    let s = session(json!([]), "allow = { 'prompt' }");
+    let s = session(json!([]), "allow = { 'agent.prompt' }");
     let _wd = watchdog(s.pid(), 30);
 
     // Shutdown is allowed before initialize and ends only the peer connection.
@@ -369,7 +380,7 @@ fn peer_requires_successful_initialize_before_business_methods() {
         ("peer.info", json!({})),
         ("status.get", json!({})),
         ("events.subscribe", json!({"include": ["status/changed"]})),
-        ("prompt", json!({"text":"hi"})),
+        ("agent.prompt", json!({"session_id": "s", "input": "hi"})),
     ] {
         assert_eq!(err_code(&c.call_raw(method, params, |_| json!(null))), -32600, "{method}");
     }
@@ -430,8 +441,11 @@ fn peer_options_set_cannot_modify_owner_only_authorization_options() {
     let after = c.call_raw("options.get", json!({ "keys": ["reduce_motion"] }), |_| json!(null));
     assert_eq!(after["result"]["reduce_motion"], before["result"]["reduce_motion"], "no partial write");
 
-    // `peer.allow` was not escalated, so `prompt` is still denied.
-    assert_eq!(err_code(&c.call_raw("prompt", json!({ "text": "hi" }), |_| json!(null))), METHOD_NOT_FOUND);
+    // `peer.allow` was not escalated, so `agent.prompt` is still denied.
+    assert_eq!(
+        c.call_raw("agent.prompt", json!({ "session_id": "s", "input": "hi" }), |_| json!(null))["error"]["data"]["code"],
+        "denied"
+    );
 
     // Primary connection can still change owner-only options.
     let primary_ok =
@@ -462,11 +476,13 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
         |_| json!(null),
     );
     for msg in ["msg 1", "msg 2", "msg 3"] {
-        s.primary.call_raw("prompt", json!({ "text": msg, "wait": true }), |_| json!(null));
+        s.prompt_wait(msg);
     }
 
     // Start compaction asynchronously and wait for compact/started.
-    let compact_id = s.primary.request("compact", json!({}));
+    let state = s.primary.call_raw("state.get", json!({}), |_| json!(null));
+    let session_id = state["result"]["session_id"].as_str().unwrap().to_string();
+    let compact_id = s.primary.request("compact.run", json!({ "session_id": session_id }));
     let t0 = Instant::now();
     loop {
         assert!(t0.elapsed() < Duration::from_secs(30), "compact/started never arrived");
@@ -522,7 +538,8 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
     }
 
     // Clean up compaction.
-    s.primary.call_raw("abort", json!({}), |_| json!(null));
+    let sid = s.sid();
+    s.primary.call_raw("agent.cancel", json!({ "session_id": sid, "mode": "halt" }), |_| json!(null));
     drop(c);
     s.shutdown();
 }

@@ -107,7 +107,7 @@ return {
 			local lib = require("mare_lib")
 			assert(type(operation) == "string" and type(args) == "table", "query requires operation and arguments")
 			opts = opts or {}
-			local caller_cancel = type(opts.cancel) == "function" and opts.cancel() or opts.cancel
+			local caller_cancel = opts.cancel and opts.cancel()
 			local p = select(operation, opts.provider)
 			if not p then
 				lib.fail("unavailable", "QUERY_UNAVAILABLE: no provider supports this operation")
