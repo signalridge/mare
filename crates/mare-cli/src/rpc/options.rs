@@ -125,6 +125,7 @@ pub(super) async fn options_set(
     conn: &Rc<Conn>,
     rt: &Rc<SessionRuntime>,
     values: serde_json::Map<String, J>,
+    sync_base: bool,
 ) -> std::result::Result<(), proto::RpcError> {
     let refuse = |code: proto::ErrorCode, message: String| proto::RpcError::core(code, message);
     let host = &rt.host;
@@ -312,7 +313,57 @@ pub(super) async fn options_set(
         }
         return Err(e);
     }
+    if sync_base {
+        let mut base = conn.rpc.base_opts.borrow_mut();
+        if !base.config.is_object() {
+            base.config = json!({});
+        }
+        if let Some(root) = base.config.as_object_mut() {
+            for key in ["model", "effort"] {
+                if let Some(v) = values.get(key) {
+                    apply_base_config_leaf(root, key, v.clone());
+                }
+            }
+            for (k, v) in &generic {
+                apply_base_config_leaf(root, k, v.clone());
+            }
+            if !plugin_writes.is_empty() {
+                if !root.get("plugins").is_some_and(J::is_object) {
+                    root.insert("plugins".into(), json!({}));
+                }
+                if let Some(J::Object(plugins_root)) = root.get_mut("plugins") {
+                    for (plugin, own) in plugin_writes {
+                        apply_base_config_leaf(plugins_root, &plugin, J::Object(own));
+                    }
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+fn apply_base_config_leaf(into: &mut serde_json::Map<String, J>, key: &str, value: J) {
+    match value {
+        J::Null => {
+            into.remove(key);
+        }
+        J::Object(more) => {
+            if let Some(J::Object(existing)) = into.get_mut(key) {
+                for (k, v) in more {
+                    apply_base_config_leaf(existing, &k, v);
+                }
+            } else {
+                let mut clean = serde_json::Map::new();
+                for (k, v) in more {
+                    apply_base_config_leaf(&mut clean, &k, v);
+                }
+                into.insert(key.to_string(), J::Object(clean));
+            }
+        }
+        other => {
+            into.insert(key.to_string(), other);
+        }
+    }
 }
 
 /// Put `value` at `key` in `into`, merging objects leaf by leaf: `a.b.x` and `a.b.y` in one

@@ -487,13 +487,23 @@ impl HostManager {
 
     /// Create and register a new session without unloading any existing sessions.
     pub async fn create_session(&self, opts: HostOptions) -> Result<Rc<SessionRuntime>, SessionError> {
+        self.create_session_inner(opts, None).await
+    }
+
+    async fn create_session_inner(
+        &self,
+        opts: HostOptions,
+        fork_images: Option<std::collections::HashMap<String, String>>,
+    ) -> Result<Rc<SessionRuntime>, SessionError> {
         if self.shutting_down.get() {
             return Err(SessionError::ShuttingDown);
         }
         let _load_guard = LoadGuard::acquire(&self.load_tracker);
         let opts = self.prepare_opts(opts);
         let ephemeral = opts.args.get("no_session").and_then(|v| v.as_bool()) == Some(true);
-        let host = mare_shared::authority::act_for(None, Host::new(opts)).await.map_err(SessionError::HostFailed)?;
+        let host = mare_shared::authority::act_for(None, Host::new_with_fork_images(opts, fork_images))
+            .await
+            .map_err(SessionError::HostFailed)?;
         self.register_host(host, None, ephemeral).await
     }
 
@@ -533,7 +543,23 @@ impl HostManager {
         }
         let _load_guard = LoadGuard::acquire(&self.load_tracker);
         let source = self.session(source_session_id)?;
-        let path = host_session_info_field(&source.host, "path").await.ok_or_else(|| {
+        let (path, fork_images) =
+            if let Ok(prep) = source.host.lua().named_registry_value::<mlua::Function>("mare.session_fork_prep") {
+                let (path, imgs) = prep
+                    .call_async::<(Option<String>, Option<mlua::Table>)>(())
+                    .await
+                    .map_err(|e| SessionError::HostFailed(anyhow::anyhow!("{e}")))?;
+                let mut images = std::collections::HashMap::new();
+                if let Some(imgs) = imgs {
+                    for (k, v) in imgs.pairs::<String, String>().flatten() {
+                        images.insert(k, v);
+                    }
+                }
+                (path, Some(images).filter(|m| !m.is_empty()))
+            } else {
+                (host_session_info_field(&source.host, "path").await, None)
+            };
+        let path = path.ok_or_else(|| {
             SessionError::HostFailed(anyhow::anyhow!("source session `{source_session_id}` has no persisted file"))
         })?;
         if let Some(obj) = new_opts.args.as_object_mut() {
@@ -542,7 +568,7 @@ impl HostManager {
         } else {
             new_opts.args = serde_json::json!({ "resume": path, "fork_session": true });
         }
-        self.create_session(new_opts).await
+        self.create_session_inner(new_opts, fork_images).await
     }
 
     /// Update trust on canonical `workspace_id`, propagating runtime policy to all active sessions
@@ -678,6 +704,16 @@ impl HostManager {
     /// any in-flight `Host::new` loads to roll back, and return the aggregated quiescent
     /// [`ManagerShutdownReport`] (`G24`). Concurrent callers share the in-flight shutdown report.
     pub async fn shutdown_all_report(&self) -> ManagerShutdownReport {
+        self.shutdown_all_report_inner(true).await
+    }
+
+    /// Shut down every active session runtime without calling `host.abort()` (preserving queued
+    /// durable inputs across clean EOF/disconnect).
+    pub async fn shutdown_all_no_abort(&self) -> ManagerShutdownReport {
+        self.shutdown_all_report_inner(false).await
+    }
+
+    async fn shutdown_all_report_inner(&self, abort_first: bool) -> ManagerShutdownReport {
         let in_flight = self.in_flight_shutdown.borrow().clone();
         if let Some(mut rx) = in_flight {
             if let Some(report) = rx.borrow_and_update().clone() {
@@ -711,7 +747,9 @@ impl HostManager {
         for (session_id, runtime) in active {
             self.workspaces.detach(&runtime.workspace, &session_id);
             let host = detach_runtime_host(runtime);
-            let handle = tokio::task::spawn_local(async move { abort_and_shutdown(&host).await });
+            let handle = tokio::task::spawn_local(async move {
+                if abort_first { abort_and_shutdown(&host).await } else { host.shutdown_report().await }
+            });
             tasks.push((session_id, handle));
         }
 

@@ -110,6 +110,45 @@ async fn invoke_export_on(
     slot.borrow_mut().take().unwrap_or_else(|| Err(mare_kernel::ServiceCallError::Cancelled))
 }
 
+fn lookup_session_op_receipt(
+    conn: &Conn,
+    op: &str,
+    req_id: Option<&str>,
+    fp: &J,
+) -> Result<Option<(String, J)>, proto::RpcError> {
+    let Some(rid) = req_id else {
+        return Ok(None);
+    };
+    let receipt = conn.rpc.session_op_receipts.borrow().get(&(op.to_owned(), rid.to_owned())).cloned();
+    let Some((prev_fp, prev_sid, prev_snap)) = receipt else {
+        return Ok(None);
+    };
+    if &prev_fp != fp {
+        return Err(failure("request_id_conflict", "request_id was reused with different parameters"));
+    }
+    Ok(Some((prev_sid, prev_snap)))
+}
+
+async fn finish_opened_session(
+    conn: &Rc<Conn>,
+    rt: &Rc<SessionRuntime>,
+    make_default: bool,
+    subscribe: Option<bool>,
+) -> Result<J, proto::RpcError> {
+    if subscribe == Some(false) {
+        conn.suppressed_subscriptions.borrow_mut().insert(rt.session_id.clone());
+    } else if subscribe == Some(true) {
+        conn.suppressed_subscriptions.borrow_mut().remove(&rt.session_id);
+    }
+    conn.rpc.on_session_opened(rt, Some(conn), make_default).await;
+    mare_shared::authority::act_for(
+        None,
+        call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())]),
+    )
+    .await
+    .map_err(super::failure)
+}
+
 async fn call_session_lifecycle(
     conn: &Rc<Conn>,
     anchor: &Arc<Host>,
@@ -124,47 +163,70 @@ async fn call_session_lifecycle(
             None => Ok(None),
         }
     };
-    let clean_session_args = |opts: &mut HostOptions| {
-        if !opts.args.is_object() {
-            opts.args = json!({});
-        }
-        if let Some(args) = opts.args.as_object_mut() {
-            args.remove("session_id");
-            args.remove("name");
-            args.remove("session_new");
-            args.remove("resume");
-            args.remove("continue");
-            args.remove("fork_session");
-            args.remove("fork_before_entry");
-        }
+    let req_id = match obj.get("request_id") {
+        Some(v) => match v.as_str() {
+            Some(s) if !s.is_empty() => Some(s.to_owned()),
+            _ => return Err(invalid("request_id must be a non-empty string")),
+        },
+        None => None,
     };
+    let subscribe = match obj.get("subscribe") {
+        Some(v) => Some(v.as_bool().ok_or_else(|| invalid("subscribe must be a boolean"))?),
+        None => None,
+    };
+    let may_list = permits_on(conn, anchor, "session", "list");
     match method {
         "create" => {
             let cwd = opt_str("cwd")?;
             let name = opt_str("name")?;
-            let mut opts = conn.rpc.clone_base_opts(cwd.as_deref())?;
-            clean_session_args(&mut opts);
-            if let Some(args) = opts.args.as_object_mut() {
-                if let Some(ref n) = name {
-                    args.insert("name".into(), J::String(n.clone()));
+            let fp = json!({ "cwd": cwd, "name": name });
+            if let Some((prev_sid, prev_snap)) = lookup_session_op_receipt(conn, "create", req_id.as_deref(), &fp)? {
+                if let Ok(rt) = conn.rpc.manager.session(&prev_sid) {
+                    return finish_opened_session(conn, &rt, true, subscribe).await;
                 }
+                return Ok(prev_snap);
+            }
+            let mut opts = conn.rpc.clone_clean_session_opts(cwd.as_deref(), None)?;
+            if let Some(args) = opts.args.as_object_mut()
+                && let Some(ref n) = name
+            {
+                args.insert("name".into(), J::String(n.clone()));
             }
             let rt = conn.rpc.manager.create_session(opts).await.map_err(session_error_to_rpc)?;
-            conn.rpc.on_session_opened(&rt, Some(conn)).await;
-            call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())])
+            let target = mare_kernel::SessionTarget::Exact(rt.session_id.clone());
+            if rt.host.kernel.event_log().session_tail(&target).1 == 0 {
+                let mut payload = json!({ "id": rt.session_id, "reason": "new" });
+                if let Ok(info) = mare_shared::authority::act_for(
+                    None,
+                    call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())]),
+                )
                 .await
-                .map_err(super::failure)
+                    && let Some(path) = info.get("path").and_then(J::as_str)
+                    && let Some(obj) = payload.as_object_mut()
+                {
+                    obj.insert("path".into(), J::String(path.to_owned()));
+                }
+                let _ = rt.host.kernel.event_log().admit_json("session/changed", payload).await;
+            }
+            let snap = finish_opened_session(conn, &rt, true, subscribe).await?;
+            if let Some(rid) = req_id {
+                conn.rpc
+                    .session_op_receipts
+                    .borrow_mut()
+                    .insert(("create".to_owned(), rid), (fp, rt.session_id.clone(), snap.clone()));
+            }
+            Ok(snap)
         }
         "load" => {
             let sid = opt_str("session_id")?;
             let path_arg = opt_str("path")?;
-            let selector = match (sid, path_arg) {
-                (Some(s), None) => s,
+            let (selector, by_path) = match (sid, path_arg) {
+                (Some(s), None) => (s, false),
                 (None, Some(p)) => {
                     if !conn.is_owner() {
-                        return Err(failure("denied", "only the primary connection may load a session by path"));
+                        return Err(invalid("only the primary connection may load a session by path"));
                     }
-                    p
+                    (p, true)
                 }
                 (Some(_), Some(_)) => {
                     return Err(invalid("pass either `session_id` or `path`, not both"));
@@ -173,34 +235,33 @@ async fn call_session_lifecycle(
                     return Err(invalid("`session_id` or `path` is required"));
                 }
             };
-            let resolved_path = resolve_session(anchor, &selector, conn.is_owner(), false)
-                .await
-                .map_err(|e| match e.downcast_ref::<SelectorError>() {
-                    Some(err) => failure("invalid_arguments", err.detail.clone()),
-                    None => super::failure(e),
-                })?;
-            let mut opts = conn.rpc.clone_base_opts(None)?;
-            clean_session_args(&mut opts);
-            if let Some(args) = opts.args.as_object_mut() {
-                args.insert("resume".into(), J::String(resolved_path.clone()));
-                args.insert("no_session".into(), J::Bool(false));
+            if !by_path && let Ok(rt) = conn.rpc.manager.session(&selector) {
+                return finish_opened_session(conn, &rt, true, subscribe).await;
             }
-            let header_sid = std::fs::File::open(&resolved_path)
-                .ok()
-                .and_then(|f| std::io::BufRead::lines(std::io::BufReader::new(f)).next())
-                .and_then(Result::ok)
-                .and_then(|line| serde_json::from_str::<J>(&line).ok())
+            let resolved_path = resolve_session(anchor, &selector, conn.is_owner(), false).await.map_err(|e| {
+                match e.downcast_ref::<SelectorError>() {
+                    Some(err) => failure("invalid_arguments", err.for_caller(may_list)),
+                    None => super::failure(e),
+                }
+            })?;
+            let header_sid = mare_store::read_header(std::path::Path::new(&resolved_path))
                 .and_then(|v| v.get("id").and_then(J::as_str).map(str::to_owned));
+            if let Some(ref existing_id) = header_sid
+                && let Ok(rt) = conn.rpc.manager.session(existing_id)
+            {
+                return finish_opened_session(conn, &rt, true, subscribe).await;
+            }
+            let mut opts = conn.rpc.clone_clean_session_opts(None, Some(false))?;
+            if let Some(args) = opts.args.as_object_mut() {
+                args.insert("resume".into(), J::String(resolved_path));
+            }
             let rt = conn.rpc.manager.load_session(header_sid.as_deref(), opts).await.map_err(session_error_to_rpc)?;
             if let Some(err) = crate::headless::resume_error(&rt.host).await {
                 let _ = conn.rpc.manager.close_session(&rt.session_id).await;
                 conn.rpc.on_session_closed(&rt.session_id);
                 return Err(failure("invalid_arguments", err));
             }
-            conn.rpc.on_session_opened(&rt, Some(conn)).await;
-            call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())])
-                .await
-                .map_err(super::failure)
+            finish_opened_session(conn, &rt, true, subscribe).await
         }
         "fork" => {
             let sid = opt_str("session_id")?.ok_or_else(|| invalid("session_id is required"))?;
@@ -208,11 +269,27 @@ async fn call_session_lifecycle(
             let name = opt_str("name")?;
             let model = opt_str("model")?;
             let effort = opt_str("effort")?;
-            let mut opts = conn.rpc.clone_base_opts(None)?;
-            clean_session_args(&mut opts);
+            let make_default = match obj.get("switch") {
+                Some(v) => v.as_bool().ok_or_else(|| invalid("switch must be a boolean"))?,
+                None => true,
+            };
+            let fp = json!({
+                "session_id": sid,
+                "before_item_id": before_item_id,
+                "name": name,
+                "model": model,
+                "effort": effort,
+                "switch": make_default,
+            });
+            if let Some((prev_sid, prev_snap)) = lookup_session_op_receipt(conn, "fork", req_id.as_deref(), &fp)? {
+                if let Ok(rt) = conn.rpc.manager.session(&prev_sid) {
+                    return finish_opened_session(conn, &rt, make_default, subscribe).await;
+                }
+                return Ok(prev_snap);
+            }
+            let mut opts = conn.rpc.clone_clean_session_opts(None, Some(false))?;
             if let Some(args) = opts.args.as_object_mut() {
                 args.insert("fork_session".into(), J::Bool(true));
-                args.insert("no_session".into(), J::Bool(false));
                 if let Some(ref entry) = before_item_id {
                     args.insert("fork_before_entry".into(), J::String(entry.clone()));
                 }
@@ -231,12 +308,13 @@ async fn call_session_lifecycle(
                     conn.rpc.manager.fork_session(&source_rt.session_id, opts).await.map_err(session_error_to_rpc)?
                 }
                 Err(_) => {
-                    let resolved_path = resolve_session(anchor, &sid, conn.is_owner(), false).await.map_err(|e| {
-                        match e.downcast_ref::<SelectorError>() {
-                            Some(err) => failure("invalid_arguments", err.detail.clone()),
+                    let resolved_path =
+                        resolve_session(anchor, &sid, conn.is_owner(), false).await.map_err(|e| match e
+                            .downcast_ref::<SelectorError>()
+                        {
+                            Some(err) => failure("invalid_arguments", err.for_caller(may_list)),
                             None => super::failure(e),
-                        }
-                    })?;
+                        })?;
                     if let Some(args) = opts.args.as_object_mut() {
                         args.insert("resume".into(), J::String(resolved_path));
                     }
@@ -246,12 +324,17 @@ async fn call_session_lifecycle(
             if let Some(err) = crate::headless::resume_error(&rt.host).await {
                 let _ = conn.rpc.manager.close_session(&rt.session_id).await;
                 conn.rpc.on_session_closed(&rt.session_id);
-                return Err(failure("invalid_arguments", err));
+                let code = if err.contains("entry is absent") { "session.unknown_entry" } else { "invalid_arguments" };
+                return Err(failure(code, err));
             }
-            conn.rpc.on_session_opened(&rt, Some(conn)).await;
-            call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())])
-                .await
-                .map_err(super::failure)
+            let snap = finish_opened_session(conn, &rt, make_default, subscribe).await?;
+            if let Some(rid) = req_id {
+                conn.rpc
+                    .session_op_receipts
+                    .borrow_mut()
+                    .insert(("fork".to_owned(), rid), (fp, rt.session_id.clone(), snap.clone()));
+            }
+            Ok(snap)
         }
         "close" => {
             let sid = opt_str("session_id")?.ok_or_else(|| invalid("session_id is required"))?;
@@ -287,6 +370,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     }
     if service == "session"
         && matches!(method, "create" | "load" | "fork" | "close")
+        && !conn.rpc.single_host
         && anchor.kernel.service_provider("session").is_some_and(|(_, origin)| origin == mare_kernel::Origin::Builtin)
     {
         return call_session_lifecycle(conn, &anchor, method, &arguments).await;
@@ -324,9 +408,55 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             } else {
                 request_cancel()
             };
-            let sid = conn.rpc.default_session_id.borrow().clone().unwrap_or_default();
-            let ctx_id = conn.ensure_session_ctx(&sid, &anchor).await?;
-            invoke_export_on(&anchor, ctx_id, service, method, arguments, spec.confined, cancel).await.map_err(error)
+            let target_host = if service == "session" && method == "get" {
+                named_rt.as_ref().map(|rt| &rt.host).unwrap_or(&anchor)
+            } else {
+                &anchor
+            };
+            let sid = named_rt
+                .as_ref()
+                .map(|rt| rt.session_id.clone())
+                .or_else(|| conn.rpc.default_session_id.borrow().clone())
+                .unwrap_or_default();
+            let loaded_filter = if service == "session" && method == "list" && !conn.rpc.single_host {
+                match object.get("loaded").and_then(J::as_bool) {
+                    Some(b) => {
+                        object.remove("loaded");
+                        Some(b)
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let ctx_id = conn.ensure_session_ctx(&sid, target_host).await?;
+            let mut out = invoke_export_on(target_host, ctx_id, service, method, arguments, spec.confined, cancel)
+                .await
+                .map_err(error)?;
+            if service == "session"
+                && method == "list"
+                && !conn.rpc.single_host
+                && let Some(rows) = out.get_mut("data").and_then(J::as_array_mut)
+            {
+                for row in rows.iter_mut() {
+                    if let Some(obj) = row.as_object_mut()
+                        && let Some(row_sid) = obj.get("session_id").and_then(J::as_str).map(str::to_owned)
+                    {
+                        obj.insert("loaded".into(), J::Bool(conn.rpc.manager.session(&row_sid).is_ok()));
+                    }
+                }
+                if let Some(want) = loaded_filter {
+                    rows.retain(|r| r.get("loaded").and_then(J::as_bool) == Some(want));
+                }
+            }
+            if conn.rpc.single_host
+                && service == "session"
+                && matches!(method, "create" | "load" | "fork")
+                && let (Some(new_sid), _) = target_host.kernel.event_log().session_identity()
+            {
+                *conn.rpc.default_session_id.borrow_mut() = Some(new_sid);
+            }
+            Ok(out)
         }
         mare_kernel::contracts::Scope::Workspace => {
             let cwd =
@@ -818,7 +948,12 @@ pub(super) async fn inject_globals_for_session(conn: &Rc<Conn>, rt: &Rc<SessionR
         }
         let own: Vec<String> = if def.replace {
             let prefix = service_prefix_for(&def.name);
-            rt.host.kernel.owner_registrations_matching(ctx_id, "service:").into_iter().filter(|eid| eid.starts_with(&prefix)).collect()
+            rt.host
+                .kernel
+                .owner_registrations_matching(ctx_id, "service:")
+                .into_iter()
+                .filter(|eid| eid.starts_with(&prefix))
+                .collect()
         } else {
             vec![]
         };
@@ -868,17 +1003,17 @@ impl mare_kernel::CallbackChannel for ConnCallbacks {
                     "this connection no longer answers callback.call",
                 ));
             }
-        let mut arguments = arguments;
-        let host = weak_host.upgrade().unwrap_or_else(|| conn.host.clone());
-        mare_binding::projection::JsonProjector::from_lua(host.lua())
-            .and_then(|projector| projector.project_json_checked(&mut arguments))
-            .map_err(|error| mare_kernel::ServiceCallError::Arguments(error.to_string()))?;
-        let session_id = match CALL_SESSION.try_with(Clone::clone) {
-            Ok(id) => Some(id),
-            Err(_) if !sid.is_empty() => Some(sid),
-            Err(_) => open_session(&host).await.map(|(id, _)| id),
-        };
-        let turn_id = host.state().await.get("turn_id").and_then(J::as_str).map(str::to_owned);
+            let mut arguments = arguments;
+            let host = weak_host.upgrade().unwrap_or_else(|| conn.host.clone());
+            mare_binding::projection::JsonProjector::from_lua(host.lua())
+                .and_then(|projector| projector.project_json_checked(&mut arguments))
+                .map_err(|error| mare_kernel::ServiceCallError::Arguments(error.to_string()))?;
+            let session_id = match CALL_SESSION.try_with(Clone::clone) {
+                Ok(id) => Some(id),
+                Err(_) if !sid.is_empty() => Some(sid),
+                Err(_) => open_session(&host).await.map(|(id, _)| id),
+            };
+            let turn_id = host.state().await.get("turn_id").and_then(J::as_str).map(str::to_owned);
             let params = serde_json::to_value(proto::CallbackCallParams {
                 registration_id,
                 callback,

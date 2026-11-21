@@ -357,11 +357,7 @@ pub(super) async fn build_input_opts(
     Ok(opts)
 }
 
-pub(super) async fn dispatch_queue_input(
-    conn: &Conn,
-    p: &Option<J>,
-    steer: bool,
-) -> Result<J, proto::RpcError> {
+pub(super) async fn dispatch_queue_input(conn: &Conn, p: &Option<J>, steer: bool) -> Result<J, proto::RpcError> {
     let invalid = |msg: String| rpc_err(proto::ErrorCode::InvalidArguments, msg);
     let qp: proto::QueueInputParams = params_req(p).map_err(invalid)?;
     let (rt, _) = resolve_session_target(conn, qp.session_id.as_deref(), None).await?;

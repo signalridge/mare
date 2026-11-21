@@ -393,6 +393,7 @@ fn rpc_session_metadata_and_transition_parity() {
     assert!(rew["result"].get("leaf_id").is_none(), "{rew}");
 
     let _s2 = rpc.call_raw("session.create", json!({}), |_| json!(null));
+    assert_eq!(rpc.call_raw("session.close", json!({ "session_id": s1_id }), |_| json!(null))["result"], json!({}));
     let arch = rpc.call_raw("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(arch["result"], json!({}), "{arch}");
 
@@ -488,8 +489,12 @@ fn rpc_session_archive_does_not_self_cancel_on_session_changed() {
     let p1 = rpc.call_raw("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
 
-    // Switch explicitly and verify archiving an inactive session works cleanly without self-cancelling.
+    // Switch explicitly and close s1 before archiving an inactive session cleanly without self-cancelling.
     let s2 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
+    assert_eq!(
+        rpc.call_raw("session.close", json!({ "session_id": s1["session_id"] }), |_| json!(null))["result"],
+        json!({})
+    );
     let arch = rpc.call_raw("session.archive", json!({ "session_id": s1["session_id"] }), |_| json!(null));
     assert_eq!(arch["result"], json!({}), "session.archive failed: {arch}");
     assert!(s2["session_id"].is_string(), "{s2}");
@@ -643,6 +648,9 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
     let _ = lock_rpc.call_raw("shutdown", json!({}), |_| json!(null));
     lock_rpc.wait_exit();
 
+    let loaded_both = rpc.call_raw("session.list", json!({ "loaded": true }), |_| json!(null));
+    assert_eq!(loaded_both["result"]["data"].as_array().unwrap().len(), 2, "{loaded_both}");
+    assert_eq!(rpc.call_raw("session.close", json!({ "session_id": s1_id }), |_| json!(null))["result"], json!({}));
     let loaded_only = rpc.call_raw("session.list", json!({ "loaded": true }), |_| json!(null));
     let loaded_rows = loaded_only["result"]["data"].as_array().unwrap();
     assert_eq!(loaded_rows.len(), 1, "{loaded_only}");
@@ -870,7 +878,7 @@ fn b18d_session_lifecycle_create_get_load_fork_close_rewind_contract() {
     let s2_id = s2["session_id"].as_str().unwrap().to_string();
     let got_s1 = rpc.call_raw("session.get", json!({ "session_id": s1_id }), |_| json!(null))["result"].clone();
     assert_eq!(got_s1["session_id"], s1_id);
-    assert_eq!(got_s1["loaded"], false, "unloaded session.get must report loaded=false: {got_s1}");
+    assert_eq!(got_s1["loaded"], true, "multi-session HostManager keeps sibling s1 loaded: {got_s1}");
 
     let forked = rpc
         .call_raw("session.fork", json!({ "session_id": s1_id, "name": "forked-from-s1" }), |_| json!(null))["result"]

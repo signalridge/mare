@@ -193,6 +193,7 @@ pub(super) async fn serve_inner<R, W>(
         approval_timeout: Cell::new(None),
         default_filter: RefCell::new(EventFilter::default()),
         default_subscribe_all: Cell::new(is_owner),
+        explicit_sessions: RefCell::new(std::collections::HashSet::new()),
         suppressed_subscriptions: RefCell::new(std::collections::HashSet::new()),
         subscriptions: RefCell::new(HashMap::new()),
         tracking_failures: RefCell::new(HashMap::new()),
@@ -216,6 +217,18 @@ pub(super) async fn serve_inner<R, W>(
     for rt in rpc.active_sessions() {
         if conn.ensure_session_ctx(&rt.session_id, &rt.host).await.is_err() {
             return;
+        }
+    }
+    if !is_owner
+        && super::access::events_stream_allowed(&conn)
+        && let Ok(rt) = rpc.default_session()
+    {
+        let ctx_id = conn.ctx_id_for_host(&rt.host).unwrap_or(conn.ctx_id);
+        let filter = conn.default_filter.borrow().clone();
+        if let Ok((_, _, _, activation)) =
+            conn.open_subscription_on(&rt.session_id, &rt.host, ctx_id, None, None, true, filter, false, false)
+        {
+            conn.activate_subscriptions(vec![activation]);
         }
     }
     rpc.connections.borrow_mut().insert(conn.id, Rc::downgrade(&conn));
@@ -554,7 +567,7 @@ pub(super) async fn serve_inner<R, W>(
     let _ = events.await;
     if owns_process_lifecycle {
         if rpc.shutdown_on_drop {
-            let _ = rpc.manager.shutdown_all_report().await;
+            let _ = rpc.manager.shutdown_all_no_abort().await;
         } else {
             host.shutdown().await;
         }

@@ -73,7 +73,10 @@ impl mare_kernel::RemoteChannel for ConnRemote {
 /// On the tree: the connection's fiber and its remote-hook probe on `host`. No-op on the Rust engine.
 pub(super) async fn connect_host(conn: &Rc<Conn>, _session_id: &str, host: &Arc<Host>, ctx_id: u64) {
     let kernel = &host.kernel;
-    kernel.set_remote_channel(ctx_id, Some(Rc::new(ConnRemote { conn: Rc::downgrade(conn), host: Arc::downgrade(host) })));
+    kernel.set_remote_channel(
+        ctx_id,
+        Some(Rc::new(ConnRemote { conn: Rc::downgrade(conn), host: Arc::downgrade(host) })),
+    );
     if let Some(rpc) = rpc_service(host)
         && let Ok(invoke) = invoker(host)
     {

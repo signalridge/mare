@@ -293,6 +293,7 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
     // Archived session whose name overlaps its own unique id prefix is still rejected.
     let s4 = c.call_raw("session.create", json!({}), |_| json!(null));
     let id4 = s4["result"]["session_id"].as_str().unwrap().to_string();
+    assert_eq!(c.call_raw("session.close", json!({ "session_id": id3 }), |_| json!(null))["result"], json!({}));
     let arch = c.call_raw("session.archive", json!({ "session_id": id3 }), |_| json!(null));
     assert_eq!(arch["result"], json!({}), "{arch}");
 
@@ -310,6 +311,7 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
     let ren4 = c.call_raw("session.update", json!({ "session_id": id4, "name": prefix4 }), |_| json!(null));
     assert_eq!(ren4["result"]["name"], prefix4, "{ren4}");
     c.call_raw("session.create", json!({}), |_| json!(null));
+    assert_eq!(c.call_raw("session.close", json!({ "session_id": id4 }), |_| json!(null))["result"], json!({}));
     let arch4 = c.call_raw("session.archive", json!({ "session_id": id4 }), |_| json!(null));
     assert_eq!(arch4["result"], json!({}), "{arch4}");
     let by_prefix4 = c.call_raw("session.load", json!({ "session_id": prefix4 }), |_| json!(null));

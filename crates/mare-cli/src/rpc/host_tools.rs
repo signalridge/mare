@@ -255,9 +255,12 @@ pub(super) async fn register_tools_batch(
         for (sid, host, ctx_id) in &target_ctxs {
             match register_tool_on(conn, sid, host, *ctx_id, reg_id.clone(), t.clone()).await {
                 Ok(remove) => {
-                    if let Err(err) =
-                        host.kernel.insert_connection_registration(*ctx_id, Some(reg_id.clone()), Value::Function(remove), None)
-                    {
+                    if let Err(err) = host.kernel.insert_connection_registration(
+                        *ctx_id,
+                        Some(reg_id.clone()),
+                        Value::Function(remove),
+                        None,
+                    ) {
                         let _ = host.kernel.release_registration(*ctx_id, &reg_id).await;
                         for (_, h, cid) in &target_ctxs {
                             if *cid != *ctx_id || !Arc::ptr_eq(h, host) {
@@ -299,9 +302,12 @@ pub(super) async fn inject_globals_for_session(conn: &Rc<Conn>, rt: &Rc<SessionR
     for (id, spec) in tools {
         match register_tool_on(conn, &rt.session_id, &rt.host, ctx_id, id.clone(), spec).await {
             Ok(remove) => {
-                if let Err(err) =
-                    rt.host.kernel.insert_connection_registration(ctx_id, Some(id.clone()), Value::Function(remove), None)
-                {
+                if let Err(err) = rt.host.kernel.insert_connection_registration(
+                    ctx_id,
+                    Some(id.clone()),
+                    Value::Function(remove),
+                    None,
+                ) {
                     tracing::warn!("rpc global tool track into {}: {err}", rt.session_id);
                 }
             }

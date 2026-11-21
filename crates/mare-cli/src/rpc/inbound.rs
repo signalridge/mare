@@ -221,7 +221,6 @@ fn masked(err: impl std::fmt::Display) -> String {
     "internal error (details are in the log)".to_string()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::data_boundary;

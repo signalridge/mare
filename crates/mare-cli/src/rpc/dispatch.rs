@@ -139,6 +139,7 @@ async fn handle(
             let old_caps = conn.caps.borrow().clone();
             let withdraw_ui = old_caps.ui && !caps.ui;
             let withdraw_callbacks = old_caps.callbacks && !caps.callbacks;
+            let callbacks_enabled = caps.callbacks;
             *conn.caps.borrow_mut() = caps;
             if is_owner {
                 let sessions = conn.rpc.active_sessions();
@@ -148,6 +149,17 @@ async fn handle(
                     for rt in sessions {
                         apply_initialize_on_session(conn, &rt.session_id, &rt.host).await?;
                     }
+                }
+            } else {
+                let ctxs: Vec<(String, Arc<Host>, u64)> = conn
+                    .session_ctxs
+                    .borrow()
+                    .iter()
+                    .filter_map(|(sid, (w, c))| w.upgrade().map(|h| (sid.clone(), h, *c)))
+                    .collect();
+                for (sid, h, cid) in ctxs {
+                    h.kernel
+                        .set_callback_channel(cid, callbacks_enabled.then(|| services::callback_channel(conn, &sid)));
                 }
             }
             if withdraw_ui {
@@ -256,7 +268,10 @@ async fn handle(
         methods::OPTIONS_SET => {
             let sp: proto::OptionsSetParams = params_req(p).map_err(invalid)?;
             let (rt, _) = resolve_session_target(conn, sp.session_id.as_deref(), None).await?;
-            options_set(conn, &rt, sp.values).await?;
+            let sync_base = conn.is_owner()
+                && (sp.session_id.is_none()
+                    || conn.rpc.default_session_id.borrow().as_deref() == Some(rt.session_id.as_str()));
+            options_set(conn, &rt, sp.values, sync_base).await?;
             Ok(ok())
         }
         methods::CONFIG_DESCRIBE => {

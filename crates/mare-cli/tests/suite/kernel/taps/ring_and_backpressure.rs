@@ -317,12 +317,17 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
     );
 
     rpc.events.clear();
-    let _ = rpc.call("session.create", json!({}));
-    while !rpc.events.iter().any(|e| e["type"] == "session/changed") {
+    let created = rpc.call("session.create", json!({}));
+    let created_sid = created["session_id"].as_str().unwrap().to_string();
+    while !rpc.events.iter().any(|e| e["session_id"] == created_sid && e["type"] == "session/changed") {
         let msg = rpc.read();
         rpc.dispatch(msg);
     }
-    let new_epoch = rpc.events.iter().find(|e| e["type"] == "session/changed").unwrap()["session_epoch"]
+    let new_epoch = rpc
+        .events
+        .iter()
+        .find(|e| e["session_id"] == created_sid && e["type"] == "session/changed")
+        .unwrap()["session_epoch"]
         .as_str()
         .unwrap()
         .to_string();

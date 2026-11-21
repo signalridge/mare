@@ -280,7 +280,7 @@ fn rpc_python_client_end_to_end() {
         }
     };
     assert_eq!(live_update["data"]["partial"]["output"], "working...", "{live_update}");
-    let err = c.call_err("session.create", json!({}));
+    let err = c.call_err("session.rewind", json!({ "session_id": sid }));
     assert!(err.to_string().to_lowercase().contains("turn"), "{err}");
     assert_eq!(c.call("abort", json!({}))["ok"], true);
     c.tool_update(&slow_cb_id, json!({ "output": "late-after-cancel" }));

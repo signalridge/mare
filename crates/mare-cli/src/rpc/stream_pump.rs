@@ -54,7 +54,8 @@ pub(super) fn attach_connection_listeners_on(conn: &Rc<Conn>, session_id: &str, 
             conn.notify(methods::FS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
         }
         Ok(())
-    }) && let Err(error) = host.kernel.host_on(&ctx, ctx_id, "fs/watch-event", fs_listener, mare_kernel::HostOn::default())
+    }) && let Err(error) =
+        host.kernel.host_on(&ctx, ctx_id, "fs/watch-event", fs_listener, mare_kernel::HostOn::default())
     {
         tracing::warn!("rpc fs-changed listener: {error}");
     }
@@ -68,10 +69,10 @@ pub(super) fn attach_connection_listeners_on(conn: &Rc<Conn>, session_id: &str, 
         let sid = ev.get("session_id").and_then(J::as_str).unwrap_or(sid_fallback.as_str());
         if let Some(host) = del_host.upgrade() {
             host.prompt_receipts.remove_session(sid);
-            if let Some(conn) = del_conn.upgrade() {
-                if conn.subscriptions.borrow_mut().remove(sid).is_some() {
-                    host.kernel.taps_changed();
-                }
+            if let Some(conn) = del_conn.upgrade()
+                && conn.subscriptions.borrow_mut().remove(sid).is_some()
+            {
+                host.kernel.taps_changed();
             }
         }
         Ok(())
@@ -112,10 +113,7 @@ fn forward_record(ev_conn: &Rc<Conn>, rec: mare_kernel::CursorRecord) -> bool {
     }
 }
 
-fn reconcile_session_cursors(
-    conn: &Rc<Conn>,
-    tracking: &mut HashMap<String, (Arc<Host>, mare_kernel::EventCursor)>,
-) {
+fn reconcile_session_cursors(conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare_kernel::EventCursor)>) {
     let active = conn.rpc.active_sessions();
     let active_ids: std::collections::HashSet<&str> = active.iter().map(|r| r.session_id.as_str()).collect();
     tracking.retain(|sid, _| active_ids.contains(sid.as_str()));
@@ -123,7 +121,7 @@ fn reconcile_session_cursors(
     for rt in &active {
         if !tracking.contains_key(&rt.session_id) {
             let cur = rt.host.kernel.open_scoped_cursor(
-                mare_kernel::SessionTarget::Exact(rt.session_id.clone()),
+                conn.rpc.cursor_target(&rt.session_id, false),
                 Arc::new(|name| (name == methods::STATUS_CHANGED).then_some(false)),
                 Some(conn.sub_wake.clone()),
             );
@@ -136,18 +134,10 @@ fn reconcile_session_cursors(
         {
             let ctx_id = conn.ctx_id_for_host(&rt.host).unwrap_or(conn.ctx_id);
             let filter = conn.default_filter.borrow().clone();
-            if let Ok((_, _, _, PendingActivation::Cursor { session_id, slot, .. })) = conn.open_subscription_on(
-                &rt.session_id,
-                &rt.host,
-                ctx_id,
-                None,
-                None,
-                true,
-                filter,
-                false,
-                false,
-            ) {
-                new_subs.push((session_id, slot, rt.host.clone()));
+            if let Ok((_, _, _, PendingActivation::Cursor { session_id, slot, .. })) =
+                conn.open_subscription_on(&rt.session_id, &rt.host, ctx_id, None, None, true, filter, false, false)
+            {
+                new_subs.push((session_id, *slot, rt.host.clone()));
             }
         }
     }
@@ -170,10 +160,7 @@ fn reconcile_session_cursors(
     }
 }
 
-fn drain_all(
-    ev_conn: &Rc<Conn>,
-    tracking: &mut HashMap<String, (Arc<Host>, mare_kernel::EventCursor)>,
-) -> bool {
+fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare_kernel::EventCursor)>) -> bool {
     if ev_conn.has_tap_failure() {
         ev_conn.fail_stream();
         return false;
@@ -201,6 +188,7 @@ fn drain_all(
         session_id: String,
         host: SyncWeak<Host>,
         ctx_id: u64,
+        exact: bool,
         cursor_id: u64,
         filter: Arc<std::sync::RwLock<EventFilter>>,
         record: mare_kernel::CursorRecord,
@@ -223,6 +211,7 @@ fn drain_all(
                             session_id: sid.clone(),
                             host: slot.host.clone(),
                             ctx_id: slot.ctx_id,
+                            exact: slot.exact,
                             cursor_id,
                             filter: Arc::clone(&slot.filter),
                             record: rec,
@@ -257,7 +246,7 @@ fn drain_all(
                     |name: &str| event_selected_for_rpc(&slot_host, ev_conn.is_owner(), &item.filter, name);
                 match slot_host.kernel.reanchor_with_baseline(
                     item.ctx_id,
-                    mare_kernel::SessionTarget::Exact(item.session_id.clone()),
+                    ev_conn.rpc.cursor_target(&item.session_id, item.exact),
                     item.cursor_id,
                     &retain_filter,
                     ev_conn.baseline_extra_retained(),
@@ -356,6 +345,9 @@ async fn finish_session_switch(
     if !conn.default_subscribe_all.get() && !conn.subscriptions.borrow().is_empty() {
         return;
     }
+    if conn.rpc.single_host && !conn.subscriptions.borrow().is_empty() {
+        return;
+    }
     if access::events_stream_allowed(conn)
         && let Ok(rt) = conn.rpc.manager.session(sid)
     {
@@ -365,6 +357,15 @@ async fn finish_session_switch(
         match conn.open_subscription_on(sid, &rt.host, ctx_id, Some(&cur_epoch), Some(0), false, filter, false, false) {
             Ok((_, _, _, activation)) => activations.push(activation),
             Err(e) => tracing::warn!("baseline subscribe on session switch failed: {}", e.message()),
+        }
+    } else if conn.rpc.single_host && access::events_stream_allowed(conn) {
+        let host = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
+        let ctx_id = conn.ctx_id_for_host(&host).unwrap_or(conn.ctx_id);
+        let (_, cur_epoch) = host.kernel.event_log().session_identity();
+        let filter = conn.default_filter.borrow().clone();
+        match conn.open_subscription_on(sid, &host, ctx_id, Some(&cur_epoch), Some(0), false, filter, false, false) {
+            Ok((_, _, _, activation)) => activations.push(activation),
+            Err(e) => tracing::warn!("baseline subscribe on single-host session switch failed: {}", e.message()),
         }
     }
 }
@@ -391,25 +392,27 @@ pub(super) async fn handle_events_subscribe(
     let _scope = validate_registration_scope(conn, ep.scope, ep.session_id.as_deref()).await?;
     let anchor = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
     let perm_host = if let Some(ref requested) = ep.session_id {
-        let (rt, _) = require_session_target(conn, requested, ep.session_epoch.as_deref()).await?;
+        let (rt, _) = require_session_target(conn, requested, None).await?;
         rt.host.clone()
     } else {
         anchor.clone()
     };
     access::check_events_subscribe(conn, &perm_host, ep.include.as_deref(), &ep.exclude.clone().unwrap_or_default())?;
-    let new_filter = EventFilter { include: ep.include, exclude: ep.exclude.unwrap_or_default() };
+    let new_filter = EventFilter { include: ep.include.clone(), exclude: ep.exclude.clone().unwrap_or_default() };
+    let filter_change = ep.include.is_some() || ep.exclude.is_some();
     let filter_only = ep.session_epoch.is_none() && ep.last_seq.is_none();
 
     if let Some(ref requested) = ep.session_id {
-        let (rt, _) = require_session_target(conn, requested, ep.session_epoch.as_deref()).await?;
+        let (rt, _) = require_session_target(conn, requested, None).await?;
         let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
-        if filter_only && conn.subscriptions.borrow().contains_key(&rt.session_id) {
-            let target = mare_kernel::SessionTarget::Exact(rt.session_id.clone());
+        if filter_only && filter_change && conn.subscriptions.borrow().contains_key(&rt.session_id) {
+            let target = conn.rpc.cursor_target(&rt.session_id, true);
             let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
             activations.push(PendingActivation::Filter {
                 session_ids: vec![rt.session_id.clone()],
                 filter: new_filter,
                 default_subscribe_all: Some(false),
+                narrow_to_session: Some(rt.session_id.clone()),
             });
             return Ok(proto::EventsSubscribeResult {
                 mode: proto::SubscribeMode::Live,
@@ -423,7 +426,7 @@ pub(super) async fn handle_events_subscribe(
             ctx_id,
             ep.session_epoch.as_deref(),
             ep.last_seq,
-            filter_only,
+            false,
             new_filter,
             filter_only,
             true,
@@ -443,7 +446,7 @@ pub(super) async fn handle_events_subscribe(
                     && (conn.rpc.default_session_id.borrow().as_deref() == Some(rt.session_id.as_str())
                         || sessions.first().is_some_and(|f| f.session_id == rt.session_id))
                 {
-                    let target = mare_kernel::SessionTarget::Exact(rt.session_id.clone());
+                    let target = conn.rpc.cursor_target(&rt.session_id, false);
                     let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
                     reply = Some(proto::EventsSubscribeResult {
                         mode: proto::SubscribeMode::Live,
@@ -475,10 +478,12 @@ pub(super) async fn handle_events_subscribe(
                 session_ids: filter_ids,
                 filter: new_filter,
                 default_subscribe_all: Some(true),
+                narrow_to_session: None,
             });
         } else {
             *conn.default_filter.borrow_mut() = new_filter;
             conn.default_subscribe_all.set(true);
+            conn.explicit_sessions.borrow_mut().clear();
         }
         if let Some(r) = reply {
             return Ok(r);
@@ -491,12 +496,13 @@ pub(super) async fn handle_events_subscribe(
     let rt = conn.rpc.default_session()?;
     let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
     if filter_only && conn.subscriptions.borrow().contains_key(&rt.session_id) {
-        let target = mare_kernel::SessionTarget::Exact(rt.session_id.clone());
+        let target = conn.rpc.cursor_target(&rt.session_id, false);
         let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
         activations.push(PendingActivation::Filter {
             session_ids: vec![rt.session_id.clone()],
             filter: new_filter,
             default_subscribe_all: None,
+            narrow_to_session: None,
         });
         return Ok(proto::EventsSubscribeResult {
             mode: proto::SubscribeMode::Live,

@@ -373,7 +373,9 @@ pub(super) async fn inject_globals_for_session(conn: &Rc<Conn>, rt: &Rc<SessionR
         if !conn.granted_on(&rt.host, &format!("provider-register:{}", def.name)) {
             continue;
         }
-        if let Err(e) = install_provider_on(conn, &rt.session_id, &rt.host, ctx_id, &id, CancellationToken::new(), &def).await {
+        if let Err(e) =
+            install_provider_on(conn, &rt.session_id, &rt.host, ctx_id, &id, CancellationToken::new(), &def).await
+        {
             tracing::warn!("rpc global provider inject into {}: {e}", rt.session_id);
         }
     }

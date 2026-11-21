@@ -399,6 +399,7 @@ fn c3_out_of_process_boundary_rejects_cross_session_and_forged_envelope_fields()
     let s2 = rpc.call("session.create", json!({}));
     let s2_id = s2["session_id"].as_str().unwrap().to_string();
     assert_ne!(s2_id, s1_id);
+    assert_eq!(rpc.call("session.close", json!({ "session_id": s1_id })), json!({}));
     let del = rpc.call("session.delete", json!({ "session_id": s1_id }));
     assert_eq!(del, json!({}), "{del}");
 

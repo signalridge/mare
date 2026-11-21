@@ -19,11 +19,17 @@ fn queue_edit_during_failed_switch_prep_survives_process_restart() {
             r#"
 return {{
     name = "switch-prep-queue-edit",
-    inject = {{ "agent" }},
+    inject = {{ "agent", "commands", "session" }},
     apply = function(ctx)
         if mare.env("MARE_SWITCH_PREP_EDIT") ~= "1" then
             return
         end
+        ctx.commands:register("switch-prep-test", {{
+            description = "trigger in-host session switch prep for p3 restart test",
+            run = function(path)
+                ctx.session:load({{ path = path }})
+            end,
+        }})
         local armed = true
         local original = mare.store.read_tail_snapshot
         mare.store.read_tail_snapshot = function(...)
@@ -90,6 +96,7 @@ return {{
 
     let new_res = rpc1.call_raw("session.create", json!({}), |_| json!(null));
     assert!(new_res.get("error").is_none(), "{new_res}");
+    assert!(rpc1.call_raw("session.close", json!({ "session_id": target_id }), |_| json!(null))["error"].is_null());
     let old_id = new_res["result"]["session_id"].as_str().unwrap().to_string();
     let old_path = new_res["result"]["path"]
         .as_str()
@@ -106,7 +113,8 @@ return {{
     assert!(follow_res.get("error").is_none(), "{follow_res}");
 
     let target_before = std::fs::read(&target_path).unwrap();
-    let switch_res = rpc1.call_raw("session.load", json!({ "path": target_path }), |_| json!(null));
+    let switch_res =
+        rpc1.call_raw("commands.run", json!({ "line": format!("/switch-prep-test {target_path}") }), |_| json!(null));
     let switch_err = switch_res["error"]["message"].as_str().unwrap_or("");
     assert!(
         switch_err.contains("the active session changed") || switch_err.contains("agent context changed"),

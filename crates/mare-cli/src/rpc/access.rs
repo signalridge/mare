@@ -72,8 +72,7 @@ pub(super) fn check_events_subscribe(
     include: Option<&[String]>,
     exclude: &[String],
 ) -> Result<(), proto::RpcError> {
-    let full =
-        conn.is_owner() || peer_allow(host).iter().any(|pat| matches_pattern(pat, methods::EVENTS_SUBSCRIBE));
+    let full = conn.is_owner() || peer_allow(host).iter().any(|pat| matches_pattern(pat, methods::EVENTS_SUBSCRIBE));
     if full || is_default_peer_events_filter(include, exclude) {
         Ok(())
     } else {

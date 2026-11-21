@@ -155,6 +155,10 @@ impl Principal {
     }
 }
 
+/// Idempotency receipt `(request_fingerprint, session_id, response_snapshot)` for `session.create` / `session.fork`.
+pub(super) type SessionOpReceipt = (J, String, J);
+pub(super) type SessionOpReceiptMap = RefCell<HashMap<(String, String), SessionOpReceipt>>;
+
 /// Process-level multi-session RPC coordinator holding [`HostManager`], active connections, and
 /// `Scope::All` injection notifications across all loaded [`SessionRuntime`]s.
 pub struct RpcRuntime {
@@ -163,8 +167,10 @@ pub struct RpcRuntime {
     pub(super) fallback_host: RefCell<Option<Arc<Host>>>,
     pub(super) default_session_id: RefCell<Option<String>>,
     connections: RefCell<HashMap<mare_host::ConnId, Weak<Conn>>>,
+    pub(super) session_op_receipts: SessionOpReceiptMap,
     pub(super) event_wake: tokio::sync::watch::Sender<u64>,
     pub(super) shutdown_on_drop: bool,
+    pub(super) single_host: bool,
     peer_cleanup: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
@@ -191,8 +197,10 @@ impl RpcRuntime {
             fallback_host: RefCell::new(Some(anchor_host)),
             default_session_id: RefCell::new(default_session_id),
             connections: RefCell::new(HashMap::new()),
+            session_op_receipts: RefCell::new(HashMap::new()),
             event_wake,
             shutdown_on_drop,
+            single_host: false,
             peer_cleanup: RefCell::new(None),
         })
     }
@@ -234,7 +242,19 @@ impl RpcRuntime {
             args,
             no_user_plugins: host.no_user_plugins(),
         };
-        Self::new(manager, base_opts, host.clone(), sid, false)
+        let (event_wake, _) = tokio::sync::watch::channel(0);
+        Rc::new(Self {
+            manager,
+            base_opts: RefCell::new(base_opts),
+            fallback_host: RefCell::new(Some(host.clone())),
+            default_session_id: RefCell::new(sid),
+            connections: RefCell::new(HashMap::new()),
+            session_op_receipts: RefCell::new(HashMap::new()),
+            event_wake,
+            shutdown_on_drop: false,
+            single_host: true,
+            peer_cleanup: RefCell::new(None),
+        })
     }
 
     pub(super) fn active_sessions(&self) -> Vec<Rc<SessionRuntime>> {
@@ -246,7 +266,15 @@ impl RpcRuntime {
     pub(super) fn default_session(&self) -> Result<Rc<SessionRuntime>, proto::RpcError> {
         let sid = self.default_session_id.borrow().clone();
         match sid {
-            Some(id) => self.manager.session(&id).map_err(session_error_to_rpc),
+            Some(id) => match self.manager.session(&id) {
+                Ok(rt) => Ok(rt),
+                Err(_) if self.single_host => self
+                    .active_sessions()
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| proto::RpcError::coded("unknown_session", "no session is open in this process")),
+                Err(e) => Err(session_error_to_rpc(e)),
+            },
             None => Err(proto::RpcError::coded("unknown_session", "no session is open in this process")),
         }
     }
@@ -263,6 +291,14 @@ impl RpcRuntime {
 
     pub(super) fn wake_events(&self) {
         self.event_wake.send_modify(|v| *v = v.wrapping_add(1));
+    }
+
+    pub(super) fn cursor_target(&self, session_id: &str, exact_in_single_host: bool) -> mare_kernel::SessionTarget {
+        if self.single_host && !exact_in_single_host {
+            mare_kernel::SessionTarget::Any
+        } else {
+            mare_kernel::SessionTarget::Exact(session_id.to_owned())
+        }
     }
 
     pub(super) fn clone_base_opts(&self, cwd_override: Option<&str>) -> Result<HostOptions, proto::RpcError> {
@@ -285,8 +321,29 @@ impl RpcRuntime {
         Ok(opts)
     }
 
-    async fn on_session_opened(&self, rt: &Rc<SessionRuntime>, creator: Option<&Rc<Conn>>) {
-        if self.default_session_id.borrow().is_none() {
+    pub(super) fn clone_clean_session_opts(
+        &self,
+        cwd_override: Option<&str>,
+        no_session: Option<bool>,
+    ) -> Result<HostOptions, proto::RpcError> {
+        let mut opts = self.clone_base_opts(cwd_override)?;
+        if !opts.args.is_object() {
+            opts.args = json!({});
+        }
+        if let Some(args) = opts.args.as_object_mut() {
+            for key in ["session_id", "name", "session_new", "resume", "continue", "fork_session", "fork_before_entry"]
+            {
+                args.remove(key);
+            }
+            if let Some(ns) = no_session {
+                args.insert("no_session".into(), J::Bool(ns));
+            }
+        }
+        Ok(opts)
+    }
+
+    async fn on_session_opened(&self, rt: &Rc<SessionRuntime>, creator: Option<&Rc<Conn>>, make_default: bool) {
+        if make_default || self.default_session_id.borrow().is_none() {
             *self.default_session_id.borrow_mut() = Some(rt.session_id.clone());
         }
         *self.fallback_host.borrow_mut() = Some(rt.host.clone());
@@ -354,6 +411,8 @@ struct Conn {
     default_filter: RefCell<EventFilter>,
     /// whether this connection auto-subscribes to newly opened sessions (`events.subscribe` without `session_id`)
     default_subscribe_all: Cell<bool>,
+    /// sessions explicitly subscribed via `events.subscribe { session_id }`
+    explicit_sessions: RefCell<std::collections::HashSet<String>>,
     /// sessions explicitly created/loaded with `subscribe = false`
     suppressed_subscriptions: RefCell<std::collections::HashSet<String>>,
     /// per-session event stream cursors (`session_id` -> cursor + filter + failure watch)
@@ -398,6 +457,7 @@ pub(super) struct EventFilter {
 pub(super) struct SubscriptionSlot {
     host: SyncWeak<Host>,
     ctx_id: u64,
+    exact: bool,
     cursor: mare_kernel::EventCursor,
     filter: Arc<std::sync::RwLock<EventFilter>>,
     failure: tokio::sync::watch::Receiver<Option<String>>,
@@ -408,7 +468,7 @@ pub(super) struct SubscriptionSlot {
 pub(super) enum PendingActivation {
     Cursor {
         session_id: String,
-        slot: SubscriptionSlot,
+        slot: Box<SubscriptionSlot>,
         default_filter: Option<EventFilter>,
         narrow_to_session: bool,
         snapshot: Option<proto::BaselineSnapshotParams>,
@@ -417,6 +477,7 @@ pub(super) enum PendingActivation {
         session_ids: Vec<String>,
         filter: EventFilter,
         default_subscribe_all: Option<bool>,
+        narrow_to_session: Option<String>,
     },
 }
 
@@ -514,15 +575,16 @@ impl Conn {
 
     fn on_session_closed(&self, session_id: &str) {
         self.session_ctxs.borrow_mut().remove(session_id);
+        self.explicit_sessions.borrow_mut().remove(session_id);
         self.suppressed_subscriptions.borrow_mut().remove(session_id);
         self.subscriptions.borrow_mut().remove(session_id);
         self.tracking_failures.borrow_mut().remove(session_id);
-        self.cancel_pending_for_session(Some(methods::APPROVAL_REQUEST), session_id, "session closed");
-        self.cancel_pending_for_session(Some(methods::MCP_ELICITATION), session_id, "session closed");
+        self.cancel_answerer_pending_for_session(session_id, "session closed");
         self.sub_wake.notify_one();
     }
 
-    fn cancel_answerer_pending(&self, reason: &str) {
+    fn cancel_answerer_pending_for_session(&self, session_id: &str, reason: &str) {
+        let err = proto::RpcError::core(proto::ErrorCode::Internal, reason);
         for m in [
             methods::APPROVAL_REQUEST,
             methods::UI_SELECT,
@@ -532,7 +594,7 @@ impl Conn {
             methods::UI_QUESTIONS,
             methods::MCP_ELICITATION,
         ] {
-            self.cancel_pending(Some(m), reason);
+            self.cancel_pending_filtered(Some(m), Some(session_id), err.clone());
         }
     }
 
@@ -575,7 +637,8 @@ impl Conn {
         let default_filter = update_default.then(|| event_filter.clone());
         let filter = Arc::new(std::sync::RwLock::new(event_filter));
         let wants = build_rpc_filter(host, self.is_owner(), Arc::clone(&filter));
-        let target = mare_kernel::SessionTarget::Exact(session_id.to_owned());
+        let exact = !self.rpc.single_host || narrow_to_session;
+        let target = self.rpc.cursor_target(session_id, exact);
         let (outcome, snapshot) = if live_only {
             (
                 host.kernel.subscribe_cursor(
@@ -609,13 +672,14 @@ impl Conn {
         let seq = outcome.seq;
         let activation = PendingActivation::Cursor {
             session_id: session_id.to_owned(),
-            slot: SubscriptionSlot {
+            slot: Box::new(SubscriptionSlot {
                 host: Arc::downgrade(host),
                 ctx_id,
+                exact,
                 failure: outcome.cursor.failure(),
                 cursor: outcome.cursor,
                 filter,
-            },
+            }),
             default_filter,
             narrow_to_session,
             snapshot,
@@ -632,11 +696,11 @@ impl Conn {
     ) {
         let Ok(value) = outcome else { return };
         for act in activations {
-            if let PendingActivation::Filter { session_ids, .. } = act
+            if let PendingActivation::Filter { session_ids, narrow_to_session, .. } = act
                 && let Some(sid) = session_ids.first()
                 && let Ok(rt) = self.rpc.manager.session(sid)
             {
-                let target = mare_kernel::SessionTarget::Exact(sid.clone());
+                let target = self.rpc.cursor_target(sid, narrow_to_session.is_some());
                 let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
                 *value = serde_json::to_value(proto::EventsSubscribeResult {
                     mode: proto::SubscribeMode::Live,
@@ -658,39 +722,49 @@ impl Conn {
             let mut subs = self.subscriptions.borrow_mut();
             for act in activations {
                 match act {
-                    PendingActivation::Cursor {
-                        session_id,
-                        slot,
-                        default_filter,
-                        narrow_to_session,
-                        snapshot,
-                    } => {
+                    PendingActivation::Cursor { session_id, slot, default_filter, narrow_to_session, snapshot } => {
                         if let Some(df) = default_filter {
                             *self.default_filter.borrow_mut() = df;
                         }
                         if narrow_to_session {
                             self.default_subscribe_all.set(false);
+                            let mut explicit = self.explicit_sessions.borrow_mut();
+                            explicit.insert(session_id.clone());
                             subs.retain(|k, old| {
-                                if k != &session_id
-                                    && let Some(h) = old.host.upgrade()
-                                {
+                                let keep = k == &session_id || explicit.contains(k);
+                                if !keep && let Some(h) = old.host.upgrade() {
                                     touched_hosts.push(h);
                                 }
-                                k == &session_id
+                                keep
                             });
                         }
                         if let Some(h) = slot.host.upgrade() {
                             touched_hosts.push(h);
                         }
-                        subs.insert(session_id, slot);
+                        subs.insert(session_id, *slot);
                         if let Some(snap) = snapshot {
                             snapshots.push(snap);
                         }
                     }
-                    PendingActivation::Filter { session_ids, filter, default_subscribe_all } => {
+                    PendingActivation::Filter { session_ids, filter, default_subscribe_all, narrow_to_session } => {
                         *self.default_filter.borrow_mut() = filter.clone();
                         if let Some(all) = default_subscribe_all {
                             self.default_subscribe_all.set(all);
+                            if all {
+                                self.explicit_sessions.borrow_mut().clear();
+                            }
+                        }
+                        if let Some(ref target_sid) = narrow_to_session {
+                            self.default_subscribe_all.set(false);
+                            let mut explicit = self.explicit_sessions.borrow_mut();
+                            explicit.insert(target_sid.clone());
+                            subs.retain(|k, old| {
+                                let keep = k == target_sid || explicit.contains(k);
+                                if !keep && let Some(h) = old.host.upgrade() {
+                                    touched_hosts.push(h);
+                                }
+                                keep
+                            });
                         }
                         for sid in session_ids {
                             if let Some(slot) = subs.get(&sid) {
@@ -825,12 +899,8 @@ impl Conn {
         self.cancel_pending_filtered(
             method,
             Some(session_id),
-            proto::RpcError { code: codes::INTERNAL_ERROR, message: reason.into(), data: None },
+            proto::RpcError::core(proto::ErrorCode::Internal, reason),
         );
-    }
-
-    fn cancel_pending_for_session(&self, method: Option<&str>, session_id: &str, reason: &str) {
-        self.cancel_pending_filtered(method, Some(session_id), proto::RpcError::coded("cancelled", reason));
     }
 
     fn cancel_pending_with(&self, method: Option<&str>, error: proto::RpcError) {
@@ -859,10 +929,6 @@ impl Conn {
     }
 
     /// Human approval has no default timeout; disconnect and cancellation still end the wait.
-    async fn call_with_timeout(&self, method: &str, params: J, timeout: Option<Duration>) -> Option<J> {
-        self.call_result(method, params, timeout).await.ok()
-    }
-
     async fn call_with_timeout_for_session(
         &self,
         method: &str,
@@ -873,15 +939,6 @@ impl Conn {
         self.call_result_tagged(method, Some(session_id.to_owned()), None, params, timeout).await.ok()
     }
 
-    async fn call_result(
-        &self,
-        method: &str,
-        params: J,
-        timeout: Option<Duration>,
-    ) -> Result<J, mare_kernel::ServiceCallError> {
-        self.call_result_tagged(method, None, None, params, timeout).await
-    }
-
     async fn call_result_with_updates(
         &self,
         method: &str,
@@ -889,7 +946,8 @@ impl Conn {
         timeout: Option<Duration>,
         update_tx: Option<mpsc::Sender<J>>,
     ) -> Result<J, mare_kernel::ServiceCallError> {
-        let session_id = params.get("session_id").or_else(|| params.get("sessionId")).and_then(J::as_str).map(str::to_owned);
+        let session_id =
+            params.get("session_id").or_else(|| params.get("sessionId")).and_then(J::as_str).map(str::to_owned);
         self.call_result_tagged(method, session_id, update_tx, params, timeout).await
     }
 
@@ -1256,23 +1314,20 @@ async fn apply_initialize_on_session(
     let caps = conn.caps.borrow().clone();
     let wants_answerer = caps.ui || caps.approvals || caps.elicitation;
     if wants_answerer {
+        let sid_for_revoke = session_id.to_owned();
         let weak = Rc::downgrade(conn);
         host.answerer.acquire(
             host.lua(),
             conn.id,
             Box::new(move |reason| {
                 if let Some(c) = weak.upgrade() {
-                    c.cancel_answerer_pending(reason);
-                    let mut c_caps = c.caps.borrow_mut();
-                    c_caps.ui = false;
-                    c_caps.approvals = false;
-                    c_caps.elicitation = false;
+                    c.cancel_answerer_pending_for_session(&sid_for_revoke, reason);
                 }
             }),
         );
     }
     if caps.ui {
-        forward_ui::forward_ui_on(conn, host, ctx_id).map_err(|e| failure(e.into()))?;
+        forward_ui::forward_ui_on(conn, session_id, host, ctx_id).map_err(|e| failure(e.into()))?;
     } else {
         host.answerer.restore_ui(host.lua(), conn.id);
     }

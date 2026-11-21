@@ -89,7 +89,7 @@ return function(D)
 			if D.ctx and D.ctx.host_internal then
 				D.ctx.host_internal:set_session_identity(S.id)
 			end
-			ctx.bus:emit("session/start", { id = S.id, path = S.planned, resumed = false })
+			ctx.bus:emit("session/started", { id = S.id, path = S.planned, resumed = false })
 		end
 	end)
 

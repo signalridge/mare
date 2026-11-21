@@ -22,13 +22,9 @@ function M.resolve_unopened_mode(D, path, known, f)
 		or "this session is open in another mare process"
 	if not mare.ui.connected() then
 		if locked and not corrupt and mare.args and mare.args.fork_session then
-			local read_ok, observed = pcall(mare.store.read_fork_snapshot, path, known and known.id or nil)
+			local read_ok, err = pcall(D.read_validated_fork_snapshot, path, known and known.id or nil)
 			if not read_ok then
-				error(tostring(observed), 0)
-			end
-			local valid, validation_error = pcall(D.validate_fork_source, observed, path)
-			if not valid then
-				error(tostring(validation_error), 0)
+				error(tostring(err), 0)
 			end
 			return true, false, false
 		end
@@ -47,14 +43,9 @@ function M.resolve_unopened_mode(D, path, known, f)
 	if fork_available then
 		-- A lock error may hide a damaged source. Offer Fork only after a strict stable
 		-- snapshot and completed-turn validation; the chosen action reads its own snapshot.
-		local read_ok, observed = pcall(mare.store.read_fork_snapshot, path, known and known.id or nil)
+		local read_ok, err = pcall(D.read_validated_fork_snapshot, path, known and known.id or nil)
 		if not read_ok then
-			snapshot_error = tostring(observed)
-		else
-			local valid, validation_error = pcall(D.validate_fork_source, observed, path)
-			if not valid then
-				snapshot_error = tostring(validation_error)
-			end
+			snapshot_error = tostring(err)
 		end
 		if snapshot_error then
 			fork_available = false
@@ -264,6 +255,14 @@ function M.hydrate_snapshot(
 		local keep_all = before_id == nil
 		local fork_opts = mare.args and { id = mare.args.session_id, name = mare.args.name } or nil
 		snap = D.completed_fork_source(snap, before_id, keep_all)
+		if D.ctx and D.ctx.host_internal and D.ctx.host_internal.take_fork_verified_images then
+			local ok, verified = pcall(function()
+				return D.ctx.host_internal:take_fork_verified_images()
+			end)
+			if ok and verified then
+				D.hydrate_verified_fork_images(snap, verified)
+			end
+		end
 		snap, msgs = D.prepare_fork(snap, nil, true, fork_opts)
 		D.store.prepare_file(snap, lease)
 		f, path, opened, readonly = snap.file, snap.path, snap.file ~= nil, false

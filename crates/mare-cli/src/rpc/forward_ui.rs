@@ -51,6 +51,7 @@ fn map_call_result(res: Result<Option<J>, ()>) -> Result<J, &'static str> {
 async fn call_ui(
     conn: Option<&Rc<Conn>>,
     host: Option<&Arc<Host>>,
+    session_id: &str,
     method: &str,
     params: J,
     cancel: Option<&tokio_util::sync::CancellationToken>,
@@ -61,18 +62,19 @@ async fn call_ui(
     if ui_unavailable(conn, host) {
         return Err("unavailable");
     }
-    map_call_result(call_with_cancel(conn, method, params, cancel).await)
+    map_call_result(call_with_cancel(conn, session_id, method, params, cancel).await)
 }
 
 async fn rpc_text_prompt(
     conn: Option<Rc<Conn>>,
     host: Option<Arc<Host>>,
+    session_id: &str,
     method: &str,
     params: J,
     cancel: Option<tokio_util::sync::CancellationToken>,
     parse: fn(J) -> Option<String>,
 ) -> (Option<String>, Option<String>) {
-    match call_ui(conn.as_ref(), host.as_ref(), method, params, cancel.as_ref()).await {
+    match call_ui(conn.as_ref(), host.as_ref(), session_id, method, params, cancel.as_ref()).await {
         Err(reason) => (None, Some(reason.to_string())),
         Ok(v) => match parse(v) {
             Some(text) => (Some(text), None),
@@ -83,6 +85,7 @@ async fn rpc_text_prompt(
 
 async fn call_with_cancel(
     conn: &Conn,
+    session_id: &str,
     method: &str,
     params: J,
     cancel: Option<&tokio_util::sync::CancellationToken>,
@@ -90,7 +93,7 @@ async fn call_with_cancel(
     if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
         return Err(());
     }
-    let fut = conn.call_with_timeout(method, params, None);
+    let fut = conn.call_with_timeout_for_session(method, session_id, params, None);
     tokio::select! {
         r = fut => Ok(r),
         _ = cancel_or_pending(cancel) => Err(()),
@@ -227,7 +230,7 @@ fn make_select_handle(
 }
 
 /// Forward mare.ui.* to the host (restored on disconnect or answerer revocation).
-pub(super) fn forward_ui_on(conn: &Rc<Conn>, host: &Arc<Host>, _ctx_id: u64) -> mlua::Result<()> {
+pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, _ctx_id: u64) -> mlua::Result<()> {
     if host.answerer.has_saved_ui(conn.id) {
         return Ok(());
     }
@@ -272,13 +275,16 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, host: &Arc<Host>, _ctx_id: u64) -> 
         })?,
     )?;
 
+    let session_id = session_id.to_owned();
     let w = Rc::downgrade(conn);
     let wh = Arc::downgrade(host);
+    let sid_cap = session_id.clone();
     ui.set(
         "select",
         lua.create_async_function(move |lua, t: Table| {
             let w = w.clone();
             let wh = wh.clone();
+            let sid_cap = sid_cap.clone();
             async move {
                 let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) else {
                     return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None));
@@ -356,7 +362,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, host: &Arc<Host>, _ctx_id: u64) -> 
                 let r = if let (Some(f), Some(sid)) = (on_open, select_id) {
                     let close_notify = Rc::new(tokio::sync::Notify::new());
                     let handle = make_select_handle(&lua, &conn, &host, sid, open.clone(), close_notify.clone())?;
-                    let call_fut = conn.call_with_timeout(methods::UI_SELECT, payload, None);
+                    let call_fut = conn.call_with_timeout_for_session(methods::UI_SELECT, &sid_cap, payload, None);
                     tokio::pin!(call_fut);
                     let open_fut = f.call_async::<()>(handle);
                     let res = tokio::select! {
@@ -379,7 +385,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, host: &Arc<Host>, _ctx_id: u64) -> 
                     };
                     map_call_result(res)
                 } else {
-                    call_ui(Some(&conn), Some(&host), methods::UI_SELECT, payload, cancel.as_ref()).await
+                    call_ui(Some(&conn), Some(&host), &sid_cap, methods::UI_SELECT, payload, cancel.as_ref()).await
                 };
                 let v = match r {
                     Ok(v) => v,
@@ -396,11 +402,13 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, host: &Arc<Host>, _ctx_id: u64) -> 
 
     let w = Rc::downgrade(conn);
     let wh = Arc::downgrade(host);
+    let sid_cap = session_id.clone();
     ui.set(
         "input",
         lua.create_async_function(move |_, t: Table| {
             let w = w.clone();
             let wh = wh.clone();
+            let sid_cap = sid_cap.clone();
             async move {
                 let cancel = parse_cancel(&t)?;
                 let params = proto::UiInputParams {
@@ -412,6 +420,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, host: &Arc<Host>, _ctx_id: u64) -> 
                 Ok(rpc_text_prompt(
                     w.upgrade(),
                     wh.upgrade(),
+                    &sid_cap,
                     methods::UI_INPUT,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel,
@@ -424,11 +433,13 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, host: &Arc<Host>, _ctx_id: u64) -> 
 
     let w = Rc::downgrade(conn);
     let wh = Arc::downgrade(host);
+    let sid_cap = session_id.clone();
     ui.set(
         "editor",
         lua.create_async_function(move |_, t: Table| {
             let w = w.clone();
             let wh = wh.clone();
+            let sid_cap = sid_cap.clone();
             async move {
                 let cancel = parse_cancel(&t)?;
                 let params = proto::UiEditorParams {
@@ -438,6 +449,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, host: &Arc<Host>, _ctx_id: u64) -> 
                 Ok(rpc_text_prompt(
                     w.upgrade(),
                     wh.upgrade(),
+                    &sid_cap,
                     methods::UI_EDITOR,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel,
@@ -450,11 +462,13 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, host: &Arc<Host>, _ctx_id: u64) -> 
 
     let w = Rc::downgrade(conn);
     let wh = Arc::downgrade(host);
+    let sid_cap = session_id.clone();
     ui.set(
         "questions",
         lua.create_async_function(move |lua, t: Table| {
             let w = w.clone();
             let wh = wh.clone();
+            let sid_cap = sid_cap.clone();
             async move {
                 let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) else {
                     return Ok((Value::Nil, Some("unavailable".to_string())));
@@ -497,6 +511,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, host: &Arc<Host>, _ctx_id: u64) -> 
                 let r = match call_ui(
                     Some(&conn),
                     Some(&host),
+                    &sid_cap,
                     methods::UI_QUESTIONS,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel.as_ref(),
@@ -517,11 +532,13 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, host: &Arc<Host>, _ctx_id: u64) -> 
 
     let w = Rc::downgrade(conn);
     let wh = Arc::downgrade(host);
+    let sid_cap = session_id;
     ui.set(
         "confirm",
         lua.create_async_function(move |_, (prompt_or_tbl, default, opts): (Value, Option<bool>, Option<Table>)| {
             let w = w.clone();
             let wh = wh.clone();
+            let sid_cap = sid_cap.clone();
             async move {
                 let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) else {
                     return Ok((Value::Nil, Some("unavailable".to_string())));
@@ -549,6 +566,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, host: &Arc<Host>, _ctx_id: u64) -> 
                 let v = match call_ui(
                     Some(&conn),
                     Some(&host),
+                    &sid_cap,
                     methods::UI_CONFIRM,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel.as_ref(),

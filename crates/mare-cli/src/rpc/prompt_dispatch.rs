@@ -73,10 +73,16 @@ pub(super) async fn handle_prompt(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, p
     let internal = super::failure;
     let cancel = super::request_cancel();
     let pp: proto::PromptParams = params_req(p).map_err(invalid)?;
+    let target_cancel = pp
+        .session_id
+        .as_deref()
+        .and_then(|sid| conn.rpc.manager.session(sid).ok())
+        .or_else(|| conn.rpc.default_session().ok())
+        .map(|rt| rt.host.session_cancel_token());
     let (rt, targeted_identity) = mare_shared::cancel::or_cancel_both(
         resolve_session_target(conn, pp.session_id.as_deref(), None),
         &cancel,
-        None,
+        target_cancel.as_ref(),
     )
     .await
     .map_err(|_| proto::RpcError::coded("cancelled", "connection closed"))??;
@@ -331,9 +337,7 @@ pub(super) async fn handle_prompt(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, p
     // a listener of the connection's fiber (CK-3 step 4)
     let ctx_id = conn.ensure_session_ctx(&rt.session_id, host).await?;
     let c_release = super::tree_hooks::connection_table_on(host, ctx_id)
-        .and_then(|c_ctx| {
-            host.kernel.host_on(&c_ctx, ctx_id, "agent/commit", c_fn, mare_kernel::HostOn::default())
-        })
+        .and_then(|c_ctx| host.kernel.host_on(&c_ctx, ctx_id, "agent/commit", c_fn, mare_kernel::HostOn::default()))
         .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?;
     // owned from registration on: a cancel that aborts the task before its first poll
     // drops the unpolled future, and with it this guard
