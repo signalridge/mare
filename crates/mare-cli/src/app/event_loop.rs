@@ -217,6 +217,8 @@ fn on_first_frame(
 
 pub(crate) struct LoopState {
     events: Option<tty::Events>,
+    #[cfg(unix)]
+    suspend_signal: Option<tokio::signal::unix::Signal>,
     esc_join: mare_tui::term_input::EscJoin,
     bg_query: Option<tokio::task::JoinHandle<ProbeReply>>,
     sched: mare_tui::schedule::Schedule,
@@ -237,6 +239,8 @@ impl LoopState {
         let now = loop_now();
         Self {
             events: None,
+            #[cfg(unix)]
+            suspend_signal: None,
             esc_join: mare_tui::term_input::EscJoin::default(),
             bg_query: None,
             sched: mare_tui::schedule::Schedule::new(now),
@@ -348,6 +352,28 @@ async fn shutdown(app: &mut App, host: &Arc<Host>, guard: TermGuard) {
     }
 }
 
+#[cfg(unix)]
+fn suspend_with_default(app: &mut App, guard: &TermGuard) -> std::io::Result<()> {
+    // Tokio keeps its process-level signal handler registered even after its stream is dropped.
+    // Save the complete action, use the default for suspend's raise, then restore the handler.
+    // SAFETY: zero is a valid initial value for sigaction and both pointers below are valid.
+    let mut default: libc::sigaction = unsafe { std::mem::zeroed() };
+    let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
+    default.sa_sigaction = libc::SIG_DFL;
+    // SAFETY: default.sa_mask is initialized before installing the action.
+    if unsafe { libc::sigemptyset(&mut default.sa_mask) } != 0
+        || unsafe { libc::sigaction(libc::SIGTSTP, &default, &mut previous) } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    suspend(app, guard);
+    // SAFETY: previous was populated by the successful sigaction call above.
+    if unsafe { libc::sigaction(libc::SIGTSTP, &previous, std::ptr::null_mut()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Single step of the production event loop: renders a pending frame when the schedule allows,
 /// then awaits the next terminal/command/animation event. Returns `true` when the loop should exit.
 pub(crate) async fn step_loop(
@@ -382,6 +408,13 @@ pub(crate) async fn step_loop(
     if app.suspend_requested {
         app.suspend_requested = false;
         if let Some(guard) = guard {
+            #[cfg(unix)]
+            if let Err(error) = suspend_with_default(app, guard) {
+                tracing::error!(%error, "failed to suspend or restore SIGTSTP handler");
+                app.quit = true;
+                state.shutdown_code = Some(1);
+            }
+            #[cfg(not(unix))]
             suspend(app, guard);
         }
         state.dirty = true;
@@ -403,8 +436,18 @@ pub(crate) async fn step_loop(
     let reflow_at = reflow_next.unwrap_or(now);
     let esc_at = state.esc_join.deadline();
     tokio::select! {
-        // input first: typing must never wait behind streaming output (SPEC §6.8)
+        // Suspend takes priority; otherwise typing must not wait behind streaming output (SPEC §6.8).
         biased;
+        _ = async {
+            #[cfg(unix)]
+            if let Some(signal) = state.suspend_signal.as_mut() {
+                let _ = signal.recv().await;
+                return;
+            }
+            std::future::pending::<()>().await;
+        } => {
+            app.suspend_requested = true;
+        }
         ev = async {
             match state.events.as_mut() {
                 Some(e) => e.next().await,
@@ -511,6 +554,8 @@ pub async fn run(opts: HostOptions, initial_prompt: Option<String>, startuptime:
     let ui = UiShared::new();
     let (tx, mut ui_rx) = mpsc::unbounded_channel();
     *ui.tx.write().unwrap() = Some(tx);
+    #[cfg(unix)]
+    let suspend_signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(libc::SIGTSTP))?;
     let term = init_terminal(&ui, &opts.config)?;
 
     let terminate = crate::signals::terminate();
@@ -551,6 +596,8 @@ pub async fn run(opts: HostOptions, initial_prompt: Option<String>, startuptime:
     // MARE_FRAME_LOG=<file>: one render duration (µs) per line, for `just bench`
     let mut state = LoopState {
         events: boot_events,
+        #[cfg(unix)]
+        suspend_signal: Some(suspend_signal),
         esc_join: mare_tui::term_input::EscJoin::default(),
         bg_query: None,
         sched: mare_tui::schedule::Schedule::new(loop_now()),
@@ -568,6 +615,7 @@ pub async fn run(opts: HostOptions, initial_prompt: Option<String>, startuptime:
 
     run_loop(&mut app, &guard, &mut ui_rx, &mut app_rx, terminate.as_mut(), interrupt.as_mut(), &mut state).await;
 
+    #[cfg(unix)]
     drop(state.askpass);
     shutdown(&mut app, &host, guard).await;
     Ok(0)
@@ -604,5 +652,168 @@ mod tests {
         apply_perf(&serde_json::json!({ "perf": { "preview_cache": 0 } }));
         assert_eq!(cache.len(), 0, "0 turns the cache off");
         apply_perf(&serde_json::json!({ "perf": { "preview_cache": 256 } }));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod suspend_pty_tests {
+    use std::fs::File;
+    use std::io::{self, Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const TTY_FLAGS: libc::tcflag_t = libc::ICANON | libc::ECHO | libc::ISIG;
+
+    struct ChildGuard(Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn tty_flags(slave: &File) -> libc::tcflag_t {
+        // SAFETY: termios is initialized by tcgetattr and slave is an open PTY descriptor.
+        let mut term: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut term) },
+            0,
+            "tcgetattr: {}",
+            io::Error::last_os_error()
+        );
+        term.c_lflag & TTY_FLAGS
+    }
+
+    fn read_pty(master: &mut File, output: &mut Vec<u8>) {
+        let mut poll = libc::pollfd { fd: master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: poll points to one valid descriptor and has a bounded timeout.
+        let ready = unsafe { libc::poll(&mut poll, 1, 25) };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted, "poll PTY: {error}");
+        } else if ready > 0 && poll.revents & libc::POLLIN != 0 {
+            let mut buf = [0; 8192];
+            match master.read(&mut buf) {
+                Ok(n) => output.extend_from_slice(&buf[..n]),
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+                Err(error) => panic!("read PTY: {error}"),
+            }
+        }
+    }
+
+    fn wait_raw_frame(child: &mut Child, master: &mut File, slave: &File) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut output = Vec::new();
+        loop {
+            if tty_flags(slave) == 0 && String::from_utf8_lossy(&output).contains('╰') {
+                return;
+            }
+            assert!(Instant::now() < deadline, "no raw TUI frame: {}", String::from_utf8_lossy(&output));
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "mare exited before rendering: {}",
+                String::from_utf8_lossy(&output)
+            );
+            read_pty(master, &mut output);
+        }
+    }
+
+    fn wait_stopped(child: &Child, master: &mut File) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut output = Vec::new();
+        loop {
+            let mut status = 0;
+            // SAFETY: the pid is our child and status is a valid out-parameter.
+            let result =
+                unsafe { libc::waitpid(child.id() as libc::pid_t, &mut status, libc::WNOHANG | libc::WUNTRACED) };
+            assert!(result >= 0, "waitpid: {}", io::Error::last_os_error());
+            if result != 0 {
+                assert!(libc::WIFSTOPPED(status), "mare exited instead of stopping: {status}");
+                assert_eq!(libc::WSTOPSIG(status), libc::SIGTSTP, "wrong stop signal");
+                return;
+            }
+            assert!(Instant::now() < deadline, "mare did not stop: {}", String::from_utf8_lossy(&output));
+            read_pty(master, &mut output);
+        }
+    }
+
+    #[test]
+    fn external_sigtstp_suspends_cooked_and_resumes_twice() {
+        // Scenario: pi-mono packages/tui/test/suspend-signal.test.ts:44; Codex
+        // codex-rs/tui/src/tui/job_control.rs:214 restores the terminal before SIGTSTP.
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let mut master = -1;
+        let mut slave = -1;
+        let size = libc::winsize { ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
+        // SAFETY: openpty writes the two descriptors and reads the initialized winsize.
+        assert_eq!(
+            unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &size) },
+            0
+        );
+        // SAFETY: openpty returned two owned descriptors, each transferred exactly once.
+        let (mut master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+            // SAFETY: fd is valid; set close-on-exec so the child inherits only its stdio copies.
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) }, 0);
+        }
+        assert_eq!(tty_flags(&slave), TTY_FLAGS, "PTY must start cooked");
+
+        let test_exe = std::env::current_exe().unwrap();
+        let mare = test_exe
+            .ancestors()
+            .map(|dir| dir.join("mare"))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("build the faux mare binary before this test: {}", test_exe.display()));
+        let mut command = Command::new(mare);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("MARE_")
+                || matches!(key.to_str(), Some("GIT_DIR" | "GIT_WORK_TREE" | "GIT_INDEX_FILE"))
+            {
+                command.env_remove(key);
+            }
+        }
+        command
+            .args(["--model", "faux/echo", "--no-session", "--no-approve", "--set", "plugins.onboarding.extras=false"])
+            .current_dir(work.path())
+            .env("MARE_HOME", home.path())
+            .env("MARE_TEST_OFFLINE", "1")
+            .env("MARE_NO_TERM_PROBE", "1")
+            .env("TERM", "xterm-256color")
+            .process_group(0)
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave.try_clone().unwrap()));
+        // A distinct process group in the parent's session is not orphaned, so SIGTSTP can stop it.
+        // SAFETY: resetting a signal disposition is async-signal-safe in the child before exec.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::signal(libc::SIGTSTP, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = ChildGuard(command.spawn().unwrap());
+        drop(command);
+        wait_raw_frame(&mut child.0, &mut master, &slave);
+        for _ in 0..2 {
+            // SAFETY: the pid is our live child, and these signals are sent only to that child.
+            assert_eq!(unsafe { libc::kill(child.0.id() as libc::pid_t, libc::SIGTSTP) }, 0);
+            wait_stopped(&child.0, &mut master);
+            assert_eq!(tty_flags(&slave), TTY_FLAGS, "SIGTSTP must leave the terminal cooked");
+            assert_eq!(unsafe { libc::kill(child.0.id() as libc::pid_t, libc::SIGCONT) }, 0);
+            wait_raw_frame(&mut child.0, &mut master, &slave);
+        }
+        // The in-band Ctrl+Z path must still suspend after installing the signal listener.
+        master.write_all(b"\x1a").unwrap();
+        wait_stopped(&child.0, &mut master);
+        assert_eq!(tty_flags(&slave), TTY_FLAGS, "Ctrl+Z must leave the terminal cooked");
+        // SAFETY: the pid is our stopped child.
+        assert_eq!(unsafe { libc::kill(child.0.id() as libc::pid_t, libc::SIGCONT) }, 0);
+        wait_raw_frame(&mut child.0, &mut master, &slave);
     }
 }
