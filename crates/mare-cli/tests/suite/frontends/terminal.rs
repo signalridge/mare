@@ -1,15 +1,22 @@
 //! Real process regressions for terminal.
-use std::path::Path;
-use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(unix)]
+use serde_json::json;
 
 use super::*;
 
+#[cfg(unix)]
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+#[cfg(unix)]
 fn wait_theme_snapshot(p: &PtySession, result: &Path, what: &str, pred: impl Fn(&Value, &str) -> bool) -> Value {
     let end = Instant::now() + Duration::from_secs(WAIT_SECS);
     loop {
@@ -30,6 +37,7 @@ fn wait_theme_snapshot(p: &PtySession, result: &Path, what: &str, pred: impl Fn(
     }
 }
 
+#[cfg(unix)]
 const THEME_PROBE_LUA: &str = r##"
 return {
   name = "theme-probe",

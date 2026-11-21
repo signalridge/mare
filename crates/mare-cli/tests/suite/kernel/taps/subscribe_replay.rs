@@ -116,7 +116,6 @@ pub(super) fn spawn_peer_rpc_fixture(
     )
 }
 
-#[cfg(unix)]
 pub(super) fn rpc_prompt_wait(rpc: &mut crate::common::rpc::RpcClient, sid: &str, input: &str) -> serde_json::Value {
     let started = rpc.call("agent.prompt", serde_json::json!({ "session_id": sid, "input": input }));
     if started.get("error").is_some() {

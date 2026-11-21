@@ -7,6 +7,7 @@
 //! the hangup (its console's clients get CTRL_CLOSE_EVENT). ConPTY renders the console's buffer
 //! instead of passing mare's bytes through, so byte-level checks differ per platform (marked).
 
+#[cfg(unix)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

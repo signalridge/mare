@@ -1,6 +1,8 @@
 //! Built-in `bash` persistent shell and `command` tool tests.
 
-use super::{call, host, text};
+use super::host;
+#[cfg(unix)]
+use super::{call, text};
 use crate::common::*;
 use serde_json::json;
 

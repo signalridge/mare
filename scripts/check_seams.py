@@ -197,7 +197,9 @@ def eval_cfg(
     return None
 
 
-def _cfg_excludes_release(pred: str) -> bool:
+def _cfg_excludes_release(pred: str, test_feature: str | None = None) -> bool:
+    if test_feature:
+        pred = re.sub(r'feature\s*=\s*"' + re.escape(test_feature) + r'"', 'test', pred)
     return eval_cfg(pred, debug_assertions=False, cfg_test=False) is False
 
 
@@ -422,6 +424,7 @@ def has_debug_assertions_guard(
     lines: list[str],
     match_line_1based: int,
     match_col_0based: int | None = None,
+    test_feature: str | None = None,
 ) -> bool:
     """Check if the match site is genuinely gated on debug_assertions (and not not(debug_assertions))."""
     text = "\n".join(lines[:match_line_1based])
@@ -429,13 +432,42 @@ def has_debug_assertions_guard(
         text, match_line_1based, match_col_0based
     )
     for frame in scope_stack:
-        if any(_cfg_excludes_release(p) for p in frame):
+        if any(_cfg_excludes_release(p, test_feature) for p in frame):
             return True
-    if any(_cfg_excludes_release(p) for p in pending_attrs):
+    if any(_cfg_excludes_release(p, test_feature) for p in pending_attrs):
         return True
-    if any(_cfg_excludes_release(p) for p in stmt_cfgs):
+    if any(_cfg_excludes_release(p, test_feature) for p in stmt_cfgs):
         return True
     return False
+
+
+def _test_feature_is_dev_only(root: pathlib.Path, rel: str, feature: str) -> bool:
+    """Reject test features reachable through normal, build, or forwarded features."""
+    parts = pathlib.PurePosixPath(rel).parts
+    if len(parts) < 3 or parts[0] != "crates":
+        return False
+    owner = root / parts[0] / parts[1] / "Cargo.toml"
+    manifests = [root / "Cargo.toml", *(root / "crates").glob("*/Cargo.toml")]
+    if not owner.is_file():
+        return False
+    for manifest in manifests:
+        if not manifest.is_file():
+            continue
+        with manifest.open("rb") as fh:
+            data = tomllib.load(fh)
+        features = data.get("features", {})
+        if manifest == owner and features.get(feature) != []:
+            return False
+        for values in features.values():
+            if any(value == feature or value.endswith(f"/{feature}") for value in values):
+                return False
+        scopes = [data, data.get("workspace", {}), *data.get("target", {}).values()]
+        for scope in scopes:
+            for section in ("dependencies", "build-dependencies"):
+                for dep in scope.get(section, {}).values():
+                    if isinstance(dep, dict) and feature in dep.get("features", []):
+                        return False
+    return True
 
 
 def check_inventory(root: pathlib.Path, config_rel: str = DEFAULT_CONFIG) -> list[str]:
@@ -501,6 +533,10 @@ def check_inventory(root: pathlib.Path, config_rel: str = DEFAULT_CONFIG) -> lis
     for entry in registered_symbols:
         rel = entry["file"]
         sym = entry["symbol"]
+        test_feature = entry.get("test_feature")
+        if test_feature and not _test_feature_is_dev_only(root, rel, test_feature):
+            errors.append(f"{rel}: test feature {test_feature} is not restricted to dev-dependencies")
+            test_feature = None
         sym_path = root / rel
         if not sym_path.is_file():
             errors.append(f"registered seam {rel}::{sym}: missing file {rel}")
@@ -515,7 +551,7 @@ def check_inventory(root: pathlib.Path, config_rel: str = DEFAULT_CONFIG) -> lis
             if not m:
                 continue
             found_sym = True
-            if not has_debug_assertions_guard(raw_lines, line_no, m.start()):
+            if not has_debug_assertions_guard(raw_lines, line_no, m.start(), test_feature):
                 errors.append(
                     f"{rel}:{line_no}: registered seam {sym} is not guarded by debug_assertions"
                 )
@@ -1302,6 +1338,47 @@ class SeamSelfTests(unittest.TestCase):
                 )
                 errs = check_inventory(root)
                 self.assertTrue(any("provider-faux" in e for e in errs), errs)
+
+    def test_symbol_seam_test_support_must_remain_dev_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_repo(
+                tmp,
+                {
+                    "crates/a/src/ok.rs": (
+                        "fn f() {\n    #[cfg(debug_assertions)]\n"
+                        '    let _ = std::env::var("MARE_TEST_OK");\n}\n'
+                    ),
+                    "crates/p/src/loader.rs": (
+                        '#[cfg(all(not(debug_assertions), feature = "faux"))]\n'
+                        "const FAUX: usize = 1;\n"
+                    ),
+                    "crates/a/src/lock.rs": (
+                        '#[cfg(any(debug_assertions, test, feature = "test-support"))]\n'
+                        "pub mod testing {}\n"
+                    ),
+                    "crates/a/Cargo.toml": '[package]\nname = "a"\n[features]\ntest-support = []\n',
+                    "crates/b/Cargo.toml": (
+                        '[package]\nname = "b"\n[dev-dependencies]\na = { path = "../a", features = ["test-support"] }\n'
+                    ),
+                },
+            )
+            cfg_path = root / ".config" / "seams.toml"
+            cfg_path.write_text(
+                cfg_path.read_text(encoding="utf-8")
+                + '\n[[seam]]\nfile = "crates/a/src/lock.rs"\nsymbol = "testing"\n'
+                'test_feature = "test-support"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(check_inventory(root), [])
+            (root / "crates" / "b" / "Cargo.toml").write_text(
+                '[package]\nname = "b"\n[dependencies]\na = { path = "../a", features = ["test-support"] }\n',
+                encoding="utf-8",
+            )
+            self.assertTrue(check_inventory(root), "production dependencies must not enable test support")
+            (root / "crates" / "b" / "Cargo.toml").write_text(
+                '[package]\nname = "b"\n[features]\nexpose = ["a/test-support"]\n', encoding="utf-8"
+            )
+            self.assertTrue(check_inventory(root), "production features must not forward test support")
 
     def test_symbol_seam_cfg_any_debug_assertions_test(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -27,5 +27,6 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+mare-shared = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 

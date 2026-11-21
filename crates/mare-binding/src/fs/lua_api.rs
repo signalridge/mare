@@ -324,14 +324,14 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 type ControlledWriteHook = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 struct BeforeControlledWrite(ControlledWriteHook);
 
 /// Test seam (unit tests only): runs after `exec_ctx::check` and before `spawn_blocking` writes.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn before_controlled_write(lua: &Lua, callback: impl Fn(&Path) -> std::io::Result<()> + 'static) {
     lua.set_app_data(BeforeControlledWrite(Box::new(callback)));
 }
@@ -385,7 +385,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                     Some(pol) => Some(extra_policies.into_iter().fold(pol, |a, b| a.intersect(&b))),
                     None => extra_policies.into_iter().reduce(|a, b| a.intersect(&b)),
                 };
-                #[cfg(test)]
+                #[cfg(all(test, unix))]
                 if let Some(hook) = lua.app_data_ref::<BeforeControlledWrite>() {
                     (hook.0)(&path).map_err(rt_err)?;
                 }

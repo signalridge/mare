@@ -90,7 +90,9 @@ pub(super) fn install_staged_attachments(lua: &Lua, stage: &StagingDir, journal:
     // session directories may also have been created by the same uncommitted operation.
     let boundary =
         destination.ancestors().last().ok_or_else(|| std::io::Error::other("attachment path has no root"))?;
-    let mut publication = crate::fs::capture_directory_sync_plan(&destination, boundary, &None)?;
+    let publication = crate::fs::capture_directory_sync_plan(&destination, boundary, &None)?;
+    #[cfg(unix)]
+    let mut publication = publication;
     publication.verify()?;
     #[cfg(unix)]
     {

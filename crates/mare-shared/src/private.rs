@@ -162,7 +162,7 @@ pub fn lock_file_blocking(
         match file.try_lock() {
             Ok(()) => return Ok(LockGuard(Some(file))),
             Err(std::fs::TryLockError::WouldBlock) => {
-                #[cfg(any(debug_assertions, test))]
+                #[cfg(any(debug_assertions, test, feature = "test-support"))]
                 testing::notify_contended(path);
                 match next_poll_delay(deadline, poll) {
                     PollWait::Retry(delay) => std::thread::sleep(delay),
@@ -194,7 +194,7 @@ pub async fn lock_file_async(
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(LockError::Cancelled);
         }
-        #[cfg(any(debug_assertions, test))]
+        #[cfg(any(debug_assertions, test, feature = "test-support"))]
         testing::notify_contended(path);
         match next_poll_delay(deadline, poll) {
             PollWait::Retry(delay) => tokio::time::sleep(delay).await,
@@ -230,9 +230,9 @@ pub async fn canonicalize_lock_key(path: PathBuf) -> PathBuf {
     .unwrap_or_default()
 }
 
-#[cfg(any(debug_assertions, test))]
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 pub mod testing {
-    #[cfg(windows)]
+    #[cfg(all(windows, any(test, feature = "test-support")))]
     pub use super::win::testing::*;
 
     use std::collections::HashMap;

@@ -97,6 +97,7 @@ fn session_env_fixture(
 ) -> Session {
     session_env_args(script, peer, ui, env, plugins, privacy, true)
 }
+#[cfg(unix)]
 fn session_persisted(script: Value, peer: &str) -> Session {
     session_env_args(script, peer, false, &[], &[], false, false)
 }

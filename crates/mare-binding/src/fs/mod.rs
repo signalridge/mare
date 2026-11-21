@@ -11,7 +11,7 @@ mod tests;
 mod watch;
 mod write;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use dir::list_dir_entries;
 pub use lua_api::install;
 pub use no_follow::{normalize_lexical, open_dir_no_follow, open_no_follow, opened_path};

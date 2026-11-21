@@ -354,7 +354,7 @@ fn check_owner_sd(sd: PSECURITY_DESCRIPTOR) -> Result<(), String> {
 }
 
 /// Test setup only.
-#[cfg(any(debug_assertions, test))]
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod testing {
     /// Give Everyone inheritable read access to `dir` (a test's temp directory): under the user

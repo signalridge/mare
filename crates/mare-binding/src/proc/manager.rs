@@ -694,7 +694,7 @@ mod tests {
                     }
                 })
                 .await;
-                let pid = pid_ready.expect("child failed to record pid before drop");
+                let _pid = pid_ready.expect("child failed to record pid before drop");
 
                 // Drop strong handle to ProcManager without calling close_all().
                 drop(mgr_ud);
@@ -709,7 +709,7 @@ mod tests {
                     let dead = tokio::time::timeout(Duration::from_secs(2), async {
                         loop {
                             let alive = std::process::Command::new("kill")
-                                .args(["-0", &pid.to_string()])
+                                .args(["-0", &_pid.to_string()])
                                 .status()
                                 .unwrap()
                                 .success();
@@ -721,7 +721,7 @@ mod tests {
                         }
                     })
                     .await;
-                    assert!(dead.is_ok(), "child pid {pid} still alive after ProcManager drop");
+                    assert!(dead.is_ok(), "child pid {_pid} still alive after ProcManager drop");
                 }
             })
             .await;

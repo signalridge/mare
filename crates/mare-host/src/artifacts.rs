@@ -4,7 +4,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use mare_shared::artifact::{Artifact, ArtifactId, Root, glob_match};
+#[cfg(unix)]
+use mare_shared::artifact::glob_match;
+use mare_shared::artifact::{Artifact, ArtifactId, Root};
 
 /// Every persistence artifact slice contributed by its owning crate.
 const REGISTRY_SLICES: &[&[Artifact]] = &[

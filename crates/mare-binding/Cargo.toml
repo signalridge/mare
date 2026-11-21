@@ -112,6 +112,7 @@ landlock.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+mare-shared = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }

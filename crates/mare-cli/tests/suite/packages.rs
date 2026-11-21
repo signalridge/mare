@@ -4,6 +4,7 @@
 use crate::common::*;
 use serde_json::json;
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Command;
 
 mod blocking;

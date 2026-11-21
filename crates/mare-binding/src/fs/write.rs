@@ -17,7 +17,7 @@ use anchored::{open_parent_dir_from_root, write_dir_fd};
 /// re-anchored to the root it was checked against when it actually happens.
 pub type Beneath = Option<Vec<PathBuf>>;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum WriteSeamPoint {
     BeforeAnchor,
@@ -25,24 +25,24 @@ pub(super) enum WriteSeamPoint {
     AfterPostOpenCheckBeforeWrite,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 type WriteSeamHook = Box<dyn FnMut() -> std::io::Result<()>>;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 thread_local! {
     static WRITE_SEAM: std::cell::RefCell<Option<(WriteSeamPoint, WriteSeamHook)>> =
         std::cell::RefCell::new(None);
 }
 
 /// Test seam (unit tests only): register a one-shot deterministic barrier at `point`.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn set_write_seam(point: WriteSeamPoint, f: impl FnMut() -> std::io::Result<()> + 'static) {
     WRITE_SEAM.with(|cell| {
         *cell.borrow_mut() = Some((point, Box::new(f)));
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn fire_write_seam(point: WriteSeamPoint) -> std::io::Result<()> {
     let hook = WRITE_SEAM.with(|cell| {
         let mut guard = cell.borrow_mut();
@@ -418,7 +418,7 @@ fn write_file_inner(
     if let Some(roots) = roots
         && !crate::ossandbox::is_write_device(&physical)
     {
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         fire_write_seam(WriteSeamPoint::BeforeAnchor)?;
         let Some((root, rel)) = anchor(roots, &physical) else {
             return Err(std::io::Error::new(

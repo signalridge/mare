@@ -1,4 +1,5 @@
 //! Real process regressions for signals.
+#[cfg(unix)]
 use std::time::Duration;
 
 use super::*;

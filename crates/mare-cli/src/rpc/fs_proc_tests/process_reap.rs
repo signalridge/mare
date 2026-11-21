@@ -72,11 +72,11 @@ async fn proc_service_spawn_non_pty_exits_and_frees_slot_when_descendant_inherit
             assert_eq!(reused_code, Some(0));
             assert_eq!(mare_binding::proc::active_proc_count(), 0);
 
-            let child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+            let _child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
             rpc_disconnect(&host, "conn-bg").await;
 
             #[cfg(unix)]
-            assert_pid_terminated(child_pid, "lingering child must be terminated on disconnect").await;
+            assert_pid_terminated(_child_pid, "lingering child must be terminated on disconnect").await;
 
             host.shutdown().await;
         })
@@ -140,12 +140,12 @@ async fn proc_service_spawn_non_pty_single_open_pipe_times_out_within_single_dea
                 "on_exit must share a single ~250ms deadline across stdout/stderr, took {drained:?}"
             );
 
-            let child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+            let _child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
             rpc_disconnect(&host, "conn-pipe").await;
             assert_eq!(mare_binding::proc::active_proc_count(), 0);
 
             #[cfg(unix)]
-            assert_pid_terminated(child_pid, "lingering child must be terminated on disconnect").await;
+            assert_pid_terminated(_child_pid, "lingering child must be terminated on disconnect").await;
 
             host.shutdown().await;
         })
@@ -194,13 +194,13 @@ async fn proc_service_disconnect_during_pipe_drain_terminates_lingering_descenda
             )
             .await;
 
-            let child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+            let _child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
             rpc_disconnect(&host, "conn-drain-dc").await;
             assert_eq!(mare_binding::proc::active_proc_count(), 0);
 
             #[cfg(unix)]
             assert_pid_terminated(
-                child_pid,
+                _child_pid,
                 "lingering child must be terminated when owner disconnects during pipe drain",
             )
             .await;
@@ -268,9 +268,9 @@ async fn proc_service_lingering_tree_reaped_naturally_without_further_calls() {
             .await;
             assert!(reaped.is_ok(), "background reaper must drop lingering tree without further proc calls");
 
-            let child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+            let _child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
             #[cfg(unix)]
-            assert_pid_terminated(child_pid, "natural-exit lingering child must be terminated").await;
+            assert_pid_terminated(_child_pid, "natural-exit lingering child must be terminated").await;
 
             rpc_disconnect(&host, "conn-natural").await;
             host.shutdown().await;

@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use super::subscribe_replay::{
     peer_raw_call, read_raw_until_agent_end, read_raw_until_idle, rpc_prompt_wait, spawn_peer_rpc_fixture,
     wait_for_peer_raw,

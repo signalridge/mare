@@ -97,6 +97,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+mare-shared = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 # Kernel::call_export_from_lua, the tests' Lua-side caller of the export surface
 mare-kernel = { workspace = true, features = ["test-support"] }

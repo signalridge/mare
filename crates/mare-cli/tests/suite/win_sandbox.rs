@@ -367,7 +367,7 @@ async fn git_bash_under_the_sandbox_works_or_reports_msys_unsupported() {
 #[test]
 fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
     use mare_binding::{winsandbox, winsandbox_user as wsu};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let required = std::env::var_os("MARE_REQUIRE_ENHANCED_SANDBOX").is_some();
     let unavailable_station = std::env::var("MARE_EXPECT_ENHANCED_UNAVAILABLE").ok();
     let dir = wsu::sandbox_dir();

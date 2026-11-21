@@ -265,10 +265,9 @@ async fn headless_tap_flushes_trailing_dropped_and_respects_event_max_bytes() {
 
 #[test]
 fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
-    use crate::common::rpc::RpcClient;
+    use crate::common::rpc::{PeerClient, RpcClient};
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
-    use std::io::{BufRead, BufReader, Write};
 
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config");
@@ -296,39 +295,11 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
         // sleep-ok: bounded poll waiting for peer socket creation on disk
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let peer_stream = std::os::unix::net::UnixStream::connect(&sock).unwrap();
-    peer_stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-    let mut peer_writer = peer_stream.try_clone().unwrap();
-    let mut peer_reader = BufReader::new(peer_stream);
-    let init_req = json!({ "jsonrpc": "2.0", "id": 98, "method": "initialize", "params": {} });
-    writeln!(peer_writer, "{init_req}").unwrap();
-    peer_writer.flush().unwrap();
-    loop {
-        let mut line = String::new();
-        peer_reader.read_line(&mut line).unwrap();
-        let v: Value = serde_json::from_str(&line).unwrap();
-        if v.get("id").and_then(Value::as_u64) == Some(98) {
-            assert!(v.get("error").is_none(), "peer initialize failed: {v}");
-            break;
-        }
-    }
-    let sub_req = json!({
-        "jsonrpc": "2.0",
-        "id": 99,
-        "method": "events.subscribe",
-        "params": { "include": ["turn/started", "turn/completed"] }
-    });
-    writeln!(peer_writer, "{sub_req}").unwrap();
-    peer_writer.flush().unwrap();
-    loop {
-        let mut line = String::new();
-        peer_reader.read_line(&mut line).unwrap();
-        let v: Value = serde_json::from_str(&line).unwrap();
-        if v.get("id").and_then(Value::as_u64) == Some(99) {
-            assert!(v.get("error").is_none(), "peer subscribe failed: {v}");
-            break;
-        }
-    }
+    let mut peer = PeerClient::connect(home.path(), rpc.pid());
+    let init_reply = peer.call("initialize", json!({}));
+    assert!(init_reply.get("error").is_none(), "peer initialize failed: {init_reply}");
+    let sub_reply = peer.call("events.subscribe", json!({ "include": ["turn/started", "turn/completed"] }));
+    assert!(sub_reply.get("error").is_none(), "peer subscribe failed: {sub_reply}");
 
     let r1 = rpc.call("agent.prompt", json!({ "session_id": init_sid, "input": "first" }));
     assert!(r1["status"].as_str() == Some("started") || r1["turn_id"].is_string(), "{r1}");
@@ -340,9 +311,7 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
     let mut peer_events = Vec::new();
     let mut peer_loss_markers = Vec::new();
     while peer_events.len() < 2 {
-        let mut line = String::new();
-        peer_reader.read_line(&mut line).unwrap();
-        let v: Value = serde_json::from_str(&line).unwrap();
+        let v = peer.read();
         match v.get("method").and_then(Value::as_str) {
             Some("event") => peer_events.push(v["params"].clone()),
             Some("lagged" | "dropped") => peer_loss_markers.push(v),
