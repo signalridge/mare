@@ -191,6 +191,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
     ];
     tokio::task::LocalSet::new()
         .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
             let parent = tempfile::tempdir().unwrap();
             let ws = parent.path().join("ws");
             let pics = parent.path().join("pictures");
@@ -236,7 +237,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                     "model": "faux/echo",
                     "plugins": {"permissions": {"enabled": false}}
                 }),
-                load_init: true,
+                load_init: false,
                 project_trusted: true,
                 args: json!({"no_session": true}),
                 no_user_plugins: false,
@@ -340,7 +341,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                     "model": "faux/echo",
                     "plugins": {"permissions": {"preset": "auto"}}
                 }),
-                load_init: true,
+                load_init: false,
                 project_trusted: true,
                 args: json!({"no_session": true}),
                 no_user_plugins: false,
@@ -425,7 +426,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                     "model": "faux/echo",
                     "plugins": {"permissions": {"preset": "auto"}}
                 }),
-                load_init: true,
+                load_init: false,
                 project_trusted: true,
                 args: json!({"no_session": true}),
                 no_user_plugins: false,
