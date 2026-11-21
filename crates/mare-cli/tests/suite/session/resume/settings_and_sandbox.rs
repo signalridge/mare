@@ -968,3 +968,214 @@ async fn session_add_workspace_dirs_respects_ceiling_and_deny_read() {
     })
     .await
 }
+
+#[tokio::test]
+async fn session_add_workspace_dirs_allows_external_dir_when_cwd_has_deny_read() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join(".env"), "SECRET=1").unwrap();
+        let sibling_base = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let valid_extra = dunce::canonicalize(sibling_base.path()).unwrap().join("valid-extra");
+        std::fs::create_dir_all(&valid_extra).unwrap();
+
+        let mut builder = env
+            .host()
+            .faux(json!([{ "text": "ok" }]))
+            .args(json!({"trust":"trusted"}))
+            .config(json!({"permission":"auto", "plugins":{"permissions":{"enabled":true}}}));
+        builder.opts.project_trusted = true;
+        let h = builder.build().await;
+        expose(&h);
+        global(&h, "CWD_ENV", env.cwd.join(".env").to_string_lossy().to_string());
+        global(&h, "VALID_EXTRA", valid_extra.to_string_lossy().to_string());
+        global(&h, "CWD_PATH", env.cwd.to_string_lossy().to_string());
+
+        let (ok, err, has_ws, has_sb): (bool, String, bool, bool) = eval(
+            &h,
+            r#"
+            S:set_sandbox_mode({
+                level = "workspace-write",
+                cwd = CWD_PATH,
+                deny_read = { CWD_ENV },
+                accept_partial = { "fs_deny_read", "fs_protect" },
+            })
+            local ok, res = pcall(S.add_workspace_dirs, S, { VALID_EXTRA })
+            local function has(list, target)
+                for _, item in ipairs(list or {}) do
+                    if item == target then return true end
+                end
+                return false
+            end
+            local sb = mare.proc.sandbox.current()
+            return ok, ok and "" or tostring(res), has(mare.workspace.dirs(), VALID_EXTRA), has(sb and sb.writable or {}, VALID_EXTRA)
+        "#,
+        )
+        .await;
+        assert!(ok, "add_workspace_dirs must allow valid external dir when cwd contains deny_read: {err}");
+        assert!(has_ws && has_sb, "valid external dir must be present in workspace dirs and sandbox writable roots");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_compaction_after_resume_drops_symlink_preserves_kept_sandbox_root() {
+    use std::os::unix::fs::symlink;
+
+    local(async {
+        let env = TestEnv::new().await;
+        let sibling_base = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let parent = dunce::canonicalize(sibling_base.path()).unwrap();
+        let keep = parent.join("keep");
+        let swap_dir = parent.join("swap-dir");
+        let outside = parent.join("outside");
+        for d in [&keep, &swap_dir, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+
+        let mut builder = env
+            .host()
+            .faux(json!([{ "text": "seeded" }]))
+            .args(json!({"trust":"trusted"}))
+            .config(json!({"permission":"auto", "plugins":{"permissions":{"enabled":true}}}));
+        builder.opts.project_trusted = true;
+        let h = builder.build().await;
+        expose(&h);
+        global(&h, "KEEP", keep.to_string_lossy().to_string());
+        global(&h, "SWAP_DIR", swap_dir.to_string_lossy().to_string());
+
+        assert_eq!(h.prompt("seed", json!({})).await.unwrap()["text"], "seeded");
+        let path_str: String = eval(
+            &h,
+            r#"
+            S:add_workspace_dirs({ KEEP, SWAP_DIR })
+            local msgs = C.cordis:get("agent"):messages()
+            S:append_compaction("first compaction", msgs[#msgs], 10)
+            return S:info().path
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        std::fs::remove_dir_all(&swap_dir).unwrap();
+        symlink(&outside, &swap_dir).unwrap();
+
+        let resume_check = |target: String| async {
+            let mut b = env
+                .host()
+                .faux(json!([{ "text": "ok" }]))
+                .args(json!({"trust":"trusted"}))
+                .config(json!({"permission":"auto", "plugins":{"permissions":{"enabled":true}}}));
+            b.opts.project_trusted = true;
+            let host = b.build().await;
+            expose(&host);
+            fake_ui(&host).await;
+            global(&host, "TARGET", target);
+            global(&host, "KEEP", keep.to_string_lossy().to_string());
+            global(&host, "SWAP_DIR", swap_dir.to_string_lossy().to_string());
+            host
+        };
+
+        let h2 = resume_check(path_str.clone()).await;
+        let (has_keep_ws, has_keep_sb, has_swap_ws, has_swap_sb): (bool, bool, bool, bool) = eval(
+            &h2,
+            r#"
+            S:load({ path = TARGET })
+            local msgs = C.cordis:get("agent"):messages()
+            S:append_compaction("compacted after drop", msgs[#msgs], 10)
+            local function has(list, target)
+                for _, item in ipairs(list or {}) do
+                    if item == target then return true end
+                end
+                return false
+            end
+            local ws = mare.workspace.dirs()
+            local sb = mare.proc.sandbox.current().writable or {}
+            return has(ws, KEEP), has(sb, KEEP), has(ws, SWAP_DIR), has(sb, SWAP_DIR)
+        "#,
+        )
+        .await;
+        assert!(has_keep_ws && has_keep_sb && !has_swap_ws && !has_swap_sb);
+        h2.shutdown().await;
+
+        let h3 = resume_check(path_str).await;
+        let (has_keep_ws2, has_keep_sb2, has_swap_ws2, has_swap_sb2): (bool, bool, bool, bool) = eval(
+            &h3,
+            r#"
+            S:load({ path = TARGET })
+            local function has(list, target)
+                for _, item in ipairs(list or {}) do
+                    if item == target then return true end
+                end
+                return false
+            end
+            local ws = mare.workspace.dirs()
+            local sb = mare.proc.sandbox.current().writable or {}
+            return has(ws, KEEP), has(sb, KEEP), has(ws, SWAP_DIR), has(sb, SWAP_DIR)
+        "#,
+        )
+        .await;
+        assert!(
+            has_keep_ws2 && has_keep_sb2,
+            "keep must stay in workspace & sandbox writable roots after resume -> compact -> resume"
+        );
+        assert!(!has_swap_ws2 && !has_swap_sb2, "dropped symlink root must stay absent");
+        h3.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn session_restore_validates_workspace_dirs_against_target_sandbox_not_previous() {
+    local(async {
+        let env = TestEnv::new().await;
+        let sibling_base = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let dir_x = dunce::canonicalize(sibling_base.path()).unwrap().join("dir-x");
+        std::fs::create_dir_all(&dir_x).unwrap();
+
+        let mut builder = env
+            .host()
+            .faux(json!([{ "text": "seeded" }]))
+            .args(json!({"trust":"trusted"}))
+            .config(json!({"permission":"auto", "plugins":{"permissions":{"enabled":true}}}));
+        builder.opts.project_trusted = true;
+        let h = builder.build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "DIR_X", dir_x.to_string_lossy().to_string());
+        global(&h, "CWD_PATH", env.cwd.to_string_lossy().to_string());
+
+        assert_eq!(h.prompt("seed", json!({})).await.unwrap()["text"], "seeded");
+        let (has_ws, has_sb): (bool, bool) = eval(
+            &h,
+            r#"
+            S:add_workspace_dirs({ DIR_X })
+            local session_b = S:info().path
+            S:create()
+            S:set_sandbox_mode({
+                level = "workspace-write",
+                cwd = CWD_PATH,
+                deny_read = { DIR_X },
+                accept_partial = { "fs_deny_read", "fs_protect" },
+            })
+            S:load({ path = session_b })
+            local function has(list, target)
+                for _, item in ipairs(list or {}) do
+                    if item == target then return true end
+                end
+                return false
+            end
+            local sb = mare.proc.sandbox.current()
+            return has(mare.workspace.dirs(), DIR_X), has(sb and sb.writable or {}, DIR_X)
+        "#,
+        )
+        .await;
+        assert!(
+            has_ws && has_sb,
+            "target session B's valid workspace dir must not be dropped by session A's stale deny_read"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

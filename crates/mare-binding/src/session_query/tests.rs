@@ -688,3 +688,36 @@ async fn search_cursor_binds_caller_owner_under_identical_policy() {
     .await;
     assert_eq!(scoped.as_deref(), Some("rpc:peer:7"));
 }
+
+#[test]
+fn semantic_item_search_filters_by_semantic_event_types() {
+    // dsh packages/api/session-controller/tests/session-search.host.spec.ts:224-256
+    let tool_args = Search {
+        query: "needle".into(),
+        session_id: Some("one".into()),
+        event_filters: Some(EventFilters { event_types: Some(vec!["tool_call".into()]), ..Default::default() }),
+        ..Default::default()
+    };
+    let tool_res = run_search(semantic_fixture(), tool_args, true, true, &CancellationToken::new()).unwrap();
+    let tool_ids: HashSet<_> = tool_res["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            assert_eq!(item["type"], "tool_call", "{item}");
+            item["item_id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(tool_ids, HashSet::from(["call-a".to_owned(), "call-b".to_owned()]));
+
+    let msg_args = Search {
+        query: "needle".into(),
+        session_id: Some("one".into()),
+        event_filters: Some(EventFilters { event_types: Some(vec!["assistant_message".into()]), ..Default::default() }),
+        ..Default::default()
+    };
+    let msg_res = run_search(semantic_fixture(), msg_args, true, true, &CancellationToken::new()).unwrap();
+    let msg_ids: Vec<_> =
+        msg_res["data"].as_array().unwrap().iter().map(|item| item["item_id"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(msg_ids, vec!["assistant".to_owned()]);
+}

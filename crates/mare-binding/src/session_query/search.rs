@@ -437,7 +437,8 @@ fn collect_search_batch(
                 return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
             }
             let surface = proj.surfaces[seq].as_str();
-            if !validated.event_filters.accepts_with_surface(entry, seq, Some(surface))? {
+            let item_type = item.as_ref().and_then(|value| value["type"].as_str());
+            if !validated.event_filters.accepts_with_surface_and_type(entry, seq, Some(surface), item_type)? {
                 continue;
             }
             let content = if item.as_ref().is_some_and(|value| value["type"] == "tool_call") {

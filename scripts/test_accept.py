@@ -136,24 +136,33 @@ class AcceptanceTempTests(unittest.TestCase):
                         CARGO_TARGET_DIR=shell_path(root / "target"), TMPDIR=shell_path(inherited),
                         LOG=shell_path(log), MARE_ACCEPT_MIN_FREE_GB="0",
                     )
-                    if route == "explicit":
-                        env["MARE_ACCEPT_TMPDIR"] = shell_path(explicit)
-                    else:
-                        env.pop("MARE_ACCEPT_TMPDIR", None)
+                    if route == "explicit": env["MARE_ACCEPT_TMPDIR"] = shell_path(explicit)
+                    else: env.pop("MARE_ACCEPT_TMPDIR", None)
+                    default_reject = None
                     if route == "default":
-                        for key in ("TMPDIR", "TEMP", "TMP"):
-                            env.pop(key, None)
+                        for key in ("TMPDIR", "TEMP", "TMP"): env.pop(key, None)
+                        if not (expected.is_dir() and os.access(expected, os.W_OK)):
+                            default_reject = "not a writable directory"
+                        else:
+                            resolved = expected.resolve()
+                            if any(os.path.lexists(p / ".git") for p in (resolved, *resolved.parents)):
+                                default_reject = ".git at or above temporary root"
+                            elif subprocess.check_output(["stat", "-f", "-c", "%T", str(resolved)], text=True).strip() != "tmpfs":
+                                default_reject = "temporary root is not tmpfs"
                     result = subprocess.run(
                         ["sh", shell_path(Path(__file__).with_name("accept.sh")), "--no-git", "--steps", "cargo fmt --check"],
                         cwd=root, env=env, capture_output=True, text=True, check=False, timeout=10,
                     )
+                    if default_reject is not None:
+                        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                        self.assertIn(default_reject, result.stderr)
+                        continue
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     test_tmp, temp, tmp_env = log.read_text().strip().split("|")
                     self.assertEqual(native_path(test_tmp).parent.resolve(), expected.resolve())
                     self.assertEqual((temp, tmp_env), (test_tmp, test_tmp))
                     self.assertFalse(native_path(test_tmp).exists())
-                    if route != "default":
-                        self.assertEqual(sorted(path.name for path in expected.iterdir()), ["sibling"])
+                    if route != "default": self.assertEqual(sorted(path.name for path in expected.iterdir()), ["sibling"])
 
     def test_short_disk_tmp_and_only_new_residue_fail(self):
         with (
@@ -2495,41 +2504,21 @@ if "--rpc" in sys.argv:
                         self.assertNotEqual(rc, 0, f"worker {idx} ({mode}) accepted a non-tmpfs root")
                         self.assertIn("temporary root is not tmpfs", stdout + stderr)
                     else:
-                        self.assertEqual(
-                            rc,
-                            0,
-                            f"concurrent worker {idx} ({mode}) failed (rc={rc}):\n{stdout}\n{stderr}",
-                        )
+                        self.assertEqual(rc, 0, f"concurrent worker {idx} ({mode}) failed (rc={rc}):\n{stdout}\n{stderr}")
                 registered_by_worker: list[list[Path]] = []
                 for idx, reg_file in enumerate(reg_files):
-                    self.assertTrue(
-                        reg_file.is_file(),
-                        f"worker {idx} ({mode}) did not record its temp dirs",
-                    )
-                    paths = [
-                        Path(line)
-                        for line in reg_file.read_text(encoding="utf-8").splitlines()
-                        if line
-                    ]
-                    self.assertTrue(
-                        paths, f"worker {idx} ({mode}) recorded empty temp dir list"
-                    )
+                    self.assertTrue(reg_file.is_file(), f"worker {idx} ({mode}) did not record its temp dirs")
+                    paths = [Path(line) for line in reg_file.read_text(encoding="utf-8").splitlines() if line]
+                    self.assertTrue(paths, f"worker {idx} ({mode}) recorded empty temp dir list")
                     for recorded in paths:
-                        self.assertFalse(
-                            recorded.exists(),
-                            f"worker {idx} ({mode}) left registered temp dir: {recorded}",
-                        )
+                        self.assertFalse(recorded.exists(), f"worker {idx} ({mode}) left registered temp dir: {recorded}")
                     registered_by_worker.append(paths)
                 self.assertTrue(
                     set(registered_by_worker[0]).isdisjoint(set(registered_by_worker[1])),
                     f"workers ({mode}) collided on temp dirs: {registered_by_worker}",
                 )
                 if mode == "isolated":
-                    self.assertEqual(
-                        list(tmpdir_path.iterdir()),
-                        [],
-                        f"residue left in TMPDIR ({mode}): {list(tmpdir_path.iterdir())}",
-                    )
+                    self.assertEqual(list(tmpdir_path.iterdir()), [], f"residue left in TMPDIR ({mode}): {list(tmpdir_path.iterdir())}")
                     expected_parent = tmpdir_path.resolve()
                     for recorded in registered_by_worker[0] + registered_by_worker[1]:
                         self.assertEqual(recorded.parent, expected_parent)

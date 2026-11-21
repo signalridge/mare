@@ -13,33 +13,6 @@ fn canon(p: &Path) -> PathBuf {
     dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-fn project_protected_paths(cwd: &Path) -> Vec<PathBuf> {
-    let cwd_canon = canon(cwd);
-    let mut out = vec![cwd_canon.join(".mare")];
-    let git = cwd_canon.join(".git");
-    if mare_shared::git::marker_present(&cwd_canon) {
-        if git.is_file()
-            && let Some(gitdir) = crate::ossandbox::gitdir_from_file(&git)
-        {
-            out.push(canon(&gitdir));
-        }
-        out.push(canon(&git));
-    } else {
-        out.push(git);
-    }
-    let rr = mare_shared::project::resource_root(&cwd_canon);
-    if let Some(mare_dir) = rr.mare_dir() {
-        out.push(canon(&mare_dir));
-    }
-    if let Some(proj_root) = rr.root {
-        let mcp = proj_root.join(".mcp.json");
-        if std::fs::symlink_metadata(&mcp).is_ok() {
-            out.push(canon(&mcp));
-        }
-    }
-    out
-}
-
 /// Validate a single workspace directory candidate: must be an existing physical absolute directory
 /// (no symlinks anywhere), and must not overlap host-protected or project-protected paths.
 pub fn validate_single_dir(cwd: &Path, raw: &Path) -> Result<PathBuf, String> {
@@ -55,7 +28,7 @@ pub fn validate_single_dir(cwd: &Path, raw: &Path) -> Result<PathBuf, String> {
             ));
         }
     }
-    for pp in project_protected_paths(cwd) {
+    for pp in crate::ossandbox::root_protected_subpaths(&canon(cwd)) {
         if physical.starts_with(&pp) {
             return Err(format!(
                 "{}: additional workspace directory {} is inside protected path {}",
@@ -127,13 +100,17 @@ pub fn validate_workspace_root_in_lua(lua: &Lua, cwd: &Path, raw: &str) -> Resul
     Ok(physical)
 }
 
+fn dirs_checked(lua: &Lua) -> mlua::Result<Vec<PathBuf>> {
+    let policy = crate::exec_ctx::active(lua)?.map(|a| a.policy);
+    let Some(state) = lua.app_data_ref::<WorkspaceState>() else {
+        return Ok(Vec::new());
+    };
+    Ok(state.0.read().unwrap().iter().filter(|p| policy.as_ref().is_none_or(|pcy| pcy.can_read(p))).cloned().collect())
+}
+
 /// Current readable workspace directories for this Lua VM (`[cwd, ...extras]`).
 pub fn dirs(lua: &Lua) -> Vec<PathBuf> {
-    let policy = crate::exec_ctx::active(lua).ok().flatten().map(|a| a.policy);
-    let Some(state) = lua.app_data_ref::<WorkspaceState>() else {
-        return Vec::new();
-    };
-    state.0.read().unwrap().iter().filter(|p| policy.as_ref().is_none_or(|pcy| pcy.can_read(p))).cloned().collect()
+    dirs_checked(lua).unwrap_or_default()
 }
 
 /// Atomically replace the extra workspace directories while keeping `cwd` (`v[0]`) permanent.
@@ -162,17 +139,10 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
         }
     };
     let t = lua.create_table()?;
-    let d = dirs.clone();
     t.set(
         "dirs",
-        lua.create_function(move |lua, ()| {
-            let policy = crate::exec_ctx::active(lua)?.map(|a| a.policy);
-            Ok(d.read()
-                .unwrap()
-                .iter()
-                .filter(|p| policy.as_ref().is_none_or(|pcy| pcy.can_read(p)))
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect::<Vec<_>>())
+        lua.create_function(|lua, ()| {
+            Ok(dirs_checked(lua)?.into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>())
         })?,
     )?;
     let (d, r) = (dirs.clone(), resolve.clone());

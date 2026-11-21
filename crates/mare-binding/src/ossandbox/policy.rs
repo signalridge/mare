@@ -20,6 +20,49 @@ fn push_with_target(out: &mut Vec<PathBuf>, path: PathBuf) {
     out.push(path);
 }
 
+fn push_root_protected(out: &mut Vec<PathBuf>, root: &Path) {
+    let git = root.join(".git");
+    if mare_shared::git::marker_present(root) {
+        if git.is_file()
+            && let Some(gitdir) = gitdir_from_file(&git)
+        {
+            out.push(resolve(&gitdir));
+        }
+        push_with_target(out, git);
+    }
+    push_with_target(out, root.join(".mare"));
+}
+
+fn project_resource_protected(root: &Path) -> Vec<PathBuf> {
+    let mut v = vec![];
+    let rr = mare_shared::project::resource_root(root);
+    if let Some(mare) = rr.mare_dir() {
+        push_with_target(&mut v, mare);
+    }
+    if let Some(proj_root) = rr.root {
+        let mcp = proj_root.join(".mcp.json");
+        match std::fs::symlink_metadata(&mcp) {
+            Ok(_) => push_with_target(&mut v, mcp),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // A missing `<root>/.mcp.json` is not protected because bwrap only
+                // synthesizes a missing `.mare` (`bwrap_guard/mod.rs:664`); MCP project
+                // servers still need their own approval.
+            }
+            Err(_) => v.push(mcp),
+        }
+    }
+    v
+}
+
+/// Protected subpaths inside `root` (`.mare`, `.git` + worktree gitdir, resource root `.mare`, `.mcp.json`).
+pub(crate) fn root_protected_subpaths(root: &Path) -> Vec<PathBuf> {
+    let root = resolve(root);
+    let mut out = vec![];
+    push_root_protected(&mut out, &root);
+    out.extend(project_resource_protected(&root));
+    dedup(out)
+}
+
 impl Policy {
     pub(super) fn build(level: Level, cwd: &Path, t: Option<&Table>, net: &Value) -> mlua::Result<Self> {
         let list = |k: &str| -> mlua::Result<Vec<String>> {
@@ -87,26 +130,7 @@ impl Policy {
                 v.dedup();
                 v
             },
-            project_protected: {
-                let mut v = vec![];
-                let rr = mare_shared::project::resource_root(cwd);
-                if let Some(mare) = rr.mare_dir() {
-                    push_with_target(&mut v, mare);
-                }
-                if let Some(proj_root) = rr.root {
-                    let mcp = proj_root.join(".mcp.json");
-                    match std::fs::symlink_metadata(&mcp) {
-                        Ok(_) => push_with_target(&mut v, mcp),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            // A missing `<root>/.mcp.json` is not protected because bwrap only
-                            // synthesizes a missing `.mare` (`bwrap_guard/mod.rs:664`); MCP project
-                            // servers still need their own approval.
-                        }
-                        Err(_) => v.push(mcp),
-                    }
-                }
-                v
-            },
+            project_protected: project_resource_protected(cwd),
         };
         p.writable = p.compute_writable();
         Ok(p)
@@ -294,16 +318,7 @@ impl Policy {
     pub fn protected_subpaths(&self) -> Vec<PathBuf> {
         let mut out = vec![];
         for root in self.workspace_roots() {
-            let git = root.join(".git");
-            if mare_shared::git::marker_present(&root) {
-                if git.is_file()
-                    && let Some(gitdir) = gitdir_from_file(&git)
-                {
-                    out.push(gitdir);
-                }
-                push_with_target(&mut out, git);
-            }
-            push_with_target(&mut out, root.join(".mare"));
+            push_root_protected(&mut out, &root);
         }
         // Protect `<root>/.mare` and existing `<root>/.mcp.json` whenever the resource root is
         // inside (or equal to) a writable workspace root (`dedup` collapses workspace `.mare`).

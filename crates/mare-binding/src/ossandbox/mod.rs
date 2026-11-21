@@ -87,6 +87,7 @@ pub use msys::{
 pub use netns::{NETNS_ARG, NetnsBridge, probe as net_proxy_probe};
 #[cfg(target_os = "linux")]
 pub use netns_inner::netns_main;
+pub(crate) use policy::root_protected_subpaths;
 pub(crate) use prepared::ProtectionMonitor;
 /// Whether a failed spawn still has a live process in its original group. On Linux procfs lets
 /// us exclude zombies; when inspection is unavailable retain the conservative platform check.

@@ -129,7 +129,7 @@ return function(D)
 			warn("sandbox additional writable directory no longer exists: " .. path)
 		end
 	end
-	local function sandbox_apply(mode, dropped_roots)
+	local function sandbox_apply(mode, dropped_roots, quiet)
 		capture_sandbox_base()
 		local target = mode or sandbox_base or nil
 		local omitted = {}
@@ -157,7 +157,7 @@ return function(D)
 		local before_generation = mare.proc.sandbox.generation()
 		local before_policy = mare.proc.sandbox.current()
 		local ok, pol = pcall(critical_call, mare.proc.sandbox.set_current, target)
-		local emit_changed = true
+		local emit_changed = not quiet
 		if not ok then
 			local failure = pol
 			if
@@ -201,36 +201,44 @@ return function(D)
 					end
 					pol = after
 					emit_changed = false
-					warn(
-						"session sandbox mode not restored: "
-							.. tostring(failure)
-							.. "; Lua and host setters failed before mutation; retained the known default policy: "
-							.. tostring(host_fallback)
-					)
+					if not quiet then
+						warn(
+							"session sandbox mode not restored: "
+								.. tostring(failure)
+								.. "; Lua and host setters failed before mutation; retained the known default policy: "
+								.. tostring(host_fallback)
+						)
+					end
 				else
 					pol = host_fallback
 					sandbox_base = host_fallback or false
 					sandbox_base_snapshot = host_snapshot or false
-					warn(
-						"session sandbox mode not restored: "
-							.. tostring(failure)
-							.. "; restored the default policy through the captured host PolicyUd snapshot after Lua fallback failed: "
-							.. tostring(fallback)
-					)
-					for _, path in ipairs(omitted_default or {}) do
-						warn("sandbox additional writable directory no longer exists: " .. path)
+					if not quiet then
+						warn(
+							"session sandbox mode not restored: "
+								.. tostring(failure)
+								.. "; restored the default policy through the captured host PolicyUd snapshot after Lua fallback failed: "
+								.. tostring(fallback)
+						)
+						for _, path in ipairs(omitted_default or {}) do
+							warn("sandbox additional writable directory no longer exists: " .. path)
+						end
 					end
 				end
 			else
 				pol = fallback
-				warn("session sandbox mode not restored: " .. tostring(failure) .. "; using the default policy")
+				if not quiet then
+					warn("session sandbox mode not restored: " .. tostring(failure) .. "; using the default policy")
+				end
 			end
 		end
 		for _, path in ipairs(omitted) do
 			if not mare.proc.sandbox.root_missing(path) then
 				error("sandbox additional writable directory changed during restoration: " .. path, 0)
 			end
-			warn("sandbox additional writable directory no longer exists: " .. path)
+			if not quiet then
+				warn("sandbox additional writable directory no longer exists: " .. path)
+			end
 		end
 		if emit_changed then
 			ctx.bus:emit("sandbox/changed", { policy = pol })
@@ -261,6 +269,19 @@ return function(D)
 		end
 		S.shell_cwd = settings.shell_cwd
 		local before_ws = mare.workspace.dirs()
+		if
+			type(settings.workspace_dirs) == "table"
+			and #settings.workspace_dirs > 0
+			and (settings.sandbox or sandbox_base ~= nil)
+		then
+			local pre_drop = {}
+			for _, path in ipairs(settings.workspace_dirs) do
+				if type(path) == "string" and path ~= "" then
+					pre_drop[path] = true
+				end
+			end
+			sandbox_apply(settings.sandbox, pre_drop, true)
+		end
 		local kept_dirs, dropped_roots, seen_dirs = {}, {}, {}
 		if type(settings.workspace_dirs) == "table" then
 			for _, path in ipairs(settings.workspace_dirs) do
@@ -295,9 +316,11 @@ return function(D)
 				ctx.bus:emit("workspace/changed", { dirs = after_ws })
 			end
 		end
-		S.sandbox_mode = settings.sandbox
 		if settings.sandbox or sandbox_base ~= nil then
-			sandbox_apply(settings.sandbox, dropped_roots)
+			local applied = sandbox_apply(settings.sandbox, dropped_roots)
+			S.sandbox_mode = settings.sandbox and (applied or { level = "danger-full-access" }) or nil
+		else
+			S.sandbox_mode = nil
 		end
 		if D.follow.llm() then
 			local rec = settings.model
@@ -828,37 +851,29 @@ return function(D)
 		return applied_pol
 	end
 
-	local function copy_array(t)
-		local out = {}
-		for _, v in ipairs(t or {}) do
-			out[#out + 1] = v
-		end
-		return out
-	end
-
 	local function build_extended_sandbox_spec(cur_pol, added_dirs)
 		local spec = {
 			level = cur_pol.level,
 			cwd = cur_pol.cwd,
 			exclude_tmpdir_env_var = cur_pol.exclude_tmpdir_env_var,
 			exclude_slash_tmp = cur_pol.exclude_slash_tmp,
-			readable = copy_array(cur_pol.readable),
-			deny_read = copy_array(cur_pol.deny_read),
+			readable = cur_pol.readable and table.copy(cur_pol.readable) or {},
+			deny_read = cur_pol.deny_read and table.copy(cur_pol.deny_read) or {},
 			restrict_read = cur_pol.restrict_read,
 			reads_pinned = cur_pol.reads_pinned,
 			profile = cur_pol.profile,
 			network = cur_pol.network,
-			unix_sockets = cur_pol.unix_sockets and copy_array(cur_pol.unix_sockets) or nil,
-			accept_partial = cur_pol.accept_partial and copy_array(cur_pol.accept_partial) or nil,
+			unix_sockets = cur_pol.unix_sockets and table.copy(cur_pol.unix_sockets) or nil,
+			accept_partial = cur_pol.accept_partial and table.copy(cur_pol.accept_partial) or nil,
 		}
 		if cur_pol.write ~= nil then
-			local roots = copy_array(cur_pol.write)
+			local roots = table.copy(cur_pol.write)
 			for _, dir_path in ipairs(added_dirs) do
 				roots[#roots + 1] = dir_path
 			end
 			spec.write = roots
 		else
-			local roots = copy_array(cur_pol.writable)
+			local roots = cur_pol.writable and table.copy(cur_pol.writable) or {}
 			for _, dir_path in ipairs(added_dirs) do
 				roots[#roots + 1] = dir_path
 			end
@@ -884,11 +899,9 @@ return function(D)
 			lib.fail("unavailable", "workspace host capability is unavailable")
 		end
 		capture_sandbox_base()
-		local cwd_canon = ctx.host_internal:validate_workspace_root(mare.cwd)
-		if not cwd_canon then
-			lib.fail("invalid_arguments", "workspace cwd could not be resolved")
-		end
-		local next_extra = copy_array(S.workspace_dirs)
+		local current_dirs = mare.workspace.dirs()
+		local cwd_canon = current_dirs[1] or mare.cwd
+		local next_extra = S.workspace_dirs and table.copy(S.workspace_dirs) or {}
 		local seen = { [cwd_canon] = true }
 		for _, existing in ipairs(next_extra) do
 			seen[existing] = true
@@ -950,7 +963,7 @@ return function(D)
 				timestamp = now,
 			}
 		end
-		local prev_extra = copy_array(S.workspace_dirs)
+		local prev_extra = S.workspace_dirs and table.copy(S.workspace_dirs) or {}
 		local _, prev_snap = mare.proc.sandbox.snapshot_current()
 		local prev_mode = S.sandbox_mode
 		local applied_dirs, applied_pol
