@@ -63,9 +63,6 @@ impl Host {
                     self.workspace.set_trusted(true);
                     mare.set("trusted", true)?;
                 }
-                if save {
-                    self.workspace.sync_siblings(true).await?;
-                }
                 true
             } else {
                 self.workspace.set_trusted(false);
@@ -76,6 +73,8 @@ impl Host {
             if was || mare.get::<Option<bool>>("trusted")?.unwrap_or(false) {
                 self.workspace.set_trusted(false);
                 mare.set("trusted", false)?;
+                // Wait for any active turn/request lease to finish or abort before reloading so
+                // trust revocation cannot fail halfway with an active config/reload gate.
                 if self.reload_gate.try_lock().is_err() {
                     let _ = tokio::time::timeout(self.shutdown_grace(), self.abort()).await;
                     let gate = self.reload_gate.lock().await;
@@ -86,14 +85,14 @@ impl Host {
                 self.workspace.set_trusted(false);
                 mare.set("trusted", false)?;
             }
-            if save {
-                self.workspace.sync_siblings(false).await?;
-            }
             false
         };
         if let Some(a) = &args {
             a.set("trust", if effective { "trusted" } else { "untrusted" })?;
             a.set("trust_pending", false)?;
+        }
+        if save {
+            self.workspace.sync_siblings(effective).await?;
         }
         self.workspace.update_config(self.kernel.config());
         let mut payload = serde_json::json!({ "trusted": effective, "saved": save });

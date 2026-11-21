@@ -65,13 +65,7 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
 
     let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let release_rx = std::sync::Mutex::new(release_rx);
-
-    *crate::session_addr::TEST_SESSIONS_ROOT.lock().unwrap() = Some(isolated_sessions.clone());
-    *crate::session_addr::TEST_INDEX_HOOK.lock().unwrap() = Some(Box::new(move || {
-        let _ = entered_tx.send(());
-        let _ = release_rx.lock().unwrap().recv();
-    }));
+    let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
 
     local.block_on(&rt, async move {
         let host = Host::new(mare_host::HostOptions {
@@ -85,6 +79,34 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
         })
         .await
         .unwrap();
+
+        {
+            let lua = host.lua();
+            let store: mlua::Table = lua.globals().get::<mlua::Table>("mare").unwrap().get("store").unwrap();
+            let orig_read: mlua::Function = store.get("index_read").unwrap();
+            let gate_entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let wrapper = lua
+                .create_async_function(move |lua, args: mlua::MultiValue| {
+                    let orig = orig_read.clone();
+                    let entered_tx = entered_tx.clone();
+                    let release_rx = release_rx.clone();
+                    let first = !gate_entered.swap(true, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        let _ = &lua;
+                        if first {
+                            tokio::task::spawn_blocking(move || {
+                                let _ = entered_tx.send(());
+                                let _ = release_rx.lock().unwrap().recv();
+                            })
+                            .await
+                            .unwrap();
+                        }
+                        orig.call_async::<mlua::MultiValue>(args).await
+                    }
+                })
+                .unwrap();
+            store.set("index_read", wrapper).unwrap();
+        }
 
         let (crate::rpc::rpc_harness::TestRpc { server: server_task, mut cr, mut cw, .. }, shutdown_tx) =
             crate::rpc::rpc_harness::TestRpc::connect_with_shutdown(host.clone(), true);
@@ -165,9 +187,6 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
         server_task.await.unwrap();
         host.shutdown().await;
     });
-
-    *crate::session_addr::TEST_INDEX_HOOK.lock().unwrap() = None;
-    *crate::session_addr::TEST_SESSIONS_ROOT.lock().unwrap() = None;
 }
 
 /// b1-1520 ADMIT #1: a cancel that reaches the `prompt` handler after it registered its

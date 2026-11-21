@@ -190,104 +190,80 @@ fn rpc_declared_contract_replacement_missing_a_required_method_keeps_the_old_ser
     client.shutdown_and_wait();
 }
 
-#[tokio::test]
-async fn rpc_rate_limits_are_pushed_with_usage_changed() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-
-    local(async {
-        let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
-        expose(&h);
-        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-        let (srv_r, srv_w) = tokio::io::split(server_io);
-        let (cli_r, mut cli_w) = tokio::io::split(client_io);
-        let stop = tokio_util::sync::CancellationToken::new();
-        let stop_c = stop.clone();
-        let srv_task = tokio::task::spawn_local(mare_cli::rpc::serve(h.clone(), srv_r, srv_w, true, async move {
-            stop_c.cancelled().await;
-        }));
-        let mut lines = tokio::io::BufReader::new(cli_r).lines();
-        let mut events = Vec::new();
-        let mut next_id = 0u64;
-        async fn rpc_call(
-            cli_w: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
-            lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
-            events: &mut Vec<Value>,
-            next_id: &mut u64,
-            method: &str,
-            params: Value,
-        ) -> Value {
-            *next_id += 1;
-            let id = *next_id;
-            let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-            cli_w.write_all(format!("{req}\n").as_bytes()).await.unwrap();
-            cli_w.flush().await.unwrap();
-            loop {
-                let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
-                    .await
-                    .expect("rpc reply timed out")
-                    .unwrap()
-                    .expect("rpc stream closed");
-                let msg: Value = serde_json::from_str(&line).unwrap();
-                if msg["id"] == id {
-                    assert!(msg.get("error").is_none(), "{method}: {msg}");
-                    return msg["result"].clone();
-                }
-                if msg["method"] == "event" {
-                    events.push(msg["params"].clone());
-                }
+#[test]
+fn rpc_rate_limits_are_pushed_with_usage_changed() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    let sse_body = crate::common::sse_events(&[
+        json!({ "type": "response.created", "response": { "id": "resp-rl", "status": "in_progress" } }),
+        json!({
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "ok" }]
             }
+        }),
+        json!({
+            "type": "response.completed",
+            "response": { "id": "resp-rl", "status": "completed", "usage": { "input_tokens": 5, "output_tokens": 2 } }
+        }),
+    ]);
+    let resp = crate::common::Resp::sse(sse_body)
+        .header("x-codex-primary-used-percent", "42")
+        .header("x-codex-primary-window-minutes", "300")
+        .header("x-codex-primary-reset-at", "1700000000");
+
+    let (base_tx, base_rx) = std::sync::mpsc::channel::<String>();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let server = crate::common::MockServer::start().await;
+            server.route("/v1/responses", vec![resp]);
+            let _ = base_tx.send(server.base.clone());
+            let _ = stop_rx.await;
+            drop(server);
+        });
+    });
+    let base = base_rx.recv().unwrap();
+    std::fs::write(
+        home.join("config/init.lua"),
+        format!(
+            "mare.setup {{\n  model = \"openai/gpt-6.1-terra\",\n  plugins = {{\n    [\"provider-openai\"] = {{ base_url = \"{base}/v1\", transport = \"http\" }},\n  }},\n}}\n"
+        ),
+    )
+    .unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("OPENAI_API_KEY".to_string(), "test-openai".to_string()),
+    ]);
+    let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo"], &env, root.path());
+    let init = client.call("initialize", json!({}));
+    let session = init["session_id"].as_str().expect("session_id").to_string();
+    client.call("events.subscribe", json!({ "include": ["usage/changed"] }));
+    let pr = client.call("prompt", json!({ "text": "rate limit headers", "wait": true }));
+    assert_eq!(pr["result"]["termination_reason"], "completed", "prompt failed: {pr}");
+    let ev = loop {
+        let candidate = client.wait_event("usage/changed");
+        if candidate["data"]["rate_limits"]["openai"].is_object() {
+            break candidate;
         }
-        let init = rpc_call(&mut cli_w, &mut lines, &mut events, &mut next_id, "initialize", json!({})).await;
-        let session = init["session_id"].as_str().expect("session_id").to_string();
-        rpc_call(
-            &mut cli_w,
-            &mut lines,
-            &mut events,
-            &mut next_id,
-            "events.subscribe",
-            json!({ "include": ["usage/changed"] }),
-        )
-        .await;
-        exec(
-            &h,
-            r#"C.cordis:get("bus"):emit("llm/rate-limits", {
-                provider = "openai",
-                limits = { primary = { used_percent = 42, window_minutes = 300, reset_at = 1700000000 } },
-            })"#,
-        )
-        .await;
-        let usage =
-            rpc_call(&mut cli_w, &mut lines, &mut events, &mut next_id, "usage.get", json!({ "session_id": session }))
-                .await;
-        let ev = loop {
-            if let Some(found) = events.iter().find(|e| e["type"] == "usage/changed") {
-                break found.clone();
-            }
-            let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
-                .await
-                .expect("usage/changed timed out")
-                .unwrap()
-                .expect("rpc stream closed");
-            let msg: Value = serde_json::from_str(&line).unwrap();
-            if msg["method"] == "event" {
-                events.push(msg["params"].clone());
-            }
-        };
-        let pushed = &ev["data"]["rate_limits"]["openai"];
-        assert_eq!(pushed["primary"]["used_percent"], 42, "{ev}");
-        assert_eq!(pushed["primary"]["window_minutes"], 300, "{ev}");
-        assert_eq!(pushed["primary"]["reset_at"], 1700000000, "{ev}");
-        assert!(pushed["at"].is_number(), "{ev}");
-        assert_eq!(usage["rate_limits"]["openai"], *pushed, "{usage}");
+    };
+    let pushed = &ev["data"]["rate_limits"]["openai"];
+    assert_eq!(pushed["primary"]["used_percent"], 42, "{ev}");
+    assert_eq!(pushed["primary"]["window_minutes"], 300, "{ev}");
+    assert_eq!(pushed["primary"]["reset_at"], 1700000000, "{ev}");
+    assert!(pushed["at"].is_number(), "{ev}");
 
-        rpc_call(&mut cli_w, &mut lines, &mut events, &mut next_id, "shutdown", json!({})).await;
-        drop((cli_w, lines));
-        stop.cancel();
-        let _ = srv_task.await;
-        h.shutdown().await;
-    })
-    .await;
+    let usage = client.call("usage.get", json!({ "session_id": session }));
+    assert_eq!(usage["rate_limits"]["openai"], *pushed, "{usage}");
+    client.shutdown_and_wait();
+    let _ = stop_tx.send(());
+    let _ = server_thread.join();
 }
 
 #[test]

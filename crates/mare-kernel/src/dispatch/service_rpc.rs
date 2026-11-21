@@ -1126,11 +1126,11 @@ impl Kernel {
                     if let Some(mut handle) = worker.0.take() {
                         tokio::select! {
                             biased;
+                            _ = &mut handle => {}
                             _ = lifetime.cancelled() => {
                                 handle.abort();
                                 return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
                             }
-                            _ = &mut handle => {}
                         }
                     }
                     let value = match reply {
