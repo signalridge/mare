@@ -265,9 +265,14 @@ async fn remote_compaction_rejects_unverifiable_input_before_requesting() {
             local called = false
             L.supports_remote_compact = function() return true end
             L.compact_remote = function() called = true error("must not request") end
-            -- Simulate a failed fingerprint primitive; verification must fail closed.
+            -- Simulate a failed fingerprint primitive on the conversation snapshot; verification must fail closed.
             local hash = mare.crypto.sha256
-            mare.crypto.sha256 = function() error("fingerprint unavailable") end
+            mare.crypto.sha256 = function(input)
+                if type(input) == "string" and input:find("first answer", 1, true) then
+                    error("fingerprint unavailable")
+                end
+                return hash(input)
+            end
             local original = A:messages()[1]
             local ok, err = pcall(K.run, K)
             local same = A:messages()[1] == original
