@@ -47,8 +47,9 @@ return {
 			},
 			call = {
 				doc = "Run an in-process query operation inside an ephemeral-read-only sandbox "
-					.. "(no active outer execution context is required; an active one preserves its cwd). "
-					.. "Lua callers may pass `cancel`, a function returning their cancel token.",
+					.. "rooted at the active execution context's cwd, or at `mare.cwd` when called directly "
+					.. "from Lua without an active `mare.exec.current()`. Lua callers may pass `cancel`, "
+					.. "a function returning their cancel token or nil.",
 				expose = "both",
 				access = "peer",
 				params = object({

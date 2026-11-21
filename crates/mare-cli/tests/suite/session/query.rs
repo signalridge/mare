@@ -643,6 +643,76 @@ return {
     let _ = child.wait();
 }
 
+#[tokio::test]
+async fn lua_query_call_accepts_only_cancel_callbacks_including_nil() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        // The service guard checks the same Lua callback contract as other callers.
+        global(&h, "Q", h.service_table("query").unwrap());
+        exec(
+            &h,
+            r#"
+            Q:register("callback-form-probe", {
+                source = { capability = "in-process" },
+                operations = { ["probe.callback_form"] = function(_, opts)
+                    assert(opts.cancel and not opts.cancel:is_cancelled())
+                    return {}
+                end },
+            })
+            local token = mare.task.token()
+            local calls = 0
+            Q:call("probe.callback_form", {}, { cancel = function()
+                calls = calls + 1
+                return token
+            end })
+            assert(calls == 1 and not token:is_cancelled(), "callback token must remain owned by caller")
+            local ok, err = pcall(function()
+                return Q:call("probe.callback_form", {}, { cancel = function() return nil end })
+            end)
+            assert(ok, "a cancellation callback may return nil: " .. tostring(err))
+            local accepted_token = pcall(function()
+                return Q:call("probe.callback_form", {}, { cancel = token })
+            end)
+            assert(not accepted_token, "a direct cancellation token must not be accepted")
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn direct_lua_query_uses_ephemeral_read_only_context_at_mare_cwd() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        global(&h, "Q", h.service_table("query").unwrap());
+        exec(
+            &h,
+            r#"
+            Q:register("sandbox-context-probe", {
+                source = { capability = "in-process" },
+                operations = { ["probe.context"] = function()
+                    local current = assert(mare.exec.current(), "query needs an execution context")
+                    local mutation_allowed = pcall(mare.exec.check_mutation, "query probe")
+                    return { cwd = current.cwd, lifetime = current.lifetime, mutation_allowed = mutation_allowed }
+                end },
+            })
+            assert(mare.exec.current() == nil, "probe must start outside an execution context")
+            local result = Q:call("probe.context", {})
+            assert(result.cwd == mare.cwd, "query must use mare.cwd without an outer context")
+            assert(result.lifetime == "ephemeral-read-only", "query must use an ephemeral read-only lifetime")
+            assert(not result.mutation_allowed, "query must refuse mutations")
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await;
+}
+
 fn spawn_query_probe_rpc(
     dir: &std::path::Path,
     plugin_source: &str,

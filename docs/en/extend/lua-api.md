@@ -420,7 +420,7 @@ Defined in `types/mare/services/query.gen.lua`.
 
 | | |
 |---|---|
-| `ctx.query:call(operation, arguments, opts)` | Run an in-process query operation inside an ephemeral-read-only sandbox (no active outer execution context is required; an active one preserves its cwd). Lua callers may pass `cancel`, a function returning their cancel token. |
+| `ctx.query:call(operation, arguments, opts)` | Run an in-process query operation inside an ephemeral-read-only sandbox rooted at the active execution context's cwd, or at `mare.cwd` when called directly from Lua without an active `mare.exec.current()`. Lua callers may pass `cancel`, a function returning their cancel token or nil. |
 | `ctx.query:providers()` | Registered query providers and the operations they serve, sorted by name. |
 | `ctx.query:register(name, def)` | Register capability operations owned by this caller; removed automatically on disposal. Paginated results return next_cursor; subsequent requests receive cursor. |
 | `ctx.query:supports(operation)` | Whether a registered in-process provider serves this operation. |
