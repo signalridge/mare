@@ -40,6 +40,75 @@ async fn tap_inner() {
 }
 
 #[tokio::test]
+async fn retained_baselines_hide_values_registered_after_the_event_was_queued() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            k.set_event_log_limits(mare_kernel::EventLogLimits {
+                capacity: 1,
+                ..mare_kernel::EventLogLimits::default()
+            });
+            let (_tap, mut fixed) = k.open_headless_cursor(std::sync::Arc::new(|_| {
+                Some(mare_kernel::HeadlessSelection { selected: true, required: false })
+            }));
+            k.event_log().admit_json("agent/start", serde_json::json!({ "turn_id": "t" })).await.unwrap();
+            k.event_log()
+                .admit_json(
+                    "status/changed",
+                    serde_json::json!({ "message": "FIRST_BASELINE_SECRET LATER_BASELINE_SECRET" }),
+                )
+                .await
+                .unwrap();
+            k.lua().load("_G.FIRST_LEASE = mare.projection.register('FIRST_BASELINE_SECRET')").exec().unwrap();
+
+            let target = mare_kernel::SessionTarget::Any;
+            let (sub, snapshot) = k
+                .subscribe_with_baseline(
+                    0,
+                    target.clone(),
+                    None,
+                    None,
+                    false,
+                    std::sync::Arc::new(|_| Some(true)),
+                    None,
+                    &|name| name == "status/changed",
+                    Default::default(),
+                )
+                .unwrap();
+            let snapshot = snapshot.expect("new subscription requires a baseline");
+            let first = snapshot.retained["events"]["status/changed"]["message"].as_str().unwrap();
+            assert!(!first.contains("FIRST_BASELINE_SECRET"), "registered value leaked into baseline: {first}");
+            assert!(first.contains("[[mare-value:"));
+            assert!(first.contains("LATER_BASELINE_SECRET"));
+
+            k.lua().load("_G.LATER_LEASE = mare.projection.register('LATER_BASELINE_SECRET')").exec().unwrap();
+            let snapshot = k
+                .reanchor_with_baseline(
+                    0,
+                    target,
+                    sub.cursor.id(),
+                    &|name| name == "status/changed",
+                    Default::default(),
+                )
+                .unwrap()
+                .expect("active cursor can be reanchored");
+            let later = snapshot.retained["events"]["status/changed"]["message"].as_str().unwrap();
+            assert!(!later.contains("FIRST_BASELINE_SECRET") && !later.contains("LATER_BASELINE_SECRET"), "{later}");
+            assert_eq!(later.matches("[[mare-value:").count(), 2);
+            let _ = fixed.recv().await.unwrap();
+            let mare_kernel::HeadlessRecord::Event(event) = fixed.recv().await.unwrap().record else {
+                panic!("expected the queued retained event");
+            };
+            let message = event.payload["message"].as_str().unwrap();
+            assert!(
+                !message.contains("FIRST_BASELINE_SECRET") && !message.contains("LATER_BASELINE_SECRET"),
+                "{message}"
+            );
+        })
+        .await
+}
+
+#[tokio::test]
 async fn a_filtered_tap_gets_only_the_events_it_wants() {
     tokio::task::LocalSet::new()
         .run_until(async {

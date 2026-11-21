@@ -68,7 +68,7 @@ impl EventLog {
                 return Ok(());
             }
             if retain {
-                record_retained_locked(&mut st, event, &payload);
+                record_retained_locked(&mut st, event, projected.as_ref().expect("projection cache initialized"));
             }
             (required, retain, ignorable, wire_json.len(), projected)
         };

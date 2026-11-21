@@ -425,6 +425,68 @@ async fn kernel_binds_projector_slot_eagerly_for_pure_rust_admit_and_pending_ret
 }
 
 #[tokio::test]
+async fn retained_baseline_reprojects_values_registered_while_event_is_waiting() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+    let log = EventLog::with_limits(EventLogLimits { capacity: 1, ..EventLogLimits::default() });
+    let active = Arc::new(AtomicBool::new(false));
+    let revision = Arc::new(AtomicU64::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let for_projection = revision.clone();
+    let for_revision = revision.clone();
+    let projection_calls = calls.clone();
+    log.set_wire_projector(
+        mare_shared::wire_projection::WireProjector::new(
+            active.clone(),
+            Arc::new(move |value| {
+                projection_calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(Value::String(text)) = value.get_mut("message") {
+                    if for_projection.load(Ordering::SeqCst) >= 1 {
+                        *text = text.replace("FIRST_SECRET", "[first]");
+                    }
+                    if for_projection.load(Ordering::SeqCst) >= 2 {
+                        *text = text.replace("LATER_SECRET", "[later]");
+                    }
+                }
+            }),
+            Arc::new(str::to_owned),
+            Arc::new(<[u8]>::to_vec),
+            Arc::new(|| Box::new(NoopByteStream)),
+        )
+        .with_revision(Arc::new(move || for_revision.load(Ordering::SeqCst))),
+    );
+    let (_tap, mut fixed) =
+        log.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { selected: true, required: false })));
+    log.admit_json("agent/start", serde_json::json!({ "turn_id": "t" })).await.unwrap();
+    log.admit_json("status/changed", serde_json::json!({ "message": "FIRST_SECRET LATER_SECRET" })).await.unwrap();
+    revision.store(1, Ordering::SeqCst);
+    active.store(true, Ordering::SeqCst);
+
+    let (subscription, _, retained) = log.subscribe_cursor_with_retained(
+        SessionTarget::Any,
+        None,
+        None,
+        false,
+        Arc::new(|_| Some(true)),
+        None,
+        &|name| name == "status/changed",
+    );
+    assert_eq!(retained["status/changed"]["message"], "[first] LATER_SECRET");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    revision.store(2, Ordering::SeqCst);
+    let anchor = log.reanchor_cursor_at_tail(subscription.cursor.id(), &|name| name == "status/changed").unwrap();
+    assert_eq!(anchor.retained["status/changed"]["message"], "[first] [later]");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let anchor = log.reanchor_cursor_at_tail(subscription.cursor.id(), &|name| name == "status/changed").unwrap();
+    assert_eq!(anchor.retained["status/changed"]["message"], "[first] [later]");
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "same revision must reuse the retained projection");
+
+    let _ = fixed.recv().await.unwrap();
+    let HeadlessRecord::Event(event) = fixed.recv().await.unwrap().record else { panic!("expected retained event") };
+    assert_eq!(event.payload["message"], "[first] [later]");
+}
+
+#[tokio::test]
 async fn retained_event_projection_expansion_waits_without_reprojecting() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

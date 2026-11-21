@@ -50,6 +50,7 @@ pub(super) struct PendingRetained {
     pub(super) projected: Option<ProjectedPayload>,
 }
 
+#[derive(Clone)]
 pub(super) struct ProjectedPayload {
     pub(super) value: Value,
     projector: Option<mare_shared::wire_projection::WireProjector>,
@@ -73,7 +74,8 @@ pub(super) struct EventLogState {
     pub(super) pending_retained: Vec<PendingRetained>,
     pub(super) pending_required_waiters: usize,
     pub(super) last_evicted_seq_by_epoch: HashMap<String, u64>,
-    pub(super) retained_by_session: HashMap<Option<String>, (String, std::collections::BTreeMap<String, Value>)>,
+    pub(super) retained_by_session:
+        HashMap<Option<String>, (String, std::collections::BTreeMap<String, ProjectedPayload>)>,
     pub(super) epoch_meta: HashMap<String, (Option<String>, u64)>,
     pub(super) next_consumer_id: u64,
     pub(super) consumers: Vec<ConsumerSlot>,
@@ -228,22 +230,29 @@ pub(super) fn target_session_id(st: &EventLogState, target: &SessionTarget) -> O
 }
 
 pub(super) fn collect_retained_locked(
-    st: &EventLogState,
+    st: &mut EventLogState,
     session_id: Option<&String>,
     session_epoch: &str,
     retain_filter: &dyn Fn(&str) -> bool,
 ) -> std::collections::BTreeMap<String, Value> {
     let key = session_id.cloned();
-    let Some((epoch, map)) = st.retained_by_session.get(&key) else {
+    let projector = st.wire_projector.get();
+    let Some((epoch, map)) = st.retained_by_session.get_mut(&key) else {
         return std::collections::BTreeMap::new();
     };
     if epoch != session_epoch {
         return std::collections::BTreeMap::new();
     }
-    map.iter().filter(|(name, _)| retain_filter(name)).map(|(k, v)| (k.clone(), v.clone())).collect()
+    map.iter_mut()
+        .filter(|(name, _)| retain_filter(name))
+        .map(|(name, cached)| {
+            refresh_projected_payload(projector.as_ref(), cached);
+            (name.clone(), cached.value.clone())
+        })
+        .collect()
 }
 
-pub(super) fn record_retained_locked(st: &mut EventLogState, event: &str, payload: &Value) {
+pub(super) fn record_retained_locked(st: &mut EventLogState, event: &str, payload: &ProjectedPayload) {
     let key = st.session_id.clone();
     let epoch = st.session_epoch.clone();
     let entry = st.retained_by_session.entry(key).or_insert_with(|| (epoch.clone(), Default::default()));
@@ -361,23 +370,35 @@ pub(super) enum CommitOutcome {
 
 pub(super) fn project_payload(st: &EventLogState, payload: &Value, cache: &mut Option<ProjectedPayload>) {
     let projector = st.wire_projector.get();
-    let revision = projector.as_ref().map_or(0, |p| p.revision());
-    let active = projector.as_ref().is_some_and(|p| p.is_active());
-    let current = cache.as_ref().is_some_and(|cached| {
-        cached.revision == revision
-            && cached.active == active
-            && match (&cached.projector, &projector) {
-                (None, None) => true,
-                (Some(old), Some(new)) => old.same_registry(new),
-                _ => false,
-            }
+    let cached = cache.get_or_insert_with(|| ProjectedPayload {
+        value: payload.clone(),
+        projector: None,
+        revision: 0,
+        active: false,
     });
+    refresh_projected_payload(projector.as_ref(), cached);
+}
+
+fn refresh_projected_payload(
+    projector: Option<&mare_shared::wire_projection::WireProjector>,
+    cached: &mut ProjectedPayload,
+) {
+    let revision = projector.map_or(0, |p| p.revision());
+    let active = projector.is_some_and(|p| p.is_active());
+    let current = cached.revision == revision
+        && cached.active == active
+        && match (&cached.projector, projector) {
+            (None, None) => true,
+            (Some(old), Some(new)) => old.same_registry(new),
+            _ => false,
+        };
     if !current {
-        let mut value = cache.as_ref().map_or_else(|| payload.clone(), |cached| cached.value.clone());
-        if let Some(proj) = projector.as_ref().filter(|_| active) {
-            proj.project_json(&mut value);
+        if let Some(proj) = projector.filter(|_| active) {
+            proj.project_json(&mut cached.value);
         }
-        *cache = Some(ProjectedPayload { value, projector, revision, active });
+        cached.projector = projector.cloned();
+        cached.revision = revision;
+        cached.active = active;
     }
 }
 

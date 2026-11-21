@@ -135,7 +135,7 @@ impl EventLog {
         };
 
         let snapshot_session_id = target_session_id(&st, &target);
-        let retained = collect_retained_locked(&st, snapshot_session_id.as_ref(), &session_epoch, retain_filter);
+        let retained = collect_retained_locked(&mut st, snapshot_session_id.as_ref(), &session_epoch, retain_filter);
 
         let (cursor, _) = self.push_consumer_locked(
             &mut st,
@@ -176,7 +176,7 @@ impl EventLog {
         }
         let (session_epoch, tail_seq) = (active_epoch, st.next_seq.saturating_sub(1));
         let session_id = target_session_id(&st, &target);
-        let retained = collect_retained_locked(&st, session_id.as_ref(), &session_epoch, retain_filter);
+        let retained = collect_retained_locked(&mut st, session_id.as_ref(), &session_epoch, retain_filter);
         let c = &mut st.consumers[idx];
         c.next_offset = tail_offset;
         c.last_epoch = session_epoch.clone();
