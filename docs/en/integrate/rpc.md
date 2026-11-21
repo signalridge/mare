@@ -116,7 +116,7 @@ Minor versions add optional fields, methods and events. Removing or renaming som
 
 | Group | Methods |
 |---|---|
-| Sessions | `session.create`, `session.load` `{session_id}`, `session.get` `{session_id}`, `session.fork` `{session_id, before_entry?}`, `session.list`, `session.list_items` `{session_id}`, `session.add_record`, `session.list_records`, `session.archive`, `session.unarchive`, `session.delete`, `session.rewind`, `session.search`, `session.snapshot`, `session.close` |
+| Sessions | `session.create`, `session.load` `{session_id}`, `session.get` `{session_id}`, `session.fork` `{session_id, before_item_id?}`, `session.list`, `session.list_items` `{session_id}`, `session.add_record`, `session.list_records`, `session.archive`, `session.unarchive`, `session.delete`, `session.rewind`, `session.search`, `session.snapshot`, `session.close` |
 | Prompting | `agent.prompt` `{session_id, input}`, `agent.wait` `{session_id, turn_id?}`, `agent.steer` `{session_id, input}`, `agent.cancel` `{session_id}`, `agent.continue` `{session_id}`, `agent.get` `{session_id}`, `agent.list_messages` `{session_id}`, `agent.list_queue` / `agent.update_queued` / `agent.delete_queued`, `compact.run` `{session_id, instructions?}` |
 | State | `state.get`, `state.snapshot`, `state.compare_exchange`, `status.get`, `models.list`, `flags.list`, `flags.get`, `workspace.get` `{cwd}`, `workspace.set_trust` `{cwd, trusted, save?}`, `commands.run` `{line}` |
 | Options | `options.get` `{keys?, describe?}`, `options.set` `{values}`, `config.describe` `{keys?}` |
@@ -149,7 +149,7 @@ Minor versions add optional fields, methods and events. Removing or renaming som
    "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}]}}
 ```
 
-Registered tools sit beside the built-ins and return `{ids}`. You need `capabilities.callbacks: true`; mare invokes registered tools through `callback.call` with `callback: "execute"` and `arguments: {name, call_id, arguments, idempotency_key?, cwd?}`, expecting `{content, isError?, terminate?}`. While in flight, stream partial progress with `callback.update {id, partial}` using the `callback.call` JSON-RPC request `id`. Release a registration with `registrations.release {registration_id}` (which returns `{}`); registrations a connection holds are also removed when it disconnects.
+Registered tools sit beside the built-ins and return `{ids}`. You need `capabilities.callbacks: true`; mare invokes registered tools through `callback.call` with `callback: "execute"` and `arguments: {name, call_id, arguments, idempotency_key?, cwd?}`, expecting `{content, is_error?, terminate?}`. While in flight, stream partial progress with `callback.update {id, partial}` using the `callback.call` JSON-RPC request `id`. Release a registration with `registrations.release {registration_id}` (which returns `{}`); registrations a connection holds are also removed when it disconnects.
 
 ### Hooks
 
@@ -161,7 +161,7 @@ mare sends these as requests. Answer each with a result or an error.
 
 | Callback | Params | Result |
 |---|---|---|
-| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | Declared return value for the registration: for tools `{content, isError?, terminate?}` (when every result of a batch sets `terminate: true`, the run stops unless `agent/turn-stopping` continues); for hooks `null`, `{"next":true}`, or `{"value":...}`; for registered services/providers/web/renderers their declared JSON result |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | Declared return value for the registration: for tools `{content, is_error?, terminate?}` (when every result of a batch sets `terminate: true`, the run stops unless `agent/turn-stopping` continues); for hooks `null`, `{"next":true}`, or `{"value":...}`; for registered services/providers/web/renderers their declared JSON result |
 | `approval.request` | `{kind: "tool"\|"network", approval_id?, call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
 | `mcp.elicitation` | `{server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = cancelled) |

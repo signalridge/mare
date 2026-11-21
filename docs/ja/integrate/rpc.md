@@ -116,7 +116,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 | グループ | メソッド |
 |---|---|
-| セッション | `session.create`、`session.load` `{session_id}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_entry?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
+| セッション | `session.create`、`session.load` `{session_id}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_item_id?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
 | プロンプト | `agent.prompt` `{session_id, input}`、`agent.wait` `{session_id, turn_id?}`、`agent.steer` `{session_id, input}`、`agent.cancel` `{session_id}`、`agent.continue` `{session_id}`、`agent.get` `{session_id}`、`agent.list_messages` `{session_id}`、`agent.list_queue` / `agent.update_queued` / `agent.delete_queued`、`compact.run` `{session_id, instructions?}` |
 | 状態 | `state.get`、`state.snapshot`、`state.compare_exchange`、`status.get`、`models.list`、`flags.list`、`flags.get`、`workspace.get` `{cwd}`、`workspace.set_trust` `{cwd, trusted, save?}`、`commands.run` `{line}` |
 | オプション | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
@@ -149,7 +149,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
    "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}]}}
 ```
 
-登録したツールは組み込みのツールと並び、`{ids}` を返します。`capabilities.callbacks: true` が必要で、mare は `callback.call`（`callback: "execute"`、`arguments: {name, call_id, arguments, idempotency_key?, cwd?}`）を呼び出して `{content, isError?, terminate?}` を期待します。実行中の途中経過は、保留中 `callback.call` の JSON-RPC リクエスト `id` を使って `callback.update {id, partial}` 通知で送ります。解除には `registrations.release {registration_id}`（戻り値 `{}`）を使い、接続が切断された際も登録は削除されます。
+登録したツールは組み込みのツールと並び、`{ids}` を返します。`capabilities.callbacks: true` が必要で、mare は `callback.call`（`callback: "execute"`、`arguments: {name, call_id, arguments, idempotency_key?, cwd?}`）を呼び出して `{content, is_error?, terminate?}` を期待します。実行中の途中経過は、保留中 `callback.call` の JSON-RPC リクエスト `id` を使って `callback.update {id, partial}` 通知で送ります。解除には `registrations.release {registration_id}`（戻り値 `{}`）を使い、接続が切断された際も登録は削除されます。
 
 ### フック
 
@@ -161,7 +161,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 
 | コールバック | パラメーター | 結果 |
 |---|---|---|
-| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | 登録時に宣言された戻り値（ツールは `{content, isError?, terminate?}` — バッチのすべてが `terminate: true` なら `agent/turn-stopping` が続行しない限り停止、フックは `null`・`{"next":true}`・`{"value":...}`、サービス/プロバイダー/Web/レンダラーは宣言済み JSON 結果） |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | 登録時に宣言された戻り値（ツールは `{content, is_error?, terminate?}` — バッチのすべてが `terminate: true` なら `agent/turn-stopping` が続行しない限り停止、フックは `null`・`{"next":true}`・`{"value":...}`、サービス/プロバイダー/Web/レンダラーは宣言済み JSON 結果） |
 | `approval.request` | `{kind: "tool"\|"network", approval_id?, call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
 | `mcp.elicitation` | `{server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = 取り消し) |

@@ -213,6 +213,22 @@ async fn ses_fork_non_switching_snapshot_mid_turn_synthesizes_tools_and_preserve
             end)
             assert(not ok_old_switch)
             assert(S:info().id == PARENT_ID)
+
+            -- session.snapshot honors expected_epoch in Lua just like session.fork / close / rewind.
+            local ok_bad_epoch_type, err_bad_epoch_type = pcall(function()
+                S:snapshot({ session_id = PARENT_ID, expected_epoch = 123 })
+            end)
+            assert(not ok_bad_epoch_type and err_bad_epoch_type.code == "invalid_arguments", tostring(err_bad_epoch_type))
+            local ok_stale_epoch, err_stale_epoch = pcall(function()
+                S:snapshot({ session_id = PARENT_ID, expected_epoch = "stale-epoch" })
+            end)
+            assert(not ok_stale_epoch and err_stale_epoch.code == "stale_session", tostring(err_stale_epoch))
+            local snap_with_epoch = S:snapshot({
+                session_id = PARENT_ID,
+                expected_epoch = C.cordis:get("kernel"):session_epoch(),
+                name = "snap-epoch-ok",
+            })
+            assert(snap_with_epoch.parent_session_id == PARENT_ID)
             "#,
         )
         .await;

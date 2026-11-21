@@ -351,7 +351,7 @@ async fn rpc_scope_all_injects_into_future_sessions_and_isolates_session_scope()
                     assert_eq!(msg["params"]["arguments"]["cwd"], expected_cwd, "{msg}");
                     rpc_send(
                         &mut cw,
-                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"isError":false}}),
+                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"is_error":false}}),
                     )
                     .await;
                     got_tool_call = true;
@@ -375,7 +375,7 @@ async fn rpc_scope_all_injects_into_future_sessions_and_isolates_session_scope()
                     assert_eq!(msg["params"]["arguments"]["cwd"], expected_cwd, "{msg}");
                     rpc_send(
                         &mut cw,
-                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"isError":false}}),
+                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"is_error":false}}),
                     )
                     .await;
                     got_tool_call = true;
@@ -1639,6 +1639,197 @@ async fn capability_update_across_sessions_is_atomic_fail_closed() {
             assert!(read_reply(&mut cr, 8).await.get("error").is_none());
             assert_eq!(rt1.host.kernel.voter_count("tool/approval-host"), baseline1);
             assert_eq!(rt2.host.kernel.voter_count("tool/approval-host"), baseline2);
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn capability_update_disconnect_rollback_does_not_reopen_ctx_or_reacquire_answerer() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2 = read_reply(&mut cr, 2).await["result"]["session_id"].as_str().unwrap().to_string();
+
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let rt2 = rpc.manager.session(&s2).unwrap();
+            let baseline1 = rt1.host.kernel.voter_count("tool/approval-host");
+
+            for (id, sid) in [(3, &s1), (4, &s2)] {
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":id,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+                )
+                .await;
+                assert!(read_reply(&mut cr, id).await.get("error").is_none());
+            }
+
+            let conn = rpc
+                .connections
+                .borrow()
+                .values()
+                .find_map(|w| w.upgrade())
+                .expect("active owner connection");
+            // Drop s2's cached ctx so `apply_connection_capabilities` enters `ensure_session_ctx` for s2,
+            // and simulate connection close + drain while it awaits `tree_hooks::connect_host`.
+            let removed_s2 = conn.session_ctxs.borrow_mut().remove(&s2);
+            if let Some((w, cid)) = removed_s2
+                && let Some(h) = w.upgrade()
+            {
+                let _ = h.kernel.dispose_ctx(cid).await;
+            }
+            let conn_closer = conn.clone();
+            let rt1_c = rt1.clone();
+            let rt2_c = rt2.clone();
+            let closer = tokio::task::spawn_local(async move {
+                conn_closer.closed.set(true);
+                for (wh, cid) in conn_closer.drain_all_ctxs() {
+                    if let Some(h) = wh.upgrade() {
+                        super::tree_hooks::disconnect_host(&h, cid).await;
+                        let _ = h.kernel.dispose_ctx(cid).await;
+                    }
+                }
+                rt1_c.host.answerer.release(rt1_c.host.lua(), conn_closer.id, "disconnected");
+                rt2_c.host.answerer.release(rt2_c.host.lua(), conn_closer.id, "disconnected");
+            });
+
+            let cap_fut = super::apply_connection_capabilities(
+                &conn,
+                proto::ClientCapabilities { callbacks: true, ui: true, approvals: true, elicitation: true },
+            );
+            let (cap_res, _) = tokio::join!(cap_fut, closer);
+            assert!(cap_res.is_err(), "closed connection capability update must fail: {cap_res:?}");
+
+            assert!(
+                conn.session_ctxs.borrow().is_empty() && conn.anchor_ctx.borrow().is_none(),
+                "disconnect rollback must not reopen disposed kernel ctxs"
+            );
+            assert!(
+                rt1.host.answerer.holder().is_none() && rt2.host.answerer.holder().is_none(),
+                "disconnect rollback must not reacquire AnswererSlot"
+            );
+            assert_eq!(
+                rt1.host.kernel.voter_count("tool/approval-host"),
+                baseline1.saturating_sub(1),
+                "disconnect rollback must not leave approval voters attached"
+            );
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn ui_attach_after_close_does_not_mutate_caps_or_acquire_answerer() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir1, _g, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let conn = rpc.connections.borrow().values().find_map(|w| w.upgrade()).expect("active owner connection");
+            conn.caps.borrow_mut().ui = false;
+            rt1.host.answerer.release(rt1.host.lua(), conn.id, "reset");
+
+            let permit = conn.cap_gate.acquire().await.unwrap();
+            let conn_attach = conn.clone();
+            let sid = s1.clone();
+            let attach_fut = tokio::task::spawn_local(async move {
+                let params = Some(json!({ "session_id": sid, "responder": true }));
+                super::ui_bridge::handle_ui_attach(&conn_attach, &params).await
+            });
+            tokio::task::yield_now().await;
+            conn.closed.set(true);
+            drop(permit);
+
+            let res = attach_fut.await.unwrap();
+            assert!(res.is_err(), "ui.attach on closed connection must fail: {res:?}");
+            assert!(!conn.caps.borrow().ui, "closed ui.attach must not set caps.ui = true");
+            assert!(rt1.host.answerer.holder().is_none(), "closed ui.attach must not acquire AnswererSlot");
+
+            drop(conn);
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn scope_host_snapshot_rechecks_epoch_across_await() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let p1 = prompt_and_wait(&mut cr, &mut cw, 2, &s1, json!("seed s1")).await;
+            assert!(p1.get("error").is_none(), "{p1}");
+            let e1 = rpc.manager.session(&s1).unwrap().host.kernel.event_log().session_identity().1;
+
+            let dir2 = tempfile::tempdir().unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2_rep = read_reply(&mut cr, 3).await;
+            assert!(s2_rep.get("error").is_none(), "{s2_rep}");
+
+            // Calling session.snapshot on s1 while s2 is default/anchor targets s1.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":4,
+                    "method":"session.snapshot",
+                    "params":{"session_id":s1,"expected_epoch":e1,"name":"targeted-snap"}
+                }),
+            )
+            .await;
+            let snap_rep = read_reply(&mut cr, 4).await;
+            assert!(snap_rep.get("error").is_none(), "{snap_rep}");
+            assert_eq!(snap_rep["result"]["parent_session_id"], s1, "{snap_rep}");
+
+            // Close + reload s1 while session.snapshot is awaiting `ensure_session_ctx` -> must fail with stale_session.
+            let conn = rpc
+                .connections
+                .borrow()
+                .values()
+                .find_map(|w| w.upgrade())
+                .expect("active owner connection");
+            let removed_s1 = conn.session_ctxs.borrow_mut().remove(&s1);
+            if let Some((w, cid)) = removed_s1
+                && let Some(h) = w.upgrade()
+            {
+                let _ = h.kernel.dispose_ctx(cid).await;
+            }
+            let rpc_reload = rpc.clone();
+            let s1_reload = s1.clone();
+            let snap_fut = super::services::call(
+                &conn,
+                "session",
+                "snapshot",
+                json!({"session_id": s1, "expected_epoch": e1, "name": "race-snap"}),
+            );
+            let reload_fut = async move {
+                let _ = rpc_reload.manager.close_session(&s1_reload).await;
+                rpc_reload.on_session_closed(&s1_reload);
+                let opts = rpc_reload.clone_clean_session_opts(None, Some(false)).unwrap();
+                let _ = rpc_reload.manager.load_session(Some(&s1_reload), opts).await;
+            };
+            let (race_res, _) = tokio::join!(snap_fut, reload_fut);
+            let err = race_res.expect_err("snapshot across close+reload await must fail with stale_session");
+            assert_eq!(err.error_code(), Some("stale_session"), "{err:?}");
 
             drop(cw);
             drop(cr);

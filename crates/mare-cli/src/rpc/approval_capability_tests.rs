@@ -640,6 +640,10 @@ async fn rpc_set_capabilities_withdraws_then_reenables_safely() {
             }
             assert!(!dir.path().join("first").exists(), "revoked approvals must deny first command");
 
+            // A late allow reply to the withdrawn ask must never revive or run the command, even after re-enabling.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":ask["id"],"result":{"decision":"allow"}})).await;
+            tokio::task::yield_now().await;
+
             // Re-enable approvals safely via connection.set_capabilities without duplicate voters.
             set_capabilities(&mut cr, &mut cw, 4, true).await;
             assert_eq!(approval_voters(&host), [before[0] + 1, before[1] + 1]);
@@ -657,6 +661,7 @@ async fn rpc_set_capabilities_withdraws_then_reenables_safely() {
                     break;
                 }
             }
+            assert!(!dir.path().join("first").exists(), "late allow after revocation must never execute first command");
             assert!(dir.path().join("second").exists(), "re-enabled approvals must execute approved command");
 
             drop(cw);

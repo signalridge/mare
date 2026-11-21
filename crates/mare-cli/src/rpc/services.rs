@@ -147,6 +147,35 @@ fn store_session_op_receipt(conn: &Conn, op: &str, req_id: Option<String>, fp: J
     }
 }
 
+async fn replay_session_op_receipt(
+    conn: &Rc<Conn>,
+    op: &str,
+    req_id: Option<&str>,
+    fp: &J,
+    subscribe: Option<bool>,
+) -> Result<Option<J>, proto::RpcError> {
+    let Some((prev_sid, prev_snap)) = lookup_session_op_receipt(conn, op, req_id, fp)? else {
+        return Ok(None);
+    };
+    if let Ok(rt) = conn.rpc.manager.session(&prev_sid)
+        && prev_snap.get("session_epoch").and_then(J::as_str)
+            == Some(rt.host.kernel.event_log().session_identity().1.as_str())
+    {
+        return finish_opened_session_with_snap(conn, &rt, true, subscribe, Some(prev_snap)).await.map(Some);
+    }
+    Ok(Some(prev_snap))
+}
+
+fn stamp_loaded_epoch(conn: &Conn, obj: &mut serde_json::Map<String, J>, row_sid: &str) {
+    if let Ok(rt) = conn.rpc.manager.session(row_sid) {
+        obj.insert("loaded".into(), J::Bool(true));
+        obj.insert("session_epoch".into(), J::String(rt.host.kernel.event_log().session_identity().1));
+    } else {
+        obj.insert("loaded".into(), J::Bool(false));
+        obj.remove("session_epoch");
+    }
+}
+
 async fn finish_opened_session_with_snap(
     conn: &Rc<Conn>,
     rt: &Rc<SessionRuntime>,
@@ -220,13 +249,9 @@ async fn call_session_lifecycle(
             let cwd = opt_str("cwd")?;
             let name = opt_str("name")?;
             let fp = json!({ "cwd": cwd, "name": name });
-            if let Some((prev_sid, prev_snap)) = lookup_session_op_receipt(conn, "create", req_id.as_deref(), &fp)? {
-                if let Ok(rt) = conn.rpc.manager.session(&prev_sid)
-                    && prev_snap.get("session_epoch").and_then(J::as_str)
-                        == Some(rt.host.kernel.event_log().session_identity().1.as_str())
-                {
-                    return finish_opened_session_with_snap(conn, &rt, true, subscribe, Some(prev_snap)).await;
-                }
+            if let Some(prev_snap) =
+                replay_session_op_receipt(conn, "create", req_id.as_deref(), &fp, subscribe).await?
+            {
                 return Ok(prev_snap);
             }
             if let Some(ref raw_cwd) = cwd {
@@ -359,13 +384,7 @@ async fn call_session_lifecycle(
                 "before_item_id": before_item_id,
                 "name": name,
             });
-            if let Some((prev_sid, prev_snap)) = lookup_session_op_receipt(conn, "fork", req_id.as_deref(), &fp)? {
-                if let Ok(rt) = conn.rpc.manager.session(&prev_sid)
-                    && prev_snap.get("session_epoch").and_then(J::as_str)
-                        == Some(rt.host.kernel.event_log().session_identity().1.as_str())
-                {
-                    return finish_opened_session_with_snap(conn, &rt, true, subscribe, Some(prev_snap)).await;
-                }
+            if let Some(prev_snap) = replay_session_op_receipt(conn, "fork", req_id.as_deref(), &fp, subscribe).await? {
                 return Ok(prev_snap);
             }
             let source_rt = find_session_runtime(conn, &sid).await.ok();
@@ -511,7 +530,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             } else {
                 None
             };
-            if let Some(ref exp) = expected_epoch {
+            let resolved_target = if let Some(ref exp) = expected_epoch {
                 let named_sid = object.get("session_id").and_then(J::as_str);
                 if let Some(sid) = named_sid
                     && sid.trim().is_empty()
@@ -519,13 +538,15 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                     return Err(invalid("session_id must not be empty"));
                 }
                 match resolve_session_target(conn, named_sid, Some(exp)).await {
-                    Ok(_) => {}
+                    Ok(target) => Some(target),
                     Err(e) if e.error_code() == Some("unknown_session") && named_sid.is_some() => {
                         return Err(failure("stale_session", "the session changed since expected_epoch was obtained"));
                     }
                     Err(e) => return Err(e),
                 }
-            }
+            } else {
+                None
+            };
             let cancel = if service == "session" && matches!(method, "create" | "load" | "fork" | "close" | "rewind") {
                 let req = request_cancel();
                 if req.is_cancelled() {
@@ -539,15 +560,16 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             let default_rt = (service == "session" && method == "rewind" && named_rt.is_none())
                 .then(|| conn.rpc.default_session().ok())
                 .flatten();
+            let resolved_rt = resolved_target.as_ref().map(|(rt, _)| rt);
             let target_host = if (service == "session" && matches!(method, "get" | "rewind" | "snapshot"))
                 || (service == "hooks" && method == "subscribe")
             {
-                named_rt.as_ref().or(default_rt.as_ref()).map(|rt| &rt.host).unwrap_or(&anchor)
+                resolved_rt.or(named_rt.as_ref()).or(default_rt.as_ref()).map(|rt| &rt.host).unwrap_or(&anchor)
             } else {
                 &anchor
             };
-            let sid = named_rt
-                .as_ref()
+            let sid = resolved_rt
+                .or(named_rt.as_ref())
                 .or(default_rt.as_ref())
                 .map(|rt| rt.session_id.clone())
                 .or_else(|| conn.rpc.default_session_id.borrow().clone())
@@ -565,6 +587,18 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 None
             };
             let ctx_id = conn.ensure_session_ctx(&sid, target_host).await?;
+            if let Some(ref exp) = expected_epoch {
+                let live_matches = match resolved_rt {
+                    Some(rt) => find_session_runtime(conn, &rt.session_id)
+                        .await
+                        .is_ok_and(|cur| Arc::ptr_eq(&cur.host, target_host)),
+                    None => true,
+                };
+                let cur_epoch = target_host.kernel.event_log().session_identity().1;
+                if !live_matches || cur_epoch != *exp {
+                    return Err(failure("stale_session", "the session changed since expected_epoch was obtained"));
+                }
+            }
             let mut out = CALL_CONN
                 .scope(
                     Rc::downgrade(conn),
@@ -578,13 +612,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 && let Some(obj) = out.as_object_mut()
                 && let Some(row_sid) = obj.get("session_id").and_then(J::as_str).map(str::to_owned)
             {
-                if let Ok(rt) = conn.rpc.manager.session(&row_sid) {
-                    obj.insert("loaded".into(), J::Bool(true));
-                    obj.insert("session_epoch".into(), J::String(rt.host.kernel.event_log().session_identity().1));
-                } else {
-                    obj.insert("loaded".into(), J::Bool(false));
-                    obj.remove("session_epoch");
-                }
+                stamp_loaded_epoch(conn, obj, &row_sid);
             }
             if service == "session"
                 && method == "list"
@@ -595,16 +623,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                     if let Some(obj) = row.as_object_mut()
                         && let Some(row_sid) = obj.get("session_id").and_then(J::as_str).map(str::to_owned)
                     {
-                        if let Ok(rt) = conn.rpc.manager.session(&row_sid) {
-                            obj.insert("loaded".into(), J::Bool(true));
-                            obj.insert(
-                                "session_epoch".into(),
-                                J::String(rt.host.kernel.event_log().session_identity().1),
-                            );
-                        } else {
-                            obj.insert("loaded".into(), J::Bool(false));
-                            obj.remove("session_epoch");
-                        }
+                        stamp_loaded_epoch(conn, obj, &row_sid);
                     }
                 }
                 if let Some(want) = loaded_filter {
@@ -637,6 +656,9 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             // There is no current session on the wire: the caller names it. The call is bound to
             // that session instance `(id, session_epoch)` and holds it: no switch starts until
             // the call ends, so it never acts on or reports another session.
+            if object.contains_key("expected_session") {
+                return Err(invalid("unknown field `expected_session`; use `session_id` and `expected_epoch`"));
+            }
             let named = object
                 .remove("session_id")
                 .as_ref()

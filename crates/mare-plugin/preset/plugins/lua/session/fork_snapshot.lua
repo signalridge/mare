@@ -498,6 +498,7 @@ return function(D)
 		if opts.effort ~= nil and (type(opts.effort) ~= "string" or opts.effort == "") then
 			lib.fail("invalid_arguments", "effort must be a non-empty string")
 		end
+		D.check_expected_epoch(opts.expected_epoch, opts.session_id)
 		local req_id = opts.request_id
 		local req_fp
 		if req_id ~= nil then

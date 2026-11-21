@@ -146,7 +146,13 @@ pub(super) async fn handle_ui_attach(conn: &Rc<Conn>, p: &Option<J>) -> Result<J
             .acquire()
             .await
             .map_err(|_| proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"))?;
+        if conn.closed.get() {
+            return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
+        }
         let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
+        if conn.closed.get() {
+            return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
+        }
         if !conn.caps.borrow().ui {
             conn.cap_revision.set(conn.cap_revision.get().wrapping_add(1));
         }
@@ -159,6 +165,9 @@ pub(super) async fn handle_ui_attach(conn: &Rc<Conn>, p: &Option<J>) -> Result<J
             .acquire()
             .await
             .map_err(|_| proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"))?;
+        if conn.closed.get() {
+            return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
+        }
         release_ui_responder_for_session(conn, &rt.session_id, &rt.host, "ui responder released");
     }
 

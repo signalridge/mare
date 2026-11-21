@@ -17,7 +17,7 @@ fn rpc_python_client_end_to_end() {
             json!({ "content": {} }),
             json!({ "content": [{}] }),
             json!({ "content": [{ "type": "text" }] }),
-            json!({ "content": "ignored", "isError": "not-a-boolean" }),
+            json!({ "content": "ignored", "is_error": "not-a-boolean" }),
         ]
     };
     let malformed_count = malformed_results().len();

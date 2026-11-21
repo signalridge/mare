@@ -116,7 +116,7 @@ proc.wait()
 
 | 分组 | 方法 |
 |---|---|
-| 会话 | `session.create`、`session.load` `{session_id}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_entry?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
+| 会话 | `session.create`、`session.load` `{session_id}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_item_id?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
 | 提示 | `agent.prompt` `{session_id, input}`、`agent.wait` `{session_id, turn_id?}`、`agent.steer` `{session_id, input}`、`agent.cancel` `{session_id}`、`agent.continue` `{session_id}`、`agent.get` `{session_id}`、`agent.list_messages` `{session_id}`、`agent.list_queue` / `agent.update_queued` / `agent.delete_queued`、`compact.run` `{session_id, instructions?}` |
 | 状态 | `state.get`、`state.snapshot`、`state.compare_exchange`、`status.get`、`models.list`、`flags.list`、`flags.get`、`workspace.get` `{cwd}`、`workspace.set_trust` `{cwd, trusted, save?}`、`commands.run` `{line}` |
 | 选项 | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
@@ -149,7 +149,7 @@ proc.wait()
    "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}]}}
 ```
 
-注册的工具与内置工具并列，返回 `{ids}`。你需要声明 `capabilities.callbacks: true`；mare 通过 `callback.call`（`callback: "execute"`，`arguments: {name, call_id, arguments, idempotency_key?, cwd?}`）调用工具，期望返回 `{content, isError?, terminate?}`。耗时工具可通过客户端到 mare 的 `callback.update {id, partial}` 通知（使用待处理 `callback.call` 的 JSON-RPC 请求 `id`）发送增量进度。通过 `registrations.release {registration_id}`（返回 `{}`）释放登记；连接断开时，该连接持有的所有登记也会自动移除。
+注册的工具与内置工具并列，返回 `{ids}`。你需要声明 `capabilities.callbacks: true`；mare 通过 `callback.call`（`callback: "execute"`，`arguments: {name, call_id, arguments, idempotency_key?, cwd?}`）调用工具，期望返回 `{content, is_error?, terminate?}`。耗时工具可通过客户端到 mare 的 `callback.update {id, partial}` 通知（使用待处理 `callback.call` 的 JSON-RPC 请求 `id`）发送增量进度。通过 `registrations.release {registration_id}`（返回 `{}`）释放登记；连接断开时，该连接持有的所有登记也会自动移除。
 
 ### 钩子
 
@@ -161,7 +161,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 | 回调 | 参数 | 结果 |
 |---|---|---|
-| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | 该登记声明的返回值：宿主工具为 `{content, isError?, terminate?}`（工具批次全部设置 `terminate: true` 时，除非 `agent/turn-stopping` 继续，否则停止运行）；钩子为 `null`、`{"next":true}` 或 `{"value":...}`；服务/provider/web/渲染器为其声明的 JSON 结果 |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | 该登记声明的返回值：宿主工具为 `{content, is_error?, terminate?}`（工具批次全部设置 `terminate: true` 时，除非 `agent/turn-stopping` 继续，否则停止运行）；钩子为 `null`、`{"next":true}` 或 `{"value":...}`；服务/provider/web/渲染器为其声明的 JSON 结果 |
 | `approval.request` | `{kind: "tool"\|"network", approval_id?, call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
 | `mcp.elicitation` | `{server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}`（`null` = 已取消） |

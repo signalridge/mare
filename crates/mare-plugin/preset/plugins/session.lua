@@ -116,6 +116,19 @@ return {
 				D.after_loaded()
 			end
 		end
+		function D.check_expected_epoch(expected_epoch, target_sid)
+			if expected_epoch == nil then
+				return
+			end
+			local lib = require("mare_lib")
+			if type(expected_epoch) ~= "string" or expected_epoch == "" then
+				lib.fail("invalid_arguments", "expected_epoch must be a non-empty string")
+			end
+			local cur_epoch = ctx.kernel and ctx.kernel:session_epoch() or nil
+			if (target_sid ~= nil and target_sid ~= S.id) or cur_epoch ~= expected_epoch then
+				lib.fail("stale_session", "the session changed since expected_epoch was obtained")
+			end
+		end
 		-- A resumed session may live under a different cwd's directory.
 		D.child_dir = function()
 			local path = S.path or S.planned

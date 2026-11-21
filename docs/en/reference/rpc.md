@@ -2315,7 +2315,7 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 | `session_id` | `string \| null` |  | session the event belongs to |
 | `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
 | `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |
-| `turn_id` | `string \| null` |  | run (prompt) the event belongs to — matches `PromptResult.turnId` |
+| `turn_id` | `string \| null` |  | run (prompt) the event belongs to — matches `agent.prompt` `turn_id` |
 | `ignorable` | `boolean \| null` |  | whether a client that does not recognize this event type may skip it |
 | `data` | `any` |  |  |
 

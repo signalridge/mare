@@ -653,6 +653,38 @@ pub(crate) struct OutLine {
     _slot: tokio::sync::OwnedSemaphorePermit,
 }
 
+const UI_PROMPT_METHODS: &[&str] =
+    &[methods::UI_SELECT, methods::UI_INPUT, methods::UI_CONFIRM, methods::UI_EDITOR, methods::UI_QUESTIONS];
+
+fn release_answerer_leases(
+    conn: &Conn,
+    host: &Host,
+    release_ui: bool,
+    release_approvals: bool,
+    release_elicitation: bool,
+    release_slot: bool,
+) {
+    if release_ui {
+        host.answerer.restore_ui(host.lua(), conn.id);
+    }
+    if release_approvals {
+        for release in host.answerer.take_approval_voters(conn.id) {
+            if let Err(e) = release.call::<()>(()) {
+                tracing::warn!("approval voter release: {e}");
+            }
+        }
+    }
+    if release_elicitation
+        && let Some(release) = host.answerer.take_elicitation_release(conn.id)
+        && let Err(e) = release.call::<()>(())
+    {
+        tracing::warn!("elicitation listener release: {e}");
+    }
+    if release_slot {
+        host.answerer.release(host.lua(), conn.id, "answerer capabilities withdrawn");
+    }
+}
+
 impl Conn {
     fn is_ready(&self) -> bool {
         self.handshake.get() == HandshakeState::Ready
@@ -687,15 +719,23 @@ impl Conn {
             })
     }
 
-    pub(super) fn all_host_ctxs(&self) -> Vec<(Arc<Host>, u64)> {
-        let mut out: Vec<(Arc<Host>, u64)> =
-            self.session_ctxs.borrow().values().filter_map(|(w, c)| w.upgrade().map(|h| (h, *c))).collect();
+    pub(super) fn all_session_host_ctxs(&self) -> Vec<(String, Arc<Host>, u64)> {
+        let mut out: Vec<(String, Arc<Host>, u64)> = self
+            .session_ctxs
+            .borrow()
+            .iter()
+            .filter_map(|(sid, (w, c))| w.upgrade().map(|h| (sid.clone(), h, *c)))
+            .collect();
         if let Some((w, c)) = self.anchor_ctx.borrow().as_ref()
             && let Some(h) = w.upgrade()
         {
-            out.push((h, *c));
+            out.push((String::new(), h, *c));
         }
         out
+    }
+
+    pub(super) fn all_host_ctxs(&self) -> Vec<(Arc<Host>, u64)> {
+        self.all_session_host_ctxs().into_iter().map(|(_, h, c)| (h, c)).collect()
     }
 
     pub(super) fn drain_all_ctxs(&self) -> Vec<(SyncWeak<Host>, u64)> {
@@ -707,6 +747,10 @@ impl Conn {
     }
 
     async fn ensure_session_ctx(self: &Rc<Self>, session_id: &str, host: &Arc<Host>) -> Result<u64, proto::RpcError> {
+        let closed_err = || proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed");
+        if self.closed.get() {
+            return Err(closed_err());
+        }
         if session_id.is_empty() {
             if let Some((weak, cid)) = self.anchor_ctx.borrow().as_ref().cloned()
                 && weak.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host))
@@ -715,6 +759,11 @@ impl Conn {
             }
             let ctx_id = host.kernel.open_owner("<root>", "root").map_err(|e| failure(e.into()))?;
             tree_hooks::connect_host(self, "", host, ctx_id).await;
+            if self.closed.get() {
+                tree_hooks::disconnect_host(host, ctx_id).await;
+                let _ = host.kernel.dispose_ctx(ctx_id).await;
+                return Err(closed_err());
+            }
             stream_pump::attach_connection_listeners_on(self, "", host, ctx_id);
             if self.caps.borrow().callbacks {
                 host.kernel.set_callback_channel(ctx_id, Some(services::callback_channel(self, "")));
@@ -729,6 +778,11 @@ impl Conn {
         }
         let ctx_id = host.kernel.open_owner("<root>", "root").map_err(|e| failure(e.into()))?;
         tree_hooks::connect_host(self, session_id, host, ctx_id).await;
+        if self.closed.get() {
+            tree_hooks::disconnect_host(host, ctx_id).await;
+            let _ = host.kernel.dispose_ctx(ctx_id).await;
+            return Err(closed_err());
+        }
         stream_pump::attach_connection_listeners_on(self, session_id, host, ctx_id);
         if self.caps.borrow().callbacks {
             host.kernel.set_callback_channel(ctx_id, Some(services::callback_channel(self, session_id)));
@@ -764,23 +818,16 @@ impl Conn {
 
     pub(super) fn cancel_ui_pending_for_session(&self, session_id: &str, reason: &str) {
         let err = proto::RpcError::core(proto::ErrorCode::Internal, reason);
-        for m in [methods::UI_SELECT, methods::UI_INPUT, methods::UI_CONFIRM, methods::UI_EDITOR, methods::UI_QUESTIONS]
-        {
+        for m in UI_PROMPT_METHODS {
             self.cancel_pending_filtered(Some(m), Some(session_id), err.clone());
         }
     }
 
     fn cancel_answerer_pending_for_session(&self, session_id: &str, reason: &str) {
         let err = proto::RpcError::core(proto::ErrorCode::Internal, reason);
-        for m in [
-            methods::APPROVAL_REQUEST,
-            methods::UI_SELECT,
-            methods::UI_INPUT,
-            methods::UI_CONFIRM,
-            methods::UI_EDITOR,
-            methods::UI_QUESTIONS,
-            methods::MCP_ELICITATION,
-        ] {
+        for m in
+            [methods::APPROVAL_REQUEST, methods::MCP_ELICITATION].into_iter().chain(UI_PROMPT_METHODS.iter().copied())
+        {
             self.cancel_pending_filtered(Some(m), Some(session_id), err.clone());
         }
     }
@@ -986,15 +1033,7 @@ impl Conn {
             let item = json!({ "id": id, "method": req.method, "params": req.params });
             if req.method == methods::APPROVAL_REQUEST {
                 pending_approvals.push(item);
-            } else if matches!(
-                req.method.as_str(),
-                methods::UI_SELECT
-                    | methods::UI_INPUT
-                    | methods::UI_CONFIRM
-                    | methods::UI_EDITOR
-                    | methods::UI_QUESTIONS
-                    | methods::MCP_ELICITATION
-            ) {
+            } else if UI_PROMPT_METHODS.contains(&req.method.as_str()) || req.method == methods::MCP_ELICITATION {
                 pending_interactions.push(item);
             }
         }
@@ -1555,8 +1594,7 @@ async fn apply_connection_capabilities(
     let withdraw_callbacks = old_caps.callbacks && !desired.callbacks;
 
     if withdraw_ui {
-        for m in [methods::UI_SELECT, methods::UI_INPUT, methods::UI_CONFIRM, methods::UI_EDITOR, methods::UI_QUESTIONS]
-        {
+        for m in UI_PROMPT_METHODS {
             conn.cancel_pending(Some(m), "ui capability withdrawn");
         }
     }
@@ -1582,31 +1620,14 @@ async fn apply_connection_capabilities(
             ctx_hosts.push((rt.host.clone(), cid));
         }
     }
+    let release_slot = !desired.ui && !desired.approvals && !desired.elicitation;
     for (h, cid) in &ctx_hosts {
-        if withdraw_ui {
-            h.answerer.restore_ui(h.lua(), conn.id);
-        }
-        if withdraw_approvals {
-            for release in h.answerer.take_approval_voters(conn.id) {
-                if let Err(e) = release.call::<()>(()) {
-                    tracing::warn!("approval voter release: {e}");
-                }
-            }
-        }
-        if withdraw_elicitation
-            && let Some(release) = h.answerer.take_elicitation_release(conn.id)
-            && let Err(e) = release.call::<()>(())
-        {
-            tracing::warn!("elicitation listener release: {e}");
-        }
+        release_answerer_leases(conn, h, withdraw_ui, withdraw_approvals, withdraw_elicitation, release_slot);
         if withdraw_callbacks {
             h.kernel.set_callback_channel(*cid, None);
             for id in h.kernel.owner_registrations_matching(*cid, "service:") {
                 let _ = h.kernel.release_registration(*cid, &id).await;
             }
-        }
-        if !desired.ui && !desired.approvals && !desired.elicitation {
-            h.answerer.release(h.lua(), conn.id, "answerer capabilities withdrawn");
         }
     }
 
@@ -1616,30 +1637,19 @@ async fn apply_connection_capabilities(
             let sessions = conn.rpc.active_sessions();
             if sessions.is_empty() {
                 let anchor = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
+                applied.push((String::new(), anchor.clone()));
                 apply_capabilities_on_session(conn, "", &anchor, &desired).await?;
-                applied.push((String::new(), anchor));
             } else {
                 for rt in sessions {
                     if conn.closed.get() {
                         return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
                     }
-                    apply_capabilities_on_session(conn, &rt.session_id, &rt.host, &desired).await?;
                     applied.push((rt.session_id.clone(), rt.host.clone()));
+                    apply_capabilities_on_session(conn, &rt.session_id, &rt.host, &desired).await?;
                 }
             }
         } else {
-            let mut ctxs: Vec<(String, Arc<Host>, u64)> = conn
-                .session_ctxs
-                .borrow()
-                .iter()
-                .filter_map(|(sid, (w, c))| w.upgrade().map(|h| (sid.clone(), h, *c)))
-                .collect();
-            if let Some((w, c)) = conn.anchor_ctx.borrow().as_ref()
-                && let Some(h) = w.upgrade()
-            {
-                ctxs.push((String::new(), h, *c));
-            }
-            for (sid, h, cid) in ctxs {
+            for (sid, h, cid) in conn.all_session_host_ctxs() {
                 if conn.closed.get() {
                     return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
                 }
@@ -1657,14 +1667,24 @@ async fn apply_connection_capabilities(
         if safe_caps != old_caps || desired != safe_caps {
             conn.cap_revision.set(conn.cap_revision.get().wrapping_add(1));
         }
+        if conn.closed.get() {
+            *conn.caps.borrow_mut() = Default::default();
+            if is_owner {
+                for (sid, h) in applied {
+                    release_answerer_leases(conn, &h, true, true, true, true);
+                    conn.cancel_answerer_pending_for_session(&sid, "connection closed");
+                }
+            }
+            return Err(err);
+        }
         *conn.caps.borrow_mut() = safe_caps.clone();
         if is_owner {
             for (sid, h) in applied {
                 let _ = apply_capabilities_on_session(conn, &sid, &h, &safe_caps).await;
             }
         } else {
-            for (h, cid) in conn.all_host_ctxs() {
-                h.kernel.set_callback_channel(cid, safe_caps.callbacks.then(|| services::callback_channel(conn, "")));
+            for (sid, h, cid) in conn.all_session_host_ctxs() {
+                h.kernel.set_callback_channel(cid, safe_caps.callbacks.then(|| services::callback_channel(conn, &sid)));
             }
         }
         return Err(err);

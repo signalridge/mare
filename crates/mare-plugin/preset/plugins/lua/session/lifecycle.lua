@@ -708,15 +708,7 @@ return function(D)
 			lib.fail("invalid_arguments", "session.close options must be a table")
 		end
 		local expected_epoch = type(opts) == "table" and opts.expected_epoch or nil
-		if expected_epoch ~= nil then
-			if type(expected_epoch) ~= "string" or expected_epoch == "" then
-				lib.fail("invalid_arguments", "expected_epoch must be a non-empty string")
-			end
-			local cur_epoch = ctx.kernel and ctx.kernel:session_epoch() or nil
-			if session_id ~= S.id or cur_epoch ~= expected_epoch then
-				lib.fail("stale_session", "the session changed since expected_epoch was obtained")
-			end
-		end
+		D.check_expected_epoch(expected_epoch, session_id)
 		local exact_active = session_id == S.id
 			or (S.path and (session_id == S.path or D.normalize_cwd(session_id) == D.normalize_cwd(S.path)))
 		if exact_active then

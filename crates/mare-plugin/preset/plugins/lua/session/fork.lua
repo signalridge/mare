@@ -515,15 +515,7 @@ return function(D)
 		if type(opts) ~= "table" or type(opts.session_id) ~= "string" or opts.session_id == "" then
 			lib.fail("invalid_arguments", "session.fork requires { session_id = string }")
 		end
-		if opts.expected_epoch ~= nil then
-			if type(opts.expected_epoch) ~= "string" or opts.expected_epoch == "" then
-				lib.fail("invalid_arguments", "expected_epoch must be a non-empty string")
-			end
-			local cur_epoch = ctx.kernel and ctx.kernel:session_epoch() or nil
-			if opts.session_id ~= S.id or cur_epoch ~= opts.expected_epoch then
-				lib.fail("stale_session", "the session changed since expected_epoch was obtained")
-			end
-		end
+		D.check_expected_epoch(opts.expected_epoch, opts.session_id)
 		if opts.before_item_id ~= nil and (type(opts.before_item_id) ~= "string" or opts.before_item_id == "") then
 			lib.fail("invalid_arguments", "before_item_id must be a non-empty string")
 		end

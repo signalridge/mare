@@ -1001,6 +1001,31 @@ fn live_session_epoch_roundtrips_and_stale_blocks_mutation() {
     let removed_switch = rpc.call_raw("session.fork", json!({ "session_id": s1_id, "switch": false }), |_| json!(null));
     assert_eq!(removed_switch["error"]["code"], -32602, "{removed_switch}");
 
+    // Wire Scope::Session methods must reject legacy `expected_session` (-32602 invalid_arguments).
+    let legacy_prompt = rpc.call_raw(
+        "agent.prompt",
+        json!({
+            "session_id": s1_id,
+            "input": "blocked",
+            "expected_session": { "session_id": s1_id, "session_epoch": e1 }
+        }),
+        |_| json!(null),
+    );
+    assert_eq!(legacy_prompt["error"]["code"], -32602, "{legacy_prompt}");
+    assert_eq!(legacy_prompt["error"]["data"]["code"], "invalid_arguments", "{legacy_prompt}");
+
+    let legacy_update = rpc.call_raw(
+        "session.update",
+        json!({
+            "session_id": s1_id,
+            "name": "legacy-reject",
+            "expected_session": { "session_id": s1_id, "session_epoch": e1 }
+        }),
+        |_| json!(null),
+    );
+    assert_eq!(legacy_update["error"]["code"], -32602, "{legacy_update}");
+    assert_eq!(legacy_update["error"]["data"]["code"], "invalid_arguments", "{legacy_update}");
+
     // Run one turn so we can test rewind + agent.prompt expected_epoch checks.
     let p1 = rpc.call_raw("agent.prompt", json!({ "session_id": s1_id, "input": "hello" }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");

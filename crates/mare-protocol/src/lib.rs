@@ -82,7 +82,7 @@ pub use outcome::{AgentRunResult, AgentTerminationReason};
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "3.0";
-/// Longest accepted `prompt` `requestId`, in UTF-8 bytes (the schema states it as `maxLength`,
+/// Longest accepted `prompt` `request_id`, in UTF-8 bytes (the schema states it as `maxLength`,
 /// which counts characters, so for non-ASCII ids the byte limit is the binding one).
 pub const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;
 
@@ -604,6 +604,7 @@ pub struct PeerInfo {
 /// The sender of a `peer.message` as it describes itself — shown to the receiving user (with
 /// whether the session registry knows the name), never grounds for allowing anything.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PeerRef {
     #[serde(default)]
     pub name: Option<String>,
@@ -753,7 +754,7 @@ pub struct EventParams {
     /// per-session, per-epoch sequence number (1-based, contiguous)
     #[serde(default)]
     pub seq: u64,
-    /// run (prompt) the event belongs to — matches `PromptResult.turnId`
+    /// run (prompt) the event belongs to — matches `agent.prompt` `turn_id`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
     /// whether a client that does not recognize this event type may skip it
@@ -1283,7 +1284,7 @@ pub fn compatible(version: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 /// An approval decision (Codex `ReviewDecision`): allow-class decisions run the call;
-/// `allowSession` / `allowAmend` are reported to the permissions plugin to cache / persist;
+/// `allow_session` / `allow_amend` are reported to the permissions plugin to cache / persist;
 /// `abort` denies and ends the current turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

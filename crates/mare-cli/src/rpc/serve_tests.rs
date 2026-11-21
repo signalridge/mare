@@ -2766,12 +2766,20 @@ async fn rpc_initialize_requires_version_and_exactly_once() {
             assert_eq!(ok_init["result"]["session"]["session_epoch"], init_epoch, "{ok_init}");
 
             // Duplicate initialize fails with InvalidRequest (-32600) and cannot rebind capabilities or timeouts.
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":8,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":8,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true},"callback_timeout_ms":1234}})).await;
             let dup = loop {
                 let m = rpc_read(&mut cr).await;
                 if m["id"] == 8 { break m; }
             };
             assert_eq!(dup["error"]["code"], -32600, "duplicate initialize must fail with InvalidRequest: {dup}");
+
+            // Rejected duplicate initialize must have zero side effects on capabilities.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":81,"method":"hooks.subscribe","params":{"event":"tool/before","callbacks":["handle"]}})).await;
+            let hook_res = loop {
+                let m = rpc_read(&mut cr).await;
+                if m["id"] == 81 { break m; }
+            };
+            assert!(hook_res.get("error").is_some(), "rejected duplicate initialize must not enable callbacks: {hook_res}");
 
             // session.create also returns a non-empty session_epoch.
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":9,"method":"session.create","params":{}})).await;
@@ -2784,6 +2792,31 @@ async fn rpc_initialize_requires_version_and_exactly_once() {
             drop(cw);
             server_task.abort();
             let _ = server_task.await;
+
+            // Concurrent initialize requests racing on one connection: exactly one succeeds, the other gets -32600.
+            let (client2, server2) = tokio::io::duplex(65536);
+            let (sr2, sw2) = tokio::io::split(server2);
+            let server_task2 = tokio::task::spawn_local(serve(host.clone(), sr2, sw2, true, std::future::pending()));
+            let (cr2, mut cw2) = tokio::io::split(client2);
+            let mut cr2 = BufReader::new(cr2);
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":101,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":false}}})).await;
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":102,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}})).await;
+            let mut r101 = None;
+            let mut r102 = None;
+            while r101.is_none() || r102.is_none() {
+                let m = rpc_read(&mut cr2).await;
+                if m["id"] == 101 { r101 = Some(m); }
+                else if m["id"] == 102 { r102 = Some(m); }
+            }
+            let (r101, r102) = (r101.unwrap(), r102.unwrap());
+            let ok_count = [r101.get("error").is_none(), r102.get("error").is_none()].into_iter().filter(|&b| b).count();
+            assert_eq!(ok_count, 1, "exactly one concurrent initialize must succeed: r101={r101}, r102={r102}");
+            let loser = if r101.get("error").is_some() { &r101 } else { &r102 };
+            assert_eq!(loser["error"]["code"], -32600, "losing concurrent initialize must fail with -32600: {loser}");
+
+            drop(cw2);
+            server_task2.abort();
+            let _ = server_task2.await;
             host.shutdown().await;
         })
         .await;
@@ -2955,6 +2988,22 @@ async fn epoch_check_survives_await_and_idempotent_retry() {
                 matches!(code, Some("stale_session" | "cancelled")),
                 "prompt resuming across close+reload await must fail cleanly: {prompt_reply}"
             );
+
+            // Stale prompt resuming across close+reload must have zero write side effects on s1.
+            let msgs_after = call(&mut cr, &mut cw, 13, "agent.list_messages", json!({ "session_id": s1 })).await;
+            assert!(msgs_after.get("error").is_none(), "{msgs_after}");
+            assert_eq!(
+                msgs_after["result"]["data"].as_array().map(|a| a.len()),
+                Some(2),
+                "stale prompt must not write messages to the reloaded runtime: {msgs_after}"
+            );
+
+            // Idempotent session.create retry after close + load still returns the original session_id + e1.
+            let c1_after_reload =
+                call(&mut cr, &mut cw, 14, "session.create", json!({ "name": "idem", "request_id": "idem-c1" })).await;
+            assert!(c1_after_reload.get("error").is_none(), "{c1_after_reload}");
+            assert_eq!(c1_after_reload["result"]["session_id"], s1, "{c1_after_reload}");
+            assert_eq!(c1_after_reload["result"]["session_epoch"], e1, "{c1_after_reload}");
 
             drop(cw);
             drop(cr);

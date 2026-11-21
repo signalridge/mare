@@ -387,7 +387,7 @@ impl Host {
         }
         host.install_wait_hook()?;
         host.install_session_cancel_hook()?;
-        // the session this host's peer messages are stamped with (`from.sessionId`,
+        // the session this host's peer messages are stamped with (`from.session_id`,
         // self-reported), in this VM's own cell (ACP runs one host per session in one process; a
         // child host names its own session): kept current by session/changed, and read once now
         // for the session the plugins started with; a message sent before this point carries none

@@ -29,7 +29,7 @@ fn host_tool_results_require_typed_content() {
         r#"{"content":[{"type":"unknown","text":"x"}]}"#,
         r#"{"content":[{"type":"image","data":"AA=="}]}"#,
         r#"{"content":[{"type":"image","data":3,"mime":"image/png"}]}"#,
-        r#"{"content":"ok","isError":"false"}"#,
+        r#"{"content":"ok","is_error":"false"}"#,
     ] {
         assert!(serde_json::from_str::<ToolCallResult>(invalid).is_err(), "accepted {invalid}");
     }
@@ -42,6 +42,16 @@ fn host_tool_results_require_typed_content() {
     ] {
         assert!(serde_json::from_str::<ToolCallResult>(valid).is_ok(), "rejected {valid}");
     }
+    let err_res: ToolCallResult = serde_json::from_str(r#"{"content":"failed","is_error":true}"#).unwrap();
+    assert!(err_res.is_error, "ToolCallResult must parse snake_case `is_error: true`");
+    assert!(
+        serde_json::from_str::<ToolsRegisterParams>(r#"{"tools":[],"sessionId":"s2"}"#).is_err(),
+        "ToolsRegisterParams must reject camelCase `sessionId`"
+    );
+    assert!(
+        serde_json::from_str::<PeerRef>(r#"{"sessionId":"s1"}"#).is_err(),
+        "PeerRef must reject camelCase `sessionId`"
+    );
 }
 
 #[test]
