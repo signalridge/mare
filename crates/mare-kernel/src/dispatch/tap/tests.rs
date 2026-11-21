@@ -147,6 +147,8 @@ async fn keyed_retained_events_survive_independently_and_clear_by_key() {
             None,
             &|_| true,
             Default::default(),
+            true,
+            None,
         )
         .unwrap();
     let snapshot = snapshot.expect("reconnecting without a cursor requests a baseline");

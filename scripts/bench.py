@@ -287,7 +287,7 @@ def bench_headless(home, cwd):
         Path(f"{skill}/SKILL.md").write_text("---\nname: bench-probe\ndescription: BENCH_SKILL_MARKER\n---\nBenchmark only.\n")
         with open(f"{home}/config/init.lua", "a") as f:
             f.write('mare.setup { model = "bench/echo" }\n')
-            f.write('mare.plugin("provider-openai-compat", { endpoints = { bench = { base_url = "http://127.0.0.1:' + str(server.server_port) + '/v1", no_key = true, list_models = false, models = { { id = "echo", context_window = 32000 } } } } })\n')
+            f.write('mare.plugin("provider-openai-compat", { endpoints = { bench = { base_url = "http://127.0.0.1:' + str(server.server_port) + '/v1", no_key = true, list_models = false, models = { { id = "echo", context_window = 128000 } } } } })\n')
         start, tracker, token, settled, session_seen = time.monotonic(), TurnCPU(), None, None, False
         process = subprocess.Popen([BIN, "-p", "--json", "--stream-deltas", "--no-session", "--no-approve", "BENCH_REQUEST"],
                                    cwd=cwd, env=child_env(home), stdin=subprocess.DEVNULL,
