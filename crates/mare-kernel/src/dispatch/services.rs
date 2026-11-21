@@ -127,6 +127,7 @@ impl Kernel {
             map
         };
         self.0.event_log.set_contract_events(map);
+        self.taps_changed();
     }
 
     pub(crate) fn rebuild_event_catalog_locked(st: &mut crate::State) {
@@ -740,6 +741,46 @@ mod tests {
 
     fn kernel() -> Kernel {
         Kernel::new(Lua::new(), serde_json::json!({})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn changing_event_contracts_invalidates_the_bus_quiet_cache() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = kernel();
+                kernel.enable_kernel_libs();
+                kernel.lua().load("mare = mare or {}; mare.task = mare.task or { clock = function() return 0 end }; mare.log = mare.log or function() end").exec().unwrap();
+                kernel.cordis_boot().unwrap();
+                let quiet = kernel.bus("quiet").unwrap();
+                let events = ["widget/activity-started", "widget/activity-completed"];
+                for event in events {
+                    assert!(quiet.call::<bool>(event).unwrap(), "{event} initially has no tap");
+                }
+                let source = crate::PluginSource {
+                    name_hint: "widget-probe".into(),
+                    origin: crate::Origin::User,
+                    path: None,
+                    code: Some(br#"return { name = 'widget-probe', contracts = { widget = { methods = {}, events = {
+                        ['activity-started'] = { doc = 'start', expose = 'both', delivery = 'lossy', ignorable = false,
+                          retain = { key = 'item_id', cleared_by = 'widget/activity-completed' },
+                          data = { type = 'object', properties = { item_id = { type = 'string' } }, required = { 'item_id' } },
+                          example = { item_id = 'a' } },
+                        ['activity-completed'] = { doc = 'end', expose = 'lua', delivery = 'lossy', ignorable = true,
+                          data = { type = 'object', properties = { item_id = { type = 'string' } }, required = { 'item_id' } },
+                          example = { item_id = 'a' } },
+                    } } }, apply = function() end }"#),
+                };
+                let definition = kernel.load_def(&source).unwrap();
+                assert!(kernel.merge_defs(vec![definition]).1.is_empty());
+                for event in events {
+                    assert!(!quiet.call::<bool>(event).unwrap(), "{event} must be tapped after loading the contract");
+                }
+                assert!(kernel.set_defs(Vec::new()).is_empty());
+                for event in events {
+                    assert!(quiet.call::<bool>(event).unwrap(), "{event} must be quiet after removing the contract");
+                }
+            })
+            .await;
     }
 
     fn provide(kernel: &Kernel, owner: u64, marker: &str) -> mlua::Result<u64> {

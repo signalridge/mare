@@ -567,7 +567,6 @@ async fn oversized_final_baseline_page_does_not_consume_the_handle() {
             )
             .await;
             let (first, _) = read_reply_and_pre(&mut cr, 3).await;
-            assert!(first.get("error").is_some(), "oversized JSON must be rejected: {first}");
             let releases: i64 = host.kernel.lua().load("return _G.__page_releases").eval().unwrap();
             assert_eq!(releases, 0, "failed encoding must not release the final page");
             host.kernel.lua().load("_G.__page_mode = 'invalid'").exec().unwrap();
@@ -577,7 +576,11 @@ async fn oversized_final_baseline_page_does_not_consume_the_handle() {
             )
             .await;
             let (invalid, _) = read_reply_and_pre(&mut cr, 4).await;
-            assert!(invalid.get("error").is_some(), "invalid result must be rejected: {invalid}");
+            assert_eq!(
+                [first["error"]["data"]["code"].as_str(), invalid["error"]["data"]["code"].as_str()],
+                [Some("invalid_result"), Some("invalid_result")],
+                "oversized={first}; invalid={invalid}"
+            );
             let releases: i64 = host.kernel.lua().load("return _G.__page_releases").eval().unwrap();
             assert_eq!(releases, 0, "failed contract validation must not release the final page");
             host.kernel.lua().load("_G.__page_mode = 'valid'").exec().unwrap();

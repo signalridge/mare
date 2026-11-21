@@ -185,6 +185,16 @@ pub(super) fn is_external_in_map(contract_events: &HashMap<String, ContractTapMe
             || contract_events.get(event).is_some_and(|m| m.expose_both))
 }
 
+pub(super) fn clear_rules_in_map<'a>(
+    contract_events: &'a HashMap<String, ContractTapMeta>,
+    event: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+    contract_events.iter().filter_map(move |(name, meta)| match &meta.retain {
+        Some(EventRetain::Key { key, cleared_by }) if cleared_by == event => Some((name.as_str(), key.as_str())),
+        _ => None,
+    })
+}
+
 pub(super) struct EventLogInner {
     pub(super) state: Mutex<EventLogState>,
     pub(super) contract_events: RwLock<HashMap<String, ContractTapMeta>>,

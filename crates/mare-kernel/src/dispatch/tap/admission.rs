@@ -6,9 +6,10 @@ use serde_json::Value;
 
 use super::EventLog;
 use super::log::{
-    CommitOutcome, EventIdentity, PendingRetained, ProjectedPayload, clear_retained_locked, commit_entry_locked,
-    encode_wire_event, evict_unpinned, fail_next_blocking_fixed_consumer, flush_retained_locked, has_room,
-    is_external_in_map, payload_turn_id, project_payload, record_drop_for_identity_locked, record_retained_locked,
+    CommitOutcome, EventIdentity, PendingRetained, ProjectedPayload, clear_retained_locked, clear_rules_in_map,
+    commit_entry_locked, encode_wire_event, evict_unpinned, fail_next_blocking_fixed_consumer, flush_retained_locked,
+    has_room, is_external_in_map, payload_turn_id, project_payload, record_drop_for_identity_locked,
+    record_retained_locked,
 };
 use crate::dispatch::contract_events::EventRetain;
 
@@ -55,15 +56,8 @@ impl EventLog {
         let encoded = {
             let (contract_meta, public, clear_rules) = {
                 let map = self.inner.contract_events.read().unwrap_or_else(|e| e.into_inner());
-                let clear_rules: Vec<_> = map
-                    .iter()
-                    .filter_map(|(name, meta)| match &meta.retain {
-                        Some(EventRetain::Key { key, cleared_by }) if cleared_by == event => {
-                            Some((name.clone(), key.clone()))
-                        }
-                        _ => None,
-                    })
-                    .collect();
+                let clear_rules: Vec<_> =
+                    clear_rules_in_map(&map, event).map(|(name, key)| (name.to_owned(), key.to_owned())).collect();
                 (map.get(event).cloned(), is_external_in_map(&map, event), clear_rules)
             };
             let mut st = self.lock();

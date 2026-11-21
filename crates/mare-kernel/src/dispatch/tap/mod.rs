@@ -32,8 +32,8 @@ use crate::dispatch::runtime_fields::project_tap_arg;
 pub use cursors::{EventCursor, HeadlessCursor, HeadlessTapHandle};
 pub use log::ContractTapMeta;
 use log::{
-    EventIdentity, EventLogInner, EventLogState, is_external_in_map, latest_session_epoch_and_tail, payload_turn_id,
-    rotate_epoch, set_current_epoch,
+    EventIdentity, EventLogInner, EventLogState, clear_rules_in_map, is_external_in_map, latest_session_epoch_and_tail,
+    payload_turn_id, rotate_epoch, set_current_epoch,
 };
 
 /// Default maximum number of entries retained in a session's in-memory event log.
@@ -421,9 +421,9 @@ impl EventLog {
         if self.is_external_event(event) {
             return (true, true);
         }
-        let clears_retained = self.inner.contract_events.read().unwrap_or_else(|e| e.into_inner()).values().any(|meta| {
-            matches!(&meta.retain, Some(super::contract_events::EventRetain::Key { cleared_by, .. }) if cleared_by == event)
-        });
+        let map = self.inner.contract_events.read().unwrap_or_else(|e| e.into_inner());
+        let clears_retained = clear_rules_in_map(&map, event).next().is_some();
+        drop(map);
         let st = self.lock();
         let current_sid = st.session_id.as_deref();
         (
