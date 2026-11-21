@@ -74,8 +74,9 @@ async fn mid_turn_compaction_puts_the_summary_last() {
                C.cordis:on("llm/usage", function(ev) PURPOSES[#PURPOSES + 1] = ev.purpose end)
                -- compact right before the request that follows the tool results (an overflow
                -- there runs the same staged compaction)
-               C.cordis:on("context/transform", function(msgs, model, next)
-                   if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
+               C.cordis:on("context/transform", function(data, ev)
+                   local msgs = data.messages
+                   if msgs[#msgs].role ~= "tool_result" or DONE then return ev.next() end
                    DONE = true
                    assert(C.cordis:get("bus"):waterfall("compact/overflow", {}).res.status == "compacted")
                    local roles = {}
@@ -83,7 +84,8 @@ async fn mid_turn_compaction_puts_the_summary_last() {
                        roles[#roles + 1] = m.compaction and "summary" or m.role
                    end
                    ORDER = table.concat(roles, ",")
-                   return next(table.copy(A:list_messages().data), model)
+                   data.messages = table.copy(A:list_messages().data)
+                   return ev.next(data)
                end)"#,
         )
         .await;

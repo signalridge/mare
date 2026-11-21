@@ -90,19 +90,19 @@ function M.install(ctx, cfg, P, L)
 		ctx.ui:invalidate("left")
 		ctx.ui:invalidate("right")
 	end
-	ctx:on("agent/start", function()
+	ctx:on("turn/started", function()
 		act.running = true
 		redraw()
 	end)
-	ctx:on("agent/end", function()
+	ctx:on("turn/completed", function()
 		act.running, act.queued = false, 0
 		redraw()
 	end)
-	ctx:on("agent/queue", function(ev)
+	ctx:on("queue/changed", function(ev)
 		act.queued = type(ev) == "table" and (#(ev.steer or {}) + #(ev.follow or {})) or 0
 		redraw()
 	end)
-	for ev, d in pairs({ ["agent/child-start"] = true, ["agent/child-end"] = false }) do
+	for ev, d in pairs({ ["subagent/started"] = true, ["subagent/completed"] = false }) do
 		ctx:on(ev, function(e)
 			if type(e) == "table" and e.id then
 				children[e.id] = d or nil

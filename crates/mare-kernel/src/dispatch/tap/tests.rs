@@ -39,16 +39,13 @@ fn poll_once<F: std::future::Future>(future: Pin<&mut F>) -> Poll<F::Output> {
 async fn single_log_assigns_contiguous_seq_and_rotates_epoch_on_session_switch() {
     let log = EventLog::new();
     let mut all = log.open_cursor(Arc::new(|_| Some(true)));
-    let mut only_end = log.open_cursor(Arc::new(|name| Some(name == "agent/end")));
+    let mut only_end = log.open_cursor(Arc::new(|name| Some(name == "turn/completed")));
 
     log.set_session(Some("sess-1".into()));
-    log.admit_json("agent/start", serde_json::json!({"turn_id": "t-1", "text": "hi"})).await.unwrap();
-    log.admit_json(
-        "agent/end",
-        serde_json::json!({"text": "done", "messages": [], "usage": {}, "termination_reason": "completed"}),
-    )
-    .await
-    .unwrap();
+    log.admit_json("turn/started", serde_json::json!({"turn_id": "t-1", "trigger": "prompt"})).await.unwrap();
+    log.admit_json("turn/completed", serde_json::json!({"turn_id": "t-1", "status": "completed", "usage": {}}))
+        .await
+        .unwrap();
 
     let Some(CursorRecord::Event { event: e1, .. }) = all.try_recv().unwrap() else { panic!() };
     let Some(CursorRecord::Event { event: e2, .. }) = all.try_recv().unwrap() else { panic!() };
@@ -114,10 +111,10 @@ async fn lossy_retain_coalesces_while_blocked_and_unretained_counts_dropped() {
     let (handle, mut hcursor) =
         log.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: false, selected: true })));
 
-    log.admit_json("agent/start", serde_json::json!({"turn_id": "t1", "text": "a"})).await.unwrap();
-    log.admit_json("agent/turn-start", serde_json::json!({"turn": 1})).await.unwrap();
-    log.admit_json("agent/notice", serde_json::json!({"level": "info", "text": "n1"})).await.unwrap();
-    log.admit_json("agent/notice", serde_json::json!({"level": "info", "text": "n2"})).await.unwrap();
+    log.admit_json("turn/started", serde_json::json!({"turn_id": "t1", "trigger": "prompt"})).await.unwrap();
+    log.admit_json("step/started", serde_json::json!({"turn_id": "t1", "step_id": "s1", "turn": 1})).await.unwrap();
+    log.admit_json("notice", serde_json::json!({"level": "info", "text": "n1"})).await.unwrap();
+    log.admit_json("notice", serde_json::json!({"level": "info", "text": "n2"})).await.unwrap();
     log.admit_json("status/changed", serde_json::json!({"state": "working", "message": "1", "session": {}, "seq": 1}))
         .await
         .unwrap();
@@ -125,21 +122,20 @@ async fn lossy_retain_coalesces_while_blocked_and_unretained_counts_dropped() {
         .await
         .unwrap();
 
-    let mut req_fut = Box::pin(log.admit_json(
-        "agent/end",
-        serde_json::json!({"text": "ok", "messages": [], "usage": {}, "termination_reason": "completed"}),
-    ));
+    let mut req_fut = Box::pin(
+        log.admit_json("turn/completed", serde_json::json!({"turn_id": "t1", "status": "completed", "usage": {}})),
+    );
     assert!(poll_once(req_fut.as_mut()).is_pending(), "required event must wait when fixed cursor stalls");
 
     // While Required waits, a concurrent Lossy event must yield and count Dropped instead of stealing the slot.
-    log.admit_json("agent/notice", serde_json::json!({"level": "info", "text": "yield-to-req"})).await.unwrap();
+    log.admit_json("notice", serde_json::json!({"level": "info", "text": "yield-to-req"})).await.unwrap();
 
-    assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "agent/start"));
+    assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "turn/started"));
     req_fut.await.unwrap();
-    assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "agent/turn-start"));
+    assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "step/started"));
     assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Dropped { count: 3 }));
     handle.flush_lagged().await.unwrap();
-    assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "agent/end"));
+    assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "turn/completed"));
     let last = hcursor.try_recv().unwrap();
     assert!(
         matches!(last.record, HeadlessRecord::Event(ev) if ev.name == "status/changed" && ev.payload["state"] == "idle")
@@ -214,14 +210,34 @@ async fn stalled_fixed_cursor_fails_only_itself_while_ordinary_cursor_lags_and_p
         log.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
     let mut ord = log.open_cursor(Arc::new(|_| Some(true)));
 
-    log.admit_json("agent/turn-end", serde_json::json!({"n": 1})).await.unwrap();
-    log.admit_json("agent/turn-end", serde_json::json!({"n": 2})).await.unwrap();
-    log.admit_json("agent/turn-end", serde_json::json!({"n": 3})).await.unwrap();
+    log.admit_json(
+        "step/completed",
+        serde_json::json!({"turn_id": "t1", "step_id": "s1", "status": "completed", "n": 1}),
+    )
+    .await
+    .unwrap();
+    log.admit_json(
+        "step/completed",
+        serde_json::json!({"turn_id": "t1", "step_id": "s2", "status": "completed", "n": 2}),
+    )
+    .await
+    .unwrap();
+    log.admit_json(
+        "step/completed",
+        serde_json::json!({"turn_id": "t1", "step_id": "s3", "status": "completed", "n": 3}),
+    )
+    .await
+    .unwrap();
 
     assert!(handle.failed().is_some());
     assert!(hcursor.try_recv().is_none());
 
-    log.admit_json("agent/turn-end", serde_json::json!({"n": 4})).await.unwrap();
+    log.admit_json(
+        "step/completed",
+        serde_json::json!({"turn_id": "t1", "step_id": "s4", "status": "completed", "n": 4}),
+    )
+    .await
+    .unwrap();
     assert!(ord.failure().borrow().is_none());
     let lag = ord.try_recv().unwrap().unwrap();
     assert!(matches!(lag, CursorRecord::Lagged { from_seq: 1, to_seq: 2 }), "got {lag:?}");
@@ -233,7 +249,12 @@ async fn stalled_fixed_cursor_fails_only_itself_while_ordinary_cursor_lags_and_p
     // Rotating away and flushing entries prunes unreachable evicted epochs cleanly.
     log.switch_session(Some("s2".into()));
     log.admit_json("agent/turn-end", serde_json::json!({"n": 5})).await.unwrap();
-    log.admit_json("agent/turn-end", serde_json::json!({"n": 6})).await.unwrap();
+    log.admit_json(
+        "step/completed",
+        serde_json::json!({"turn_id": "t1", "step_id": "s6", "status": "completed", "n": 6}),
+    )
+    .await
+    .unwrap();
     while let Ok(Some(_)) = ord.try_recv() {}
     assert!(log.lock().last_evicted_seq_by_epoch.len() <= 2);
 }
@@ -249,7 +270,12 @@ async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
     log.switch_session(Some("s1".into()));
     let (_, epoch) = log.session_identity();
     for n in 1..=5 {
-        log.admit_json("agent/turn-end", serde_json::json!({"n": n})).await.unwrap();
+        log.admit_json(
+            "step/completed",
+            serde_json::json!({"turn_id": "t1", "step_id": format!("s{n}"), "status": "completed", "n": n}),
+        )
+        .await
+        .unwrap();
     }
     // Ring holds seq 3..=5 (1 and 2 evicted): last_seq = 2 -> replay from 3; last_seq = 1 -> baseline + lagged.
     let mut at_boundary = log.subscribe_cursor(
@@ -283,7 +309,12 @@ async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
     // Even after switching to s2 (only s2#3 fits with capacity 3 after one event), reading at_boundary gets 4,5
     // and does not get s2 events.
     log.switch_session(Some("s2".into()));
-    log.admit_json("agent/turn-end", serde_json::json!({"n": 6})).await.unwrap();
+    log.admit_json(
+        "step/completed",
+        serde_json::json!({"turn_id": "t1", "step_id": "s6", "status": "completed", "n": 6}),
+    )
+    .await
+    .unwrap();
     while let Ok(Some(rec)) = at_boundary.cursor.try_recv() {
         if let CursorRecord::Event { event, .. } = rec {
             assert_eq!(event.session_id.as_deref(), Some("s1"));
@@ -292,7 +323,12 @@ async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
 
     // Evict all remaining s1 entries while `evicted` still anchors `epoch` as an alive cursor.
     for n in 7..=9 {
-        log.admit_json("agent/turn-end", serde_json::json!({"n": n})).await.unwrap();
+        log.admit_json(
+            "step/completed",
+            serde_json::json!({"turn_id": "t1", "step_id": format!("s{n}"), "status": "completed", "n": n}),
+        )
+        .await
+        .unwrap();
     }
     assert!(log.lock().entries.iter().all(|e| e.session_id.as_deref() == Some("s2")));
 
@@ -353,13 +389,23 @@ async fn wire_projector_skips_when_inactive_and_redacts_tap_payload_when_active(
     let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
 
     // Inactive: zero projector invocations.
-    log.admit_json("agent/tool-start", serde_json::json!({ "text": "plain" })).await.unwrap();
+    log.admit_json(
+        "item/started",
+        serde_json::json!({ "item_id": "i1", "item": { "type": "user_message" }, "text": "plain" }),
+    )
+    .await
+    .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0, "inactive registry must not invoke projector");
     let _ = cursor.try_recv().unwrap().unwrap();
 
     // Active: both `wire_json` and ACP-consumed `TapEvent.payload` carry the projected value.
     has_entries.store(true, Ordering::Release);
-    log.admit_json("agent/tool-start", serde_json::json!({ "text": "leak RAW_SECRET_99 here" })).await.unwrap();
+    log.admit_json(
+        "item/started",
+        serde_json::json!({ "item_id": "i2", "item": { "type": "user_message" }, "text": "leak RAW_SECRET_99 here" }),
+    )
+    .await
+    .unwrap();
     assert!(calls.load(Ordering::SeqCst) >= 1);
     let Some(CursorRecord::Event { event, .. }) = cursor.try_recv().unwrap() else {
         panic!("expected event");
@@ -399,12 +445,12 @@ async fn kernel_binds_projector_slot_eagerly_for_pure_rust_admit_and_pending_ret
     let log = kernel.event_log();
     log.set_limits(EventLogLimits { capacity: 1, ..EventLogLimits::default() });
     let (_tap, mut hcursor) = log.open_headless_cursor(Arc::new(|name| {
-        Some(HeadlessSelection { selected: true, required: name == "agent/start" })
+        Some(HeadlessSelection { selected: true, required: name == "turn/started" })
     }));
 
     // Pin capacity=1 with a required entry so `status/changed` is deferred into `pending_retained`,
     // then register the secret before draining and committing the retained entry.
-    log.admit_json("agent/start", serde_json::json!({ "turn_id": "t1" })).await.unwrap();
+    log.admit_json("turn/started", serde_json::json!({ "turn_id": "t1" })).await.unwrap();
     log.admit_json("status/changed", serde_json::json!({ "message": "deferred PURE_RUST_SEC" })).await.unwrap();
     flag.store(true, Ordering::Release);
     let first = hcursor.recv().await.unwrap();
@@ -582,4 +628,59 @@ async fn projected_event_may_fit_when_raw_secret_exceeds_wire_limit() {
         panic!("an event under the wire limit after projection must be admitted");
     };
     assert_eq!(event.payload["text"], "[redacted]");
+}
+
+#[tokio::test]
+async fn turn_scoped_event_requires_non_empty_turn_id_and_preserves_contiguous_seq() {
+    let log = EventLog::new();
+    let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
+
+    let missing = log
+        .admit_json_scoped("probe/turn-ev", serde_json::json!({"ok_flag": true}), Some(mare_protocol::EventScope::Turn))
+        .await;
+    assert!(missing.is_err(), "turn-scoped event without turn_id must fail");
+    assert!(matches!(cursor.try_recv().unwrap(), Some(CursorRecord::Dropped { count: 1 })));
+
+    let empty = log
+        .admit_json_scoped(
+            "probe/turn-ev",
+            serde_json::json!({"turn_id": "   "}),
+            Some(mare_protocol::EventScope::Turn),
+        )
+        .await;
+    assert!(empty.is_err(), "turn-scoped event with blank turn_id must fail");
+    assert!(matches!(cursor.try_recv().unwrap(), Some(CursorRecord::Dropped { count: 1 })));
+
+    // Valid turn-scoped event must still start cleanly at seq = 1 (rejected calls did not burn seq).
+    log.admit_json_scoped(
+        "probe/turn-ev",
+        serde_json::json!({"turn_id": "t-42", "step": 1}),
+        Some(mare_protocol::EventScope::Turn),
+    )
+    .await
+    .unwrap();
+    let rec = cursor.try_recv().unwrap().unwrap();
+    let CursorRecord::Event { event, selected } = rec else { panic!("expected event, got {rec:?}") };
+    assert!(selected);
+    assert_eq!(event.seq, 1);
+    assert_eq!(event.turn_id.as_deref(), Some("t-42"));
+}
+
+#[tokio::test]
+async fn session_scoped_event_does_not_inherit_active_turn_id() {
+    let log = EventLog::new();
+    let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
+
+    log.admit_json("turn/started", serde_json::json!({"turn_id": "t-9", "trigger": "prompt"})).await.unwrap();
+    log.admit_json("notice", serde_json::json!({"level": "info", "text": "hi"})).await.unwrap();
+    log.admit_json("turn/completed", serde_json::json!({"turn_id": "t-9", "status": "completed", "usage": {}}))
+        .await
+        .unwrap();
+
+    let _ = cursor.try_recv().unwrap().unwrap();
+    let CursorRecord::Event { event: notice_ev, .. } = cursor.try_recv().unwrap().unwrap() else {
+        panic!("expected notice event");
+    };
+    assert_eq!(notice_ev.name, "notice");
+    assert_eq!(notice_ev.turn_id, None, "session event without payload.turn_id must not inherit active_turn_id");
 }

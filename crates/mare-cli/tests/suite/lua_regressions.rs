@@ -8,16 +8,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::common::{LineRpc, mare_cmd};
+use crate::common::{ChildGroup, RpcClient, mare_cmd};
 
-struct ChildGuard(Option<Child>);
+struct ChildGuard(Option<ChildGroup>);
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        drop(self.0.take());
     }
 }
 
@@ -78,22 +75,21 @@ fn run_mare_app_ready(plugin_code: &str, faux_script: Option<Value>) -> Value {
         cmd.env("MARE_FAUX_SCRIPT", &script_path);
     }
 
-    let mut child = ChildGuard(Some(cmd.spawn().unwrap()));
-    let inner = child.0.as_mut().unwrap();
+    let mut child = ChildGuard(Some(ChildGroup::spawn(&mut cmd).unwrap()));
+    let inner = &mut child.0.as_mut().unwrap().0;
     let stderr_rx = spawn_drain(inner.stderr.take().unwrap());
-    let mut rpc = LineRpc::new(BufReader::new(inner.stdout.take().unwrap()), inner.stdin.take().unwrap());
+    let mut rpc = RpcClient::new(BufReader::new(inner.stdout.take().unwrap()), inner.stdin.take().unwrap());
 
-    let init = rpc.call("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     assert!(init.get("result").is_some(), "initialize failed: {init}");
 
-    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "shutdown failed: {shutdown}");
 
-    let LineRpc { r: stdout_reader, w: stdin_writer, .. } = rpc;
-    drop(stdin_writer);
+    let stdout_reader = rpc.into_reader().unwrap();
     let _stdout_rx = spawn_drain(stdout_reader);
 
-    let status = wait_child_with_timeout(child.0.as_mut().unwrap(), Duration::from_secs(15));
+    let status = wait_child_with_timeout(&mut child.0.as_mut().unwrap().0, Duration::from_secs(15));
     let stderr = stderr_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
     let status = match status {
         Ok(status) => {
@@ -116,25 +112,17 @@ fn wait_child_timeout_kills_and_reaps_hanging_process() {
         return;
     }
     let exe = std::env::current_exe().unwrap();
-    let mut child = ChildGuard(Some(
-        Command::new(exe)
-            .args([
-                "--exact",
-                "suite::lua_regressions::wait_child_timeout_kills_and_reaps_hanging_process",
-                "--nocapture",
-            ])
-            .env("MARE_TEST_SLEEP_CHILD", "1")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    ));
+    let mut cmd = Command::new(exe);
+    cmd.args(["--exact", "suite::lua_regressions::wait_child_timeout_kills_and_reaps_hanging_process", "--nocapture"])
+        .env("MARE_TEST_SLEEP_CHILD", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let start = Instant::now();
-    let err = wait_child_with_timeout(child.0.as_mut().unwrap(), Duration::from_millis(100)).unwrap_err();
+    let err = wait_child_with_timeout(&mut child.0, Duration::from_millis(100)).unwrap_err();
     assert!(err.contains("did not exit within"), "unexpected error: {err}");
     assert!(start.elapsed() < Duration::from_secs(2), "timeout took too long: {:?}", start.elapsed());
-    assert!(child.0.as_mut().unwrap().try_wait().unwrap().is_some(), "child should be reaped after timeout");
-    child.0.take();
+    assert!(child.0.try_wait().unwrap().is_some(), "child should be reaped after timeout");
 }
 
 #[test]
@@ -145,8 +133,8 @@ return {
 	inject = { "agent", "tools" },
 	apply = function(ctx)
 		local tx, rx = mare.task.channel()
-		ctx:on("agent/message", function(ev)
-			local m = ev and ev.message
+		ctx:on("item/completed", function(ev)
+			local m = ev and ev.item and ev.item.message
 			local txt = m and m.content and m.content[1] and m.content[1].text
 			if type(txt) == "string" and txt:find("[subagent ", 1, true) then
 				tx:send(txt)
@@ -359,7 +347,7 @@ return {
 
 			local tx, rx = mare.task.channel()
 			local ev_got
-			ctx:on("session/transition-finished", function(ev)
+			ctx:on("session/transition-completed", function(ev)
 				ev_got = { kind = "finished", ev = ev }
 				tx:send(true)
 			end)
@@ -437,7 +425,7 @@ return {
 
 			local tx, rx = mare.task.channel()
 			local ev_got
-			ctx:on("session/transition-finished", function(ev)
+			ctx:on("session/transition-completed", function(ev)
 				ev_got = { kind = "finished", ev = ev }
 				tx:send(true)
 			end)

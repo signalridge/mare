@@ -105,22 +105,22 @@ def self_test_public_events(base_dir: Path | None = None) -> None:
     """A bare dispatch of a public event is flagged; through ctx.bus, a comment, or an own
     in-process event, it is not (§14.12 ①)."""
     public = public_events()
-    assert "agent/start" in public, "PUBLIC_EVENTS not read"
+    assert "turn/started" in public, "PUBLIC_EVENTS not read"
     with isolated_temp_dir("mare-public-events-test-", base_dir=base_dir) as directory:
         probe = Path(directory) / "probe.lua"
         probe.write_text(
-            'ctx:emit("agent/start", {})\n'
-            'ctx.bus:emit("agent/start", {})\n'
+            'ctx:emit("turn/started", {})\n'
+            'ctx.bus:emit("turn/started", {})\n'
             'ctx:emit("probe/own", 1)\n'
-            '-- ctx:emit("agent/end")\n'
-            'self.ctx:waterfall("agent/end", v)\n'
-            "ctx:emit('agent/start')\n"  # 6: single quotes
-            'ctx:bail(\n  "agent/end",\n  {}\n)\n'  # 7: across lines
-            'local n = 1 -- ctx:emit("agent/start", {})\n'  # 11: a trailing comment
-            "ctx:emit([[agent/end]])\n"  # 12: a long string (the call above takes lines 7-10)
-            'ctx:get("bus"):emit("agent/start", {})\n'  # 13: the same public bus by name
-            "self.ctx:get('bus'):emit('agent/end', {})\n"  # 14: single quotes
-            'ctx:get("other"):emit("agent/start", {})\n'  # 15: still a bare dispatch
+            '-- ctx:emit("turn/completed")\n'
+            'self.ctx:waterfall("turn/completed", v)\n'
+            "ctx:emit('turn/started')\n"  # 6: single quotes
+            'ctx:bail(\n  "turn/completed",\n  {}\n)\n'  # 7: across lines
+            'local n = 1 -- ctx:emit("turn/started", {})\n'  # 11: a trailing comment
+            "ctx:emit([[turn/completed]])\n"  # 12: a long string (the call above takes lines 7-10)
+            'ctx:get("bus"):emit("turn/started", {})\n'  # 13: the same public bus by name
+            "self.ctx:get('bus'):emit('turn/completed', {})\n"  # 14: single quotes
+            'ctx:get("other"):emit("turn/started", {})\n'  # 15: still a bare dispatch
         )
         lines = [
             error.split(":")[1]

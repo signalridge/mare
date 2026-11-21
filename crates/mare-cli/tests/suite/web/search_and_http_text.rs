@@ -246,17 +246,13 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     std::fs::create_dir_all(home.path().join("config")).unwrap();
     std::fs::write(home.path().join("config/init.lua"), r#"mare.plugin("web-fetch-http", { enabled = false })"#)
         .unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
         .env("MARE_HOME", home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
-    let init_no_cb = rpc.call("initialize", json!({ "capabilities": { "callbacks": false } }), |_| json!(null));
+    let init_no_cb = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": false } }), |_| json!(null));
     let methods = init_no_cb["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in ["web.list_providers", "web.search", "web.fetch", "web.register_search", "web.register_fetch"] {
         assert!(methods.iter().any(|v| v == m), "missing {m}: {methods:?}");
@@ -267,18 +263,20 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     assert_eq!(init_no_cb["result"]["capabilities"]["callbacks"]["callbacks"], false);
 
     let no_cb_err =
-        rpc.call("web.register_fetch", json!({ "provider_id": "rpc-fetch", "callbacks": ["fetch"] }), |_| json!(null));
+        rpc.call_raw("web.register_fetch", json!({ "provider_id": "rpc-fetch", "callbacks": ["fetch"] }), |_| {
+            json!(null)
+        });
     assert_eq!(no_cb_err["error"]["data"]["code"], json!("unsupported"), "{no_cb_err}");
 
-    let init = rpc.call("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
     assert_eq!(init["result"]["capabilities"]["callbacks"]["callbacks"], true);
 
     assert_eq!(
-        rpc.call("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"],
+        rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"],
         json!({ "data": [], "reason": "unavailable" })
     );
 
-    let confined_claim = rpc.call(
+    let confined_claim = rpc.call_raw(
         "web.register_fetch",
         json!({ "provider_id": "bad-confined", "unconfined": false, "callbacks": ["fetch"] }),
         |_| json!(null),
@@ -286,21 +284,23 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     assert_eq!(confined_claim["error"]["data"]["code"], json!("invalid_arguments"), "{confined_claim}");
 
     let reg_fetch =
-        rpc.call("web.register_fetch", json!({ "provider_id": "rpc-fetch", "callbacks": ["fetch"] }), |_| json!(null));
+        rpc.call_raw("web.register_fetch", json!({ "provider_id": "rpc-fetch", "callbacks": ["fetch"] }), |_| {
+            json!(null)
+        });
     let fetch_reg_id = reg_fetch["result"]["registration_id"].as_str().expect("registration_id").to_string();
     let reg_search =
-        rpc.call("web.register_search", json!({ "provider_id": "rpc-search", "callbacks": ["search"] }), |_| {
+        rpc.call_raw("web.register_search", json!({ "provider_id": "rpc-search", "callbacks": ["search"] }), |_| {
             json!(null)
         });
     let search_reg_id = reg_search["result"]["registration_id"].as_str().expect("registration_id").to_string();
 
-    let providers = rpc.call("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
+    let providers = rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
     assert_eq!(
         providers,
         json!({ "data": [{ "provider_id": "rpc-fetch", "available": true, "unconfined": true, "selected": true }] })
     );
 
-    let fetched = rpc.call("web.fetch", json!({ "url": "https://example.test/page" }), |req| {
+    let fetched = rpc.call_raw("web.fetch", json!({ "url": "https://example.test/page" }), |req| {
         assert_eq!(req["method"], "callback.call");
         assert_eq!(req["params"]["registration_id"], fetch_reg_id);
         assert_eq!(req["params"]["callback"], "fetch");
@@ -315,7 +315,7 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     assert_eq!(fetched["result"]["content"], "hello from rpc");
     assert_eq!(fetched["result"]["url"], "https://example.test/final");
 
-    let searched = rpc.call("web.search", json!({ "queries": ["rust", "lua"] }), |req| {
+    let searched = rpc.call_raw("web.search", json!({ "queries": ["rust", "lua"] }), |req| {
         assert_eq!(req["method"], "callback.call");
         assert_eq!(req["params"]["registration_id"], search_reg_id);
         assert_eq!(req["params"]["callback"], "search");
@@ -346,17 +346,16 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     assert_eq!(cancel_reply["error"]["data"]["code"], json!("cancelled"), "{cancel_reply}");
 
     assert_eq!(
-        rpc.call("registrations.release", json!({ "registration_id": fetch_reg_id }), |_| json!(null))["result"]["removed"],
-        true
+        rpc.call_raw("registrations.release", json!({ "registration_id": fetch_reg_id }), |_| json!(null))["result"],
+        json!({})
     );
     assert_eq!(
-        rpc.call("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"]["data"],
+        rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"]["data"],
         json!([])
     );
 
-    assert_eq!(rpc.call("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
+    rpc.wait_exit();
 }
 
 #[tokio::test]
@@ -491,34 +490,29 @@ async fn web_rpc_builtin_http_text_works_by_default() {
     server.route("/page", vec![resp_with(200, "text/html; charset=utf-8", "<h1>Hello</h1><p>World</p>")]);
 
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
         .env("MARE_HOME", home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
-    let _init = rpc.call("initialize", json!({}), |_| json!(null));
-    let providers = rpc.call("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
+    let _init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let providers = rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
     assert_eq!(
         providers,
         json!({ "data": [{ "provider_id": "http-text", "available": true, "unconfined": false, "selected": true }] })
     );
 
-    let ok_fetch = rpc.call("web.fetch", json!({ "url": format!("{}/page", server.base) }), |_| json!(null));
+    let ok_fetch = rpc.call_raw("web.fetch", json!({ "url": format!("{}/page", server.base) }), |_| json!(null));
     let content = ok_fetch["result"]["content"].as_str().unwrap_or("");
     assert!(content.contains("Hello") && content.contains("World"), "{ok_fetch}");
 
-    let blocked = rpc.call("web.fetch", json!({ "url": "https://user:pass@127.0.0.1/secret" }), |_| json!(null));
+    let blocked = rpc.call_raw("web.fetch", json!({ "url": "https://user:pass@127.0.0.1/secret" }), |_| json!(null));
     let err_msg = blocked["error"]["message"].as_str().unwrap_or("");
     assert!(err_msg.contains("WEB_BLOCKED_URL"), "{blocked}");
 
-    assert_eq!(rpc.call("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
+    rpc.wait_exit();
 }
 
 #[test]
@@ -528,51 +522,45 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
     std::fs::create_dir_all(home.join("config")).unwrap();
     std::fs::write(home.join("config/init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--yolo", "--no-session", "--rpc"])
-        .env("MARE_HOME", &home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let mut cmd = mare_cmd();
+    cmd.args(["--yolo", "--no-session", "--rpc"]).env("MARE_HOME", &home).stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in ["web.list_providers", "web.search", "web.fetch"] {
         assert!(methods.iter().any(|v| v == m), "missing {m}: {methods:?}");
     }
     for old in ["web.providers", "web.selection"] {
         assert!(!methods.iter().any(|v| v == old), "removed {old} must not be advertised: {methods:?}");
-        let err = c.call(old, json!({ "kind": "fetch" }), |_| json!(null));
+        let err = c.call_raw(old, json!({ "kind": "fetch" }), |_| json!(null));
         assert_eq!(err["error"]["code"], json!(-32601), "{old} must return method_not_found: {err}");
     }
 
-    let providers = c.call("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null));
+    let providers = c.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null));
     let data = providers["result"]["data"].as_array().unwrap();
     assert_eq!(data.len(), 1, "{providers}");
     assert_eq!(data[0]["provider_id"], json!("http-text"));
     assert_eq!(data[0]["selected"], json!(true));
     assert_eq!(data[0]["available"], json!(true));
 
-    let bad_fetch = c.call("web.fetch", json!({ "url": "https://example.test", "extra": 1 }), |_| json!(null));
+    let bad_fetch = c.call_raw("web.fetch", json!({ "url": "https://example.test", "extra": 1 }), |_| json!(null));
     assert_eq!(bad_fetch["error"]["data"]["code"], json!("invalid_arguments"), "{bad_fetch}");
 
-    let bad_timeout = c.call("web.fetch", json!({ "url": "https://example.test", "timeout_ms": 0 }), |_| json!(null));
+    let bad_timeout =
+        c.call_raw("web.fetch", json!({ "url": "https://example.test", "timeout_ms": 0 }), |_| json!(null));
     assert_eq!(bad_timeout["error"]["data"]["code"], json!("invalid_arguments"), "{bad_timeout}");
 
     let bad_timeout_high =
-        c.call("web.fetch", json!({ "url": "https://example.test", "timeout_ms": 300_001 }), |_| json!(null));
+        c.call_raw("web.fetch", json!({ "url": "https://example.test", "timeout_ms": 300_001 }), |_| json!(null));
     assert_eq!(bad_timeout_high["error"]["data"]["code"], json!("invalid_arguments"), "{bad_timeout_high}");
 
-    let empty_queries = c.call("web.search", json!({ "queries": [] }), |_| json!(null));
+    let empty_queries = c.call_raw("web.search", json!({ "queries": [] }), |_| json!(null));
     assert_eq!(empty_queries["error"]["data"]["code"], json!("invalid_arguments"), "{empty_queries}");
 
-    let missing_search = c.call("web.search", json!({ "queries": ["hello"] }), |_| json!(null));
+    let missing_search = c.call_raw("web.search", json!({ "queries": ["hello"] }), |_| json!(null));
     assert_eq!(missing_search["error"]["data"]["code"], json!("unavailable"), "{missing_search}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 
     // Case 1: without peer.allow granting `web.*`, a real PeerClient on the UNIX socket is refused.
     {
@@ -635,7 +623,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
         std::fs::create_dir_all(peer_home.join("config/plugins/web-err-probe")).unwrap();
         std::fs::write(
             peer_home.join("config/init.lua"),
-            r#"mare.setup { model = "faux/echo", peer = { allow = { "web.register_fetch", "web.register_search", "web.list_providers", "web.fetch", "web.search", "registrations.release", "services.call" } } }"#,
+            r#"mare.setup { model = "faux/echo", peer = { allow = { "web.register_fetch", "web.register_search", "web.list_providers", "web.fetch", "web.search", "registrations.release" } } }"#,
         )
         .unwrap();
         std::fs::write(
@@ -683,11 +671,8 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
             "WEB_INVALID_RESULT must map to invalid_result: {inv_res}"
         );
 
-        let svc_err = host.call_err(
-            "services.call",
-            json!({ "service": "web", "method": "fetch", "arguments": { "url": "http://93.184.216.34/plain" } }),
-        );
-        assert_eq!(host.approvals.len(), 1, "services.call web.fetch must ask primary approval: {svc_err}");
+        let svc_err = host.call_err("web.fetch", json!({ "url": "http://93.184.216.34/plain" }));
+        assert_eq!(host.approvals.len(), 1, "web.fetch must ask primary approval: {svc_err}");
         assert!(svc_err["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"), "{svc_err}");
 
         let mut peer = crate::common::rpc::PeerClient::connect(&peer_home, host.pid());
@@ -709,7 +694,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
             "peer registration missing from web.list_providers: {listed}"
         );
         let unreg = peer.call("registrations.release", json!({ "registration_id": peer_reg_id }));
-        assert!(unreg.get("error").is_none(), "permitted peer must unregister its provider: {unreg}");
+        assert_eq!(unreg["result"], json!({}), "permitted peer must release its provider: {unreg}");
 
         let peer_ro_local = peer.call("web.fetch", json!({ "url": "http://127.0.0.1:1/plain" }));
         assert!(
@@ -798,7 +783,7 @@ mare.setup { model = "faux/echo", peer = { allow = { "web.register_fetch", "web.
         "{over_cap}"
     );
     for reg_id in limit_regs {
-        assert_eq!(host.call("registrations.release", json!({ "registration_id": reg_id }))["removed"], json!(true));
+        assert_eq!(host.call("registrations.release", json!({ "registration_id": reg_id })), json!({}));
     }
 
     // 3. Callback timeout -> timed_out (`WEB_CALLBACK_TIMEOUT`).
@@ -815,10 +800,7 @@ mare.setup { model = "faux/echo", peer = { allow = { "web.register_fetch", "web.
     assert_eq!(to_err["data"]["code"], json!("timed_out"), "{to_err}");
     assert!(to_err["message"].as_str().unwrap_or("").contains("WEB_CALLBACK_TIMEOUT"), "{to_err}");
     let to_reg_id = reg_to["result"]["registration_id"].as_str().expect("registration_id");
-    assert_eq!(
-        peer_to.call("registrations.release", json!({ "registration_id": to_reg_id }))["result"]["removed"],
-        json!(true)
-    );
+    assert_eq!(peer_to.call("registrations.release", json!({ "registration_id": to_reg_id }))["result"], json!({}));
     drop(peer_to);
 
     // 4. Client disconnect while callback.call is in flight -> unavailable (`WEB_CALLBACK_DISCONNECTED`).

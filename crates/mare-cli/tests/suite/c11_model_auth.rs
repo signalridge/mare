@@ -74,16 +74,16 @@ fn rpc_empty_openai_api_key_is_not_configured_and_login_needs_ui() {
 
 #[test]
 fn rpc_login_prompts_for_the_key_through_ui_input() {
-    use std::{cell::RefCell, rc::Rc};
+    use std::sync::{Arc, Mutex};
 
     const KEY: &str = "sk-test-ui-secret-1234567890";
     let root = tempfile::tempdir().unwrap();
     let mut client = rpc_login_client(root.path());
-    let prompts: Rc<RefCell<Vec<Value>>> = Rc::default();
+    let prompts: Arc<Mutex<Vec<Value>>> = Arc::default();
     let seen = prompts.clone();
     client.on_method = Some(Box::new(move |client, msg| {
         if msg["method"] == "ui.input" {
-            seen.borrow_mut().push(msg["params"].clone());
+            seen.lock().unwrap().push(msg["params"].clone());
             client.send(json!({ "id": msg["id"], "result": { "text": KEY } }));
             return true;
         }
@@ -92,7 +92,7 @@ fn rpc_login_prompts_for_the_key_through_ui_input() {
     client.call("initialize", json!({ "capabilities": { "ui": true } }));
 
     assert_eq!(client.call("llm.login", json!({ "provider": "openai", "method": "api_key" })), json!({}));
-    let prompts = prompts.borrow();
+    let prompts = prompts.lock().unwrap();
     assert_eq!(prompts.len(), 1, "{prompts:?}");
     assert!(prompts[0]["title"].as_str().unwrap().to_lowercase().contains("openai"), "{}", prompts[0]);
     assert_eq!(prompts[0]["secret"], true, "{}", prompts[0]);
@@ -116,15 +116,15 @@ fn rpc_login_prompts_for_the_key_through_ui_input() {
 
 #[test]
 fn rpc_login_cancelled_in_the_ui_leaves_no_credential() {
-    use std::{cell::RefCell, rc::Rc};
+    use std::sync::{Arc, Mutex};
 
     let root = tempfile::tempdir().unwrap();
     let mut client = rpc_login_client(root.path());
-    let prompts: Rc<RefCell<Vec<Value>>> = Rc::default();
+    let prompts: Arc<Mutex<Vec<Value>>> = Arc::default();
     let seen = prompts.clone();
     client.on_method = Some(Box::new(move |client, msg| {
         if msg["method"] == "ui.input" {
-            seen.borrow_mut().push(msg["params"].clone());
+            seen.lock().unwrap().push(msg["params"].clone());
             client.send(json!({ "id": msg["id"], "result": { "text": null } }));
             return true;
         }
@@ -134,7 +134,7 @@ fn rpc_login_cancelled_in_the_ui_leaves_no_credential() {
 
     let error = client.call_err("llm.login", json!({ "provider": "openai", "method": "api_key" }));
     assert_eq!(error["data"]["code"], "llm.login_failed", "{error}");
-    assert_eq!(prompts.borrow().len(), 1, "login must reach the UI prompt");
+    assert_eq!(prompts.lock().unwrap().len(), 1, "login must reach the UI prompt");
     assert_eq!(rpc_openai_provider(&mut client)["logged_in"], false);
     assert!(!root.path().join("home/config/auth.json").exists(), "cancelled login wrote auth.json");
     client.shutdown_and_wait();
@@ -479,7 +479,6 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
 /// and `cycleable` arrives as true and as false.
 #[test]
 fn c11_get_model_by_ref_over_real_rpc() {
-    use std::io::BufReader;
     use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
@@ -504,21 +503,17 @@ fn c11_get_model_by_ref_over_real_rpc() {
         "#,
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "probe/ready-model"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "probe/ready-model"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({}), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let session = init["result"]["session_id"].clone();
     assert!(session.is_string(), "{init}");
-    let get = |rpc: &mut LineRpc<_, _>, params: Value| {
-        let r = rpc.call("llm.get_model", params, |_| json!(null));
+    let get = |rpc: &mut RpcClient, params: Value| {
+        let r = rpc.call_raw("llm.get_model", params, |_| json!(null));
         assert!(r["error"].is_null(), "{r}");
         r["result"].clone()
     };
@@ -537,27 +532,26 @@ fn c11_get_model_by_ref_over_real_rpc() {
     );
     let unlisted = get(&mut rpc, json!({ "session_id": session, "ref": "probe/unlisted-1" }));
     assert_eq!(unlisted["ref"], "probe/unlisted-1", "{unlisted}");
-    let listed = rpc.call("llm.list_models", json!({}), |_| json!(null));
+    let listed = rpc.call_raw("llm.list_models", json!({}), |_| json!(null));
     let refs: Vec<&str> =
         listed["result"]["data"].as_array().unwrap().iter().filter_map(|m| m["ref"].as_str()).collect();
     assert!(!refs.contains(&"probe/secret-model") && !refs.contains(&"probe/unlisted-1"), "{refs:?}");
     let unknown =
-        rpc.call("llm.get_model", json!({ "session_id": session, "ref": "nowhere/missing" }), |_| json!(null));
+        rpc.call_raw("llm.get_model", json!({ "session_id": session, "ref": "nowhere/missing" }), |_| json!(null));
     assert_eq!(unknown["error"]["data"]["code"], "llm.unknown_model", "{unknown}");
     assert_eq!(get(&mut rpc, json!({ "session_id": session }))["ref"], "probe/ready-model", "selection unchanged");
-
     // Retired option keys are rejected at the RPC boundary, before changing the selection.
     for (method, params) in [
         ("llm.set_model", json!({ "session_id": session, "ref": "probe/selected-model", "scope": "session" })),
         ("llm.set_effort", json!({ "session_id": session, "effort": "high", "persistence": "session" })),
         ("llm.set_effort", json!({ "session_id": session, "effort": "high", "scope": "session" })),
     ] {
-        let rejected = rpc.call(method, params, |_| json!(null));
+        let rejected = rpc.call_raw(method, params, |_| json!(null));
         assert_eq!(rejected["error"]["code"], -32602, "{method}: {rejected}");
         assert_eq!(rejected["error"]["data"]["code"], "invalid_arguments", "{method}: {rejected}");
     }
     assert_eq!(get(&mut rpc, json!({ "session_id": session }))["ref"], "probe/ready-model");
-    let selected = rpc.call(
+    let selected = rpc.call_raw(
         "llm.set_model",
         json!({ "session_id": session, "ref": "probe/selected-model", "target": "session" }),
         |_| json!(null),
@@ -566,10 +560,9 @@ fn c11_get_model_by_ref_over_real_rpc() {
     assert_eq!(selected["result"]["ref"], "probe/selected-model", "{selected}");
     assert_eq!(get(&mut rpc, json!({ "session_id": session }))["ref"], "probe/selected-model");
 
-    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown["error"].is_null(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
 }
 
 /// Real RPC (`mare --rpc`, no `capabilities.ui`): `llm.login` without an explicit key fails closed
@@ -577,14 +570,13 @@ fn c11_get_model_by_ref_over_real_rpc() {
 /// adapter.
 #[test]
 fn c11_headless_login_and_usage_over_real_rpc() {
-    use std::io::BufReader;
     use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
     std::fs::write(
         home.path().join("config/plugins/probe.lua"),
         r#"
-        return { name = "probe", inject = { "llm", "bus", "usage" }, apply = function(ctx)
+        return { name = "probe", inject = { "llm", "usage" }, apply = function(ctx)
             ctx.llm:register_provider({
                 name = "fakeauth",
                 label = "Fake Auth",
@@ -593,43 +585,83 @@ fn c11_headless_login_and_usage_over_real_rpc() {
                 login = function(io) ctx.llm:login_api_key("fakeauth", "Fake API key", io) end,
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
             })
-            ctx.bus:emit("llm/rate-limits", {
-                provider = "fakeauth",
-                limits = { primary = { used_percent = 42, window_minutes = 60 }, credits = "unlimited" },
-            })
         end }
         "#,
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({}), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let session = init["result"]["session_id"].clone();
     assert!(session.is_string(), "{init}");
 
-    let login = rpc.call("llm.login", json!({ "provider": "fakeauth" }), |_| json!(null));
+    let login = rpc.call_raw("llm.login", json!({ "provider": "fakeauth" }), |_| json!(null));
     assert!(login["error"].is_object(), "headless rpc login must fail without UI: {login}");
     let err_msg = login["error"]["message"].as_str().unwrap_or("");
     assert!(err_msg.contains("connected UI"), "{login}");
 
-    let usage = rpc.call("usage.get", json!({ "session_id": session }), |_| json!(null));
+    let usage = rpc.call_raw("usage.get", json!({ "session_id": session }), |_| json!(null));
     assert!(usage["error"].is_null(), "{usage}");
     let res = &usage["result"];
-    assert_eq!(res["rate_limits"]["fakeauth"]["primary"]["used_percent"], 42, "{usage}");
-    assert_eq!(res["rate_limits"]["fakeauth"]["credits"], "unlimited", "{usage}");
     assert_eq!(res["totals"]["requests"], 0, "{usage}");
     assert_eq!(res["context_tokens"], 0, "{usage}");
 
-    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown["error"].is_null(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
+
+    // Also verify `rate_limits` projection over JSON-RPC when `llm/rate-limits` arrives from root.
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"C.cordis:get("bus"):emit("llm/rate-limits", {
+                provider = "fakeauth",
+                limits = { primary = { used_percent = 42, window_minutes = 60 }, credits = "unlimited" },
+            })"#,
+        )
+        .await;
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (srv_r, srv_w) = tokio::io::split(server_io);
+        let (cli_r, mut cli_w) = tokio::io::split(client_io);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let stop_c = stop.clone();
+        let srv_task = tokio::task::spawn_local(mare_cli::rpc::serve(h.clone(), srv_r, srv_w, true, async move {
+            stop_c.cancelled().await;
+        }));
+        let mut lines = tokio::io::BufReader::new(cli_r).lines();
+        let mut next_id = 0u64;
+        let mut call = async |method: &str, params: Value| -> Value {
+            next_id += 1;
+            let id = next_id;
+            let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            cli_w.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+            cli_w.flush().await.unwrap();
+            loop {
+                let line = lines.next_line().await.unwrap().unwrap();
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                if msg["id"] == id {
+                    return msg;
+                }
+            }
+        };
+        let init = call("initialize", json!({})).await;
+        let sid = init["result"]["session_id"].clone();
+        let usage = call("usage.get", json!({ "session_id": sid })).await;
+        assert!(usage["error"].is_null(), "{usage}");
+        assert_eq!(usage["result"]["rate_limits"]["fakeauth"]["primary"]["used_percent"], 42, "{usage}");
+        assert_eq!(usage["result"]["rate_limits"]["fakeauth"]["credits"], "unlimited", "{usage}");
+        call("shutdown", json!({})).await;
+        drop((cli_w, lines));
+        stop.cancel();
+        let _ = srv_task.await;
+        h.shutdown().await;
+    }));
 }

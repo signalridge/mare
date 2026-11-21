@@ -880,7 +880,7 @@ return {{
             end
             return nil
         end
-        ctx:on("session/start", function(e)
+        ctx:on("session/started", function(e)
             mare.g.SESSION_START_EVENTS[#mare.g.SESSION_START_EVENTS + 1] = e
         end)
     end,
@@ -979,7 +979,7 @@ return {
             orig_set(spec)
             error("injected post-publish failure", 0)
         end
-        ctx:on("session/start", function(e)
+        ctx:on("session/started", function(e)
             local t = mare.g.SESSION_START_EVENTS or {}
             t[#t + 1] = e
             mare.g.SESSION_START_EVENTS = t

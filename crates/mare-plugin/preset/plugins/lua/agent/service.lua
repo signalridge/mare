@@ -212,24 +212,6 @@ end
 local function publish_end(s, res, turn_id)
 	local ended_token = s.A.token
 	res.turn_id = turn_id
-	-- `agent/end` dispatches still running (an end listener may run a whole nested prompt).
-	s.settling = s.settling + 1
-	do
-		local _guard <close> = setmetatable({}, {
-			__close = function()
-				s.settling = s.settling - 1
-			end,
-		})
-		s.ctx.bus:emit("agent/end", res)
-	end
-	-- Cancelled end listeners cannot immediately restart an automatic chain. Once
-	-- that boundary settles, a later explicit resume may use idle admission again.
-	if s.A.token == ended_token and ended_token and ended_token:is_cancelled() and not s.A.busy then
-		s.A.token = nil
-	end
-	-- After every end listener returned: busy when another run, or an outer end dispatch, is
-	-- still in progress (listeners wanting "idle" wait for busy == false).
-	s.ctx.bus:emit("agent/settled", { turn_id = turn_id, busy = s.A.busy or s.settling > 0 })
 	local live = s.turns_live[turn_id]
 	s.turns_live[turn_id] = nil
 	local status = (
@@ -239,6 +221,37 @@ local function publish_end(s, res, turn_id)
 	)
 			and "cancelled"
 		or ((res.error and res.error ~= "") and "failed" or "completed")
+	-- `turn/completed` dispatches still running (a listener may run a whole nested prompt).
+	s.settling = s.settling + 1
+	do
+		local _guard <close> = setmetatable({}, {
+			__close = function()
+				s.settling = s.settling - 1
+			end,
+		})
+		s.ctx.bus:emit("turn/completed", {
+			turn_id = turn_id,
+			status = status,
+			termination_reason = res.termination_reason,
+			text = res.text,
+			structured = res.structured,
+			usage = res.usage,
+			error = res.error,
+			error_kind = res.error_kind,
+			not_sent = res.not_sent,
+		})
+	end
+	if not s.A.busy and s.A.turn_id == turn_id then
+		s.A.turn_id = nil
+	end
+	-- Cancelled end listeners cannot immediately restart an automatic chain. Once
+	-- that boundary settles, a later explicit resume may use idle admission again.
+	if s.A.token == ended_token and ended_token and ended_token:is_cancelled() and not s.A.busy then
+		s.A.token = nil
+	end
+	-- After every end listener returned: busy when another run, or an outer end dispatch, is
+	-- still in progress (listeners wanting "idle" wait for busy == false).
+	s.ctx.bus:emit("agent/settled", { turn_id = turn_id, busy = s.A.busy or s.settling > 0 })
 	local record = {
 		turn_id = turn_id,
 		status = status,
@@ -283,7 +296,6 @@ local function finalize_turn(s, run_session_id, ok, res, turn_id)
 	s.A.busy = false
 	if not ok then
 		res = outcome.failure(res)
-		s.ctx.bus:emit("agent/error", { error = res.error })
 	end
 	wakeup.park_failed_inputs(s, res)
 	publish_end(s, res, turn_id)
@@ -312,12 +324,13 @@ local function finish_prompt(s, text, opts, turn_id)
 	local ok, res = pcall(function()
 		-- `source`: who sent a prompt that isn't the user's (e.g. "peer": another session's
 		-- message) — listeners that count user turns (jobs' wake-up limit) skip those
-		s.ctx.bus:emit("agent/start", {
+		s.ctx.bus:emit("turn/started", {
+			turn_id = turn_id,
+			trigger = opts.source or (opts.queued and "queued") or "prompt",
 			text = text and mare.projection.project(text),
 			images = opts.images and mare.projection.project(opts.images),
 			content = opts.content and mare.projection.project(opts.content),
 			image_markers = opts.image_markers and mare.projection.project(opts.image_markers),
-			turn_id = turn_id,
 			source = opts.source,
 		})
 		if opts.queued then
@@ -387,6 +400,14 @@ local function validate_tools_opt(tools)
 	return nil
 end
 
+local function route_frontend(s, op, text, opts)
+	local routed = s.ctx.bus:bail("agent/frontend-route", { op = op, text = text, opts = opts })
+	if type(routed) == "table" and routed.handled then
+		return true, routed.result
+	end
+	return false
+end
+
 local function agent_prompt(s, _, _, raw_input, opts)
 	local lib = require("mare_lib")
 	local expected
@@ -430,6 +451,10 @@ local function agent_prompt(s, _, _, raw_input, opts)
 	local failure = poison_reason()
 	if failure then
 		error(failure, 0)
+	end
+	local handled, routed = route_frontend(s, "prompt", text, run_opts)
+	if handled then
+		return routed
 	end
 
 	local skey, fp, pending_entry, pending_guard
@@ -563,7 +588,6 @@ local function agent_prompt(s, _, _, raw_input, opts)
 			settle_err(err)
 			error(err, 0)
 		end
-		s.ctx.bus:emit("agent/steer", { text = mare.projection.project(text) })
 		if not s.A.busy then
 			wakeup.wake_pending(s)
 		end
@@ -635,6 +659,10 @@ local function agent_continue(s, self, caller, opts)
 	if failure then
 		error(failure, 0)
 	end
+	local handled, routed = route_frontend(s, "continue", nil, opts)
+	if handled then
+		return routed
+	end
 	if session_moved(s, expected) then
 		lib.fail("stale_session", SESSION_MOVED)
 	end
@@ -672,7 +700,7 @@ local function agent_continue(s, self, caller, opts)
 		s.ctx.host_internal:mark_committed()
 	end
 	s.ctx:spawn(function()
-		s.ctx.bus:emit("agent/start", { text = nil, continue = not run_opts.queued or nil, turn_id = turn_id })
+		s.ctx.bus:emit("turn/started", { turn_id = turn_id, trigger = run_opts.queued and "queued" or "continue" })
 		local ok, res = pcall(s.run, nil, run_opts)
 		finalize_turn(s, run_session_id, ok, res, turn_id)
 	end)
@@ -705,6 +733,10 @@ local function agent_steer(s, _, _, raw_input, opts)
 	local media_err, media_cap = s.check_media_support(run_opts)
 	if media_err then
 		lib.fail("unsupported", media_err, { capability = media_cap })
+	end
+	local handled, routed = route_frontend(s, "steer", text, run_opts)
+	if handled then
+		return routed
 	end
 	local skey, fp
 	if rid then
@@ -753,7 +785,6 @@ local function agent_steer(s, _, _, raw_input, opts)
 	if not input_id then
 		error(err, 0)
 	end
-	s.ctx.bus:emit("agent/steer", { text = mare.projection.project(text) })
 	if not s.A.busy then
 		wakeup.wake_pending(s)
 	end
@@ -830,7 +861,6 @@ local function agent_queue_custom(s, _, _, msg, mode, opts)
 		if not eid then
 			error(err, 0)
 		end
-		s.ctx.bus:emit("agent/steer", { text = mare.projection.project(text) })
 		return eid
 	else
 		error("invalid custom queue mode: " .. tostring(mode), 0)
@@ -874,6 +904,12 @@ local function agent_cancel(s, _, _, opts)
 	local mode = opts.mode or "cancel"
 	if mode ~= "cancel" and mode ~= "halt" then
 		require("mare_lib").fail("invalid_arguments", "mode must be `cancel` or `halt`")
+	end
+	if mode == "cancel" then
+		local handled, routed = route_frontend(s, "cancel", nil, opts)
+		if handled then
+			return routed
+		end
 	end
 	local clear_queue = mode == "halt" and opts.clear_queue == true or (mode == "cancel" and opts.clear_queue ~= false)
 	local skey, fp
@@ -1242,8 +1278,8 @@ return function(D)
 	end)
 	-- compaction finished: the built-in compact signals every release (`compact/idle`, which
 	-- covers summarize_only and early exits); a replacement compact service signals through the
-	-- public `compact/after`. Waking is idempotent, so both arriving runs the pending work once.
-	s.ctx:on("compact/after", function()
+	-- public `compact/completed`. Waking is idempotent, so both arriving runs the pending work once.
+	s.ctx:on("compact/completed", function()
 		wakeup.wake_pending(s)
 	end)
 	s.ctx:on("compact/idle", function()
@@ -1264,6 +1300,9 @@ return function(D)
 		agent = agent,
 		on_restore = function()
 			wakeup.park_existing_inputs(s)
+		end,
+		route_frontend = function(op, text, opts)
+			return route_frontend(s, op, text, opts)
 		end,
 	})
 	require("agent.service_events")({

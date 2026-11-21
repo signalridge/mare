@@ -2,7 +2,7 @@
 //! the notice style of the `ui` plugin (`mare.ui.Notice`, error level) and the text goes back
 //! into the input box, in front of anything typed since (Claude Code restores a hook-blocked
 //! prompt; Kimi `cache-hint-controller.ts` `restoreInput`). The Lua side does the same for
-//! refusals that come from the agent (`agent/end {not_sent}`); this is the frontend's own case,
+//! refusals that come from the agent (`turn/completed {not_sent}`); this is the frontend's own case,
 //! Enter while startup is in progress or blocked.
 
 use mare_shared::style::{Line, Span, Theme};

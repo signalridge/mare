@@ -1,6 +1,5 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -10,7 +9,7 @@ use serde_json::{Value, json};
 fn spawn_rpc_markdown_client(
     plugin_file: &str,
     plugin_lua: &str,
-) -> (tempfile::TempDir, crate::common::rpc::RpcClient, String, Rc<RefCell<Vec<Value>>>) {
+) -> (tempfile::TempDir, crate::common::rpc::RpcClient, String, Arc<Mutex<Vec<Value>>>) {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let work = temp.path().join("work");
@@ -22,16 +21,16 @@ fn spawn_rpc_markdown_client(
     let env = BTreeMap::from([("MARE_HOME".to_string(), home.display().to_string())]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--no-session", "--yolo", "--model", "faux/echo"], &env, &work);
-    let notifications: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
-    let notes_clone = notifications.clone();
+    let notifications: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let notes_clone = Arc::clone(&notifications);
     client.on_method = Some(Box::new(move |_, msg| {
         if msg.get("method").and_then(Value::as_str) == Some("ui.markdown_changed") {
-            notes_clone.borrow_mut().push(msg["params"].clone());
+            notes_clone.lock().unwrap().push(msg["params"].clone());
             return true;
         }
         false
     }));
-    let init = client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    let init = client.call("initialize", json!({ "protocolVersion": "3.0" }));
     let session_id = init["session_id"].as_str().expect("initialize must include session_id").to_string();
     (temp, client, session_id, notifications)
 }
@@ -101,7 +100,7 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
     let lua = format!(
         "return {{name='presentation-fixture',inject={{'ui','session'}},apply=function(ctx)\n\
         ctx:on('ui/caps',function(c, next) local p=mare.env('PRESENTATION_CAPS_REPORT'); if p then mare.fs.write(p,mare.json.encode({{mode=mare.mode,caps=c}})) end; return next(c) end)\n\
-        ctx:on('agent/end',function() local p=mare.env('PRESENTATION_SESSION_REPORT'); if p then mare.fs.write(p,mare.json.encode(ctx.session:info())) end end)\n\
+        ctx:on('turn/completed',function() local p=mare.env('PRESENTATION_SESSION_REPORT'); if p then mare.fs.write(p,mare.json.encode(ctx.session:info())) end end)\n\
         local slow_done_tx, slow_done_rx = mare.task.channel()\n\
         ctx.ui:markdown_presenter('drawing',{{render=function(r)\n\
         if r.source:find('rpc-cancel',1,true) then r.cancel:wait(); slow_done_tx:send(true) elseif r.source:find('slow-cancel',1,true) then r.cancel:wait() elseif r.source:find('fence',1,true) then slow_done_rx:recv() elseif r.source:find('slow',1,true) then mare.task.sleep(200) end\n\
@@ -124,14 +123,20 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
                 break;
             };
             c.dispatch(msg);
-            if presentations.borrow().iter().rev().any(|note| note["document_id"] == identity && is_settled(note)) {
+            if presentations
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .any(|note| note["document_id"] == identity && is_settled(note))
+            {
                 return c.call("ui.get_markdown", json!({ "session_id": session_id, "document_id": identity }));
             }
         }
         panic!(
             "presentation did not settle: {identity}; last snapshot: {:?}; presentations: {:?}",
             c.call("ui.get_markdown", json!({ "session_id": session_id, "document_id": identity })),
-            presentations.borrow()
+            presentations.lock().unwrap()
         );
     };
 
@@ -173,9 +178,13 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
             && document.contains("after")
     );
     assert!(
-        presentations.borrow().last().is_some_and(|p| p["document_id"] == "document" && p["session_id"] == session_id),
+        presentations
+            .lock()
+            .unwrap()
+            .last()
+            .is_some_and(|p| p["document_id"] == "document" && p["session_id"] == session_id),
         "ui.markdown_changed must carry session_id: {:?}",
-        presentations.borrow().last()
+        presentations.lock().unwrap().last()
     );
     let result_json = serde_json::to_string(&result).unwrap();
     assert!(!result_json.contains("cancel") && !result_json.contains("userdata"));
@@ -318,8 +327,8 @@ fn rpc_markdown_snapshot_changed_and_transform_project_registered_secrets() {
     let snap_str = serde_json::to_string(&settled_snap).unwrap();
     assert!(!snap_str.contains(SECRET), "secret leaked in ui.get_markdown: {snap_str}");
 
-    let notes_str = serde_json::to_string(&*notifications.borrow()).unwrap();
-    assert!(!notifications.borrow().is_empty(), "expected ui.markdown_changed notification");
+    let notes_str = serde_json::to_string(&*notifications.lock().unwrap()).unwrap();
+    assert!(!notifications.lock().unwrap().is_empty(), "expected ui.markdown_changed notification");
     assert!(!notes_str.contains(SECRET), "secret leaked in ui.markdown_changed notification: {notes_str}");
 
     let transformed = client.call("ui.transform_markdown", json!({ "text": format!("in {SECRET}") }));
@@ -378,7 +387,7 @@ fn rpc_omitted_viewport_skips_artifact_presenter_and_path_image_falls_back_grace
         }),
     );
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !notifications.borrow().iter().any(|n| n["document_id"] == "path-doc" && n["pending"] == 0)
+    while !notifications.lock().unwrap().iter().any(|n| n["document_id"] == "path-doc" && n["pending"] == 0)
         && Instant::now() < deadline
     {
         if let Some(msg) = client.read_timeout(Duration::from_millis(200)) {
@@ -386,7 +395,8 @@ fn rpc_omitted_viewport_skips_artifact_presenter_and_path_image_falls_back_grace
         }
     }
     let path_note = notifications
-        .borrow()
+        .lock()
+        .unwrap()
         .iter()
         .find(|n| n["document_id"] == "path-doc" && n["pending"] == 0)
         .cloned()

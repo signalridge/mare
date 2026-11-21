@@ -109,7 +109,7 @@ function M.runner(ctx)
 		local r = call("pkg " .. what, function(opts)
 			return mare.pkg.run(action, name, opts)
 		end)
-		ctx.bus:emit("pkg/done", { action = action, name = name, ok = r.ok })
+		ctx.bus:emit("pkg/completed", { action = action, name = name, status = r.ok and "completed" or "failed" })
 		if not quiet then
 			M.show_log(("pkg %s — %s"):format(what, r.ok and "done" or "failed"), r)
 			if action == "sync" or action == "upgrade" or action == "restore" or action == "clean" then

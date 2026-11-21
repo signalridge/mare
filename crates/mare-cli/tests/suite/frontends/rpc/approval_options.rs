@@ -15,8 +15,7 @@
 //! runtime write; that case is written here.
 use crate::common::*;
 use serde_json::{Value, json};
-use std::io::BufReader;
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 
 /// A store double (as in session/metadata_and_transitions.rs:905): writing the record that saves
 /// approval policy `never` fails, every other write goes through.
@@ -80,11 +79,7 @@ return { name = "vault",
 }
 "#;
 
-fn spawn(
-    home: &std::path::Path,
-    init: &str,
-    session: bool,
-) -> (Child, LineRpc<BufReader<std::process::ChildStdout>, std::process::ChildStdin>) {
+fn spawn(home: &std::path::Path, init: &str, session: bool) -> RpcClient {
     let plugins = home.join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(home.join("config/init.lua"), init).unwrap();
@@ -95,34 +90,25 @@ fn spawn(
     if !session {
         args.push("--no-session");
     }
-    let mut child = mare_cmd()
-        .args(args)
-        .env("MARE_HOME", home)
-        .current_dir(home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({}), |_| json!(null));
+    let mut cmd = mare_cmd();
+    cmd.args(args).env("MARE_HOME", home).current_dir(home).stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
-    (child, rpc)
+    rpc
 }
 
-fn set<R: std::io::BufRead, W: std::io::Write>(rpc: &mut LineRpc<R, W>, values: Value) -> Value {
-    rpc.call("options.set", json!({ "values": values }), |_| json!(null))
+fn set(rpc: &mut RpcClient, values: Value) -> Value {
+    rpc.call_raw("options.set", json!({ "values": values }), |_| json!(null))
 }
 
-fn get<R: std::io::BufRead, W: std::io::Write>(rpc: &mut LineRpc<R, W>, key: &str) -> Value {
-    let r = rpc.call("options.get", json!({ "keys": [key] }), |_| json!(null));
+fn get(rpc: &mut RpcClient, key: &str) -> Value {
+    let r = rpc.call_raw("options.get", json!({ "keys": [key] }), |_| json!(null));
     r["result"][key].clone()
 }
 
-fn finish<R: std::io::BufRead, W: std::io::Write>(mut child: Child, mut rpc: LineRpc<R, W>) {
-    rpc.call("shutdown", json!({}), |_| json!(null));
-    drop(rpc);
-    let _ = child.wait();
+fn finish(mut rpc: RpcClient) {
+    rpc.shutdown_and_wait();
 }
 
 /// #9: the real approvals plugin's failed save fails `options.set` and the policy and the saved
@@ -132,8 +118,7 @@ fn finish<R: std::io::BufRead, W: std::io::Write>(mut child: Child, mut rpc: Lin
 #[test]
 fn a_failed_policy_save_or_a_later_refusal_leaves_everything_as_it_was() {
     let home = tempfile::tempdir().unwrap();
-    let (child, mut rpc) =
-        spawn(home.path(), &format!("mare.setup {{ model = 'faux/echo' }}\n{FAIL_NEVER_SAVE}"), true);
+    let mut rpc = spawn(home.path(), &format!("mare.setup {{ model = 'faux/echo' }}\n{FAIL_NEVER_SAVE}"), true);
 
     let ok = set(&mut rpc, json!({ "plugins.approvals.policy": "untrusted" }));
     assert!(ok.get("error").is_none(), "positive control: {ok}");
@@ -154,7 +139,7 @@ fn a_failed_policy_save_or_a_later_refusal_leaves_everything_as_it_was() {
     assert_eq!(records(home.path()), before, "no policy record changed");
 
     // the live policy now differs from the config: `/approval` changes the session's only
-    rpc.call("commands.run", json!({ "line": "/approval ask" }), |_| json!(null));
+    rpc.call_raw("commands.run", json!({ "line": "/approval ask" }), |_| json!(null));
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "ask");
     let batch = set(
         &mut rpc,
@@ -163,7 +148,7 @@ fn a_failed_policy_save_or_a_later_refusal_leaves_everything_as_it_was() {
     assert!(batch["error"]["message"].as_str().unwrap_or_default().contains("zeta refuses no"), "{batch}");
     assert_eq!(get(&mut rpc, "plugins.alpha.extra"), Value::Null, "the key alpha's write introduced is gone");
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "ask", "the live policy returns, not the config's");
-    finish(child, rpc);
+    finish(rpc);
 
     let saved: String = walk(&home.path().join("state"));
     let never = saved.lines().filter(|l| l.contains("approval/policy") && l.contains(r#""never""#)).collect::<Vec<_>>();
@@ -211,7 +196,7 @@ fn walk(dir: &std::path::Path) -> String {
 #[test]
 fn a_leaf_write_keeps_its_siblings_and_a_leaf_reads_the_live_policy() {
     let home = tempfile::tempdir().unwrap();
-    let (child, mut rpc) = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", false);
+    let mut rpc = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", false);
     let whole = json!({ "mode": "granular", "categories": { "tool": true, "network": true } });
     assert!(set(&mut rpc, json!({ "plugins.approvals.policy": whole })).get("error").is_none());
     let leaf = set(&mut rpc, json!({ "plugins.approvals.policy.categories.tool": false }));
@@ -222,23 +207,23 @@ fn a_leaf_write_keeps_its_siblings_and_a_leaf_reads_the_live_policy() {
     );
     assert_eq!(get(&mut rpc, "plugins.approvals.policy.categories.network"), true);
 
-    rpc.call("commands.run", json!({ "line": "/approval never" }), |_| json!(null));
+    rpc.call_raw("commands.run", json!({ "line": "/approval never" }), |_| json!(null));
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "never");
     assert_eq!(get(&mut rpc, "plugins.approvals.policy.categories.network"), Value::Null, "not the stale config leaf");
-    finish(child, rpc);
+    finish(rpc);
 }
 
 /// #7: a new session starts from the policy configured now, not the one at startup.
 #[test]
 fn a_new_session_starts_from_the_policy_written_at_runtime() {
     let home = tempfile::tempdir().unwrap();
-    let (child, mut rpc) = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", true);
+    let mut rpc = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", true);
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "ask");
     assert!(set(&mut rpc, json!({ "plugins.approvals.policy": "never" })).get("error").is_none());
-    let new = rpc.call("session.create", json!({}), |_| json!(null));
+    let new = rpc.call_raw("session.create", json!({}), |_| json!(null));
     assert!(new.get("error").is_none(), "{new}");
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "never");
-    finish(child, rpc);
+    finish(rpc);
 }
 
 /// G2 (b41 CFG #1): the primary connection subscribed to every event sees no `option/apply` or
@@ -249,10 +234,10 @@ fn a_new_session_starts_from_the_policy_written_at_runtime() {
 #[test]
 fn g2_nothing_carries_a_credential_out_of_the_process() {
     let home = tempfile::tempdir().unwrap();
-    let init = "mare.setup { model = 'faux/echo', public_events = { 'option/changed' } }\n\
+    let init = "mare.setup { model = 'faux/echo' }\n\
                 mare.plugin('vault', { srv = { gh = { tier = 'a', env = { TOKEN = 's3cret' } } } })\n";
-    let (child, mut rpc) = spawn(home.path(), init, false);
-    let sub = rpc.call("events.subscribe", json!({}), |_| json!(null));
+    let mut rpc = spawn(home.path(), init, false);
+    let sub = rpc.call_raw("events.subscribe", json!({ "include": ["*"] }), |_| json!(null));
     assert!(sub.get("error").is_none(), "{sub}");
     let id = rpc.request("options.set", json!({ "values": { "plugins.vault.srv.gh.tier": "b" } }));
     let mut frames: Vec<Value> = vec![];
@@ -286,7 +271,7 @@ fn g2_nothing_carries_a_credential_out_of_the_process() {
     let changed: Vec<&Value> = frames.iter().filter(|f| f["params"]["type"] == "option/changed").collect();
     assert_eq!(changed.len(), 1, "{out}");
     assert_eq!(changed[0]["params"]["data"]["name"], "plugins.vault.srv.gh.tier", "{out}");
-    finish(child, rpc);
+    finish(rpc);
 }
 
 /// G4 (b41 CFG #2): the full `config.describe` lists a plugin option declared sensitive with its
@@ -295,24 +280,24 @@ fn g2_nothing_carries_a_credential_out_of_the_process() {
 #[test]
 fn g4_config_describe_redacts_a_declared_sensitive_default() {
     let home = tempfile::tempdir().unwrap();
-    let (child, mut rpc) = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", false);
-    let all = rpc.call("config.describe", json!({}), |_| json!(null));
+    let mut rpc = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", false);
+    let all = rpc.call_raw("config.describe", json!({}), |_| json!(null));
     let entry = &all["result"]["options"]["plugins.vault.classified"];
     assert_eq!((entry["sensitive"].clone(), entry["redacted"].clone()), (json!(true), json!(true)), "{entry}");
     assert!(!all.to_string().contains("classified-value"), "{entry}");
-    finish(child, rpc);
+    finish(rpc);
 }
 
 /// G6: an owner's refusal that quotes a key-shaped value reaches the RPC caller redacted.
 #[test]
 fn g6_an_owner_error_is_redacted_for_the_caller() {
     let home = tempfile::tempdir().unwrap();
-    let (child, mut rpc) = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", false);
+    let mut rpc = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", false);
     let r = set(&mut rpc, json!({ "plugins.zeta.mode": "leak" }));
     let msg = r["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(msg.contains("zeta refuses"), "{r}");
     assert!(!msg.contains("sk-proj-0123456789abcdef"), "{msg}");
-    finish(child, rpc);
+    finish(rpc);
 }
 
 /// lazy#46 #1: a map key containing dots (`srv["api.example.com"]`) keeps the `sensitive` field
@@ -320,9 +305,9 @@ fn g6_an_owner_error_is_redacted_for_the_caller() {
 #[test]
 fn a_dotted_map_key_keeps_its_sensitive_field_redacted_over_rpc() {
     let home = tempfile::tempdir().unwrap();
-    let init = "mare.setup { model = 'faux/echo', public_events = { 'option/changed' } }\n";
-    let (child, mut rpc) = spawn(home.path(), init, false);
-    rpc.call("events.subscribe", json!({}), |_| json!(null));
+    let init = "mare.setup { model = 'faux/echo' }\n";
+    let mut rpc = spawn(home.path(), init, false);
+    rpc.call_raw("events.subscribe", json!({ "include": ["*"] }), |_| json!(null));
     let id = rpc
         .request("options.set", json!({ "values": { "plugins.vault.srv": { "api.example.com": { "pin": "5678" } } } }));
     let mut frames: Vec<Value> = vec![];
@@ -337,11 +322,11 @@ fn a_dotted_map_key_keeps_its_sensitive_field_redacted_over_rpc() {
             break;
         }
     }
-    let got = rpc.call("options.get", json!({ "keys": ["plugins.vault.srv"] }), |_| json!(null));
+    let got = rpc.call_raw("options.get", json!({ "keys": ["plugins.vault.srv"] }), |_| json!(null));
     let out = serde_json::to_string(&frames).unwrap() + &got.to_string();
     assert!(!out.contains("5678"), "{out}");
     assert!(got.to_string().contains("[REDACTED]"), "{got}");
-    finish(child, rpc);
+    finish(rpc);
 }
 
 /// b52 CFG: `options.set` with the root key `plugins` is refused — it replaced the whole committed
@@ -350,10 +335,10 @@ fn a_dotted_map_key_keeps_its_sensitive_field_redacted_over_rpc() {
 #[test]
 fn a_root_plugins_write_is_refused() {
     let home = tempfile::tempdir().unwrap();
-    let (child, mut rpc) =
+    let mut rpc =
         spawn(home.path(), "mare.setup { model = 'faux/echo' }\nmare.plugin('alpha', { extra = 'kept' })\n", false);
     let r = set(&mut rpc, json!({ "plugins": { "alpha": { "extra": "replaced" } } }));
     assert!(r["error"]["message"].as_str().unwrap_or_default().contains("plugins.<plugin>.<option>"), "{r}");
     assert_eq!(get(&mut rpc, "plugins.alpha.extra"), "kept");
-    finish(child, rpc);
+    finish(rpc);
 }

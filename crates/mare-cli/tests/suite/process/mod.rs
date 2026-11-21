@@ -11,7 +11,7 @@ use crate::common::*;
 use serde_json::json;
 
 pub(super) fn alive(pid: &str) -> bool {
-    std::process::Command::new("kill").args(["-0", pid]).status().is_ok_and(|s| s.success())
+    pid.trim().parse::<u32>().is_ok_and(pid_alive)
 }
 
 /// Start `snippet` (Lua) where `TREE(name)` is a shell command that leaves a grandchild running and

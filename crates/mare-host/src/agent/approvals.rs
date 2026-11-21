@@ -56,7 +56,9 @@ pub(super) fn bridge_approvals(
                 t.set("reason", reason)?;
                 Ok::<Value, mlua::Error>(Value::Table(t))
             };
-            let projected = match mare_kernel::project_event_args(&lua, "tool/approval", args) {
+            let event_name = "tool/approval";
+            let args = mare_kernel::strip_event_envelope(args);
+            let projected = match mare_kernel::project_event_args(&lua, event_name, args) {
                 Ok(projected) => projected,
                 Err(e) => {
                     return deny_reason(format!("approval argument conversion failed: {e}")).await;

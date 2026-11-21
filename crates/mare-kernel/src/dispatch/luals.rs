@@ -170,10 +170,166 @@ pub fn luals_types(service: &str, class: &str, contract: &ServiceContract) -> St
     out
 }
 
-/// Reserved: event declarations from the event registry (SPEC 5.8.3) will be generated here;
-/// API4 generates service methods only.
-pub fn luals_events() -> Option<String> {
-    None
+/// Generate LuaLS declarations for the merged event registry (`protocol_events!` + built-in
+/// contract `events`, SPEC §5.8.3), written to `types/mare/events.gen.lua`.
+pub fn luals_events(contracts: &std::collections::BTreeMap<String, ServiceContract>) -> String {
+    fn class_ident(name: &str) -> String {
+        let mut s = String::from("mare.event.");
+        for ch in name.chars() {
+            match ch {
+                '/' => s.push_str("__"),
+                '-' => s.push('_'),
+                c => s.push(c),
+            }
+        }
+        s
+    }
+
+    struct Entry {
+        name: String,
+        doc: String,
+        mode: &'static str,
+        delivery: &'static str,
+        scope: &'static str,
+        ignorable: bool,
+        retain: bool,
+        on_error: &'static str,
+        data: Json,
+        result: Option<Json>,
+    }
+
+    let mode_name = |m: mare_protocol::EventMode| match m {
+        mare_protocol::EventMode::Emit => "emit",
+        mare_protocol::EventMode::Parallel => "parallel",
+        mare_protocol::EventMode::Serial => "serial",
+        mare_protocol::EventMode::Bail => "bail",
+        mare_protocol::EventMode::Waterfall => "waterfall",
+        mare_protocol::EventMode::Policy => "policy",
+        mare_protocol::EventMode::Rewrite => "rewrite",
+    };
+    let delivery_name = |d: mare_protocol::EventDelivery| match d {
+        mare_protocol::EventDelivery::Required => "required",
+        mare_protocol::EventDelivery::Lossy => "lossy",
+    };
+    let on_error_name = |e: mare_protocol::EventOnError| match e {
+        mare_protocol::EventOnError::Continue => "continue",
+        mare_protocol::EventOnError::Abort => "abort",
+    };
+
+    let mut entries = std::collections::BTreeMap::new();
+    for def in mare_protocol::event_registry::PROTOCOL_EVENTS {
+        let info = def.to_info();
+        entries.insert(
+            info.name.clone(),
+            Entry {
+                name: info.name,
+                doc: info.doc,
+                mode: mode_name(info.mode),
+                delivery: delivery_name(info.delivery),
+                scope: info.scope.as_str(),
+                ignorable: info.ignorable,
+                retain: info.retain,
+                on_error: on_error_name(info.on_error),
+                data: info.data_schema,
+                result: info.result_schema,
+            },
+        );
+    }
+    for contract in contracts.values() {
+        for spec in contract.events.values() {
+            entries.insert(
+                spec.name.clone(),
+                Entry {
+                    name: spec.name.clone(),
+                    doc: spec.doc.clone(),
+                    mode: mode_name(spec.mode),
+                    delivery: delivery_name(spec.delivery),
+                    scope: spec.scope.as_str(),
+                    ignorable: spec.ignorable,
+                    retain: spec.retain.is_some(),
+                    on_error: on_error_name(spec.on_error),
+                    data: spec.data.clone(),
+                    result: spec.result.clone(),
+                },
+            );
+        }
+    }
+
+    let mut out = String::from(
+        "---@meta _\n\
+         -- GENERATED from mare-protocol event registry and built-in service contracts: do not edit.\n\
+         -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current\n\n\
+         ---@class mare.EventEnvelope\n\
+         ---@field type string\n\
+         ---@field session_id? string\n\
+         ---@field session_epoch string\n\
+         ---@field seq? integer\n\
+         ---@field turn_id? string\n\
+         ---@field next? fun(data?: any): any\n\n\
+         ---@class mare.OnOptions\n\
+         ---@field prepend? boolean\n\
+         ---@field global? boolean\n",
+    );
+
+    let mut overloads = Vec::new();
+    for entry in entries.values() {
+        let ident = class_ident(&entry.name);
+        out.push('\n');
+        for line in entry.doc.lines().filter(|l| !l.is_empty()) {
+            let _ = writeln!(out, "--- {line}");
+        }
+        let _ = writeln!(
+            out,
+            "--- `{}` (`mode = {}`, `delivery = {}`, `scope = {}`, `ignorable = {}`, `retain = {}`, `on_error = {}`)",
+            entry.name, entry.mode, entry.delivery, entry.scope, entry.ignorable, entry.retain, entry.on_error
+        );
+        let props = entry.data.get("properties").and_then(Json::as_object);
+        let required: BTreeSet<&str> = entry
+            .data
+            .get("required")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_str)
+            .collect();
+        if let Some(props) = props
+            && !props.is_empty()
+        {
+            let _ = writeln!(out, "---@class {ident}");
+            for (k, v) in props {
+                let opt = if required.contains(k.as_str()) { "" } else { "?" };
+                let _ = writeln!(out, "---@field {k}{opt} {}", luals_type(v));
+            }
+        } else {
+            let _ = writeln!(out, "---@alias {ident} {}", luals_type(&entry.data));
+        }
+
+        if matches!(entry.mode, "policy" | "rewrite") {
+            continue;
+        }
+        let ret = match &entry.result {
+            Some(schema) => format!(": ({}|nil)", luals_type(schema)),
+            None => ": any".to_owned(),
+        };
+        overloads.push(format!(
+            "---@overload fun(self: mare.Ctx, name: \"{}\", listener: (fun(data: {ident}, ev: mare.EventEnvelope){ret}), options?: boolean|mare.OnOptions): fun()",
+            entry.name
+        ));
+    }
+
+    out.push_str("\n---@class mare.Ctx\nlocal Ctx = {}\n");
+    for line in overloads {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.push_str(
+        "---@param name string\n\
+         ---@param listener function\n\
+         ---@param options? boolean|mare.OnOptions\n\
+         ---@return fun() dispose\n\
+         function Ctx:on(name, listener, options) end\n",
+    );
+    out
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use super::*;
 
 /// Public event types any peer may subscribe to via `events.subscribe` without listing
 /// `events.subscribe` in `peer.allow`.
-pub(super) const PEER_DEFAULT_EVENTS: &[&str] = &[methods::STATUS_CHANGED];
+pub(super) const PEER_DEFAULT_EVENTS: &[&str] = &[proto::event_registry::EVENT_STATUS_CHANGED];
 /// Protocol methods that hand work to the agent. The grant of the method is their authorization;
 /// the turn that follows is the agent's own work (its tools go through the sandbox and
 /// approvals), so it does not run in the peer's caller scope.

@@ -1,5 +1,5 @@
-use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
+use crate::rpc::rpc_harness::{HOST_LOCK, TestRpc, rpc_read, rpc_send};
 
 #[tokio::test]
 async fn rpc_render_callbacks_and_disconnect_cleanup() {
@@ -37,24 +37,18 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             .unwrap();
             assert!(host.kernel.problems().is_empty(), "plugin problems: {:?}", host.kernel.problems());
 
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, false, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let mut rpc = TestRpc::connect_with_primary(host.clone(), false);
 
             async fn rpc_call_handling_callbacks(
-                cr: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
-                cw: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+                rpc: &mut TestRpc,
                 id: u64,
                 method: &str,
                 params: J,
                 seen_callbacks: &mut Vec<String>,
             ) -> J {
-                rpc_send(cw, json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await;
+                rpc.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await;
                 loop {
-                    let msg = rpc_read(cr).await;
+                    let msg = rpc.read().await;
                     if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
                         return msg;
                     }
@@ -87,23 +81,30 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                                     let text = msg["params"]["arguments"]["text"].as_str().unwrap_or("");
                                     json!({ "text": text.replace("RAW", "CLEAN") })
                                 }
+                                "entry.render" => {
+                                    let expanded = msg["params"]["arguments"]["expanded"].as_bool().unwrap_or(false);
+                                    json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
+                                }
+                                "markdown.transform" => {
+                                    let text = msg["params"]["arguments"]["text"].as_str().unwrap_or("");
+                                    json!({ "text": text.replace("RAW", "CLEAN") })
+                                }
                                 _ => json!(null),
                             },
                             _ => json!(null),
                         };
-                        rpc_send(cw, json!({ "jsonrpc": "2.0", "id": cb_id, "result": result })).await;
+                        rpc.send(json!({ "jsonrpc": "2.0", "id": cb_id, "result": result })).await;
                     }
                 }
             }
 
             let mut callbacks = vec![];
             let init = rpc_call_handling_callbacks(
-                &mut cr,
-                &mut cw,
+                &mut rpc,
                 1,
                 "initialize",
                 json!({
-                    "protocolVersion": "2.1",
+                    "protocolVersion": "3.0",
                     "capabilities": { "callbacks": true }
                 }),
                 &mut callbacks,
@@ -111,14 +112,12 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             .await;
             assert!(init["error"].is_null(), "{init}");
 
-            let sess =
-                rpc_call_handling_callbacks(&mut cr, &mut cw, 100, "session.create", json!({}), &mut callbacks).await;
+            let sess = rpc_call_handling_callbacks(&mut rpc, 100, "session.create", json!({}), &mut callbacks).await;
             assert!(sess["error"].is_null(), "{sess}");
             let sid = sess["result"]["session_id"].as_str().unwrap().to_string();
 
             let reg_type = rpc_call_handling_callbacks(
-                &mut cr,
-                &mut cw,
+                &mut rpc,
                 2,
                 "message.register_type",
                 json!({ "type": "disconnect/card", "callbacks": ["validate", "render"] }),
@@ -128,8 +127,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             assert!(reg_type["result"]["registration_id"].as_str().is_some(), "{reg_type}");
 
             let reg_entry = rpc_call_handling_callbacks(
-                &mut cr,
-                &mut cw,
+                &mut rpc,
                 3,
                 "ui.register_entry_renderer",
                 json!({ "kind": "disconnect/entry", "callbacks": ["render"] }),
@@ -139,8 +137,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             assert!(reg_entry["result"]["registration_id"].is_string(), "{reg_entry}");
 
             let reg_xform = rpc_call_handling_callbacks(
-                &mut cr,
-                &mut cw,
+                &mut rpc,
                 4,
                 "ui.register_markdown_transform",
                 json!({ "message_types": ["custom"], "callbacks": ["transform"] }),
@@ -150,8 +147,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             assert!(reg_xform["result"]["registration_id"].is_string(), "{reg_xform}");
 
             let app = rpc_call_handling_callbacks(
-                &mut cr,
-                &mut cw,
+                &mut rpc,
                 5,
                 "message.append",
                 json!({ "session_id": sid, "type": "disconnect/card", "content": "hi" }),
@@ -162,8 +158,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             assert!(app["result"].get("ok").is_none(), "{app}");
 
             let peer_rec = rpc_call_handling_callbacks(
-                &mut cr,
-                &mut cw,
+                &mut rpc,
                 6,
                 "session.add_record",
                 json!({
@@ -182,18 +177,13 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 "expected peer rejection on session.add_record: {peer_rec}"
             );
 
-            let (p_client, p_server) = tokio::io::duplex(65536);
-            let (psr, psw) = tokio::io::split(p_server);
-            let primary_task = tokio::task::spawn_local(serve(host.clone(), psr, psw, true, std::future::pending()));
-            let (pcr, mut pcw) = tokio::io::split(p_client);
-            let mut pcr = BufReader::new(pcr);
+            let mut primary = TestRpc::connect(host.clone());
             let mut primary_callbacks = vec![];
             let p_init = rpc_call_handling_callbacks(
-                &mut pcr,
-                &mut pcw,
+                &mut primary,
                 1,
                 "initialize",
-                json!({ "protocolVersion": "2.1", "capabilities": {} }),
+                json!({ "protocolVersion": "3.0", "capabilities": {} }),
                 &mut primary_callbacks,
             )
             .await;
@@ -204,21 +194,27 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 loop {
                     tokio::select! {
                         _ = &mut done_rx => break,
-                        msg = rpc_read(&mut cr) => {
+                        msg = rpc.read() => {
                             if let Some(cb_method) = msg.get("method").and_then(|v| v.as_str())
                                 && let Some(cb_id) = msg.get("id")
                             {
-                                callbacks.push(cb_method.to_string());
+                                let cb_label = match cb_method {
+                                    "callback.call" => {
+                                        let cb_name = msg["params"]["callback"].as_str().unwrap_or("");
+                                        format!("callback.call:{cb_name}")
+                                    }
+                                    _ => cb_method.to_string(),
+                                };
+                                callbacks.push(cb_label);
                                 let result = match cb_method {
                                     "callback.call" if msg["params"]["callback"] == "render" => {
-                                        callbacks.push("callback.call:render".to_string());
                                         let expanded =
                                             msg["params"]["arguments"]["expanded"].as_bool().unwrap_or(false);
                                         json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
                                     }
                                     _ => json!(null),
                                 };
-                                rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": cb_id, "result": result })).await;
+                                rpc.send(json!({ "jsonrpc": "2.0", "id": cb_id, "result": result })).await;
                             }
                         }
                     }
@@ -226,8 +222,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             };
             let primary_rec_fut = async {
                 let rec = rpc_call_handling_callbacks(
-                    &mut pcr,
-                    &mut pcw,
+                    &mut primary,
                     2,
                     "session.add_record",
                     json!({
@@ -247,8 +242,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             assert!(rec["result"]["item_id"].is_string(), "{rec}");
 
             let xform = rpc_call_handling_callbacks(
-                &mut cr,
-                &mut cw,
+                &mut rpc,
                 7,
                 "ui.transform_markdown",
                 json!({ "text": "RAW", "message_type": "custom" }),
@@ -262,9 +256,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             assert!(callbacks.iter().any(|c| c == "callback.call:transform"), "{callbacks:?}");
 
             // Disconnect the RPC client and wait for the server loop to dispose conn.ctx.
-            drop(cw);
-            drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), server_task).await.unwrap().unwrap();
+            rpc.close().await;
 
             let msg_svc = host.service_table("message").unwrap();
             let types_fn: Function = msg_svc.get("list_types").unwrap();
@@ -290,9 +282,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 "markdown transform must be cleaned up on disconnect"
             );
 
-            drop(pcw);
-            drop(pcr);
-            tokio::time::timeout(Duration::from_secs(5), primary_task).await.unwrap().unwrap();
+            primary.close().await;
         })
         .await;
 }
@@ -360,7 +350,7 @@ async fn rpc_render_null_malformed_secret_projection_release_and_disconnect() {
                 &mut cw,
                 1,
                 "initialize",
-                json!({ "protocolVersion": "2.1", "capabilities": { "callbacks": true } }),
+                json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }),
             )
             .await;
             let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
@@ -591,7 +581,7 @@ async fn rpc_render_null_malformed_secret_projection_release_and_disconnect() {
             while !(rel_done && app_done && saw_cancel) {
                 let msg = rpc_read(&mut cr).await;
                 if msg.get("id").and_then(|v| v.as_u64()) == Some(13) {
-                    assert_eq!(msg["result"]["removed"], true, "{msg}");
+                    assert_eq!(msg["result"], json!({}), "{msg}");
                     rel_done = true;
                 } else if msg.get("id").and_then(|v| v.as_u64()) == Some(12) {
                     assert_eq!(msg["error"]["data"]["code"], "cancelled", "{msg}");

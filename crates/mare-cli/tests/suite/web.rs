@@ -1,5 +1,4 @@
 //! Public web provider registry: selection, disposal, inflight cancellation, tools, and RPC parity.
-use std::io::BufReader;
 use std::process::Stdio;
 
 use serde_json::json;

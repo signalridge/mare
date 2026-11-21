@@ -2,7 +2,6 @@
 //! `mcp.elicitation` callback forwarding, and public Lua API contracts (`schema_error`, `is_current`).
 
 use super::*;
-use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
 
 fn write_rpc_init(home: &std::path::Path, servers_lua: &str) {
@@ -38,17 +37,10 @@ fn rpc_mcp_methods_cover_servers_list_connect_reconnect_resources_read_prompts_g
             serde_json::to_string(&lazy_cfg).unwrap()
         ),
     );
-    let mut child = mare_cmd()
-        .args(["--rpc", "--no-session"])
-        .env("MARE_HOME", home.path())
-        .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--no-session"]).env("MARE_HOME", home.path()).current_dir(home.path()).stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let methods: Vec<&str> =
         init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
     for m in [
@@ -64,7 +56,7 @@ fn rpc_mcp_methods_cover_servers_list_connect_reconnect_resources_read_prompts_g
         assert!(methods.contains(&m), "missing {m} in {methods:?}");
     }
 
-    let servers_res = rpc.call("mcp.list_servers", json!({}), |_| json!(null));
+    let servers_res = rpc.call_raw("mcp.list_servers", json!({}), |_| json!(null));
     let rows = servers_res["result"]["data"].as_array().unwrap();
     let by_name: std::collections::HashMap<&str, &Value> =
         rows.iter().map(|s| (s["name"].as_str().unwrap(), s)).collect();
@@ -72,40 +64,40 @@ fn rpc_mcp_methods_cover_servers_list_connect_reconnect_resources_read_prompts_g
     assert_eq!(by_name["lazy"]["state"], "idle", "{servers_res}");
     assert_eq!(by_name["lazy"]["tools"], 0, "{servers_res}");
 
-    let conn_res = rpc.call("mcp.connect", json!({ "server": "lazy" }), |_| json!(null));
+    let conn_res = rpc.call_raw("mcp.connect", json!({ "server": "lazy" }), |_| json!(null));
     assert_eq!(conn_res["result"]["state"], "connected", "{conn_res}");
     assert_eq!(conn_res["result"]["tools"], 2, "{conn_res}");
 
-    let list_res = rpc.call("mcp.list_tools", json!({ "server": "lazy" }), |_| json!(null));
+    let list_res = rpc.call_raw("mcp.list_tools", json!({ "server": "lazy" }), |_| json!(null));
     let tool_names: Vec<&str> =
         list_res["result"]["data"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(tool_names, vec!["echo", "other"], "{list_res}");
 
-    let res_list = rpc.call("mcp.list_resources", json!({ "server": "rich" }), |_| json!(null));
+    let res_list = rpc.call_raw("mcp.list_resources", json!({ "server": "rich" }), |_| json!(null));
     assert_eq!(res_list["result"]["data"][0]["uri"], "mem://a", "{res_list}");
     assert_eq!(res_list["result"]["resource_templates"][0]["uriTemplate"], "mem://{x}", "{res_list}");
 
-    let read_res = rpc.call("mcp.read_resource", json!({ "server": "rich", "uri": "mem://hi" }), |_| json!(null));
+    let read_res = rpc.call_raw("mcp.read_resource", json!({ "server": "rich", "uri": "mem://hi" }), |_| json!(null));
     assert_eq!(read_res["result"]["contents"][0]["text"], "body of mem://hi", "{read_res}");
 
-    let prompts_res = rpc.call("mcp.list_prompts", json!({ "server": "rich" }), |_| json!(null));
+    let prompts_res = rpc.call_raw("mcp.list_prompts", json!({ "server": "rich" }), |_| json!(null));
     assert_eq!(prompts_res["result"]["data"][0]["name"], "greet", "{prompts_res}");
 
-    let get_res =
-        rpc.call("mcp.get_prompt", json!({ "server": "rich", "name": "greet", "arguments": { "who": "Ada" } }), |_| {
-            json!(null)
-        });
+    let get_res = rpc.call_raw(
+        "mcp.get_prompt",
+        json!({ "server": "rich", "name": "greet", "arguments": { "who": "Ada" } }),
+        |_| json!(null),
+    );
     assert_eq!(get_res["result"]["messages"][0]["content"]["text"], "Hello Ada", "{get_res}");
 
-    let reconn_res = rpc.call("mcp.reconnect", json!({ "server": "rich" }), |_| json!(null));
+    let reconn_res = rpc.call_raw("mcp.reconnect", json!({ "server": "rich" }), |_| json!(null));
     assert_eq!(reconn_res["result"]["state"], "connected", "{reconn_res}");
 
-    let missing_res = rpc.call("mcp.connect", json!({ "server": "no_such" }), |_| json!(null));
+    let missing_res = rpc.call_raw("mcp.connect", json!({ "server": "no_such" }), |_| json!(null));
     assert!(missing_res.get("error").is_some(), "{missing_res}");
     assert_eq!(missing_res["error"]["data"]["code"], "mcp.unknown_server", "{missing_res}");
 
-    rpc.call("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.shutdown_and_wait();
 }
 
 #[test]
@@ -135,73 +127,36 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
             serde_json::to_string(&cfg).unwrap()
         ),
     );
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let send = |w: &mut std::process::ChildStdin, v: Value| {
-        writeln!(w, "{v}").unwrap();
-        w.flush().unwrap();
-    };
-    let read_msg = |r: &mut BufReader<std::process::ChildStdout>| -> Value {
-        let mut line = String::new();
-        assert!(r.read_line(&mut line).unwrap() > 0, "unexpected RPC EOF");
-        serde_json::from_str(&line).unwrap()
-    };
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
     // Enable capabilities.elicitation without capabilities.ui: both form and url route via mcp.elicitation.
-    send(
-        &mut stdin,
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"elicitation":true,"approvals":true}}}),
-    );
-    let sid = loop {
-        let m = read_msg(&mut stdout);
-        if m["id"] == 1 {
-            assert_eq!(m["result"]["capabilities"]["callbacks"]["elicitation"], true, "{m}");
-            break m["result"]["session_id"].as_str().unwrap().to_string();
-        }
-    };
+    let init =
+        rpc.call_raw("initialize", json!({"capabilities":{"elicitation":true,"approvals":true}}), |_| json!(null));
+    assert_eq!(init["result"]["capabilities"]["callbacks"]["elicitation"], true, "{init}");
+    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
     // 1. Form mode elicitation -> accept with content
-    send(
-        &mut stdin,
-        json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"form"}}),
-    );
     let mut form_reqs = vec![];
-    let mut wait2_sent = false;
-    loop {
-        let m = read_msg(&mut stdout);
-        if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
-            form_reqs.push(m["params"].clone());
-            send(
-                &mut stdin,
-                json!({"jsonrpc":"2.0","id":m["id"],"result":{"action":"accept","content":{"name":"Ada"}}}),
-            );
-        } else if m["id"] == 2 {
-            let turn2_id = m["result"]["turn_id"].clone();
-            if !wait2_sent {
-                wait2_sent = true;
-                send(
-                    &mut stdin,
-                    json!({"jsonrpc":"2.0","id":20,"method":"agent.wait","params":{"session_id":sid,"turn_id":turn2_id}}),
-                );
+    let form_started = rpc.call_raw("agent.prompt", json!({"session_id": sid, "input": "form"}), |_| json!(null));
+    let form_res =
+        rpc.call_raw("agent.wait", json!({"session_id": sid, "turn_id": form_started["result"]["turn_id"]}), |m| {
+            if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
+                form_reqs.push(m["params"].clone());
+                json!({"action":"accept","content":{"name":"Ada"}})
+            } else {
+                json!(null)
             }
-        } else if m["id"] == 20 {
-            assert_eq!(m["result"]["text"], "form done", "{m}");
-            let tool =
-                m["result"]["messages"].as_array().unwrap().iter().find(|msg| msg["role"] == "tool_result").unwrap();
-            assert_eq!(tool["content"][0]["text"], "accept", "{tool}");
-            break;
-        }
-    }
+        });
+    assert_eq!(form_res["result"]["text"], "form done", "{form_res}");
+    let tool =
+        form_res["result"]["messages"].as_array().unwrap().iter().find(|msg| msg["role"] == "tool_result").unwrap();
+    assert_eq!(tool["content"][0]["text"], "accept", "{tool}");
     assert_eq!(form_reqs.len(), 1);
     assert_eq!(form_reqs[0]["server"], "human");
     assert_eq!(form_reqs[0]["mode"], "form");
@@ -209,77 +164,59 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
     assert_eq!(form_reqs[0]["requestedSchema"]["required"][0], "name");
 
     // 2. URL mode elicitation -> decline
-    send(&mut stdin, json!({"jsonrpc":"2.0","id":3,"method":"agent.prompt","params":{"session_id":sid,"input":"url"}}));
     let mut url_reqs = vec![];
-    loop {
-        let m = read_msg(&mut stdout);
-        if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
-            url_reqs.push(m["params"].clone());
-            send(&mut stdin, json!({"jsonrpc":"2.0","id":m["id"],"result":{"action":"decline"}}));
-        } else if m["id"] == 3 {
-            send(
-                &mut stdin,
-                json!({"jsonrpc":"2.0","id":30,"method":"agent.wait","params":{"session_id":sid,"turn_id":m["result"]["turn_id"]}}),
-            );
-        } else if m["id"] == 30 {
-            assert_eq!(m["result"]["text"], "url done", "{m}");
-            let tool =
-                m["result"]["messages"].as_array().unwrap().iter().find(|msg| msg["role"] == "tool_result").unwrap();
-            assert_eq!(tool["content"][0]["text"], "decline", "{tool}");
-            break;
-        }
-    }
+    let url_started = rpc.call_raw("agent.prompt", json!({"session_id": sid, "input": "url"}), |_| json!(null));
+    let url_res =
+        rpc.call_raw("agent.wait", json!({"session_id": sid, "turn_id": url_started["result"]["turn_id"]}), |m| {
+            if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
+                url_reqs.push(m["params"].clone());
+                json!({"action":"decline"})
+            } else {
+                json!(null)
+            }
+        });
+    assert_eq!(url_res["result"]["text"], "url done", "{url_res}");
+    let tool =
+        url_res["result"]["messages"].as_array().unwrap().iter().find(|msg| msg["role"] == "tool_result").unwrap();
+    assert_eq!(tool["content"][0]["text"], "decline", "{tool}");
     assert_eq!(url_reqs.len(), 1);
     assert_eq!(url_reqs[0]["mode"], "url");
     assert_eq!(url_reqs[0]["url"], "https://example.test/auth");
     assert_eq!(url_reqs[0]["elicitationId"], "elicit-url-1");
 
     // 3. Abort while mcp.elicitation is pending sends $/cancelRequest for its request id
-    send(
-        &mut stdin,
-        json!({"jsonrpc":"2.0","id":4,"method":"agent.prompt","params":{"session_id":sid,"input":"slow"}}),
-    );
+    let p_id = rpc.request("agent.prompt", json!({"session_id": sid, "input": "slow"}));
     let mut turn4_id = None;
     let elicit_id = loop {
-        let m = read_msg(&mut stdout);
-        if m["id"] == 4 {
+        let m = rpc.read();
+        if m["id"] == p_id {
             turn4_id = Some(m["result"]["turn_id"].clone());
         } else if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
             break m["id"].clone();
         }
     };
-    send(
-        &mut stdin,
-        json!({"jsonrpc":"2.0","id":5,"method":"agent.cancel","params":{"session_id":sid,"turn_id":turn4_id}}),
-    );
-    let (mut saw_cancel, mut saw_abort_done, mut saw_wait_done) = (false, false, false);
-    let mut wait4_sent = false;
+    let a_id = rpc.request("agent.cancel", json!({"session_id": sid, "turn_id": turn4_id}));
+    let (mut saw_cancel, mut saw_abort_done, mut wait_id) = (false, false, None::<u64>);
+    if let Some(tid) = turn4_id.clone() {
+        wait_id = Some(rpc.request("agent.wait", json!({"session_id": sid, "turn_id": tid})));
+    }
+    let mut saw_wait_done = false;
     while !(saw_cancel && saw_abort_done && saw_wait_done) {
-        let m = read_msg(&mut stdout);
+        let m = rpc.read();
         if m.get("method").and_then(Value::as_str) == Some("$/cancelRequest") && m["params"]["id"] == elicit_id {
             saw_cancel = true;
-        } else if m["id"] == 4 {
-            turn4_id = Some(m["result"]["turn_id"].clone());
-        } else if m["id"] == 5 {
-            saw_abort_done = true;
-            if !wait4_sent {
-                wait4_sent = true;
-                send(
-                    &mut stdin,
-                    json!({"jsonrpc":"2.0","id":40,"method":"agent.wait","params":{"session_id":sid,"turn_id":turn4_id}}),
-                );
+        } else if m["id"] == p_id {
+            let tid = m["result"]["turn_id"].clone();
+            if wait_id.is_none() {
+                wait_id = Some(rpc.request("agent.wait", json!({"session_id": sid, "turn_id": tid})));
             }
-        } else if m["id"] == 40 {
+        } else if m["id"] == a_id {
+            saw_abort_done = true;
+        } else if wait_id.is_some_and(|w| m["id"] == w) {
             saw_wait_done = true;
         }
     }
-    send(&mut stdin, json!({"jsonrpc":"2.0","id":6,"method":"shutdown","params":{}}));
-    loop {
-        if read_msg(&mut stdout)["id"] == 6 {
-            break;
-        }
-    }
-    assert!(child.wait().unwrap().success());
+    rpc.shutdown_and_wait();
 }
 
 #[tokio::test]

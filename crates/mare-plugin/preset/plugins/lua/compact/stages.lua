@@ -178,6 +178,8 @@ return function(D)
 			return nil, cerr
 		end
 		local before = measure()
+		local compact_id = mare.crypto.random_hex(8)
+		local item_turn_id = S.active_turn_id
 		local handled = ctx.bus:bail("compact/before", { reason = reason, tokens = before, threshold = limit })
 		if not my_token:is_cancelled() then
 			if handled == false then
@@ -185,6 +187,14 @@ return function(D)
 			elseif handled ~= nil then
 				return { status = "unchanged", tokens_before = before, tokens_after = before }
 			end
+		end
+		ctx.bus:emit("compact/started", { id = compact_id, reason = reason, messages = #messages() })
+		if item_turn_id then
+			ctx.bus:emit("item/started", {
+				turn_id = item_turn_id,
+				item_id = compact_id,
+				item = { id = compact_id, type = "compaction", reason = reason },
+			})
 		end
 		local st = {
 			reason = reason,
@@ -327,6 +337,7 @@ return function(D)
 		local err = not success
 				and (#errs > 0 and table.concat(errs, "; ") or (#skips > 0 and table.concat(skips, "; ") or "nothing to compact"))
 			or nil
+		local stalled_info = nil
 		if st.exhausted and not success and reason == "auto" and not cancelled then
 			S.stalled = true
 			local oh = D.overhead(model)
@@ -347,37 +358,68 @@ return function(D)
 				.. "kept messages %d) — start a new session (/new), switch to a model with a larger context "
 				.. "window, or lower compact.keep_recent_tokens / recent_user_tokens (or raise the threshold)"
 			):format(attempts, after, limit, model.context_window, oh, summary, kept)
-			ctx.bus:emit("compact/stalled", {
+			stalled_info = {
 				tokens = after,
 				threshold = limit,
 				window = model.context_window,
 				compactions = attempts,
 				overhead = oh,
-				summary = summary,
+				summary_tokens = summary,
 				kept = kept,
 				message = text,
-			})
+			}
 			ctx.agent:cancel({ mode = "halt", reason = text, clear_queue = false })
 		end
 		release_admission()
-		ctx.bus:emit("compact/end", {
+		local changed_any = did or S.version > version_before
+		local compact_status = (stalled_info and "stalled")
+			or (cancelled and "cancelled")
+			or (success and "completed")
+			or "failed"
+		local completed_payload = {
+			id = compact_id,
+			reason = reason,
+			status = compact_status,
+			stalled = stalled_info ~= nil or nil,
 			summary = st.summary,
 			tokens_before = before,
 			tokens_after = after,
+			pruned_count = st.pruned_count,
+			offloaded_count = st.offloaded,
 			split = st.split,
 			mid_turn = st.mid_turn,
 			error = err,
-			changed = did or S.version > version_before,
+			changed = changed_any,
 			cancelled = cancelled or nil,
-		})
-		ctx.bus:emit("compact/after", {
-			reason = reason,
-			ok = success,
-			error = err,
-			cancelled = cancelled or nil,
-			tokens_before = before,
-			tokens_after = after,
-		})
+		}
+		if stalled_info then
+			for k, v in pairs(stalled_info) do
+				completed_payload[k] = v
+			end
+		end
+		ctx.bus:emit("compact/completed", completed_payload)
+		if item_turn_id then
+			local item_status = (cancelled and "cancelled") or (success and "completed") or "failed"
+			ctx.bus:emit("item/completed", {
+				turn_id = item_turn_id,
+				item_id = compact_id,
+				status = item_status,
+				item = {
+					id = compact_id,
+					type = "compaction",
+					reason = reason,
+					tokens_before = before,
+					tokens_after = after,
+					pruned_count = st.pruned_count,
+					offloaded_count = st.offloaded,
+					changed = changed_any,
+					summary = st.summary,
+					stalled = stalled_info ~= nil or nil,
+					error = err,
+					cancelled = cancelled or nil,
+				},
+			})
+		end
 		if success then
 			S.warned_near = false
 		end

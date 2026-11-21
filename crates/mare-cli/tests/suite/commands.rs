@@ -309,8 +309,8 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         // subscription-only: not "$0.0000"
         exec(
             &h,
-            r#"C.cordis:get("bus"):emit("agent/message", { message = { role = "assistant", provider = "openai", model = "x",
-                 subscription = true, usage = { input = 10, output = 1 } } })"#,
+            r#"C.cordis:get("bus"):emit("item/completed", { item_id = "it-sub", status = "completed", item = { id = "it-sub", type = "assistant_message", message = { role = "assistant", provider = "openai", model = "x",
+                 subscription = true, usage = { input = 10, output = 1 } } } })"#,
         )
         .await;
         let text: String = eval(&h, "return U:cost_text()").await;

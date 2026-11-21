@@ -6,6 +6,30 @@ local object, integer, number, string, usage_totals, boolean, cost, rate_limit =
 return {
 	["usage"] = {
 		doc = "Token and cost accounting of the session.",
+		events = {
+			["changed"] = {
+				doc = "Session token usage and cost totals changed.",
+				mode = "emit",
+				expose = "both",
+				delivery = "lossy",
+				ignorable = false,
+				retain = "last",
+				emitters = { "compact" },
+				data = usage_totals,
+				example = {
+					input = 1.0,
+					output = 2.0,
+					cache_read = 0.0,
+					cache_write = 0.0,
+					cost = 0.01,
+					requests = 1.0,
+					subscription_requests = 0.0,
+					side_requests = 0.0,
+					last_context = 10.0,
+					last_cache_read = 0.0,
+				},
+			},
+		},
 		methods = {
 			get = {
 				doc = "Totals, context tokens and rate limits of the session in one object.",

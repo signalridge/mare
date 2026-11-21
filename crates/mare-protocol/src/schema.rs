@@ -1,20 +1,20 @@
 //! Protocol JSON Schema catalog generation, snapshot verification, and validation helpers.
 
 use crate::{
-    ApprovalRequestParams, ApprovalRequestResult, BaselineSnapshotParams, CallbackCallParams, CancelRequestParams,
-    ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams, EventsListResult, EventsSubscribeParams,
-    EventsSubscribeResult, FlagsGetParams, FlagsGetResult, FlagsListResult, FsChangedNotification, FsUnwatchParams,
-    FsUnwatchResult, FsWatchParams, FsWatchResult, InitializeParams, InitializeResult, MarkdownPresentation,
-    McpElicitationParams, McpElicitationResult, Message, ModelsListResult, OkResult, OptionsGetParams,
-    OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerInfo, PeerMessageParams, PeerMessageResult,
-    PeerMessageStatus, ProviderRegisterParams, ProviderRegistration, ProviderStreamDeltaParams, ProviderStreamParams,
-    ProviderUnregisterParams, ProviderUnregisterResult, StateCompareExchangeRequest, StateCompareExchangeResult,
-    StateSnapshotRequest, StateSnapshotResult, StatusParams, StreamFailedParams, ToolCallParams, ToolCallResult,
-    ToolUpdateParams, ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams, ToolsUnregisterResult,
-    UiConfirmParams, UiConfirmResult, UiEditorConfigParams, UiEditorHintParams, UiEditorParams, UiEditorResult,
-    UiInputParams, UiInputResult, UiNotifyParams, UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams,
-    UiSelectHighlightParams, UiSelectHighlightResult, UiSelectParams, UiSelectResult, UiSelectUpdateParams,
-    UiSetEditorParams, UiStatusParams, UiWidgetParams, events, headless, methods, services,
+    ApprovalRequestParams, ApprovalRequestResult, Attachment, BaselineSnapshotParams, CallbackCallParams,
+    CallbackUpdateParams, CancelRequestParams, ConfigDescribeParams, ConfigDescribeResult, ContentPart, EmptyParams,
+    EmptyResult, EventParams, EventsListResult, EventsSubscribeParams, EventsSubscribeResult, FlagsGetParams,
+    FlagsGetResult, FlagsListResult, FsChangedNotification, InitializeParams, InitializeResult, MarkdownPresentation,
+    McpElicitationParams, McpElicitationResult, Message, ModelsListResult, OptionsGetParams, OptionsSetParams,
+    OutputImageKey, PROTOCOL_VERSION, PeerInfo, PeerMessageParams, PeerMessageResult, PeerMessageStatus,
+    ProviderRegisterParams, ProviderRegistration, SessionTargetParams, StateCompareExchangeRequest,
+    StateCompareExchangeResult, StateSnapshotRequest, StateSnapshotResult, StreamFailedParams, ToolResultBlock,
+    ToolResultContent, ToolsRegisterParams, ToolsRegisterResult, UiConfirmParams, UiConfirmResult,
+    UiEditorConfigParams, UiEditorHintParams, UiEditorParams, UiEditorResult, UiInputParams, UiInputResult,
+    UiNotifyParams, UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams, UiSelectHighlightParams,
+    UiSelectHighlightResult, UiSelectParams, UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams,
+    UiWidgetParams, WorkspaceGetParams, WorkspaceGetResult, WorkspaceSetTrustParams, events, headless, methods,
+    services,
 };
 use schemars::JsonSchema;
 use serde_json::Value;
@@ -57,7 +57,7 @@ pub(crate) fn s<T: JsonSchema>() -> Value {
 
 /// Expand all local `#/$defs/...` references in-place and remove `$defs` (SPEC §5.8.3 part 1:
 /// runtime event schemas are self-contained without `$ref`).
-pub(crate) fn expand_local_refs(mut root: Value) -> Value {
+pub fn expand_local_refs(mut root: Value) -> Value {
     fn inline(node: &mut Value, defs: &Value, visiting: &mut Vec<String>) {
         match node {
             Value::Object(obj) => {
@@ -105,11 +105,61 @@ pub(crate) fn expand_local_refs(mut root: Value) -> Value {
     root
 }
 
-/// A discriminator-bound schema: extensions stay open but cannot match an invalid built-in.
+/// Expanded protocol component schemas passed to contract files (`components` table, SPEC §5.8.3).
+/// Self-contained JSON Schemas normalized to the contract schema subset (no `$ref`, `$schema`, or `anyOf`).
+pub fn protocol_components() -> Value {
+    fn normalize(node: &mut Value) {
+        match node {
+            Value::Object(obj) => {
+                obj.remove("$schema");
+                obj.remove("format");
+                obj.remove("discriminator");
+                if let Some(any_of) = obj.remove("anyOf") {
+                    obj.entry("oneOf").or_insert(any_of);
+                }
+                for (key, child) in obj.iter_mut() {
+                    if matches!(key.as_str(), "default" | "examples" | "const" | "enum") {
+                        continue;
+                    }
+                    normalize(child);
+                }
+            }
+            Value::Array(arr) => {
+                for child in arr.iter_mut() {
+                    normalize(child);
+                }
+            }
+            _ => {}
+        }
+    }
+    let strip = |v: Value| {
+        let mut expanded = expand_local_refs(v);
+        normalize(&mut expanded);
+        expanded
+    };
+    serde_json::json!({
+        "attachment": strip(s::<Attachment>()),
+        "content_part": strip(s::<ContentPart>()),
+        "tool_result_block": strip(s::<ToolResultBlock>()),
+        "tool_result_content": strip(s::<ToolResultContent>()),
+        "error": serde_json::json!({
+            "type": "object",
+            "properties": {
+                "code": { "type": "string" },
+                "message": { "type": "string" },
+                "data": {}
+            },
+            "required": ["code", "message"],
+            "additionalProperties": false
+        }),
+    })
+}
+
+/// A discriminator-bound schema: extensions stay open but cannot match an invalid protocol event.
 fn event_line_schema(headless: bool) -> Value {
-    let mut builtin = s::<events::BuiltinEvent>();
+    let mut builtin = s::<events::ProtocolEvent>();
     let mut variants = builtin.get_mut("oneOf").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
-    let mut excluded: Vec<&str> = headless::PUBLIC_EVENTS.to_vec();
+    let mut excluded: Vec<&str> = crate::event_registry::PROTOCOL_EVENT_NAMES.to_vec();
     if headless {
         excluded.extend(["session", "turn.failed", "settled", "lagged", "dropped"]);
         for (name, data) in [
@@ -150,36 +200,31 @@ pub fn schema() -> Value {
         "envelope": s::<Message>(),
         "methods": {
             SERVICES_LIST: m(s::<EmptyParams>(), s::<Vec<services::ServiceInfo>>(), MethodAccess::Peer),
-            SERVICES_CALL: m(s::<services::CallParams>(), serde_json::json!({}), MethodAccess::Peer),
             SERVICES_REGISTER: m(s::<services::RegisterParams>(), s::<services::Registration>(), MethodAccess::Primary),
-            SERVICES_UNREGISTER: m(s::<services::UnregisterParams>(), s::<services::UnregisterResult>(), MethodAccess::Peer),
             REGISTRATIONS_RELEASE: m(s::<services::ReleaseParams>(), s::<services::ReleaseResult>(), MethodAccess::Peer),
             PROVIDERS_REGISTER: m(s::<ProviderRegisterParams>(), s::<ProviderRegistration>(), MethodAccess::Primary),
-            PROVIDERS_UNREGISTER: m(s::<ProviderUnregisterParams>(), s::<ProviderUnregisterResult>(), MethodAccess::Peer),
             INITIALIZE: m(s::<InitializeParams>(), s::<InitializeResult>(), MethodAccess::PeerDefault),
+            WORKSPACE_GET: m(s::<WorkspaceGetParams>(), s::<WorkspaceGetResult>(), MethodAccess::Peer),
+            WORKSPACE_SET_TRUST: m(s::<WorkspaceSetTrustParams>(), serde_json::json!({ "type": "object" }), MethodAccess::Primary),
             OPTIONS_GET: m(s::<OptionsGetParams>(), serde_json::json!({ "type": "object" }), MethodAccess::Peer),
-            OPTIONS_SET: m(s::<OptionsSetParams>(), s::<OkResult>(), MethodAccess::Primary),
+            OPTIONS_SET: m(s::<OptionsSetParams>(), s::<EmptyResult>(), MethodAccess::Primary),
             CONFIG_DESCRIBE: m(s::<ConfigDescribeParams>(), s::<ConfigDescribeResult>(), MethodAccess::Peer),
-            STATE_GET: m(s::<EmptyParams>(), serde_json::json!({ "type": "object" }), MethodAccess::Peer),
+            STATE_GET: m(s::<SessionTargetParams>(), serde_json::json!({ "type": "object" }), MethodAccess::Peer),
             STATE_SNAPSHOT: m(s::<StateSnapshotRequest>(), s::<StateSnapshotResult>(), MethodAccess::Peer),
             STATE_COMPARE_EXCHANGE: m(s::<StateCompareExchangeRequest>(), s::<StateCompareExchangeResult>(), MethodAccess::Primary),
-            SHUTDOWN: m(s::<EmptyParams>(), s::<OkResult>(), MethodAccess::PeerDefault),
+            SHUTDOWN: m(s::<EmptyParams>(), s::<EmptyResult>(), MethodAccess::PeerDefault),
             EVENTS_LIST: m(s::<EmptyParams>(), s::<EventsListResult>(), MethodAccess::Peer),
             EVENTS_SUBSCRIBE: m(s::<EventsSubscribeParams>(), s::<EventsSubscribeResult>(), MethodAccess::PeerDefault),
             TOOLS_REGISTER: m(s::<ToolsRegisterParams>(), s::<ToolsRegisterResult>(), MethodAccess::Peer),
-            TOOLS_UNREGISTER: m(s::<ToolsUnregisterParams>(), s::<ToolsUnregisterResult>(), MethodAccess::Peer),
             MODELS_LIST: m(s::<EmptyParams>(), s::<ModelsListResult>(), MethodAccess::Peer),
             FLAGS_LIST: m(s::<EmptyParams>(), s::<FlagsListResult>(), MethodAccess::Peer),
             FLAGS_GET: m(s::<FlagsGetParams>(), s::<FlagsGetResult>(), MethodAccess::Peer),
             PEER_INFO: m(s::<EmptyParams>(), s::<PeerInfo>(), MethodAccess::PeerDefault),
             PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>(), MethodAccess::PeerDefault),
-            FS_WATCH: m(s::<FsWatchParams>(), s::<FsWatchResult>(), MethodAccess::Peer),
-            FS_UNWATCH: m(s::<FsUnwatchParams>(), s::<FsUnwatchResult>(), MethodAccess::Peer),
             UI_SELECT_HIGHLIGHT: m(s::<UiSelectHighlightParams>(), s::<UiSelectHighlightResult>(), MethodAccess::Peer),
         },
         "clientNotifications": {
-            TOOL_UPDATE: s::<ToolUpdateParams>(),
-            PROVIDER_STREAM_DELTA: s::<ProviderStreamDeltaParams>(),
+            CALLBACK_UPDATE: s::<CallbackUpdateParams>(),
         },
         "notifications": {
             CANCEL_REQUEST: s::<CancelRequestParams>(),
@@ -197,17 +242,13 @@ pub fn schema() -> Value {
             UI_WIDGET: s::<UiWidgetParams>(),
             UI_STATUS: s::<UiStatusParams>(),
             MARKDOWN_CHANGED: s::<MarkdownPresentation>(),
-            STATUS_CHANGED: s::<StatusParams>(),
             PEER_MESSAGE_STATUS: s::<PeerMessageStatus>(),
             FS_CHANGED: s::<FsChangedNotification>(),
         },
         "uiImageResource": s::<mare_shared::image_resource::Descriptor>(),
         "uiOutputImageKey": s::<OutputImageKey>(),
         "callbacks": {
-            SERVICE_CALL: cb(s::<services::CallbackParams>(), serde_json::json!({})),
             CALLBACK_CALL: cb(s::<CallbackCallParams>(), serde_json::json!({})),
-            PROVIDER_STREAM: cb(s::<ProviderStreamParams>(), serde_json::json!({ "type": "object" })),
-            TOOL_CALL: cb(s::<ToolCallParams>(), s::<ToolCallResult>()),
             APPROVAL_REQUEST: cb(s::<ApprovalRequestParams>(), s::<ApprovalRequestResult>()),
             MCP_ELICITATION: cb(s::<McpElicitationParams>(), s::<McpElicitationResult>()),
             UI_SELECT: cb(s::<UiSelectParams>(), s::<UiSelectResult>()),
@@ -219,13 +260,13 @@ pub fn schema() -> Value {
         "headless": {
             "$comment": "mare --json: first line session, public events, turn.failed on failure, settled last",
             "line": event_line_schema(true),
-            "builtinEvent": s::<events::BuiltinEvent>(),
+            "protocolEvent": s::<events::ProtocolEvent>(),
             "session": s::<headless::SessionRecord>(),
             "turnFailed": s::<headless::TurnFailed>(),
             "lagged": s::<headless::Lagged>(),
             "dropped": s::<headless::Dropped>(),
             "settled": s::<headless::Settled>(),
-            "publicEvents": headless::PUBLIC_EVENTS,
+            "protocolEvents": crate::event_registry::PROTOCOL_EVENT_NAMES,
         },
         "errors": crate::errors::CORE
             .iter()
@@ -371,6 +412,11 @@ fn validate_node(catalog: &Value, schema: &Value, value: &Value, path: &str, dep
             return Err(format!("{path}: oneOf matched {matches} branches"));
         }
     }
+    if let Some(Value::Array(branches)) = obj.get("anyOf")
+        && !branches.iter().any(|branch| validate_node(catalog, branch, value, path, depth + 1).is_ok())
+    {
+        return Err(format!("{path}: anyOf matched 0 branches"));
+    }
     if let Some(disallowed) = obj.get("not")
         && validate_node(catalog, disallowed, value, path, depth + 1).is_ok()
     {
@@ -468,16 +514,52 @@ mod tests {
     #[test]
     fn tool_result_schema_matches_shared_positive_and_negative_cases() {
         let catalog = schema();
-        let targets = ["#/notifications/event", "#/headless/line", "#/headless/builtinEvent"];
+        let targets = ["#/notifications/event", "#/headless/line", "#/headless/protocolEvent"];
         for (label, payload) in valid_tool_result_cases() {
-            let envelope = serde_json::json!({ "type": "agent/tool-result", "data": payload });
+            let envelope = serde_json::json!({
+                "type": "item/completed",
+                "data": {
+                    "turn_id": "t-1",
+                    "item_id": "call_1",
+                    "status": "completed",
+                    "item": {
+                        "type": "tool_call",
+                        "id": "call_1",
+                        "call_id": "call_1",
+                        "name": "read",
+                        "status": "completed",
+                        "call": payload["call"],
+                        "message": payload["message"],
+                        "result_status": payload["result_status"],
+                        "execution_status": payload["execution_status"],
+                    }
+                }
+            });
             for target in targets {
                 validate_schema_at(&catalog, target, &envelope)
                     .unwrap_or_else(|e| panic!("{label} failed {target}: {e}"));
             }
         }
         for (label, payload, schema_rejects) in invalid_tool_result_cases() {
-            let envelope = serde_json::json!({ "type": "agent/tool-result", "data": payload });
+            let envelope = serde_json::json!({
+                "type": "item/completed",
+                "data": {
+                    "turn_id": "t-1",
+                    "item_id": "call_1",
+                    "status": "failed",
+                    "item": {
+                        "type": "tool_call",
+                        "id": "call_1",
+                        "call_id": "call_1",
+                        "name": "read",
+                        "status": "failed",
+                        "call": payload["call"],
+                        "message": payload["message"],
+                        "result_status": payload["result_status"],
+                        "execution_status": payload["execution_status"],
+                    }
+                }
+            });
             for target in targets {
                 let res = validate_schema_at(&catalog, target, &envelope);
                 if schema_rejects {

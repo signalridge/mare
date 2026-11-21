@@ -273,8 +273,7 @@ return {
             .env("NO_COLOR", "1")
             .current_dir(env.cwd.clone())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let doctor_text = String::from_utf8_lossy(&doctor_out.stdout);
         assert!(
             doctor_text.contains("declaration") && doctor_text.contains("[llm] bad-providers"),

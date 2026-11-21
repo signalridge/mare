@@ -29,9 +29,9 @@ fn a_native_bus_emit_of_a_public_event_reaches_the_rpc_client() {
         &home,
         "nat",
         r#"return { name = "nat", inject = { "bus" }, apply = function(ctx)
-  -- agent/start comes from the (legacy) agent through the bus to this native listener
-  ctx:on("agent/start", function()
-    ctx.bus:emit("agent/notice", { level = "info", text = "from the native bus" })
+  -- turn/started comes from the agent through the bus to this native listener
+  ctx:on("turn/started", function()
+    ctx.bus:emit("notice", { level = "info", text = "from the native bus" })
   end)
 end }"#,
     );
@@ -43,7 +43,7 @@ end }"#,
     let p = c.call("agent.prompt", serde_json::json!({ "session_id": sid, "input": "go" }));
     c.call("agent.wait", serde_json::json!({ "session_id": sid, "turn_id": p["turn_id"] }));
     let notice = loop {
-        let e = c.wait_event("agent/notice");
+        let e = c.wait_event("notice");
         if e["data"]["text"] == "from the native bus" {
             break e;
         }
@@ -63,11 +63,11 @@ async fn a_native_bus_turn_event_is_refused_while_turns_are_blocked() {
             .await
             .unwrap();
         expose(&h);
-        exec(&h, "STARTED = false C.cordis:on('agent/start', function() STARTED = true end)").await;
+        exec(&h, "STARTED = false C.cordis:on('turn/started', function() STARTED = true end)").await;
         mare_shared::session_barrier::barrier(h.lua()).poison("the session is being replaced");
         let (ok, err, started): (bool, String, bool) = eval(
             &h,
-            r#"local ok, err = pcall(mare._nat_bus, "emit_checked", "frontend/prompt", { text = "hi" })
+            r#"local ok, err = pcall(function() return C.cordis:get("agent"):prompt("hi") end)
                return ok, tostring(err), STARTED"#,
         )
         .await;
@@ -99,11 +99,11 @@ async fn a_native_bus_emit_of_a_must_deliver_event_waits_for_a_full_tap() {
             })
         }));
         // fill the capacity-1 event log
-        h.kernel.emit_json("agent/notice", serde_json::json!({ "level": "info", "text": "filler" })).await;
+        h.kernel.emit_json("notice", serde_json::json!({ "level": "info", "text": "filler" })).await;
         let lua = h.lua().clone();
         let emitted = tokio::task::spawn_local(async move {
             lua.load(
-                r#"mare._nat_bus("emit", "agent/turn-end", { message = { role = "assistant" }, results = {}, usage = { input = 1 } }) return true"#,
+                r#"mare._nat_bus("emit", "turn/completed", { turn_id = "t-1", status = "completed" }) return true"#,
             )
             .eval_async::<bool>()
             .await
@@ -114,11 +114,11 @@ async fn a_native_bus_emit_of_a_must_deliver_event_waits_for_a_full_tap() {
         assert!(!emitted.is_finished(), "a must_deliver emit did not wait for the full tap");
         let first = hcursor.recv().await.unwrap();
         let mare_kernel::HeadlessRecord::Event(first) = first.record else { panic!("expected event") };
-        assert_eq!(first.name, "agent/notice");
+        assert_eq!(first.name, "notice");
         assert!(emitted.await.unwrap());
         let second = hcursor.recv().await.unwrap();
         let mare_kernel::HeadlessRecord::Event(second) = second.record else { panic!("expected event") };
-        assert_eq!(second.name, "agent/turn-end");
+        assert_eq!(second.name, "turn/completed");
         h.shutdown().await;
     })
     .await

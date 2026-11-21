@@ -100,14 +100,14 @@ async fn auto_compaction_waits_for_context_growth() {
             K:register_stage("local", function() COUNT = COUNT + 1 return true end, { summary = true })
             A:set_messages({ { role = "user", content = { { type = "text", text = string.rep("x", 400) } } } })
             local m = L:current()
-            C.cordis:get("bus"):waterfall("context/transform", A:list_messages().data, m)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = m })
             local initial = COUNT
-            C.cordis:get("bus"):waterfall("context/transform", A:list_messages().data, m)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = m })
             local unchanged = COUNT
             local messages = A:list_messages().data
             messages[#messages + 1] = { role = "assistant", content = { { type = "text", text = string.rep("y", 100) } } }
             A:set_messages(messages)
-            C.cordis:get("bus"):waterfall("context/transform", A:list_messages().data, m)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = m })
             return initial, unchanged, COUNT"#).await;
         assert_eq!((initial, unchanged, grown), (1, 1, 2));
         h.shutdown().await;
@@ -132,8 +132,10 @@ async fn provider_failure_does_not_trip_compaction_circuit_breaker() {
                 CALLS = CALLS + 1
                 return { stop_reason = "error", error = "AUTH-FAIL-SENTINEL", error_kind = "auth" }
             end
-            C.cordis:on("compact/stalled", function() STALLED = true end)
-            C.cordis:on("compact/end", function(ev) LAST_ERROR = ev.error end)
+            C.cordis:on("compact/completed", function(ev)
+                if ev.stalled then STALLED = true end
+                LAST_ERROR = ev.error
+            end)
             A:set_messages({
                 { role = "user", content = { { type = "text", text = string.rep("first ", 1600) } } },
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1600) } } },
@@ -141,9 +143,9 @@ async fn provider_failure_does_not_trip_compaction_circuit_breaker() {
             })
             local before = mare.json.encode(A:list_messages().data)
             local model = L:current()
-            C.cordis:get("bus"):waterfall("context/transform", A:list_messages().data, model)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = model })
             local first = CALLS
-            C.cordis:get("bus"):waterfall("context/transform", A:list_messages().data, model)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = model })
             return CALLS, STALLED, before ~= mare.json.encode(A:list_messages().data), tostring(LAST_ERROR), first, CALLS"#,
         )
         .await;
@@ -172,7 +174,7 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
         h.prompt(&"second request ".repeat(400), json!({})).await.unwrap();
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
-        exec(&h, r#"ATTEMPTS = 0 C.cordis:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)"#).await;
+        exec(&h, r#"ATTEMPTS = 0 C.cordis:on("compact/stage", function(ev) if ev.stage == "local" and ev.phase == "candidate" then ATTEMPTS = ATTEMPTS + 1 end end)"#).await;
         let (ok, attempts, used, path): (bool, i64, i64, String) = eval(
             &h,
             r#"
@@ -228,9 +230,9 @@ async fn last_compaction_tier_keeps_the_latest_user_message_truncated() {
                 { role = "user", content = { { type = "text", text = "LATEST-USER-START " .. string.rep("latest ", 15000) } } },
             })
             local after = nil
-            C.cordis:on("compact/after", function(ev) after = ev end)
-            C.cordis:get("bus"):waterfall("context/transform", A:messages(), L:current())
-            local ok, err = after and after.ok == true, after and tostring(after.error or "") or "missing compact/after"
+            C.cordis:on("compact/completed", function(ev) after = ev end)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = L:current() })
+            local ok, err = after and after.status == "completed", after and tostring(after.error or "") or "missing compact/completed"
             local kept = ""
             for _, m in ipairs(A:list_messages().data) do
                 if m.preserved and m.role == "user" then
@@ -277,17 +279,19 @@ async fn mid_turn_reuses_a_summary_when_only_user_retention_changes() {
                 end
                 return complete(self, req)
             end
-            C.cordis:on("compact/start", function() STARTS = STARTS + 1 end)
-            C.cordis:on("context/transform", function(msgs, model, next)
-                if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
+            C.cordis:on("compact/stage", function(ev) if ev.stage == "local" and ev.phase == "candidate" then STARTS = STARTS + 1 end end)
+            C.cordis:on("context/transform", function(data, ev)
+                local msgs = data.messages
+                if msgs[#msgs].role ~= "tool_result" or DONE then return ev.next() end
                 DONE = true
                 local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
-                COMPACT_OK, COMPACT_ERROR = reply.ok == true, reply.res
+                COMPACT_OK, COMPACT_ERROR = reply.succeeded == true, reply.res
                 COMPACT_OK = COMPACT_OK and COMPACT_ERROR.status == "compacted"
                 for _, m in ipairs(A:list_messages().data) do
                     if m.preserved and m.role == "user" then KEPT = m.content[1].text end
                 end
-                return next(COMPACT_OK and table.copy(A:list_messages().data) or msgs, model)
+                if COMPACT_OK then data.messages = table.copy(A:list_messages().data) end
+                return ev.next(data)
             end)"#,
         )
         .await;
@@ -340,13 +344,15 @@ async fn in_place_history_change_discards_the_stale_summary() {
                 end
                 return complete(self, req)
             end
-            C.cordis:on("context/transform", function(msgs, model, next)
-                if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
+            C.cordis:on("context/transform", function(data, ev)
+                local msgs = data.messages
+                if msgs[#msgs].role ~= "tool_result" or DONE then return ev.next() end
                 DONE = true
                 local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
-                COMPACT_OK, COMPACT_ERROR = reply.ok == true, reply.res
+                COMPACT_OK, COMPACT_ERROR = reply.succeeded == true, reply.res
                 COMPACT_OK = COMPACT_OK and COMPACT_ERROR.status == "compacted"
-                return next(COMPACT_OK and table.copy(A:list_messages().data) or msgs, model)
+                if COMPACT_OK then data.messages = table.copy(A:list_messages().data) end
+                return ev.next(data)
             end)"#,
         )
         .await;

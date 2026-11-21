@@ -1,7 +1,7 @@
 ---@meta _
 -- The `hooks` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
-local object, string, integer, boolean = S.object, S.string, S.integer, S.boolean
+local object, string, boolean = S.object, S.string, S.boolean
 local hook_mode = {
 	type = "string",
 	enum = { "emit", "parallel", "serial", "waterfall", "policy" },
@@ -13,15 +13,16 @@ return {
 			subscribe = {
 				doc = "Subscribe `handle(event, mode, args)` to a bus event or policy decision point. "
 					.. "Returns a registration removed on release or client disconnect. "
-					.. "`prepend = false` keeps append order (`priority > 0` prepends when `prepend` is omitted); "
+					.. "`prepend = true` inserts before earlier listeners (`prepend = false` keeps append order); "
 					.. "`timeout_ms` requires `>= 1` and is clamped to the host policy timeout ceiling for remote callers.",
 				expose = "both",
 				access = "primary",
 				params = object({
 					event = string,
-					priority = integer,
 					prepend = boolean,
 					timeout_ms = { type = "integer", minimum = 1 },
+					scope = { type = "string", enum = { "all", "session" } },
+					session_id = string,
 				}, { "event" }),
 				order = { "event", "..." },
 				registration = true,

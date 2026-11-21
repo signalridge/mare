@@ -11,9 +11,9 @@ async fn tap_inner() {
     let (_handle, mut hcursor) = k.open_headless_cursor(std::sync::Arc::new(|_| {
         Some(mare_kernel::HeadlessSelection { required: true, selected: true })
     }));
-    // Fill capacity 2 (`agent/notice` is Lossy, ignorable, unretained), then overflow by 3.
+    // Fill capacity 2 (`notice` is Lossy, ignorable, unretained), then overflow by 3.
     for _ in 0..5 {
-        k.emit("agent/notice", mlua::MultiValue::new()).await;
+        k.emit("notice", mlua::MultiValue::new()).await;
     }
     assert!(matches!(hcursor.try_recv().unwrap().record, mare_kernel::HeadlessRecord::Event(_)));
     assert!(matches!(hcursor.try_recv().unwrap().record, mare_kernel::HeadlessRecord::Event(_)));
@@ -25,10 +25,10 @@ async fn tap_inner() {
     );
 
     // Fill capacity 2 again, then a Required event waits until the fixed cursor reads one.
-    k.emit("agent/notice", mlua::MultiValue::new()).await;
-    k.emit("agent/notice", mlua::MultiValue::new()).await;
+    k.emit("notice", mlua::MultiValue::new()).await;
+    k.emit("notice", mlua::MultiValue::new()).await;
     let k2 = k.clone();
-    let done = tokio::task::spawn_local(async move { k2.emit("agent/turn-end", mlua::MultiValue::new()).await });
+    let done = tokio::task::spawn_local(async move { k2.emit("item/completed", mlua::MultiValue::new()).await });
     tokio::task::yield_now().await;
     assert!(!done.is_finished(), "the producer waits while the fixed cursor holds the log full");
     assert!(hcursor.try_recv().is_some());
@@ -36,7 +36,7 @@ async fn tap_inner() {
     assert!(matches!(hcursor.try_recv().unwrap().record, mare_kernel::HeadlessRecord::Event(_)));
     let end = hcursor.try_recv().unwrap();
     let mare_kernel::HeadlessRecord::Event(ev) = end.record else { panic!("expected event") };
-    assert_eq!(ev.name, "agent/turn-end");
+    assert_eq!(ev.name, "item/completed");
 }
 
 #[tokio::test]
@@ -115,7 +115,7 @@ async fn a_filtered_tap_gets_only_the_events_it_wants() {
             let k = kernel();
             let mut only = k.open_cursor(std::sync::Arc::new(|e| (e == "status/changed").then_some(true)));
             let mut all = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
-            for ev in ["agent/turn-end", "status/changed", "ui/notify"] {
+            for ev in ["item/completed", "status/changed", "ui/notify"] {
                 k.emit(ev, mlua::MultiValue::new()).await;
             }
             let names = |c: &mut mare_kernel::EventCursor| {
@@ -127,7 +127,7 @@ async fn a_filtered_tap_gets_only_the_events_it_wants() {
                     .collect::<Vec<_>>()
             };
             assert_eq!(names(&mut only), ["status/changed"]);
-            assert_eq!(names(&mut all), ["agent/turn-end", "status/changed", "ui/notify"]);
+            assert_eq!(names(&mut all), ["item/completed", "status/changed", "ui/notify"]);
         })
         .await
 }
@@ -188,9 +188,9 @@ async fn ordinary_cursors_do_not_drop_or_fail_when_another_cursor_stalls() {
             });
             let mut slow = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
             let mut fast = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
-            k.emit_json("agent/message", serde_json::json!({"n": 1})).await;
-            k.emit_json("agent/message", serde_json::json!({"n": 2})).await;
-            k.emit_json("agent/message", serde_json::json!({"n": 3})).await;
+            k.emit_json("item/completed", serde_json::json!({"n": 1})).await;
+            k.emit_json("item/completed", serde_json::json!({"n": 2})).await;
+            k.emit_json("item/completed", serde_json::json!({"n": 3})).await;
             assert!(slow.failure().borrow().is_none());
             assert!(fast.failure().borrow().is_none());
             let mare_kernel::CursorRecord::Lagged { from_seq: 1, to_seq: 1 } = slow.try_recv().unwrap().unwrap() else {
@@ -252,10 +252,10 @@ async fn headless_tap_flushes_trailing_dropped_and_respects_event_max_bytes() {
             assert_eq!(count, 1);
 
             let too_large = "x".repeat(mare_kernel::EVENT_MAX_BYTES + 1);
-            k.emit_json("agent/turn-end", serde_json::json!({"text": too_large})).await;
+            k.emit_json("step/completed", serde_json::json!({"turn_id": "t-1", "text": too_large})).await;
             let drop_marker = rx.try_recv().expect("oversized event must record Dropped");
             assert!(matches!(drop_marker.record, mare_kernel::HeadlessRecord::Dropped { count: 1 }));
-            k.emit_json("agent/turn-end", serde_json::json!({"text": "ok"})).await;
+            k.emit_json("step/completed", serde_json::json!({"turn_id": "t-1", "text": "ok"})).await;
             let next = rx.try_recv().expect("healthy event after oversized");
             let mare_kernel::HeadlessRecord::Event(next_ev) = next.record else { panic!("expected event") };
             assert_eq!(next_ev.seq, first_ev.seq + 1, "oversized event must consume no seq");
@@ -316,7 +316,7 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
         "jsonrpc": "2.0",
         "id": 99,
         "method": "events.subscribe",
-        "params": { "include": ["agent/start", "agent/end"] }
+        "params": { "include": ["turn/started", "turn/completed"] }
     });
     writeln!(peer_writer, "{sub_req}").unwrap();
     peer_writer.flush().unwrap();
@@ -332,7 +332,7 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
 
     let r1 = rpc.call("agent.prompt", json!({ "session_id": init_sid, "input": "first" }));
     assert!(r1["status"].as_str() == Some("started") || r1["turn_id"].is_string(), "{r1}");
-    while !rpc.events.iter().any(|e| e["type"] == "agent/end") {
+    while !rpc.events.iter().any(|e| e["type"] == "turn/completed") {
         let msg = rpc.read();
         rpc.dispatch(msg);
     }
@@ -350,9 +350,9 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
         }
     }
 
-    let p_start = rpc.events.iter().find(|e| e["type"] == "agent/start").unwrap().clone();
-    let p_stream = rpc.events.iter().find(|e| e["type"] == "agent/stream").unwrap().clone();
-    let p_end = rpc.events.iter().find(|e| e["type"] == "agent/end").unwrap().clone();
+    let p_start = rpc.events.iter().find(|e| e["type"] == "turn/started").unwrap().clone();
+    let p_stream = rpc.events.iter().find(|e| e["type"] == "item/delta").unwrap().clone();
+    let p_end = rpc.events.iter().find(|e| e["type"] == "turn/completed").unwrap().clone();
     assert!(p_start["session_id"].is_string(), "expected snake_case session_id: {p_start}");
     assert!(p_start["session_epoch"].is_string(), "expected session_epoch: {p_start}");
     assert!(p_start["turn_id"].is_string(), "expected snake_case turn_id: {p_start}");
@@ -401,7 +401,7 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
         rpc.events.iter().filter(|e| e["session_epoch"] == new_epoch).map(|e| e["seq"].as_u64().unwrap()).collect();
     assert_eq!(seqs_2.first().copied(), Some(1), "new epoch must restart seq at 1: {seqs_2:?}");
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 }
 
 #[tokio::test]
@@ -413,7 +413,7 @@ async fn oversized_or_unencodable_events_are_refused_without_a_seq_gap() {
             env2.home.path().join("config/plugins/refusal_probe.lua"),
             r#"return { name = "refusal_probe", inject = { "bus" }, apply = function(ctx)
                 mare._inproc_notices = 0
-                ctx:on("agent/notice", function() mare._inproc_notices = mare._inproc_notices + 1 end)
+                ctx:on("notice", function() mare._inproc_notices = mare._inproc_notices + 1 end)
                 mare._probe_emit = function(name, val)
                     return pcall(function() ctx.bus:emit(name, val) end)
                 end
@@ -421,12 +421,12 @@ async fn oversized_or_unencodable_events_are_refused_without_a_seq_gap() {
         )
         .unwrap();
         let h2 = env2.host().user_plugins().no_session().build().await;
-        let mut cursor = h2.kernel.open_cursor(std::sync::Arc::new(|name| Some(name == "agent/notice")));
+        let mut cursor = h2.kernel.open_cursor(std::sync::Arc::new(|name| Some(name == "notice")));
 
         let (ok0, _): (bool, String) = h2
             .kernel
             .lua()
-            .load(r#"local ok, e = mare._probe_emit("agent/notice", { level = "info", text = "first" }); return ok, tostring(e)"#)
+            .load(r#"local ok, e = mare._probe_emit("notice", { level = "info", text = "first" }); return ok, tostring(e)"#)
             .eval_async()
             .await
             .unwrap();
@@ -436,7 +436,7 @@ async fn oversized_or_unencodable_events_are_refused_without_a_seq_gap() {
         let (ok1, err1): (bool, String) = h2
             .kernel
             .lua()
-            .load(r#"local ok, e = mare._probe_emit("agent/notice", { level = "info", text = string.rep("x", 1048576 + 100) }); return ok, tostring(e)"#)
+            .load(r#"local ok, e = mare._probe_emit("notice", { level = "info", text = string.rep("x", 1048576 + 100) }); return ok, tostring(e)"#)
             .eval_async()
             .await
             .unwrap();
@@ -445,7 +445,7 @@ async fn oversized_or_unencodable_events_are_refused_without_a_seq_gap() {
         let (ok2, err2): (bool, String) = h2
             .kernel
             .lua()
-            .load(r#"local ok, e = mare._probe_emit("agent/notice", { level = "info", bad = function() end }); return ok, tostring(e)"#)
+            .load(r#"local ok, e = mare._probe_emit("notice", { level = "info", bad = function() end }); return ok, tostring(e)"#)
             .eval_async()
             .await
             .unwrap();
@@ -454,7 +454,7 @@ async fn oversized_or_unencodable_events_are_refused_without_a_seq_gap() {
         let (ok3, _): (bool, String) = h2
             .kernel
             .lua()
-            .load(r#"local ok, e = mare._probe_emit("agent/notice", { level = "info", text = "second" }); return ok, tostring(e)"#)
+            .load(r#"local ok, e = mare._probe_emit("notice", { level = "info", text = "second" }); return ok, tostring(e)"#)
             .eval_async()
             .await
             .unwrap();
@@ -491,19 +491,19 @@ async fn headless_stream_fails_when_a_required_event_waits_over_the_limit() {
                 ..mare_kernel::EventLogLimits::default()
             });
             let (tap, _hcursor) = k.open_headless_cursor(std::sync::Arc::new(|e| match e {
-                "agent/turn-end" => Some(mare_kernel::HeadlessSelection { required: true, selected: true }),
-                "agent/stream" => Some(mare_kernel::HeadlessSelection { required: false, selected: true }),
+                "step/completed" => Some(mare_kernel::HeadlessSelection { required: true, selected: true }),
+                "notice" => Some(mare_kernel::HeadlessSelection { required: false, selected: true }),
                 _ => None,
             }));
             let failure = tap.failure.clone();
-            k.emit_json("agent/turn-end", serde_json::json!({ "n": 1 })).await;
+            k.emit_json("step/completed", serde_json::json!({ "turn_id": "t-1", "n": 1 })).await;
             // Lossy event while full must NOT block and must NOT fail the stream.
-            k.emit_json("agent/stream", serde_json::json!({ "n": 2 })).await;
+            k.emit_json("notice", serde_json::json!({ "n": 2 })).await;
             assert!(failure.borrow().is_none());
 
             let k2 = k.clone();
             let prod = tokio::task::spawn_local(async move {
-                k2.emit_json("agent/turn-end", serde_json::json!({ "n": 3 })).await;
+                k2.emit_json("step/completed", serde_json::json!({ "turn_id": "t-1", "n": 3 })).await;
             });
             tokio::task::yield_now().await;
             tokio::time::advance(std::time::Duration::from_secs(6)).await;
@@ -526,7 +526,7 @@ async fn evicted_cursor_gets_lagged_with_seq_range() {
             let mut cursor = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
             let failure = cursor.failure();
             for i in 1..=5 {
-                k.emit_json("agent/notice", serde_json::json!({ "level": "info", "text": format!("{i}") })).await;
+                k.emit_json("notice", serde_json::json!({ "level": "info", "text": format!("{i}") })).await;
             }
             assert!(
                 failure.borrow().is_none(),
@@ -648,8 +648,9 @@ async fn large_png_read_turn_succeeds_with_and_without_stream_consumers() {
                 { "text": "seen" }
             ]);
             let h = env.host().faux(script).no_session().build().await;
-            let mut cursor =
-                h.kernel.open_cursor(std::sync::Arc::new(|name| Some(mare_protocol::headless::is_public(name))));
+            let mut cursor = h
+                .kernel
+                .open_cursor(std::sync::Arc::new(|name| Some(mare_protocol::event_registry::is_protocol_event(name))));
             let res = h.prompt("inspect image", serde_json::json!({})).await.unwrap();
             assert!(res["error"].is_null(), "turn with consumer must succeed: {res}");
             assert_eq!(res["text"], "seen", "{res}");
@@ -662,14 +663,14 @@ async fn large_png_read_turn_succeeds_with_and_without_stream_consumers() {
                     mare_kernel::CursorRecord::Dropped { count } => drops += count,
                     mare_kernel::CursorRecord::Event { event, selected } => {
                         seqs.push(event.seq);
-                        if selected && event.name == "agent/tool-result" {
+                        if selected && event.name == "item/completed" && event.payload["item"]["type"] == "tool_call" {
                             saw_tool_result = true;
                         }
                     }
                     mare_kernel::CursorRecord::Lagged { .. } => {}
                 }
             }
-            assert!(!saw_tool_result, "oversized >1MiB tool-result must not enter the log");
+            assert!(!saw_tool_result, "oversized >1MiB tool_call item/completed must not enter the log");
             assert!(drops >= 1, "oversized public event must emit Dropped to subscribed consumer");
             assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "refused events must leave no seq gap: {seqs:?}");
             h.shutdown().await;
@@ -700,7 +701,7 @@ async fn session_switch_rotates_epoch_once_even_with_unfiltered_cursor() {
                     changed_epoch = Some(event.session_epoch.clone());
                     assert_eq!(event.seq, 1, "session/changed must start at seq 1: {epochs:?}");
                 }
-                if event.name == "agent/end" {
+                if event.name == "turn/completed" {
                     end_epoch = Some(event.session_epoch);
                 }
             }
@@ -708,7 +709,7 @@ async fn session_switch_rotates_epoch_once_even_with_unfiltered_cursor() {
         assert!(changed_epoch.is_some(), "missing session/changed: {epochs:?}");
         assert_eq!(
             changed_epoch, end_epoch,
-            "session/changed and following agent/* events must share one epoch (no double rotation): {epochs:?}"
+            "session/changed and following turn/* events must share one epoch (no double rotation): {epochs:?}"
         );
         h.shutdown().await;
     })

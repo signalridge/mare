@@ -38,7 +38,11 @@ def scan(root: Path, files: list[Path], rule: dict, what: str) -> list[dict]:
 
 
 def service_names(root: Path) -> set[str]:
-    paths = sorted(path.relative_to(root) for path in (root / CONTRACTS).glob("*.lua") if path.name != "schema.lua")
+    paths = sorted(
+        path.relative_to(root)
+        for path in (root / CONTRACTS).glob("*.lua")
+        if path.name not in {"schema.lua", "events.lua"}
+    )
     if not paths or CONTRACTS / "names.lua" not in paths:
         raise ValueError(f"built-in service contracts missing in {CONTRACTS}")
     rule = {
@@ -205,6 +209,11 @@ class CoreLiteralTests(unittest.TestCase):
         except ValueError as error:
             self.fail(f"empty contract table rejected: {error}")
         self.assertEqual(errors, [])
+
+    def test_events_only_contract_file_is_ignored(self) -> None:
+        (self.root / CONTRACTS / "events.lua").write_text('return { ["tool"] = { owner = "tools", events = {} } }\n')
+        self.source.write_text('fn probe() { let _ = "tool"; }\n')
+        self.assertEqual(check_repo(self.root), [])
 
     def test_removed_literal_fails_with_stale_baseline(self) -> None:
         self.source.write_text('fn probe() {}\n')

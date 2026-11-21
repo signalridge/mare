@@ -79,5 +79,24 @@ return {
 			get = {},
 			write = {},
 		},
+		events = {
+			["changed"] = {
+				doc = "Background job state changed.",
+				mode = "emit",
+				expose = "both",
+				delivery = "lossy",
+				ignorable = false,
+				retain = "last",
+				data = object({ job = { type = "object", additionalProperties = true } }, { "job" }),
+				example = { job = { id = "j-1", status = "running" } },
+			},
+			["internal-changed"] = {
+				doc = "Internal job state update carrying the live in-process job handle.",
+				mode = "emit",
+				expose = "spi",
+				retain = "last",
+				data = object({ job = job }, { "job" }),
+			},
+		},
 	},
 }

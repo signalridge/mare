@@ -180,7 +180,7 @@ async fn mcp_tool_refresh_waits_for_the_current_turn_to_finish() {
             &h,
             r#"CHANGED = false
                C.cordis:on("mcp/changed", function() CHANGED = true end)
-               C.cordis:get("bus"):emit("agent/turn-start", {})
+               C.cordis:get("bus"):emit("step/started", { turn_id = "t-1", step_id = "s-1", turn = 1 })
                T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})"#,
         )
         .await;
@@ -197,7 +197,7 @@ async fn mcp_tool_refresh_waits_for_the_current_turn_to_finish() {
         assert!(stable, "the in-flight turn still sees its original tool definitions");
         let updated: bool = eval(
             &h,
-            r#"C.cordis:get("bus"):emit("agent/turn-end", {})
+            r#"C.cordis:get("bus"):emit("step/completed", { turn_id = "t-1", step_id = "s-1", status = "completed" })
                return T:get("mcp__fake__gone") == nil and T:get("mcp__fake__added") ~= nil
                  and not T:readonly("mcp__fake__echo")"#,
         )
@@ -279,7 +279,7 @@ async fn mcp_late_startup_waits_until_interrupted_turn_ends() {
             r#"READY, CHANGED = false, false
                C.cordis:on("mcp/ready", function() READY = true end)
                C.cordis:on("mcp/changed", function(ev) CHANGED = T:get('mcp__fake__echo') ~= nil and ev.server end)
-               C.cordis:get("bus"):emit("agent/turn-start", {})"#,
+               C.cordis:get("bus"):emit("step/started", { turn_id = "t-1", step_id = "s-1", turn = 1 })"#,
         )
         .await;
         std::fs::write(&gate, "").unwrap();
@@ -291,8 +291,8 @@ async fn mcp_late_startup_waits_until_interrupted_turn_ends() {
         let before: bool = eval(&h, "return T:get('mcp__fake__echo') == nil").await;
         assert!(before, "the late connection must not add tools during a request");
         let after: bool =
-            eval(&h, r#"C.cordis:get("bus"):emit("agent/end", {}) return T:get('mcp__fake__echo') ~= nil"#).await;
-        assert!(after, "an interrupted request applies pending tools at agent/end");
+            eval(&h, r#"C.cordis:get("bus"):emit("turn/completed", { turn_id = "t-1", status = "completed" }) return T:get('mcp__fake__echo') ~= nil"#).await;
+        assert!(after, "an interrupted request applies pending tools at turn/completed");
         // mcp/ready came with no tools (deferred): mcp/changed tells listeners once they exist
         let changed: String = eval(&h, "return tostring(CHANGED)").await;
         assert_eq!(changed, "fake", "mcp/changed after the deferred tools were registered");
@@ -357,7 +357,7 @@ async fn changed_mcp_tool_is_not_dispatched_after_refresh_during_model_stream() 
         expose(&h);
         wait_until(15, "the MCP tools", || { let h = h.clone(); async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await } }).await;
         exec(&h, r#"CHANGED, STREAMING, VOTES = false, false, 0
-            C.cordis:on("agent/stream", function(ev) if ev.type == "text_delta" then STREAMING = true end end)
+            C.cordis:on("item/delta", function(ev) if ev.kind == "text" then STREAMING = true end end)
             C.cordis:on("mcp/changed", function() CHANGED = true end)
             C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "mcp__fake__echo" then VOTES = VOTES + 1 end end)"#).await;
         let (result, ()) = tokio::join!(h.prompt("go", json!({})), async {
@@ -487,7 +487,7 @@ async fn mcp_notification_invalidates_tool_before_debounced_refresh() {
             &h,
             r#"local changed = false
             C.cordis:on("mcp/changed", function() changed = true end)
-            C.cordis:get("bus"):emit("agent/turn-start", {})
+            C.cordis:get("bus"):emit("step/started", { turn_id = "t-1", step_id = "s-1", turn = 1 })
             T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})
             local d = T:get("mcp__fake__echo")
             local deadline = mare.task.clock() + 3000
@@ -514,7 +514,7 @@ async fn failed_mcp_refresh_keeps_old_tool_revoked() {
         let h = env.host().config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) }))).no_session().build().await;
         expose(&h);
         wait_until(15, "MCP tool", || { let h = h.clone(); async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await } }).await;
-        exec(&h, r#"C.cordis:get("bus"):emit("agent/turn-start", {}) T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("step/started", { turn_id = "t-1", step_id = "s-1", turn = 1 }) T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})"#).await;
         wait_until(10, "failed refresh", || { let fake = &fake; async move { fake.count("tools/list") >= 2 } }).await;
         let refused: bool = eval(&h, r#"local r = T:execute({ id = "echo", name = "mcp__fake__echo", arguments = {} }, {}) return r.refused == true"#).await;
         assert!(refused, "a failed refresh must not make the old schema usable");
@@ -546,7 +546,7 @@ async fn changed_mcp_tool_during_vote_does_not_prompt_for_approval() {
         let (refused, asks): (bool, i64) = eval(
             &h,
             r#"ASKS = 0
-            C.cordis:get("bus"):emit("agent/turn-start", {})
+            C.cordis:get("bus"):emit("step/started", { turn_id = "t-1", step_id = "s-1", turn = 1 })
             C.cordis:get("policy"):voter("tool/before", function(call)
                 if call.name == "mcp__fake__echo" then
                     T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})

@@ -238,6 +238,10 @@ return {
 
 		-- a sub-agent's own name: its prompt is assembled for it unless a caller names another
 		local own_agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
+		local function run_system_hook(text, model)
+			local wf = ctx.bus:waterfall("context/system", { text = text, model = model })
+			return (type(wf) == "table" and type(wf.text) == "string" and wf.text) or text
+		end
 		--- Built once per session/model/agent; never changes mid-session (cache-friendly).
 		function context.system_prompt(_, _, model, agent)
 			agent = agent or own_agent
@@ -249,7 +253,7 @@ return {
 			if not mare.ui.connected() then
 				announce()
 			end
-			text = ctx.bus:waterfall("context/system", text, model) or text
+			text = run_system_hook(text, model)
 			cache = { key = key, text = text }
 			return text
 		end
@@ -262,7 +266,7 @@ return {
 		function context.preview(_, caller, model, agent, opts)
 			agent = agent or own_agent
 			return registry.preview(caller, model, agent, opts, function(text)
-				return ctx.bus:waterfall("context/system", text, model) or text
+				return run_system_hook(text, model)
 			end)
 		end
 
@@ -325,9 +329,10 @@ return {
 		-- subdirectory instruction files (SPEC §3.3; context.instructions), registered here so
 		-- each listener keeps its place among this plugin's session/changed listeners
 		ctx:on("session/changed", D.instructions.reset_included)
-		-- tool/after is a bus waterfall: the around form passes the result on to the later listeners
-		ctx:on("tool/after", function(res, call, operation, next)
-			return next(D.instructions.subdir_instructions(res, call), call, operation)
+		-- tool/after is a bus waterfall: the around form passes `{ result, call, operation }` on to later listeners
+		ctx:on("tool/after", function(data, ev)
+			data.result = D.instructions.subdir_instructions(data.result, data.call)
+			return ev.next(data)
 		end)
 	end,
 }

@@ -304,8 +304,7 @@ async fn cli_print_cd_spaced_file_ref_and_policy_matrix() {
         .env("MARE_HOME", &home)
         .env("MARE_DEV_PLUGINS", concat!(env!("CARGO_MANIFEST_DIR"), "/../mare-plugin/preset/plugins"))
         .args(["--no-session", "--approve", "-C", ws.to_str().unwrap(), "-p", "@my file.txt"])
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out_spaced.status.success(), "stderr: {}", String::from_utf8_lossy(&out_spaced.stderr));
     let stdout_spaced = String::from_utf8_lossy(&out_spaced.stdout);
     assert!(stdout_spaced.contains("spaced-file-contents"), "expected spaced @file under -C: {stdout_spaced}");
@@ -322,8 +321,7 @@ async fn cli_print_cd_spaced_file_ref_and_policy_matrix() {
             "-p",
             "@allowed.txt @secret.txt @over.txt @bad.bin",
         ])
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out_matrix.status.success(), "stderr: {}", String::from_utf8_lossy(&out_matrix.stderr));
     let stdout_matrix = String::from_utf8_lossy(&out_matrix.stdout);
     assert!(stdout_matrix.contains("allowed-file-contents"), "{stdout_matrix}");

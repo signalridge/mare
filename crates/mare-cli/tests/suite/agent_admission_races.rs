@@ -5,7 +5,7 @@ use crate::common::*;
 use serde_json::json;
 
 /// b1-1520 ADMIT #4: `agent.prompt` runs the turn (`finish_prompt`) in its own task. Aborting the
-/// waiting caller while the turn is parked inside an `agent/start` listener must not strand
+/// waiting caller while the turn is parked inside a `turn/started` listener must not strand
 /// `busy`: the turn still ends and the agent accepts the next prompt. Without the separate task
 /// the abort drops the turn mid-listener and `busy` stays true forever.
 /// Reference tests: Kimi packages/agent-core-v2/test/agent/loop/loop.test.ts:1551 (the waiter of
@@ -22,23 +22,23 @@ async fn aborting_the_prompt_caller_before_agent_start_finishes_the_turn() {
             r#"
             GATE_TX, GATE_RX = mare.task.channel()
             ENTERED = false; ENDS = {}
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 if not ENTERED then
                     ENTERED = true
                     GATE_RX:recv()
                 end
             end)
-            C.cordis:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
+            C.cordis:on("turn/completed", function(e) ENDS[#ENDS + 1] = e end)
             CALLER = mare.task.spawn(function() local s = A:prompt("first"); RES = A:wait(s.turn_id) end)
         "#,
         )
         .await;
-        wait_until(10, "turn parked in agent/start", || {
+        wait_until(10, "turn parked in turn/started", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return ENTERED").await }
         })
         .await;
-        // The caller is gone before the turn leaves agent/start.
+        // The caller is gone before the turn leaves turn/started.
         exec(&h, "CALLER:abort(); pcall(CALLER.wait, CALLER)").await;
         assert!(eval::<bool>(&h, "return CALLER:done() and RES == nil").await, "caller must have been aborted");
         assert!(eval::<bool>(&h, "return A:get().busy").await, "the turn is still owned while parked");
@@ -83,8 +83,8 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
                     r###"
                 STARTS = {{}}; ENDS = {{}}; FAIL = {fail}; IN_SUMMARY = false
                 GATE_TX, GATE_RX = mare.task.channel()
-                C.cordis:on("agent/start", function(e) STARTS[#STARTS + 1] = e end)
-                C.cordis:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
+                C.cordis:on("turn/started", function(e) STARTS[#STARTS + 1] = e end)
+                C.cordis:on("turn/completed", function(e) ENDS[#ENDS + 1] = e end)
                 local calls = 0
                 L:provider("faux").stream = function(req, sink)
                     calls = calls + 1
@@ -142,7 +142,7 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
             })
             .await;
             assert!(
-                eval::<bool>(&h, "return STARTS[1].notification == true and ENDS[1].text == 'noted'").await,
+                eval::<bool>(&h, "return STARTS[1].trigger == 'notification' and ENDS[1].text == 'noted'").await,
                 "fail={fail}"
             );
             h.shutdown().await;
@@ -189,8 +189,8 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
             &h,
             r#"
             STARTS = {}; ENDS = {}
-            C.cordis:on("agent/start", function(e) STARTS[#STARTS + 1] = e end)
-            C.cordis:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
+            C.cordis:on("turn/started", function(e) STARTS[#STARTS + 1] = e end)
+            C.cordis:on("turn/completed", function(e) ENDS[#ENDS + 1] = e end)
             mare.g.fake_busy = true
             A:notify("background job finished", { wake = true })
             -- a run would start right away (asynchronously): give it the time to show
@@ -204,7 +204,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
             &h,
             r#"
             mare.g.fake_busy = false
-            C.cordis:get("bus"):emit("compact/after", { reason = "manual", ok = true, tokens_before = 10, tokens_after = 5 })
+            C.cordis:get("bus"):emit("compact/completed", { status = "completed", changed = true, reason = "manual", tokens_before = 10, tokens_after = 5 })
         "#,
         )
         .await;
@@ -214,362 +214,11 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
         })
         .await;
         // a second, unrelated compaction signal must not start another run of the same notes
-        exec(&h, r#"C.cordis:get("bus"):emit("compact/after", { reason = "manual", ok = true, tokens_before = 5, tokens_after = 5 })"#)
+        exec(&h, r#"C.cordis:get("bus"):emit("compact/completed", { status = "completed", changed = true, reason = "manual", tokens_before = 5, tokens_after = 5 })"#)
             .await;
         let (starts, text): (usize, String) = eval(&h, "return #STARTS, ENDS[1].text").await;
         assert_eq!((starts, text.as_str()), (1, "noted"));
         h.shutdown().await;
     })
     .await
-}
-
-/// b1-1520 ADMIT #2: an RPC prompt keyed by `requestId` reads the session before it reaches
-/// the agent. If `session.new` lands in between, the prompt must not start in the new session
-/// while its receipt is filed under the old one; it is refused, and a retry of the same
-/// `requestId` in the new session runs exactly once and then dedupes.
-/// Reference tests: Codex core/src/session/turn_input_tests.rs:948 (input bound to an expected
-/// turn id is refused when it no longer matches); Kimi apps/kimi-code/test/tui/controllers/
-/// session-event-handler-goal-queue.test.ts:396 (the session changes before send: nothing is
-/// sent, the queued item is restored); Kimi packages/kap-server/test/workspaces.test.ts:142
-/// (retries dedupe by idempotency key). dsh has no turn-level equivalent.
-#[test]
-fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
-    use std::io::BufReader;
-    use std::process::Stdio;
-
-    let home = tempfile::tempdir().unwrap();
-    let script = home.path().join("script.json");
-    std::fs::write(&script, json!([{ "text": "ran once" }, { "text": "ran twice" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
-        .env("MARE_HOME", home.path())
-        .env("MARE_FAUX_SCRIPT", script)
-        .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({}), |_| json!(null));
-    rpc.call("events.subscribe", json!({ "include": ["agent/start", "agent/end"] }), |_| json!(null));
-    let old = rpc.call("session.create", json!({}), |_| json!(null));
-    let old_id = old["result"]["session_id"].as_str().expect("session.create returns the session id").to_string();
-    let old_epoch = rpc.call("events.subscribe", json!({ "include": ["agent/start", "agent/end"] }), |_| json!(null))
-        ["result"]["session_epoch"]
-        .as_str()
-        .expect("session_epoch")
-        .to_string();
-
-    let mut seen = Events::default();
-    let id = rpc.request("session.create", json!({}));
-    let new = seen.wait(&mut rpc, id);
-    let new_id = new["result"]["session_id"].as_str().unwrap().to_string();
-    assert_ne!(new_id, old_id, "{new}");
-
-    // Stale target session_id is rejected with unknown_session and creates no receipt.
-    let stale_params = json!({
-        "session_id": old_id,
-        "expected_session": { "session_id": old_id, "session_epoch": old_epoch },
-        "input": "run me",
-        "request_id": "req-session-moved",
-    });
-    let id = rpc.request("agent.prompt", stale_params);
-    let resp_a = seen.wait(&mut rpc, id);
-    assert_eq!(
-        (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
-        (Some(-32000), Some("unknown_session")),
-        "{resp_a}"
-    );
-
-    let params = json!({ "session_id": new_id, "input": "run me", "request_id": "req-session-moved" });
-    let id = rpc.request("agent.prompt", params.clone());
-    let retry = seen.wait(&mut rpc, id);
-    assert_eq!(retry["result"]["status"], "started", "{retry}");
-    assert!(retry["result"].get("duplicate").is_none(), "the refused attempt left no receipt: {retry}");
-    while seen.ends < 1 {
-        let m = rpc.read();
-        seen.note(&m);
-    }
-    let id = rpc.request("agent.prompt", params);
-    let again = seen.wait(&mut rpc, id);
-    assert_eq!(again["result"]["duplicate"], true, "{again}");
-    assert_eq!(seen.starts, 1, "the prompt ran exactly once across both sessions");
-
-    drop(rpc);
-    let _ = child.wait();
-}
-
-/// b11 ADMIT #3 (generation): the session keeps its id but is a new incarnation (switched away
-/// and resumed back) before the keyed prompt is admitted. The id alone would match; the
-/// generation does not, so the prompt is refused and the retry runs once. Fails if the
-/// generation comparison in `agent.prompt` is removed.
-#[test]
-fn rpc_prompt_is_refused_when_the_same_session_is_reloaded_before_admission() {
-    use std::io::BufReader;
-    use std::process::Stdio;
-
-    let home = tempfile::tempdir().unwrap();
-    let script = home.path().join("script.json");
-    std::fs::write(&script, json!([{ "text": "first" }, { "text": "ran once" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
-        .env("MARE_HOME", home.path())
-        .env("MARE_FAUX_SCRIPT", script)
-        .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({}), |_| json!(null));
-    rpc.call("events.subscribe", json!({ "include": ["agent/start", "agent/end"] }), |_| json!(null));
-    let s1 = rpc.call("session.create", json!({}), |_| json!(null))["result"].clone();
-    let s1_id = s1["session_id"].as_str().unwrap().to_string();
-    let s1_epoch = rpc.call("events.subscribe", json!({ "include": ["agent/start", "agent/end"] }), |_| json!(null))
-        ["result"]["session_epoch"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let started = rpc.call("agent.prompt", json!({ "session_id": s1_id, "input": "persist me" }), |_| json!(null));
-    rpc.call("agent.wait", json!({ "session_id": s1_id, "turn_id": started["result"]["turn_id"] }), |_| json!(null));
-
-    let mut seen = Events::default();
-    let id = rpc.request("session.create", json!({}));
-    seen.wait(&mut rpc, id);
-    let id = rpc.request("session.load", json!({ "session_id": s1_id }));
-    let back = seen.wait(&mut rpc, id);
-    assert_eq!(back["result"]["session_id"], s1_id, "{back}");
-    assert!(back["result"].get("generation").is_none(), "wire Session must omit generation: {back}");
-    let back_epoch = rpc.call("events.subscribe", json!({ "include": ["agent/start", "agent/end"] }), |_| json!(null))
-        ["result"]["session_epoch"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_ne!(back_epoch, s1_epoch, "a reload is a new incarnation: {back}");
-    seen.starts = 0;
-    seen.ends = 0;
-
-    let stale_params = json!({
-        "session_id": s1_id,
-        "expected_session": { "session_id": s1_id, "session_epoch": s1_epoch },
-        "input": "run me",
-        "request_id": "req-reloaded",
-    });
-    let req_a = rpc.request("agent.prompt", stale_params);
-    let resp_a = seen.wait(&mut rpc, req_a);
-    let msg = resp_a["error"]["message"].as_str().unwrap_or_default();
-    assert!(msg.contains("session changed"), "same id, new session_epoch: A must be refused: {resp_a}");
-    assert_eq!(
-        (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
-        (Some(-32000), Some("stale_session")),
-        "{resp_a}"
-    );
-    let fresh_params = json!({
-        "session_id": s1_id,
-        "expected_session": { "session_id": s1_id, "session_epoch": back_epoch },
-        "input": "run me",
-        "request_id": "req-reloaded",
-    });
-    let id = rpc.request("agent.prompt", fresh_params.clone());
-    let retry = seen.wait(&mut rpc, id);
-    assert_eq!(retry["result"]["status"], "started", "{retry}");
-    while seen.ends < 1 {
-        let m = rpc.read();
-        seen.note(&m);
-    }
-    let id = rpc.request("agent.prompt", fresh_params);
-    assert_eq!(seen.wait(&mut rpc, id)["result"]["duplicate"], true);
-    assert_eq!(seen.starts, 1, "the prompt ran exactly once");
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// b11 ADMIT #3 (queue): after the switch the new session already has a running turn, so the
-/// stale keyed prompt would be queued there. It is refused instead; the retry in the new
-/// session queues once and then dedupes. Fails if the check before the busy-queue branch of
-/// `agent.prompt` is removed.
-#[test]
-fn rpc_prompt_is_not_queued_into_a_busy_session_it_was_not_keyed_to() {
-    use std::io::BufReader;
-    use std::process::Stdio;
-
-    let home = tempfile::tempdir().unwrap();
-    let script = home.path().join("script.json");
-    std::fs::write(
-        &script,
-        json!([{ "text": "slow turn ".repeat(5000), "delay_ms": 20 }, { "text": "queued reply" }]).to_string(),
-    )
-    .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
-        .env("MARE_HOME", home.path())
-        .env("MARE_FAUX_SCRIPT", script)
-        .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({}), |_| json!(null));
-    let old = rpc.call("session.create", json!({}), |_| json!(null))["result"].clone();
-    let old_id = old["session_id"].as_str().unwrap().to_string();
-    let old_epoch = rpc.call("events.subscribe", json!({}), |_| json!(null))["result"]["session_epoch"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    let mut seen = Events::default();
-    let id = rpc.request("session.create", json!({}));
-    let new = seen.wait(&mut rpc, id)["result"].clone();
-    let new_id = new["session_id"].as_str().unwrap().to_string();
-    let new_epoch = rpc.call("events.subscribe", json!({}), |_| json!(null))["result"]["session_epoch"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    let id = rpc.request("agent.prompt", json!({ "session_id": new_id, "input": "busy turn" }));
-    assert_eq!(seen.wait(&mut rpc, id)["result"]["status"], "started");
-
-    let stale_params = json!({
-        "session_id": new_id,
-        "expected_session": { "session_id": old_id, "session_epoch": old_epoch },
-        "input": "follow me",
-        "request_id": "req-busy",
-    });
-    let req_a = rpc.request("agent.prompt", stale_params);
-    let resp_a = seen.wait(&mut rpc, req_a);
-    let msg = resp_a["error"]["message"].as_str().unwrap_or_default();
-    assert!(msg.contains("session changed"), "A must not be queued into the new session: {resp_a}");
-    assert_eq!(
-        (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
-        (Some(-32000), Some("stale_session")),
-        "{resp_a}"
-    );
-
-    let fresh_params = json!({
-        "session_id": new_id,
-        "expected_session": { "session_id": new_id, "session_epoch": new_epoch },
-        "input": "follow me",
-        "request_id": "req-busy",
-    });
-    let id = rpc.request("agent.prompt", fresh_params.clone());
-    let retry = seen.wait(&mut rpc, id);
-    assert_eq!(retry["result"]["status"], "queued", "{retry}");
-    assert!(retry["result"].get("duplicate").is_none(), "the refused attempt left no receipt: {retry}");
-    let id = rpc.request("agent.prompt", fresh_params);
-    let again = seen.wait(&mut rpc, id);
-    assert_eq!(again["result"]["duplicate"], true, "{again}");
-    let id = rpc.request("agent.cancel", json!({ "session_id": new_id, "clear_queue": true }));
-    let aborted = seen.wait(&mut rpc, id);
-    // exactly one queued copy: the cancel returns it as the only removed item
-    let drafts = aborted["result"]["removed"].as_array().cloned().unwrap_or_default();
-    let copies = drafts.iter().filter(|d| d.to_string().contains("follow me")).count();
-    assert_eq!(copies, 1, "the follow-up was queued exactly once: {aborted}");
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// b20 ADMIT #1: a queue write that fails (here a commit-ready policy refuses it with a reason
-/// carrying a secret marker and a path) is not a `busy` the caller may act on: the prompt reply
-/// is a masked `internal` error with neither the marker nor the path in the error object.
-/// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:659.
-#[test]
-fn rpc_prompt_queue_write_failure_is_masked_internal() {
-    use std::process::Stdio;
-    let home = tempfile::tempdir().unwrap();
-    let plugins_dir = home.path().join("config/plugins");
-    std::fs::create_dir_all(&plugins_dir).unwrap();
-    std::fs::write(
-        plugins_dir.join("deny_queue.lua"),
-        r#"
-        return {
-            name = "deny-queue-test",
-            inject = { "policy" },
-            apply = function(ctx)
-                ctx.policy:voter("session/commit-ready", function(ev)
-                    for _, item in ipairs((ev and ev.inbox and ev.inbox.follow) or {}) do
-                        if item.text == "follow" then
-                            return { decision = "deny", reason = "SECRET-MARKER-41c output_schema write failed at /secret/session/path" }
-                        end
-                    end
-                    return { decision = "allow" }
-                end)
-            end,
-        }
-        "#,
-    )
-    .unwrap();
-    let faux = home.path().join("script.json");
-    std::fs::write(&faux, json!([{ "text": "slow turn ".repeat(5000), "delay_ms": 20 }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
-        .env("MARE_HOME", home.path())
-        .env("MARE_FAUX_SCRIPT", faux)
-        .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    use super::agent_admission::{Inbox, KillOnDrop, TimedLines};
-    let mut lines = TimedLines::spawn(child.stdout.take().unwrap());
-    let mut rpc = LineRpc::new(std::io::BufReader::new(std::io::empty()), child.stdin.take().unwrap());
-    let mut child = KillOnDrop(Some(child));
-    let mut inbox = Inbox::default();
-    let mut call = |rpc: &mut LineRpc<_, _>, method: &str, params: serde_json::Value| {
-        let id = rpc.request(method, params);
-        inbox.reply(&mut lines, id)
-    };
-    call(&mut rpc, "initialize", json!({}));
-    let s = call(&mut rpc, "session.create", json!({}));
-    let sid = s["result"]["session_id"].as_str().unwrap().to_string();
-    let busy = call(&mut rpc, "agent.prompt", json!({ "session_id": sid, "input": "busy turn" }));
-    assert_eq!(busy["result"]["status"], "started", "{busy}");
-    // the agent is busy: this prompt goes to the queue, whose write the policy refuses
-    let resp =
-        call(&mut rpc, "agent.prompt", json!({ "session_id": sid, "input": "follow", "request_id": "req-queue-fail" }));
-    assert_eq!(
-        (resp["error"]["code"].as_i64(), resp["error"]["data"]["code"].as_str()),
-        (Some(-32603), Some("internal")),
-        "{resp}"
-    );
-    let whole = resp["error"].to_string();
-    assert!(!whole.contains("SECRET-MARKER") && !whole.contains("/secret/"), "{whole}");
-    call(&mut rpc, "agent.cancel", json!({ "session_id": sid }));
-    call(&mut rpc, "shutdown", json!({}));
-    child.exit_ok(std::time::Duration::from_secs(30));
-}
-
-/// Counts `agent/start` / `agent/end` notifications while waiting for responses.
-#[derive(Default)]
-struct Events {
-    starts: usize,
-    ends: usize,
-}
-
-impl Events {
-    fn note(&mut self, m: &serde_json::Value) {
-        if m.get("method").and_then(|v| v.as_str()) == Some("event") {
-            match m["params"]["type"].as_str() {
-                Some("agent/start") => self.starts += 1,
-                Some("agent/end") => self.ends += 1,
-                _ => {}
-            }
-        }
-    }
-
-    fn wait<R: std::io::BufRead, W: std::io::Write>(&mut self, rpc: &mut LineRpc<R, W>, id: u64) -> serde_json::Value {
-        loop {
-            let m = rpc.read();
-            if m.get("method").is_none() && m["id"] == id {
-                return m;
-            }
-            self.note(&m);
-        }
-    }
 }

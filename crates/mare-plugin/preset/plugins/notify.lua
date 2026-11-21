@@ -105,12 +105,12 @@ return {
 
 		if cfg.on_done then
 			local started, turn_id = 0, nil
-			ctx:on("agent/start", function(ev)
+			ctx:on("turn/started", function(ev)
 				started = mare.task.clock()
 				turn_id = type(ev) == "table" and ev.turn_id or nil
 			end)
-			ctx:on("agent/end", function(res)
-				if res and res.termination_reason == "interrupted" then
+			ctx:on("turn/completed", function(res)
+				if res and (res.status == "cancelled" or res.termination_reason == "interrupted") then
 					return
 				end
 				run_cmd({

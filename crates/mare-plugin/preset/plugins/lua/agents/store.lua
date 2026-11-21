@@ -23,7 +23,7 @@ return function(ctx, svc)
 	local live, live_order = {}, {} -- child id -> {id, label, state}
 	local asking, asking_request_id, queue = nil, nil, {} -- approvals: the open one, the ones behind it
 	local runs = {} -- run id -> {name, total}
-	ctx:on("agent/child-start", function(e)
+	ctx:on("subagent/started", function(e)
 		if type(e) == "table" and e.id and not live[e.id] then
 			local ok, binding = pcall(function()
 				return mare.subagent and mare.subagent.identity and mare.subagent.identity(e.id)
@@ -31,30 +31,33 @@ return function(ctx, svc)
 			local trusted = ok
 				and type(binding) == "table"
 				and binding.child_session_id == e.child_session_id
-				and binding.parent_session == e.parent_session
+				and binding.parent_session == (e.parent_session_id or e.parent_session)
 				and binding.parent_generation == e.parent_generation
 			live[e.id] = {
 				id = e.id,
 				label = e.label,
 				state = "running",
-				parent_session = e.parent_session,
+				parent_session = e.parent_session_id or e.parent_session,
 				parent_generation = e.parent_generation,
 				child_session_id = trusted and e.child_session_id or nil,
 			}
 			live_order[#live_order + 1] = e.id
 		end
 	end)
-	ctx:on("agent/child-end", function(e)
+	ctx:on("subagent/completed", function(e)
 		local c = type(e) == "table" and live[e.id]
 		if
 			c
 			and (c.child_session_id == nil or c.child_session_id == e.child_session_id)
 			and (
 				c.parent_session == nil
-				or (c.parent_session == e.parent_session and c.parent_generation == e.parent_generation)
+				or (
+					c.parent_session == (e.parent_session_id or e.parent_session)
+					and c.parent_generation == e.parent_generation
+				)
 			)
 		then
-			c.state = e.ok == false and "failed" or "done"
+			c.state = (e.status == "failed" or e.status == "cancelled" or e.status == "error") and "failed" or "done"
 		end
 	end)
 	ctx:on("agent/approval-queue", function(e)
@@ -71,7 +74,7 @@ return function(ctx, svc)
 			asking, asking_request_id = nil, nil
 		end
 	end)
-	ctx:on("workflow/start", function(e)
+	ctx:on("workflow/started", function(e)
 		-- Unscoped workflow events cannot safely name a run in the current session.
 		local info = svc.session and svc.session:info() or {}
 		if

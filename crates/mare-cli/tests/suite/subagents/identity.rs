@@ -68,7 +68,7 @@ async fn approval_without_identity_is_shown_separately_and_cleared_by_request_id
             local ctx = {}
             function ctx:on(n, f) C.cordis:on(n, f) end
             local store = require("agents.store")(ctx, ctx)
-            C.cordis:get("bus"):emit("agent/child-start", {id=1, label="same"})
+            C.cordis:get("bus"):emit("subagent/started", {id=1, label="same"})
             C.cordis:get("bus"):emit("agent/child-approval", {origin={label="same", run_id="r1"}, request_id=10})
             local snap = store.snapshot()
             assert(#snap.members == 2 and snap.waiting == 1)
@@ -105,11 +105,11 @@ async fn duplicate_workflow_coordinates_do_not_merge_or_assign_outcomes() {
             local two = S:child({run_id="r1", seq=1, label="two"})
             local three = S:child({run_id="r2", seq=1, label="one"})
             one.close() two.close() three.close()
-            C.cordis:get("bus"):emit("workflow/agent-end", {run_id="r1", seq=1, ok=false})
+            C.cordis:get("bus"):emit("workflow/agent-completed", {run_id="r1", seq=1, ok=false})
             local parent = S:info()
-            C.cordis:get("bus"):emit("agent/child-start", {id=20, label="one", run_id="r1", seq=1,
+            C.cordis:get("bus"):emit("subagent/started", {id=20, label="one", run_id="r1", seq=1,
                 child_session_id=one.id, parent_session=parent.id, parent_generation=parent.generation})
-            C.cordis:get("bus"):emit("agent/child-end", {id=20, ok=false,
+            C.cordis:get("bus"):emit("subagent/completed", {id=20, status="failed",
                 parent_session=parent.id, parent_generation=parent.generation})
             local snap = store.snapshot()
             assert(#snap.members == 4)
@@ -140,11 +140,11 @@ async fn late_child_events_stay_with_the_session_that_started_them() {
                                     children = function() return {} end}}
             function ctx:on(n, f) C.cordis:on(n, f) end
             local store = require("agents.store")(ctx, ctx)
-            C.cordis:get("bus"):emit("agent/child-start", {id=100, label="same", parent_session="old", parent_generation="old-gen"})
+            C.cordis:get("bus"):emit("subagent/started", {id=100, label="same", parent_session="old", parent_generation="old-gen"})
             sid, gen = "new", "new-gen"
-            C.cordis:get("bus"):emit("agent/child-start", {id=101, label="same", parent_session="new", parent_generation="new-gen"})
-            C.cordis:get("bus"):emit("agent/child-start", {id=102, label="same", parent_session="old", parent_generation="old-gen"})
-            C.cordis:get("bus"):emit("agent/child-end", {id=100, ok=false})
+            C.cordis:get("bus"):emit("subagent/started", {id=101, label="same", parent_session="new", parent_generation="new-gen"})
+            C.cordis:get("bus"):emit("subagent/started", {id=102, label="same", parent_session="old", parent_generation="old-gen"})
+            C.cordis:get("bus"):emit("subagent/completed", {id=100, status="failed"})
             C.cordis:get("bus"):emit("agent/child-approval", {origin={id=100, label="same", parent_session="old", parent_generation="old-gen"}, request_id=9})
             C.cordis:get("bus"):emit("agent/approval-queue", {pending={{id=102, label="same", parent_session="old", parent_generation="old-gen"}}})
             local snap = store.snapshot()
@@ -300,10 +300,10 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
               -- A replacement session provider needs the public id during plugin startup.
               local public_session_id = mare.args and mare.args.session_id or nil
               local start_id
-              ctx:on("session/start", function(ev)
-                start_id = type(ev) == "table" and ev.id or nil
+              ctx:on("session/started", function(data)
+                start_id = type(data) == "table" and data.id or nil
               end)
-              ctx:on("agent/start", function()
+              ctx:on("turn/started", function()
                 local sinfo = ctx.session:info()
                 local act = ctx.agent:activity()
                 ctx.bus:emit("probe/child-identity", {
@@ -436,7 +436,7 @@ async fn child_user_session_replacement_uses_public_child_identity() {
               apply = function(ctx)
                 if mare.mode ~= "child" then return end
                 local id_at_start = mare.args.session_id
-                ctx:on("agent/start", function()
+                ctx:on("turn/started", function()
                   local session = ctx.session:info()
                   local status = mare.plugins.status("session")
                   ctx.bus:emit("probe/child-replacement", {

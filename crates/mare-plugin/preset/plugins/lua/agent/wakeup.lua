@@ -56,7 +56,7 @@ return function(outcome)
 		s.A.turn_id = mare.crypto.random_hex(8)
 		local turn_id = s.A.turn_id
 		s.register_turn_live(s, turn_id)
-		s.ctx.bus:emit("agent/start", { text = nil, notification = true, turn_id = turn_id })
+		s.ctx.bus:emit("turn/started", { turn_id = turn_id, trigger = "notification" })
 		local ok, res = pcall(function()
 			return s.run(s.note_message(s.drain(s.A.notes)), {})
 		end)
@@ -64,7 +64,6 @@ return function(outcome)
 		s.A.busy = false
 		if not ok then
 			res = outcome.failure(res)
-			s.ctx.bus:emit("agent/error", { error = res.error })
 		end
 		M.park_failed_inputs(s, res)
 		s.publish_end(s, res, turn_id)

@@ -51,19 +51,22 @@ async fn fs_contract_validates_schema_and_uses_snake_case_payloads() {
             let missing_ls = call_rpc(&mut cw, &mut cr, 12, "fs.list", json!({"path": "missing_dir"})).await;
             assert_eq!(missing_ls["error"]["data"]["code"], "fs.not_found", "{missing_ls}");
 
-            let listed = call_rpc(
-                &mut cw,
-                &mut cr,
-                5,
-                "services.call",
-                json!({"service": "fs", "method": "list", "arguments": {"path": "dir"}}),
-            )
-            .await;
+            let listed = call_rpc(&mut cw, &mut cr, 5, "fs.list", json!({"path": "dir"})).await;
             let entries = listed["result"]["data"].as_array().expect("list must return {data}");
             assert_eq!(entries.len(), 1, "{listed}");
             assert_eq!(entries[0]["file_name"], "item.txt");
             assert_eq!(entries[0]["is_file"], true);
             assert_eq!(entries[0]["is_directory"], false);
+
+            let svc_removed = call_rpc(
+                &mut cw,
+                &mut cr,
+                50,
+                "services.call",
+                json!({"service": "fs", "method": "list", "arguments": {"path": "dir"}}),
+            )
+            .await;
+            assert_eq!(svc_removed["error"]["code"], codes::METHOD_NOT_FOUND, "{svc_removed}");
 
             let st = call_rpc(&mut cw, &mut cr, 6, "fs.stat", json!({"path": "dir/item.txt"})).await;
             assert_eq!(st["result"]["is_file"], true);
@@ -137,8 +140,8 @@ async fn fs_contract_enforces_sandbox_boundaries_across_rpc_and_lua() {
                     &mut cw,
                     &mut cr,
                     id,
-                    "services.call",
-                    json!({"service": "fs", "method": "write", "arguments": {"path": bad_path, "data_base64": payload}}),
+                    "fs.write",
+                    json!({"path": bad_path, "data_base64": payload}),
                 )
                 .await;
                 assert!(wr.get("error").is_some(), "expected sandbox write denial for {id}: {wr}");
@@ -265,16 +268,6 @@ async fn fs_contract_refuses_writes_to_cfg_root_protected_paths() {
                 )
                 .await;
                 assert!(direct.get("error").is_some(), "fs.write must refuse {}: {direct}", protected.display());
-                id += 1;
-                let via_svc = call_rpc(
-                    &mut cw,
-                    &mut cr,
-                    id,
-                    "services.call",
-                    json!({"service": "fs", "method": "write", "arguments": {"path": protected.to_string_lossy(), "data_base64": payload}}),
-                )
-                .await;
-                assert!(via_svc.get("error").is_some(), "services.call(fs.write) must refuse {}: {via_svc}", protected.display());
                 id += 1;
             }
             assert_eq!(std::fs::read_to_string(sub.join(".mare/init.lua")).unwrap(), "-- keep");
@@ -458,7 +451,7 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
                     json!({"service": "fs", "method": m.strip_prefix("fs.").unwrap(), "arguments": args}),
                 )
                 .await;
-                assert_eq!(svc_res["error"]["data"]["code"], "method_not_found", "default peer services.call {m}: {svc_res}");
+                assert_eq!(svc_res["error"]["code"], codes::METHOD_NOT_FOUND, "default peer services.call {m}: {svc_res}");
             }
 
             // Authority scope for default peer refuses kernel service export calls too.
@@ -474,7 +467,7 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
             close_rpc_session(pcw, pcr, peer_task).await;
 
             // 2. Primary client can update peer.allow cleanly and cannot replace built-in `fs`.
-            let (mut cw, mut cr, primary_task, _) = open_rpc_session(&host, true, json!({"services": true})).await;
+            let (mut cw, mut cr, primary_task, _) = open_rpc_session(&host, true, json!({"callbacks": true})).await;
 
             let hijack = call_rpc(
                 &mut cw,
@@ -488,15 +481,20 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
                 }),
             )
             .await;
-            assert!(hijack["error"].to_string().contains("already_provided"), "remote replace must fail: {hijack}");
+            assert!(
+                hijack["error"]["data"]["code"] == "invalid_arguments"
+                    && (hijack["error"].to_string().contains("already_provided")
+                        || hijack["error"].to_string().contains("returns a registration")),
+                "remote replace must fail: {hijack}"
+            );
 
-            // Grant only `fs.read` and `services.call` to peers: `fs.write` via either path stays denied.
+            // Grant only `fs.read` to peers: `fs.write` stays denied.
             let opt = call_rpc(
                 &mut cw,
                 &mut cr,
                 3,
                 "options.set",
-                json!({"values": {"peer": {"allow": ["fs.read", "services.call"]}}}),
+                json!({"values": {"peer": {"allow": ["fs.read"]}}}),
             )
             .await;
             assert!(opt.get("error").is_none(), "{opt}");
@@ -524,7 +522,7 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
                 json!({"service": "fs", "method": "write", "arguments": {"path": "public.txt", "data_base64": STANDARD.encode(b"x")}}),
             )
             .await;
-            assert_eq!(p2_svc_write["error"]["data"]["code"], "denied", "{p2_svc_write}");
+            assert_eq!(p2_svc_write["error"]["code"], codes::METHOD_NOT_FOUND, "{p2_svc_write}");
 
             // Broad peer grant `fs.*` must still enforce protected paths and sandbox boundaries.
             let opt2 = call_rpc(&mut cw, &mut cr, 4, "options.set", json!({"values": {"peer": {"allow": ["fs.*"]}}})).await;
@@ -635,15 +633,6 @@ async fn fs_contract_returns_error_when_disabled_or_withdrawn() {
             ] {
                 let res = call_rpc(&mut cw, &mut cr, id, method, args.clone()).await;
                 assert_eq!(res["error"]["data"]["code"], "method_not_found", "disabled {method}: {res}");
-                let svc = call_rpc(
-                    &mut cw,
-                    &mut cr,
-                    id + 10,
-                    "services.call",
-                    json!({"service": "fs", "method": method.strip_prefix("fs.").unwrap(), "arguments": args}),
-                )
-                .await;
-                assert_eq!(svc["error"]["data"]["code"], "method_not_found", "disabled services.call {method}: {svc}");
             }
 
             close_rpc_session(cw, cr, server_task).await;

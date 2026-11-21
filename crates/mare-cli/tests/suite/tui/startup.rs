@@ -283,7 +283,7 @@ async fn the_welcome_banner_is_shown_once_with_the_model() {
 }
 
 /// A startup refusal can remain in scrollback while a retry Enter is already completing a
-/// different, config-blocked request. A channel holds that request's real agent/end boundary.
+/// different, config-blocked request. A channel holds that request's real `turn/completed` boundary.
 #[tokio::test]
 async fn a_startup_refusal_is_not_the_retried_config_refusal() {
     local(async {
@@ -304,7 +304,7 @@ async fn a_startup_refusal_is_not_the_retried_config_refusal() {
             r#"
             END_ENTERED_TX, END_ENTERED_RX = mare.task.channel()
             END_RELEASE_TX, END_RELEASE_RX = mare.task.channel()
-            C.cordis:on("agent/end", function(res)
+            C.cordis:on("turn/completed", function(res)
                 if res.not_sent then
                     assert(END_ENTERED_TX:send(true))
                     assert(END_RELEASE_RX:recv())
@@ -327,7 +327,7 @@ async fn a_startup_refusal_is_not_the_retried_config_refusal() {
         assert!(
             tokio::time::timeout(WAIT, eval::<bool>(&vt.host, "return END_ENTERED_RX:recv()"))
                 .await
-                .expect("the retried request did not reach agent/end")
+                .expect("the retried request did not reach turn/completed")
         );
         vt.frame().await;
         parser.process(&vt.output());

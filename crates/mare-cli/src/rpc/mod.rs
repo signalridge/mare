@@ -3,7 +3,7 @@
 //!
 //! * host → mare requests are handled concurrently (each in its own local task), so a long
 //!   `prompt {wait: true}` never blocks the responses to mare's own callbacks;
-//! * mare → host callbacks (`tool.call`, `callback.call`, `ui.*`) are JSON-RPC requests with ids
+//! * mare → host callbacks (`callback.call`, `ui.*`) are JSON-RPC requests with ids
 //!   `mare-<n>`; ordinary callbacks time out after `callbackTimeoutMs` (default 30s, max 600s).
 //!   Human approvals have no deadline unless `approvalTimeoutMs` is explicitly set;
 //! * everything the host registers (tools, hooks, UI forwarding) belongs to one connection ctx
@@ -40,17 +40,21 @@ use mare_shared::lua::{json_to_lua, lua_to_json};
 
 mod access;
 mod dispatch;
+mod envelope;
 mod forward_approvals;
 mod forward_ui;
-mod fs_rpc;
 mod host_tools;
 mod inbound;
 mod mcp;
 mod options;
 mod packages;
 mod providers;
+#[cfg(test)]
+#[path = "rpc_harness_tests.rs"]
+pub(in crate::rpc) mod rpc_harness;
 mod serve;
 mod services;
+mod stream_pump;
 mod tree_hooks;
 #[cfg(test)]
 mod wait_probe;
@@ -67,6 +71,14 @@ fn contract_methods() -> Result<std::collections::BTreeMap<String, J>> {
     Ok(mare_kernel::contracts::rpc_methods(&lua, contracts)?)
 }
 
+/// The static event catalog (`PROTOCOL_EVENTS` merged with built-in contract `events`).
+fn static_events() -> Result<std::collections::BTreeMap<String, J>> {
+    let lua = mlua::Lua::new();
+    let contracts: Value =
+        lua.load(mare_plugin::service_contracts_lua().as_ref()).set_name("@builtin/service-contracts").eval()?;
+    Ok(mare_kernel::contracts::rpc_events(&lua, contracts)?)
+}
+
 pub fn schema_text() -> Result<String> {
     let mut catalog = proto::schema();
     let methods = catalog["methods"].as_object_mut().ok_or_else(|| anyhow::anyhow!("schema has no methods"))?;
@@ -74,6 +86,8 @@ pub fn schema_text() -> Result<String> {
         anyhow::ensure!(!methods.contains_key(&name), "contract method `{name}` collides with a protocol method");
         methods.insert(name, entry);
     }
+    let events: serde_json::Map<String, J> = static_events()?.into_iter().collect();
+    catalog["events"] = J::Object(events);
     let mut text = serde_json::to_string_pretty(&catalog)?;
     text.push('\n');
     Ok(text)
@@ -89,8 +103,8 @@ pub(super) fn request_cancel() -> tokio_util::sync::CancellationToken {
 
 struct PendingRequest {
     method: String,
-    tool_call_id: Option<String>,
     params: J,
+    update_tx: Option<mpsc::Sender<J>>,
     reply: oneshot::Sender<Result<J, proto::RpcError>>,
 }
 type Pending = RefCell<HashMap<String, PendingRequest>>;
@@ -118,13 +132,8 @@ struct PendingGuard<'a> {
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
-        if let Some(request) = self.conn.pending.borrow_mut().remove(&self.id) {
-            if let Some(call_id) = &request.tool_call_id {
-                self.conn.active_tool_calls.borrow_mut().remove(call_id);
-            }
-            if !self.conn.closed.get() {
-                self.conn.notify(methods::CANCEL_REQUEST, json!({ "id": self.id }));
-            }
+        if self.conn.pending.borrow_mut().remove(&self.id).is_some() && !self.conn.closed.get() {
+            self.conn.notify(methods::CANCEL_REQUEST, json!({ "id": self.id }));
         }
     }
 }
@@ -154,11 +163,6 @@ struct Conn {
     /// connection-wide cancellation token (child of host root token); cancelled on disconnect
     conn_cancel: tokio_util::sync::CancellationToken,
     requests: RefCell<HashMap<RequestId, tokio_util::sync::CancellationToken>>,
-    service_registrations: RefCell<HashMap<String, services::Registration>>,
-    provider_registrations: RefCell<HashMap<String, providers::Registration>>,
-    active_provider_streams: RefCell<HashMap<String, providers::ActiveStream>>,
-    owned_disposers: RefCell<HashMap<String, Function>>,
-    tool_registrations: RefCell<HashMap<String, Function>>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
     timeout: Cell<Duration>,
@@ -198,14 +202,8 @@ struct Conn {
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
     /// LOCAL_PEERPID), when the platform reports one
     peer_pid: Option<u32>,
-    /// current session id tracked by request handlers (`initialize`, `session.new`, `session.resume`)
+    /// current session id tracked by request handlers (`initialize`, `session.create`, `session.load`)
     session_id: RefCell<Option<String>>,
-    /// active in-flight `tool.call` entries owned by this connection (keyed by `callId`)
-    active_tool_calls: RefCell<HashMap<String, host_tools::ActiveToolCall>>,
-    /// active filesystem watches owned by this connection
-    fs_watches: RefCell<HashMap<String, tokio::task::JoinHandle<()>>>,
-    fs_watches_reserved: Cell<usize>,
-    watch_wake: tokio::sync::Notify,
 }
 
 #[derive(Clone, Default)]
@@ -237,18 +235,19 @@ pub(super) enum PendingActivation {
 
 fn event_selected_for_config(
     tap_config: &Arc<std::sync::Mutex<J>>,
+    event_log: &mare_kernel::EventLog,
     primary: bool,
     filter: &Arc<std::sync::RwLock<EventFilter>>,
     name: &str,
 ) -> bool {
     let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
     let allowed = access::event_allowed_in(primary, &cfg, name);
-    let extra = proto::headless::extract_public_extra(&cfg);
     drop(cfg);
-    // A peer's `include` narrows, never widens: it only ever selects public events.
+    // A peer's `include` narrows, never widens: it only ever selects external (protocol or
+    // `expose = "both"`) events.
     allowed
-        && (primary || proto::headless::is_public_with(name, &extra))
-        && filter.read().expect("event filter poisoned").wants(name, &extra)
+        && (primary || event_log.is_external_event(name))
+        && filter.read().expect("event filter poisoned").wants(event_log, name)
 }
 
 fn event_selected_for_rpc(
@@ -258,7 +257,7 @@ fn event_selected_for_rpc(
     name: &str,
 ) -> bool {
     let tap_config = Arc::clone(&host.kernel.shared_config());
-    event_selected_for_config(&tap_config, primary, filter, name)
+    event_selected_for_config(&tap_config, host.kernel.event_log(), primary, filter, name)
 }
 
 fn build_rpc_filter(
@@ -267,9 +266,10 @@ fn build_rpc_filter(
     filter: Arc<std::sync::RwLock<EventFilter>>,
 ) -> mare_kernel::ReliableFilter {
     let tap_config = Arc::downgrade(&host.kernel.shared_config());
+    let event_log = host.kernel.event_log().clone();
     Arc::new(move |name| {
         let tap_config = tap_config.upgrade()?;
-        event_selected_for_config(&tap_config, primary, &filter, name).then_some(true)
+        event_selected_for_config(&tap_config, &event_log, primary, &filter, name).then_some(true)
     })
 }
 fn matches_event_glob(pat: &str, event: &str) -> bool {
@@ -280,12 +280,12 @@ fn matches_event_glob(pat: &str, event: &str) -> bool {
 }
 
 impl EventFilter {
-    fn wants(&self, event: &str, extra: &[String]) -> bool {
+    fn wants(&self, event_log: &mare_kernel::EventLog, event: &str) -> bool {
         let matches = |pat: &String| matches_event_glob(pat, event);
         !self.exclude.iter().any(matches)
             && match &self.include {
                 Some(include) => include.iter().any(matches),
-                None => proto::headless::is_public_with(event, extra),
+                None => event_log.is_external_event(event),
             }
     }
 }
@@ -433,6 +433,12 @@ impl Conn {
                         if let Some(df) = default_filter {
                             *self.default_filter.borrow_mut() = df;
                         }
+                        if target == mare_kernel::SessionTarget::Any {
+                            // Host-wide subscription supersedes per-session cursors to avoid duplicate delivery.
+                            subs.clear();
+                        } else {
+                            subs.remove(&mare_kernel::SessionTarget::Any);
+                        }
                         subs.insert(target, slot);
                         if let Some(snap) = snapshot {
                             snapshots.push(snap);
@@ -559,9 +565,6 @@ impl Conn {
             ids.into_iter().filter_map(|id| map.remove(&id).map(|p| (id, p))).collect::<Vec<_>>()
         };
         for (id, p) in pending {
-            if let Some(call_id) = &p.tool_call_id {
-                self.active_tool_calls.borrow_mut().remove(call_id);
-            }
             if !self.closed.get() {
                 self.notify(methods::CANCEL_REQUEST, json!({ "id": id }));
             }
@@ -569,13 +572,9 @@ impl Conn {
         }
     }
 
-    async fn call_tool(&self, method: &str, call_id: String, params: J) -> Option<J> {
-        self.call_with_timeout_tagged(method, Some(call_id), params, Some(self.timeout.get())).await
-    }
-
     /// Human approval has no default timeout; disconnect and cancellation still end the wait.
     async fn call_with_timeout(&self, method: &str, params: J, timeout: Option<Duration>) -> Option<J> {
-        self.call_with_timeout_tagged(method, None, params, timeout).await
+        self.call_result(method, params, timeout).await.ok()
     }
 
     async fn call_result(
@@ -584,25 +583,15 @@ impl Conn {
         params: J,
         timeout: Option<Duration>,
     ) -> Result<J, mare_kernel::ServiceCallError> {
-        self.call_result_tagged(method, None, params, timeout).await
+        self.call_result_with_updates(method, params, timeout, None).await
     }
 
-    async fn call_with_timeout_tagged(
+    async fn call_result_with_updates(
         &self,
         method: &str,
-        tool_call_id: Option<String>,
         params: J,
         timeout: Option<Duration>,
-    ) -> Option<J> {
-        self.call_result_tagged(method, tool_call_id, params, timeout).await.ok()
-    }
-
-    async fn call_result_tagged(
-        &self,
-        method: &str,
-        tool_call_id: Option<String>,
-        params: J,
-        timeout: Option<Duration>,
+        update_tx: Option<mpsc::Sender<J>>,
     ) -> Result<J, mare_kernel::ServiceCallError> {
         if method == methods::CALLBACK_CALL
             && let Some(proj) = mare_shared::wire_projection::active_projector(self.host.lua())
@@ -617,10 +606,9 @@ impl Conn {
         self.next_id.set(n + 1);
         let id = format!("mare-{n}");
         let (tx, rx) = oneshot::channel();
-        self.pending.borrow_mut().insert(
-            id.clone(),
-            PendingRequest { method: method.into(), tool_call_id, params: params.clone(), reply: tx },
-        );
+        self.pending
+            .borrow_mut()
+            .insert(id.clone(), PendingRequest { method: method.into(), params: params.clone(), update_tx, reply: tx });
         let _guard = PendingGuard { conn: self, id: id.clone() };
         self.send(&Message::request(RequestId::String(id), method, params));
         if self.closed.get() {
@@ -758,35 +746,153 @@ pub(crate) async fn call_service_checked(host: &Host, service: &str, method: &st
     call_service_inner(host, service, method, args, true).await
 }
 
-/// Active session identity `(id, session_epoch?)` from `session.info`.
+/// Active session identity `(id, session_epoch)` from `EventLog` + `session.info`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SessionIdentity {
     pub id: String,
-    pub session_epoch: Option<String>,
+    pub session_epoch: String,
 }
 
 impl SessionIdentity {
-    pub(super) fn from_info(info: Option<&J>) -> Option<Self> {
-        let info = info?;
-        let id = info.get("id").and_then(J::as_str).filter(|s| !s.is_empty())?.to_string();
-        let session_epoch = info.get("session_epoch").and_then(J::as_str).map(str::to_string);
+    pub(super) async fn current(host: &Host) -> Option<Self> {
+        let (ev_id, ev_epoch) = host.kernel.event_log().session_identity();
+        let info = call_service(host, "session", "info", vec![]).await.ok();
+        let info_id = info
+            .as_ref()
+            .and_then(|v| v.get("session_id").or_else(|| v.get("id")))
+            .and_then(J::as_str)
+            .filter(|s| !s.is_empty());
+        let id = info_id.map(str::to_string).or(ev_id)?;
+        let session_epoch = info
+            .as_ref()
+            .and_then(|v| v.get("session_epoch"))
+            .and_then(J::as_str)
+            .map(str::to_string)
+            .unwrap_or(ev_epoch);
         Some(Self { id, session_epoch })
     }
 
-    pub(super) async fn current(host: &Host) -> Option<Self> {
-        let info = call_service(host, "session", "info", vec![]).await.ok();
-        Self::from_info(info.as_ref())
-    }
-
     pub(super) fn expected_session(&self) -> Option<J> {
-        self.session_epoch
-            .as_deref()
-            .map(|session_epoch| json!({ "session_id": self.id, "session_epoch": session_epoch }))
+        Some(json!({ "session_id": self.id, "session_epoch": self.session_epoch }))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ResolvedRegistrationScope {
+    All,
+    Session(String),
+}
+
+async fn resolve_session_target(
+    conn: &Conn,
+    session_id: Option<&str>,
+    expected_epoch: Option<&str>,
+) -> Result<Option<SessionIdentity>, proto::RpcError> {
+    if let Some(sid) = session_id
+        && sid.trim().is_empty()
+    {
+        return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "session_id must not be empty"));
+    }
+    if let Some(epoch) = expected_epoch
+        && epoch.trim().is_empty()
+    {
+        return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "expected_epoch must not be empty"));
+    }
+    let current = SessionIdentity::current(&conn.host).await;
+    if let Some(sid) = session_id
+        && current.as_ref().map(|c| c.id.as_str()) != Some(sid)
+    {
+        return Err(proto::RpcError::coded("unknown_session", format!("session `{sid}` is not open in this process")));
+    }
+    if let Some(epoch) = expected_epoch
+        && current.as_ref().map(|c| c.session_epoch.as_str()) != Some(epoch)
+    {
+        return Err(proto::RpcError::coded("stale_session", "the session changed since expected_epoch was obtained"));
+    }
+    Ok(current)
+}
+
+async fn require_session_target(
+    conn: &Conn,
+    session_id: &str,
+    expected_epoch: Option<&str>,
+) -> Result<SessionIdentity, proto::RpcError> {
+    resolve_session_target(conn, Some(session_id), expected_epoch).await?.ok_or_else(|| {
+        proto::RpcError::coded("unknown_session", format!("session `{session_id}` is not open in this process"))
+    })
+}
+
+fn error_pair(e: proto::RpcError) -> (&'static str, String) {
+    let code = match e.error_code() {
+        Some("unknown_session") => "unknown_session",
+        Some("stale_session") => "stale_session",
+        Some("denied") => "denied",
+        Some("unavailable") => "unavailable",
+        Some("busy") => "busy",
+        _ => "invalid_arguments",
+    };
+    (code, e.message().to_owned())
+}
+
+fn resolve_workspace_host<'a>(conn: &'a Conn, cwd: &str) -> Result<&'a Arc<Host>, proto::RpcError> {
+    if cwd.trim().is_empty() {
+        return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "cwd must not be empty"));
+    }
+    let req = dunce::canonicalize(std::path::Path::new(cwd)).unwrap_or_else(|_| std::path::PathBuf::from(cwd));
+    let host_cwd = dunce::canonicalize(&conn.host.cwd).unwrap_or_else(|_| conn.host.cwd.clone());
+    let host_root = conn.host.workspace_root();
+    if req == host_cwd || req == host_root {
+        Ok(&conn.host)
+    } else {
+        Err(proto::RpcError::coded("unknown_session", format!("workspace `{cwd}` is not open in this process")))
+    }
+}
+
+async fn validate_registration_scope(
+    conn: &Conn,
+    scope: Option<proto::RegistrationScopeKind>,
+    session_id: Option<&str>,
+) -> Result<ResolvedRegistrationScope, proto::RpcError> {
+    match scope {
+        Some(proto::RegistrationScopeKind::All) => {
+            if !conn.is_owner() {
+                return Err(proto::RpcError::coded("denied", "scope `all` is only allowed on the primary connection"));
+            }
+            if session_id.is_some() {
+                return Err(proto::RpcError::core(
+                    proto::ErrorCode::InvalidArguments,
+                    "session_id cannot be set when scope is `all`",
+                ));
+            }
+            Ok(ResolvedRegistrationScope::All)
+        }
+        Some(proto::RegistrationScopeKind::Session) => {
+            let sid = session_id.ok_or_else(|| {
+                proto::RpcError::core(
+                    proto::ErrorCode::InvalidArguments,
+                    "session_id is required when scope is `session`",
+                )
+            })?;
+            require_session_target(conn, sid, None).await?;
+            Ok(ResolvedRegistrationScope::Session(sid.to_owned()))
+        }
+        None => {
+            if let Some(sid) = session_id {
+                require_session_target(conn, sid, None).await?;
+                Ok(ResolvedRegistrationScope::Session(sid.to_owned()))
+            } else if conn.is_owner() {
+                Ok(ResolvedRegistrationScope::All)
+            } else if let Some(current) = SessionIdentity::current(&conn.host).await {
+                Ok(ResolvedRegistrationScope::Session(current.id))
+            } else {
+                Ok(ResolvedRegistrationScope::All)
+            }
+        }
     }
 }
 
 fn ok() -> J {
-    json!({ "ok": true })
+    json!({})
 }
 
 fn new_turn_id() -> String {

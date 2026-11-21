@@ -1,5 +1,5 @@
-use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
+use crate::rpc::rpc_harness::{HOST_LOCK, TestRpc, rpc_read, rpc_send, test_host};
 
 /// Non-policy RPC callbacks (`emit_checked`, `tool/rewrite`, ordinary `emit`) must fail closed on
 /// incompatible `policy` subscriptions and propagate transport/protocol errors instead of returning `nil`.
@@ -9,23 +9,8 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let host = test_host(dir.path()).await;
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
 
             rpc_send(
                 &mut cw,
@@ -83,11 +68,40 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
                 }
             };
             lua.load("np_saved_ctx.get = np_orig_get").exec().unwrap();
-            // The protocol currently lists no parallel event; advertise a test-only one to
-            // exercise the same remote hook path without changing the public event list.
-            let mut remote_hooks = proto::headless::REMOTE_HOOKS.to_vec();
-            remote_hooks.push(("audit/parallel", "parallel"));
-            host.kernel.set_remote_hooks(&remote_hooks);
+            // The protocol currently lists no parallel event; advertise a test-only one via a
+            // contract event declaration to exercise the same remote hook path.
+            let audit_def = host
+                .kernel
+                .load_def(&mare_kernel::PluginSource {
+                    name_hint: "audit-parallel-probe".into(),
+                    path: None,
+                    code: Some(
+                        r#"return {
+                            name = "audit-parallel-probe",
+                            contracts = {
+                                audit = {
+                                    methods = {},
+                                    events = {
+                                        parallel = {
+                                            doc = "Test parallel remote hook.",
+                                            mode = "parallel",
+                                            expose = "both",
+                                            delivery = "required",
+                                            ignorable = true,
+                                            data = { type = "object" },
+                                            example = {},
+                                        },
+                                    },
+                                },
+                            },
+                        }"#
+                        .as_bytes(),
+                    ),
+                    origin: mare_kernel::Origin::User,
+                })
+                .unwrap();
+            let (_, refused) = host.kernel.merge_defs(vec![audit_def]);
+            assert!(refused.is_empty(), "{refused:?}");
 
             // 2. The protocol's remote hooks (request/prepare serial, tool/rewrite waterfall) propagate
             // a timeout, an RPC error, a malformed reply and a disconnect to emit_checked and
@@ -234,23 +248,8 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let host = test_host(dir.path()).await;
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
 
             rpc_send(
                 &mut cw,
@@ -267,7 +266,7 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
                         "jsonrpc":"2.0",
                         "id":id,
                         "method":"hooks.subscribe",
-                        "params":{"event":event,"priority":10000,"callbacks":["handle"]}
+                        "params":{"event":event,"prepend":true,"callbacks":["handle"]}
                     }),
                 )
                 .await;
@@ -364,23 +363,8 @@ async fn revoked_hooks_capability_fails_real_tool_result_path() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let host = test_host(dir.path()).await;
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
 
             rpc_send(
                 &mut cw,
@@ -395,7 +379,7 @@ async fn revoked_hooks_capability_fails_real_tool_result_path() {
                     "jsonrpc":"2.0",
                     "id":2,
                     "method":"hooks.subscribe",
-                    "params":{"event":"tool/result","priority":10000,"callbacks":["handle"]}
+                    "params":{"event":"tool/result","prepend":true,"callbacks":["handle"]}
                 }),
             )
             .await;
@@ -531,7 +515,7 @@ async fn remote_tool_result_hook_projects_run_cancel_token_on_defer_tool_call() 
                     "jsonrpc":"2.0",
                     "id":2,
                     "method":"hooks.subscribe",
-                    "params":{"event":"tool/result","priority":10000,"callbacks":["handle"]}
+                    "params":{"event":"tool/result","prepend":true,"callbacks":["handle"]}
                 }),
             )
             .await;
@@ -556,7 +540,7 @@ async fn remote_tool_result_hook_projects_run_cancel_token_on_defer_tool_call() 
                             if msg["method"] == "callback.call" && msg["params"]["arguments"]["event"] == "tool/result" {
                                 saw_tool_result = true;
                                 let args = msg["params"]["arguments"]["args"].as_array().unwrap();
-                                let retention = &args[2];
+                                let retention = &args[0]["operation"];
                                 assert!(retention.get("cancel").is_none(), "cancel leaked: {retention}");
                                 assert!(retention.get("run_cancel").is_none(), "run_cancel leaked: {retention}");
                                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":args[0]}})).await;
@@ -611,12 +595,7 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
 
             let mut tap_cursor = host.kernel.open_cursor(Arc::new(|_| Some(true)));
 
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
 
             rpc_send(
                 &mut cw,
@@ -631,7 +610,7 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
                     "jsonrpc":"2.0",
                     "id":2,
                     "method":"hooks.subscribe",
-                    "params":{"event":"request/build","priority":10000,"callbacks":["handle"]}
+                    "params":{"event":"request/build","prepend":true,"callbacks":["handle"]}
                 }),
             )
             .await;
@@ -827,7 +806,7 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
                     "jsonrpc":"2.0",
                     "id":2,
                     "method":"hooks.subscribe",
-                    "params":{"event":"tool/rewrite","priority":10000,"callbacks":["handle"]}
+                    "params":{"event":"tool/rewrite","prepend":true,"callbacks":["handle"]}
                 }),
             )
             .await;
@@ -907,7 +886,7 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
                     "jsonrpc":"2.0",
                     "id":4,
                     "method":"hooks.subscribe",
-                    "params":{"event":"tool/rewrite","priority":10000,"callbacks":["handle"]}
+                    "params":{"event":"tool/rewrite","prepend":true,"callbacks":["handle"]}
                 }),
             )
             .await;

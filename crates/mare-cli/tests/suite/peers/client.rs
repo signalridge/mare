@@ -24,12 +24,12 @@ async fn outbound_lua_clients_send_real_messages_track_receipts_and_status_chang
         let env = TestEnv::new().await;
         disable_peer_bytecode_cache(env.home.path());
         let mut receiver = session_ui(json!([{ "text": "received" }]), r#"name = "receiver""#, true);
-        let _receiver_watch = watchdog(receiver.child.id(), 60);
+        let _receiver_watch = watchdog(receiver.pid(), 60);
         register_peer_entry(&receiver.json_path);
 
         let host = env.host().build().await;
         expose(&host);
-        global(&host, "RECV_PID", receiver.child.id());
+        global(&host, "RECV_PID", receiver.pid());
 
         let listed_ok: bool = eval(
             &host,
@@ -55,9 +55,9 @@ async fn outbound_lua_clients_send_real_messages_track_receipts_and_status_chang
         assert_eq!(still_open, "idle");
 
         // Primary receiver subscribes to `status/changed` plus turn boundary events.
-        let sub = receiver.primary.call(
+        let sub = receiver.primary.call_raw(
             "events.subscribe",
-            json!({ "include": ["status/changed", "agent/start", "agent/end"] }),
+            json!({ "include": ["status/changed", "turn/started", "turn/completed"] }),
             |_| json!(null),
         );
         assert!(sub["error"].is_null(), "events.subscribe failed: {sub}");
@@ -88,7 +88,7 @@ async fn outbound_lua_clients_send_real_messages_track_receipts_and_status_chang
                                 Some("idle") if saw_working => saw_idle = true,
                                 _ => {}
                             },
-                            Some("agent/start")
+                            Some("turn/started")
                                 if msg["params"]["data"].to_string().contains("please keep this as data") =>
                             {
                                 assert!(
@@ -97,7 +97,7 @@ async fn outbound_lua_clients_send_real_messages_track_receipts_and_status_chang
                                 );
                                 saw_boundary = true;
                             }
-                            Some("agent/end") => saw_agent_end = true,
+                            Some("turn/completed") => saw_agent_end = true,
                             _ => {}
                         }
                     }
@@ -127,7 +127,7 @@ async fn outbound_lua_clients_send_real_messages_track_receipts_and_status_chang
             receiver = r;
             if index == 0 {
                 assert!(saw_working && saw_idle, "status/changed did not transition working -> idle");
-                assert!(saw_boundary && saw_agent_end, "did not observe data boundary agent/start and agent/end");
+                assert!(saw_boundary && saw_agent_end, "did not observe data boundary turn/started and turn/completed");
             }
         }
 
@@ -156,7 +156,7 @@ async fn public_lua_clients_reject_without_ui_and_survive_session_replacement() 
         let env = TestEnv::new().await;
         disable_peer_bytecode_cache(env.home.path());
         let receiver = session(json!([]), r#"name = "lua-receiver""#);
-        let _watch = watchdog(receiver.child.id(), 60);
+        let _watch = watchdog(receiver.pid(), 60);
         register_peer_entry(&receiver.json_path);
         // The plugin explicitly closes its client when its effect is disposed.
         let plugins = env.home.path().join("config/plugins");
@@ -238,7 +238,7 @@ const TRANSPORT_PROBE: &str = r#"return {
 #[test]
 fn print_model_tool_uses_public_peer_client_and_actual_receiver_confirmation() {
     let mut receiver = session_ui(json!([{"text":"receiver finished"}]), r#"name = "print-receiver""#, true);
-    let _receiver_watch = watchdog(receiver.child.id(), 60);
+    let _receiver_watch = watchdog(receiver.pid(), 60);
     let home = tempfile::tempdir().unwrap();
     disable_peer_bytecode_cache(home.path());
     let config = home.path().join("config");
@@ -254,8 +254,8 @@ fn print_model_tool_uses_public_peer_client_and_actual_receiver_confirmation() {
     let report = home.path().join("result.json");
     let stdout_path = home.path().join("peers-print-stdout.log");
     let stderr_path = home.path().join("peers-print-stderr.log");
-    let child = mare_cmd()
-        .args(["--print", "--yolo", "--model", "faux/echo", "send the reference"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--print", "--yolo", "--model", "faux/echo", "send the reference"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
         .env("TEST_TARGET", "print-receiver")
@@ -263,9 +263,8 @@ fn print_model_tool_uses_public_peer_client_and_actual_receiver_confirmation() {
         .current_dir(home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::from(std::fs::File::create(&stdout_path).unwrap()))
-        .stderr(Stdio::from(std::fs::File::create(&stderr_path).unwrap()))
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::from(std::fs::File::create(&stderr_path).unwrap()));
+    let child = ChildGroup::spawn(&mut cmd).unwrap();
     let _sender_watch = watchdog(child.id(), 60);
     let ask = loop {
         let message = receiver.primary.read();
@@ -274,14 +273,14 @@ fn print_model_tool_uses_public_peer_client_and_actual_receiver_confirmation() {
         }
     };
     receiver.primary.send(json!({"jsonrpc":"2.0","id":ask["id"],"result":{"index":0}}));
-    let output = child.wait_with_output().unwrap();
+    let status = child.wait_timeout(Duration::from_secs(30));
     let stdout = std::fs::read_to_string(stdout_path).unwrap();
     let stderr = std::fs::read_to_string(stderr_path).unwrap();
-    assert!(output.status.success(), "{stderr}");
+    assert!(status.success(), "{stderr}");
     assert!(stdout.contains("print sender completed"), "{stdout}; {stderr}");
     let terminal: Value = serde_json::from_slice(&std::fs::read(report).expect("actual model tool result")).unwrap();
     assert_eq!(terminal["status"], "delivered");
-    let start = wait_event(&mut receiver.primary, "agent/start", "print tool reference");
+    let start = wait_event(&mut receiver.primary, "turn/started", "print tool reference");
     assert_eq!(start["source"], "peer");
     receiver.shutdown();
 }
@@ -292,7 +291,7 @@ async fn real_child_model_tool_consumes_the_same_public_peer_client_contract() {
         let mut env=TestEnv::new().await;
         disable_peer_bytecode_cache(env.home.path());
         let mut receiver=session_ui(json!([{"text":"receiver finished"}]),r#"name = "child-receiver""#,true);
-        let _receiver_watch=watchdog(receiver.child.id(),60);
+        let _receiver_watch=watchdog(receiver.pid(),60);
         let plugin=env.config_dir().join("plugins/transport-check");
         std::fs::create_dir_all(&plugin).unwrap();
         std::fs::write(plugin.join("init.lua"),TRANSPORT_PROBE).unwrap();
@@ -303,7 +302,7 @@ async fn real_child_model_tool_consumes_the_same_public_peer_client_contract() {
         let confirmation=std::thread::spawn(move || {
             let ask=loop {let message=receiver.primary.read();if message["method"]=="ui.select" {break message;}};
             receiver.primary.send(json!({"jsonrpc":"2.0","id":ask["id"],"result":{"index":0}}));
-            let start=wait_event(&mut receiver.primary,"agent/start","child tool reference");
+            let start=wait_event(&mut receiver.primary,"turn/started","child tool reference");
             assert_eq!(start["source"],"peer");
             receiver
         });
@@ -327,7 +326,7 @@ async fn queue_only_enqueues_without_waking_idle_receiver() {
         disable_peer_bytecode_cache(env.home.path());
         let mut receiver =
             session_ui(json!([{ "text": "first" }, { "text": "second" }]), r#"name = "queue-receiver""#, true);
-        let _receiver_watch = watchdog(receiver.child.id(), 60);
+        let _receiver_watch = watchdog(receiver.pid(), 60);
         register_peer_entry(&receiver.json_path);
 
         let (recv_tx, recv_rx) = std::sync::mpsc::channel();
@@ -363,26 +362,26 @@ async fn queue_only_enqueues_without_waking_idle_receiver() {
         assert_eq!(wait_status, "delivered");
 
         let mut receiver = recv_rx.recv_timeout(Duration::from_secs(30)).unwrap();
-        let status = receiver.primary.call("status.get", json!({}), |_| json!(null));
+        let status = receiver.primary.call_raw("status.get", json!({}), |_| json!(null));
         assert_eq!(status["result"]["state"], "idle", "{status}");
-        let r_sid = receiver.primary.call("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+        let r_sid = receiver.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
             .as_str()
             .unwrap()
             .to_string();
         let p_start =
-            receiver.primary.call("agent.prompt", json!({"session_id":r_sid,"input":"next turn"}), |_| json!(null));
+            receiver.primary.call_raw("agent.prompt", json!({"session_id":r_sid,"input":"next turn"}), |_| json!(null));
         assert!(p_start.get("error").is_none(), "{p_start}");
-        let prompted = receiver.primary.call(
+        let prompted = receiver.primary.call_raw(
             "agent.wait",
             json!({"session_id":r_sid,"turn_id":p_start["result"]["turn_id"]}),
             |_| json!(null),
         );
         assert!(prompted.get("error").is_none(), "{prompted}");
-        let sid = receiver.primary.call("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+        let sid = receiver.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
             .as_str()
             .unwrap()
             .to_string();
-        let messages = receiver.primary.call("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
+        let messages = receiver.primary.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
         assert!(messages["result"]["data"].to_string().contains("stay queued until next turn"), "{messages}");
         host.shutdown().await;
         receiver.shutdown();
@@ -396,8 +395,8 @@ async fn queue_only_enqueues_without_waking_idle_receiver() {
 fn b20_peer_client_rpc_methods_are_removed_and_idle_uses_status_changed() {
     let mut receiver = session(json!([{ "text": "done" }]), r#"name = "b20-receiver""#);
     let mut sender = session(json!([]), r#"name = "b20-sender""#);
-    let _receiver_watch = watchdog(receiver.child.id(), 60);
-    let _sender_watch = watchdog(sender.child.id(), 60);
+    let _receiver_watch = watchdog(receiver.pid(), 60);
+    let _sender_watch = watchdog(sender.pid(), 60);
 
     let removed_methods = [
         "peer.client_list",
@@ -419,16 +418,16 @@ fn b20_peer_client_rpc_methods_are_removed_and_idle_uses_status_changed() {
     let msg_props = schema_methods["peer.message"]["params"]["properties"].as_object().unwrap();
     assert!(!msg_props.contains_key("notifyWhenIdle"), "notifyWhenIdle must be removed from peer.message schema");
     let mut peer = receiver.peer();
-    let info = peer.call("peer.info", json!({}), |_| json!(null));
+    let info = peer.call_raw("peer.info", json!({}), |_| json!(null));
     let allowed = info["result"]["allowed"].as_array().expect("peer.info allowed list");
     assert!(allowed.iter().any(|m| m == "events.subscribe"), "default peer must advertise events.subscribe: {info}");
 
     for m in removed_methods {
         assert!(!schema_methods.contains_key(m), "{m} must leave protocol schema");
         assert!(!allowed.iter().any(|entry| entry == m), "{m} must leave peer.info.allowed: {info}");
-        let err = sender.primary.call(m, json!({}), |_| json!(null));
+        let err = sender.primary.call_raw(m, json!({}), |_| json!(null));
         assert_eq!(err_code(&err), METHOD_NOT_FOUND, "primary {m}: {err}");
-        let peer_err = peer.call(m, json!({}), |_| json!(null));
+        let peer_err = peer.call_raw(m, json!({}), |_| json!(null));
         assert_eq!(err_code(&peer_err), METHOD_NOT_FOUND, "peer {m}: {peer_err}");
     }
 
@@ -437,29 +436,29 @@ fn b20_peer_client_rpc_methods_are_removed_and_idle_uses_status_changed() {
         json!({}),
         json!({ "include": ["*"] }),
         json!({ "include": ["status/*"] }),
-        json!({ "include": ["agent/end"] }),
-        json!({ "include": ["status/changed", "agent/end"] }),
-        json!({ "include": ["status/changed"], "exclude": ["agent/end"] }),
+        json!({ "include": ["turn/completed"] }),
+        json!({ "include": ["status/changed", "turn/completed"] }),
+        json!({ "include": ["status/changed"], "exclude": ["turn/completed"] }),
         json!({ "include": ["status/changed"], "exclude": ["status/changed"] }),
     ] {
-        let denied = peer.call("events.subscribe", rejected.clone(), |_| json!(null));
+        let denied = peer.call_raw("events.subscribe", rejected.clone(), |_| json!(null));
         assert_eq!(denied["error"]["data"]["code"], "denied", "default peer {rejected}: {denied}");
     }
 
     // A peer granted `session.create` without `events`/`events.subscribe` must not receive unsolicited `event` frames after switching sessions.
     let mut switch_only = session(json!([{ "text": "one" }, { "text": "two" }]), r#"allow = { "session.create" }"#);
-    let _switch_watch = watchdog(switch_only.child.id(), 60);
+    let _switch_watch = watchdog(switch_only.pid(), 60);
     let mut switch_peer = switch_only.peer();
-    let new_res = switch_peer.call("session.create", json!({}), |_| json!(null));
+    let new_res = switch_peer.call_raw("session.create", json!({}), |_| json!(null));
     assert!(new_res["error"].is_null(), "granted session.create failed: {new_res}");
-    let sw_sid = switch_only.primary.call("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+    let sw_sid = switch_only.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
         .as_str()
         .unwrap()
         .to_string();
     let switch_start =
-        switch_only.primary.call("agent.prompt", json!({ "session_id": sw_sid, "input": "turn" }), |_| json!(null));
+        switch_only.primary.call_raw("agent.prompt", json!({ "session_id": sw_sid, "input": "turn" }), |_| json!(null));
     assert!(switch_start["error"].is_null(), "switch prompt failed: {switch_start}");
-    let switch_prompt = switch_only.primary.call(
+    let switch_prompt = switch_only.primary.call_raw(
         "agent.wait",
         json!({ "session_id": sw_sid, "turn_id": switch_start["result"]["turn_id"] }),
         |_| json!(null),
@@ -480,16 +479,16 @@ fn b20_peer_client_rpc_methods_are_removed_and_idle_uses_status_changed() {
     switch_only.shutdown();
 
     // Idle wait via M4-1/M4-2 `events.subscribe` on explicit `status/changed` from the default peer socket.
-    let sub = peer.call("events.subscribe", json!({ "include": ["status/changed"] }), |_| json!(null));
+    let sub = peer.call_raw("events.subscribe", json!({ "include": ["status/changed"] }), |_| json!(null));
     assert!(sub["error"].is_null(), "default peer status/changed subscribe failed: {sub}");
-    let r_sid = receiver.primary.call("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+    let r_sid = receiver.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
         .as_str()
         .unwrap()
         .to_string();
     let prompt_start =
-        receiver.primary.call("agent.prompt", json!({ "session_id": r_sid, "input": "work" }), |_| json!(null));
+        receiver.primary.call_raw("agent.prompt", json!({ "session_id": r_sid, "input": "work" }), |_| json!(null));
     assert!(prompt_start["error"].is_null(), "prompt error: {prompt_start}");
-    let prompt_ok = receiver.primary.call(
+    let prompt_ok = receiver.primary.call_raw(
         "agent.wait",
         json!({ "session_id": r_sid, "turn_id": prompt_start["result"]["turn_id"] }),
         |_| json!(null),
@@ -515,10 +514,12 @@ fn b20_peer_client_rpc_methods_are_removed_and_idle_uses_status_changed() {
 }
 
 fn start_busy_turn(s: &mut Session) {
-    let sub = s.primary.call("events.subscribe", json!({ "include": ["status/changed"] }), |_| json!(null));
+    let sub = s.primary.call_raw("events.subscribe", json!({ "include": ["status/changed"] }), |_| json!(null));
     assert!(sub["error"].is_null(), "events.subscribe failed: {sub}");
-    let sid =
-        s.primary.call("state.get", json!({}), |_| json!(null))["result"]["session_id"].as_str().unwrap().to_string();
+    let sid = s.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let req_id = s.primary.request("agent.prompt", json!({ "session_id": sid, "input": "hold" }));
     let mut saw_prompt = false;
     let mut saw_working = false;
@@ -550,7 +551,7 @@ async fn peer_client_wait_idle_terminates_on_cancel_disconnect_and_owner_reload(
             &[],
             &[("hold_turn.lua", HOLD_TURN_PLUGIN)],
         );
-        let _w1 = watchdog(recv1.child.id(), 60);
+        let _w1 = watchdog(recv1.pid(), 60);
         register_peer_entry(&recv1.json_path);
 
         let host = env.host().user_plugins().build().await;
@@ -578,7 +579,7 @@ async fn peer_client_wait_idle_terminates_on_cancel_disconnect_and_owner_reload(
         )
         .await;
         if cancel_ok {
-            let msgs = recv1.primary.call("session.messages", json!({}), |_| json!(null));
+            let msgs = recv1.primary.call_raw("session.messages", json!({}), |_| json!(null));
             panic!("wait_idle resolved instead of cancelling: val={cancel_val}, msgs={msgs}");
         }
         assert_eq!(cancel_code, "cancelled");
@@ -595,8 +596,7 @@ async fn peer_client_wait_idle_terminates_on_cancel_disconnect_and_owner_reload(
             "#,
         )
         .await;
-        let _ = recv1.child.kill();
-        let _ = recv1.child.wait();
+        recv1.primary.kill_and_wait();
         let (disc_ok, disc_code, disc_val): (bool, String, String) = eval(
             &host,
             r#"
@@ -618,7 +618,7 @@ async fn peer_client_wait_idle_terminates_on_cancel_disconnect_and_owner_reload(
             &[],
             &[("hold_turn.lua", HOLD_TURN_PLUGIN)],
         );
-        let _w2 = watchdog(recv2.child.id(), 60);
+        let _w2 = watchdog(recv2.pid(), 60);
         register_peer_entry(&recv2.json_path);
         start_busy_turn(&mut recv2);
 

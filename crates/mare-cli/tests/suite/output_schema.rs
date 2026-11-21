@@ -1,7 +1,6 @@
 //! Structured final output (`--output-schema`, RPC `prompt { outputSchema }`, Lua `LlmRequest` /
 //! `agent:prompt`, and provider request wire forwarding).
 
-use std::io::BufReader;
 use std::process::Stdio;
 
 use crate::common::*;
@@ -38,7 +37,7 @@ fn run_cli(
         cmd.env("MARE_FAUX_SCRIPT", &path);
         path
     });
-    let out = cmd.output().unwrap();
+    let out = cmd.run_output();
     drop(script_file);
     (
         out.status.code(),
@@ -216,22 +215,18 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
     // Invalid schema is rejected with INVALID_PARAMS (-32602).
-    let bad = c.call(
+    let bad = c.call_raw(
         "agent.prompt",
         json!({ "session_id": sid, "input": "hi", "output_schema": { "type": "nope" } }),
         |_| json!(null),
@@ -244,29 +239,31 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
         r#"{"type":"object","properties":{"n":{"type":"integer","multipleOf":200000000000000000000000000000000000004}}}"#,
     )
     .unwrap();
-    let imprecise =
-        c.call("agent.prompt", json!({ "session_id": sid, "input": "hi", "output_schema": imprecise_schema }), |_| {
-            json!(null)
-        });
+    let imprecise = c.call_raw(
+        "agent.prompt",
+        json!({ "session_id": sid, "input": "hi", "output_schema": imprecise_schema }),
+        |_| json!(null),
+    );
     assert_eq!(imprecise["error"]["code"], -32602, "{imprecise}");
     assert!(imprecise["error"]["message"].as_str().unwrap().contains("losslessly"), "{imprecise}");
 
     // Valid structured turn returns `result.structured`.
     let schema = sample_schema();
-    let started_ok = c.call(
+    let started_ok = c.call_raw(
         "agent.prompt",
         json!({ "session_id": sid, "input": "hi", "output_schema": schema, "request_id": "req-1" }),
         |_| json!(null),
     );
     assert!(started_ok["error"].is_null(), "{started_ok}");
-    let ok =
-        c.call("agent.wait", json!({ "session_id": sid, "turn_id": started_ok["result"]["turn_id"] }), |_| json!(null));
+    let ok = c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": started_ok["result"]["turn_id"] }), |_| {
+        json!(null)
+    });
     let res = &ok["result"];
     assert!(res["error"].is_null(), "{ok}");
     assert_eq!(res["structured"], json!({ "answer": "ok", "count": 5 }), "{ok}");
 
     // Reusing `request_id` with a different `output_schema` triggers `request_id_conflict`.
-    let conflict = c.call(
+    let conflict = c.call_raw(
         "agent.prompt",
         json!({ "session_id": sid, "input": "hi", "output_schema": { "type": "object" }, "request_id": "req-1" }),
         |_| json!(null),
@@ -275,10 +272,12 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
 
     // Output violating schema fails with `error_kind == "invalid_output"`.
     let started_fail =
-        c.call("agent.prompt", json!({ "session_id": sid, "input": "hi", "output_schema": schema }), |_| json!(null));
+        c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi", "output_schema": schema }), |_| {
+            json!(null)
+        });
     assert!(started_fail["error"].is_null(), "{started_fail}");
     let failed =
-        c.call("agent.wait", json!({ "session_id": sid, "turn_id": started_fail["result"]["turn_id"] }), |_| {
+        c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": started_fail["result"]["turn_id"] }), |_| {
             json!(null)
         });
     let fres = &failed["result"];
@@ -286,8 +285,7 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
     assert!(fres["structured"].is_null(), "{failed}");
     assert!(fres["error"].as_str().unwrap().contains("output schema validation failed"), "{failed}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
@@ -296,32 +294,26 @@ fn rpc_prompt_rejects_output_schema_when_busy() {
     // A slow faux turn keeps the agent busy while we issue a second prompt with outputSchema.
     let faux_script = home.path().join("faux-busy.json");
     std::fs::write(&faux_script, json!([{ "text": "done", "delay_ms": 400 }]).to_string()).unwrap();
-    let mut held = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-
-    let mut c2 = LineRpc::new(BufReader::new(held.stdout.take().unwrap()), held.stdin.take().unwrap());
-    let init2 = c2.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut c2 = RpcClient::spawn_cmd(&mut cmd);
+    let init2 = c2.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let sid2 = init2["result"]["session_id"].as_str().unwrap().to_string();
-    let first = c2.call("agent.prompt", json!({ "session_id": sid2, "input": "first" }), |_| json!(null));
+    let first = c2.call_raw("agent.prompt", json!({ "session_id": sid2, "input": "first" }), |_| json!(null));
     assert_eq!(first["result"]["status"], "started", "{first}");
-    let busy = c2.call(
+    let busy = c2.call_raw(
         "agent.prompt",
         json!({ "session_id": sid2, "input": "second", "output_schema": sample_schema() }),
         |_| json!(null),
     );
     assert_eq!(busy["error"]["code"], -32602, "{busy}");
     assert!(busy["error"]["message"].as_str().unwrap().contains("busy"), "{busy}");
-    c2.call("agent.cancel", json!({ "session_id": sid2 }), |_| json!(null));
-    c2.call("shutdown", json!({}), |_| json!(null));
-    let _ = held.wait();
+    c2.call_raw("agent.cancel", json!({ "session_id": sid2 }), |_| json!(null));
+    c2.shutdown_and_wait();
 }
 
 #[tokio::test]
@@ -577,30 +569,24 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
     let faux_script = home.path().join("faux.json");
     std::fs::write(&faux_script, json!([{ "text": r#"{"x":0}"# }]).to_string()).unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = c.call("initialize", json!({ "capabilities": { "services": true } }), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
+    let init = c.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
     // Extreme negative exponent in output_schema (raw JSON literal) must not panic the RPC task
     // and must be rejected because 1.0e-9223372036854775808 cannot be represented losslessly in Lua.
-    use std::io::Write as _;
     let raw_prompt = format!(
         r#"{{"jsonrpc":"2.0","id":9001,"method":"agent.prompt","params":{{"session_id":{sid_json},"input":"hi","output_schema":{{"type":"object","default":1.0e-9223372036854775808,"properties":{{"x":{{"type":"number","multipleOf":1e-308,"minimum":-1e308,"maximum":1e308}}}}}}}}}}"#,
         sid_json = json!(sid)
     );
-    writeln!(c.w, "{raw_prompt}").unwrap();
-    c.w.flush().unwrap();
-    let resp = c.wait(9001, |_| json!(null));
+    c.write_raw_line(&raw_prompt);
+    let resp = c.wait_raw(9001, |_| json!(null));
     assert_eq!(resp["error"]["code"], -32602, "expected invalidParams rejection: {resp}");
 
     // Exponent beyond i128 bounds must also be rejected cleanly without panicking.
@@ -608,20 +594,18 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
         r#"{{"jsonrpc":"2.0","id":9002,"method":"agent.prompt","params":{{"session_id":{sid_json},"input":"hi","output_schema":{{"type":"object","default":1.0e-999999999999999999999999999999999999999,"properties":{{"x":{{"type":"number"}}}}}}}}}}"#,
         sid_json = json!(sid)
     );
-    writeln!(c.w, "{raw_huge_exp}").unwrap();
-    c.w.flush().unwrap();
-    let huge_resp = c.wait(9002, |_| json!(null));
+    c.write_raw_line(&raw_huge_exp);
+    let huge_resp = c.wait_raw(9002, |_| json!(null));
     assert_eq!(huge_resp["error"]["code"], -32602, "expected invalidParams rejection: {huge_resp}");
 
     // Extreme negative exponent in services.register schema (exercises json_to_lua_lossless) must be rejected cleanly.
     let raw_svc = r#"{"jsonrpc":"2.0","id":9003,"method":"services.register","params":{"name":"ext","methods":{"ping":{"doc":"ping","parameters":{"type":"object","default":1.0e-9223372036854775808},"result":{"type":"object"}}}}}"#;
-    writeln!(c.w, "{raw_svc}").unwrap();
-    c.w.flush().unwrap();
-    let svc_resp = c.wait(9003, |_| json!(null));
+    c.write_raw_line(raw_svc);
+    let svc_resp = c.wait_raw(9003, |_| json!(null));
     assert!(svc_resp.get("error").is_some(), "expected lossless rejection: {svc_resp}");
 
     // Non-lossless integer in services.register is cleanly rejected with an RPC error.
-    let bad_svc = c.call(
+    let bad_svc = c.call_raw(
         "services.register",
         json!({
             "name": "badext",
@@ -643,16 +627,17 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
         r#"{{"jsonrpc":"2.0","id":9004,"method":"agent.prompt","params":{{"session_id":{sid_json},"input":"hi","output_schema":{{"type":"object","default":{{"x":0.5}},"properties":{{"x":{{"type":"number","multipleOf":1e-308,"minimum":-1e308,"maximum":1e308}}}}}}}}}}"#,
         sid_json = json!(sid)
     );
-    writeln!(c.w, "{ok_prompt}").unwrap();
-    c.w.flush().unwrap();
-    let started_ok = c.wait(9004, |_| json!(null));
+    c.write_raw_line(&ok_prompt);
+    let started_ok = c.wait_raw(9004, |_| json!(null));
     assert!(started_ok.get("error").is_none(), "{started_ok}");
     let ok_resp =
-        c.call("agent.wait", json!({ "session_id": sid, "turn_id": started_ok["result"]["turn_id"] }), |_| json!(null));
+        c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": started_ok["result"]["turn_id"] }), |_| {
+            json!(null)
+        });
     assert!(ok_resp.get("error").is_none(), "{ok_resp}");
     assert_eq!(ok_resp["result"]["structured"], json!({ "x": 0 }), "{ok_resp}");
 
-    let ok_svc = c.call(
+    let ok_svc = c.call_raw(
         "services.register",
         json!({
             "name": "okext",
@@ -668,9 +653,8 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
     );
     assert!(ok_svc.get("error").is_none(), "{ok_svc}");
 
-    let list = c.call("services.list", json!({}), |_| json!(null));
+    let list = c.call_raw("services.list", json!({}), |_| json!(null));
     assert!(list.get("error").is_none(), "{list}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }

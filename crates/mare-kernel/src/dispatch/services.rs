@@ -84,12 +84,289 @@ impl Kernel {
     /// Install built-in contracts before plugins start; they cannot be replaced by providers.
     pub fn install_service_contracts(&self, contracts: Table) -> mlua::Result<()> {
         let contracts = parse_contracts(self.lua(), Value::Table(contracts))?;
-        let mut st = self.st();
-        if !st.services.is_empty() || !st.contracts.is_empty() {
-            return Err(mlua::Error::runtime("service contracts must be installed before services"));
+        for (name, contract) in &contracts {
+            if let Some(owner) = &contract.owner
+                && !contracts.contains_key(owner)
+            {
+                return Err(mlua::Error::runtime(format!(
+                    "event-only contract `{name}` names unknown built-in owner service `{owner}`"
+                )));
+            }
         }
-        st.contracts = contracts;
+        {
+            let mut st = self.st();
+            if !st.services.is_empty() || !st.contracts.is_empty() {
+                return Err(mlua::Error::runtime("service contracts must be installed before services"));
+            }
+            st.contracts = contracts;
+            Self::rebuild_event_catalog_locked(&mut st);
+        }
+        super::policy_prims::sync_points(self);
+        self.sync_event_log_contracts();
         Ok(())
+    }
+
+    pub(crate) fn sync_event_log_contracts(&self) {
+        let map = {
+            let st = self.st();
+            let mut map = std::collections::HashMap::new();
+            for spec in st
+                .contracts
+                .values()
+                .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+                .flat_map(|contract| contract.events.values())
+            {
+                map.entry(spec.name.clone()).or_insert(super::tap::ContractTapMeta {
+                    expose_both: spec.expose == super::contracts::Expose::Both,
+                    scope: spec.scope,
+                    delivery: spec.delivery,
+                    ignorable: spec.ignorable,
+                    retain: spec.retain.is_some(),
+                });
+            }
+            map
+        };
+        self.0.event_log.set_contract_events(map);
+    }
+
+    pub(crate) fn rebuild_event_catalog_locked(st: &mut crate::State) {
+        st.policy_metadata.clear();
+        st.policy_points.clear();
+        st.rewrite_points.clear();
+        for spec in st
+            .contracts
+            .values()
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+        {
+            if spec.mode == mare_protocol::EventMode::Policy {
+                st.policy_points.insert(spec.name.clone());
+                if let Some(meta) = spec.policy_metadata() {
+                    st.policy_metadata.insert(spec.name.clone(), meta);
+                }
+            } else if spec.mode == mare_protocol::EventMode::Rewrite {
+                st.rewrite_points.insert(spec.name.clone());
+            }
+        }
+    }
+
+    /// Look up one active contract event declaration (`contracts.<root>.events`) by full name.
+    pub fn event_spec(&self, event: &str) -> Option<super::contracts::EventSpec> {
+        let st = self.st();
+        st.contracts
+            .values()
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+            .find(|spec| spec.name == event)
+            .cloned()
+    }
+
+    /// Whether `event` is process-only or declared `expose = "spi"` in any active contract.
+    pub fn is_spi_event(&self, event: &str) -> bool {
+        mare_protocol::headless::is_process_only(event)
+            || self.event_spec(event).is_some_and(|spec| spec.expose == super::contracts::Expose::Spi)
+    }
+
+    /// Whether `event` is public via `PROTOCOL_EVENTS` or a contract declaration with `expose = "both"`.
+    pub fn is_public_declared_event(&self, event: &str) -> bool {
+        !mare_protocol::headless::is_process_only(event)
+            && (mare_protocol::event_registry::is_protocol_event(event)
+                || self.event_spec(event).is_some_and(|spec| spec.expose == super::contracts::Expose::Both))
+    }
+
+    /// Delivery class (`required` vs `lossy`) of a protocol or contract event.
+    pub fn event_delivery(&self, event: &str) -> Option<mare_protocol::EventDelivery> {
+        self.0.event_log.event_delivery(event)
+    }
+
+    /// Whether clients may ignore an unrecognized event of this name (`ignorable = true`).
+    pub fn event_ignorable(&self, event: &str) -> bool {
+        self.0.event_log.event_ignorable(event)
+    }
+
+    /// Asynchronous remote hook mode declared by `PROTOCOL_EVENTS` or an active contract
+    /// (`emit|parallel|serial|waterfall`). Returns `None` for non-declared events,
+    /// `expose = spi`, `mode = bail`, or `mode = policy`
+    /// (policy points attach as voters via `mode = "policy"`).
+    pub fn declared_remote_hook_mode(&self, event: &str) -> Option<&'static str> {
+        if mare_protocol::headless::is_process_only(event) {
+            return None;
+        }
+        if let Some(def) = mare_protocol::event_registry::find(event) {
+            return match def.mode {
+                mare_protocol::EventMode::Emit => Some("emit"),
+                mare_protocol::EventMode::Parallel => Some("parallel"),
+                mare_protocol::EventMode::Serial => Some("serial"),
+                mare_protocol::EventMode::Waterfall => Some("waterfall"),
+                mare_protocol::EventMode::Bail
+                | mare_protocol::EventMode::Policy
+                | mare_protocol::EventMode::Rewrite => None,
+            };
+        }
+        let spec = self.event_spec(event)?;
+        if spec.expose == super::contracts::Expose::Spi {
+            return None;
+        }
+        if spec.mode == mare_protocol::EventMode::Rewrite {
+            return Some("waterfall");
+        }
+        match spec.mode {
+            mare_protocol::EventMode::Emit => Some("emit"),
+            mare_protocol::EventMode::Parallel => Some("parallel"),
+            mare_protocol::EventMode::Serial => Some("serial"),
+            mare_protocol::EventMode::Waterfall => Some("waterfall"),
+            mare_protocol::EventMode::Bail | mare_protocol::EventMode::Policy | mare_protocol::EventMode::Rewrite => {
+                None
+            }
+        }
+    }
+
+    /// C3 runtime dispatch gate: verify that under any registered contract/protocol root,
+    /// the event is declared, the dispatch verb matches the declared mode, and Lua callers
+    /// belong to the declaring owner service/plugin.
+    pub(crate) fn validate_event_dispatch(&self, verb: &str, event: &str, bus_owner: Option<u64>) -> mlua::Result<()> {
+        fn verb_matches(verb: &str, mode: mare_protocol::EventMode) -> bool {
+            match verb {
+                "emit" | "emit_checked" => {
+                    matches!(
+                        mode,
+                        mare_protocol::EventMode::Emit
+                            | mare_protocol::EventMode::Parallel
+                            | mare_protocol::EventMode::Serial
+                    )
+                }
+                "bail" => matches!(mode, mare_protocol::EventMode::Bail | mare_protocol::EventMode::Serial),
+                "waterfall" | "waterfall_checked" => mode == mare_protocol::EventMode::Waterfall,
+                "policy" => mode == mare_protocol::EventMode::Policy,
+                "rewrite" => mode == mare_protocol::EventMode::Rewrite,
+                _ => false,
+            }
+        }
+
+        if let Some(def) = mare_protocol::event_registry::find(event) {
+            if !verb_matches(verb, def.mode) {
+                return Err(mlua::Error::runtime(format!(
+                    "C3: event `{event}` has mode `{:?}`, cannot dispatch with `{verb}`",
+                    def.mode
+                )));
+            }
+            return Ok(());
+        }
+
+        let st = self.st();
+        if st.contracts.is_empty() && st.defs.iter().all(|d| d.contracts.is_empty()) {
+            return Ok(());
+        }
+
+        let root = event.split('/').next().unwrap_or(event);
+        let spec = st
+            .contracts
+            .values()
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+            .find(|s| s.name == event);
+
+        let Some(spec) = spec else {
+            let root_registered = st.contracts.get(root).is_some_and(|c| !c.events.is_empty())
+                || st.defs.iter().any(|d| d.contracts.get(root).is_some_and(|c| !c.events.is_empty()))
+                || st
+                    .contracts
+                    .values()
+                    .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+                    .flat_map(|c| c.events.keys())
+                    .any(|_| {
+                        st.contracts
+                            .values()
+                            .chain(st.defs.iter().flat_map(|d| d.contracts.values()))
+                            .flat_map(|c| c.events.values())
+                            .any(|s| s.root == root)
+                    });
+            let internal_unmigrated = matches!(
+                event,
+                "agent/run-end" | "copy/done" | "ui/commit:before" | "ui/commit:after" | "ui/external_output"
+            );
+            if root_registered && !internal_unmigrated {
+                return Err(mlua::Error::runtime(format!(
+                    "C3: undeclared event `{event}` under registered contract root `{root}`"
+                )));
+            }
+            return Ok(());
+        };
+
+        if !verb_matches(verb, spec.mode) {
+            return Err(mlua::Error::runtime(format!(
+                "C3: event `{event}` has mode `{:?}`, cannot dispatch with `{verb}`",
+                spec.mode
+            )));
+        }
+
+        if let Some(caller_id) = bus_owner.or_else(crate::plugins::prims::current_owner)
+            && let Some(caller_ctx) = st.ctxs.get(&caller_id)
+            && caller_ctx.origin != "root"
+        {
+            let caller_plugin = caller_ctx.plugin.as_str();
+            let owner_provider_ctx = st.live_service(&spec.owner).map(|e| e.ctx);
+            let owner_provider_plugin = owner_provider_ctx.and_then(|cid| st.ctxs.get(&cid)).map(|c| c.plugin.as_str());
+            let direct_owner = owner_provider_ctx == Some(caller_id)
+                || owner_provider_plugin == Some(caller_plugin)
+                || caller_plugin == spec.owner;
+            let builtin_cross_owner = caller_ctx.origin == "builtin"
+                && spec.emitters.iter().any(|pat| {
+                    pat.strip_suffix('*').map_or(caller_plugin == pat, |prefix| caller_plugin.starts_with(prefix))
+                });
+            if !direct_owner && !builtin_cross_owner {
+                return Err(mlua::Error::runtime(format!(
+                    "C3: plugin `{caller_plugin}` cannot dispatch `{event}` owned by `{}`",
+                    spec.owner
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Runtime event declarations merged across `protocol_events!`, built-in contracts, and
+    /// currently loaded plugin contracts (`events.list`, SPEC §5.8.3).
+    pub fn list_events(&self) -> Vec<mare_protocol::EventInfo> {
+        let mut out = mare_protocol::event_registry::list_events();
+        let mut seen: BTreeSet<String> = out.iter().map(|info| info.name.clone()).collect();
+        let st = self.st();
+        for spec in st
+            .contracts
+            .values()
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+        {
+            if seen.insert(spec.name.clone()) {
+                out.push(spec.to_info());
+            }
+        }
+        out
+    }
+
+    /// Currently active contract event specs (`contracts.<root>.events`) keyed by full event name.
+    pub fn contract_events(&self) -> std::collections::BTreeMap<String, super::contracts::EventSpec> {
+        let mut out = std::collections::BTreeMap::new();
+        let st = self.st();
+        for spec in st
+            .contracts
+            .values()
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+        {
+            out.entry(spec.name.clone()).or_insert_with(|| spec.clone());
+        }
+        out
+    }
+
+    /// Look up the declared `EventScope` of a loaded contract event, if any.
+    pub(crate) fn contract_event_scope(&self, event: &str) -> Option<mare_protocol::EventScope> {
+        let st = self.st();
+        st.contracts
+            .values()
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+            .find(|spec| spec.name == event)
+            .map(|spec| spec.scope)
     }
 
     /// The contract a new provider of `name` must implement: built in, declared by a plugin, or
@@ -194,10 +471,16 @@ impl Kernel {
                     && one.errors == two.errors
                     && one.essential == two.essential
                     && one.poisoned_allow == two.poisoned_allow
+                    && one.owner == two.owner
+                    && one.events == two.events
                     // an empty full contract is not the empty name-only form (its proxy guards)
                     && one.full == two.full
             };
             let contract = match (declarations.as_slice(), options.contract.as_ref()) {
+                ([one], _) if one.owner.is_some() => Err(format!(
+                    "`{name}` is an event-only contract owned by `{}`",
+                    one.owner.as_deref().unwrap_or_default()
+                )),
                 ([one], Some(proposed)) if !same(one, proposed) => {
                     Err(format!("service `{name}` contract cannot be replaced"))
                 }

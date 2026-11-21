@@ -2,6 +2,7 @@
 -- The `ui` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
 local object, integer, string, list_of, boolean = S.object, S.integer, S.string, S.list_of, S.boolean
+local open_object = { type = "object", additionalProperties = true }
 local node_schema = { type = "object", title = "mare.Node", additionalProperties = true }
 local markdown_viewport = object({
 	width = integer,
@@ -52,6 +53,128 @@ local markdown_presenter = object({
 return {
 	["ui"] = {
 		doc = "UI presentation, prompts, widgets, status segments, styles, key bindings and markdown transforms.",
+		events = {
+			["background"] = {
+				doc = "Detected terminal background polarity (dark/light).",
+				mode = "emit",
+				expose = "lua",
+				data = object({ appearance = string }, nil, true),
+			},
+			["card"] = {
+				doc = "UI card emitted via ui.card (persistent cards are also written to session records).",
+				mode = "emit",
+				expose = "both",
+				delivery = "required",
+				ignorable = false,
+				emitters = { "commands", "mcp" },
+				data = object({
+					id = string,
+					block_id = integer,
+					title = string,
+					markdown = string,
+					kind = string,
+					persistent = boolean,
+					after_entry_id = string,
+					meta = {},
+				}, { "title", "markdown", "kind", "persistent" }, true),
+				example = { title = "Note", markdown = "**hi**", kind = "info", persistent = false },
+			},
+			["markdown-changed"] = {
+				doc = "Caller-owned Markdown document presentation updated asynchronously.",
+				mode = "emit",
+				expose = "spi",
+				retain = "last",
+				data = object({ owner = integer, presentation = open_object }, { "owner", "presentation" }, true),
+			},
+			["print"] = {
+				doc = "Ephemeral UI print output outside the durable session log.",
+				mode = "emit",
+				expose = "both",
+				delivery = "lossy",
+				ignorable = true,
+				emitters = { "commands", "mcp" },
+				data = object({ text = string, lines = { type = "array", items = string } }, { "text" }, true),
+				example = { text = "hello", lines = { "hello" } },
+			},
+			["caps"] = {
+				doc = "Transform detected terminal UI capabilities.",
+				mode = "waterfall",
+				expose = "lua",
+				data = open_object,
+				result = open_object,
+			},
+			["caps-changed"] = {
+				doc = "Detected terminal UI capabilities changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+				data = open_object,
+			},
+			["presentation-invalidate"] = {
+				doc = "Request owned markdown document recomputation after a display change.",
+				mode = "emit",
+				expose = "lua",
+				emitters = { "commands", "theme" },
+				data = open_object,
+			},
+			["presentation-render-completed"] = {
+				doc = "Async markdown presenter block render completed or failed.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					document_id = string,
+					block_id = string,
+					revision = integer,
+					generation = integer,
+					request_id = string,
+					accepted = boolean,
+				}, { "document_id", "block_id", "accepted" }),
+			},
+			["presenter-changed"] = {
+				doc = "Registered markdown presenter changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+				data = object({
+					language = string,
+					registration = string,
+					action = { type = "string", enum = { "registered", "removed" } },
+				}, { "language", "registration", "action" }),
+			},
+			["ready"] = {
+				doc = "Interactive UI completed initial mount and first frame.",
+				mode = "emit",
+				expose = "lua",
+			},
+			["reflow"] = {
+				doc = "Terminal transcript reflow requested.",
+				mode = "emit",
+				expose = "lua",
+			},
+			["resize"] = {
+				doc = "Terminal viewport resized.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ width = integer, height = integer }, nil, true),
+			},
+			["resume"] = {
+				doc = "Interactive UI resumed after suspend.",
+				mode = "emit",
+				expose = "lua",
+			},
+			["wait-ended"] = {
+				doc = "Interactive UI prompt or approval wait ended.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ kind = string, title = string, id = integer }, nil, true),
+			},
+			["wait-started"] = {
+				doc = "Interactive UI prompt or approval wait started.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ kind = string, title = string, id = integer }, { "kind" }, true),
+			},
+		},
 		errors = {
 			unknown_document = { doc = "no markdown document with that id for this caller" },
 		},
@@ -180,7 +303,7 @@ return {
 			card = { optional = true },
 			renderer = { optional = true },
 			style = { optional = true },
-			override = { optional = true },
+			register_override = { optional = true },
 			artifact_image = { optional = true },
 			markdown_presenter = { optional = true },
 			editor = { optional = true },

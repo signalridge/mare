@@ -134,7 +134,7 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
         let h = env.host().faux(script).build().await;
         expose(&h);
         fake_ui(&h).await;
-        exec(&h, r#"NOTICES = {} C.cordis:on("agent/notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
+        exec(&h, r#"NOTICES = {} C.cordis:on("notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
         global(&h, "PATH", path.to_string_lossy().to_string());
         let (ok, err): (bool, String) = eval(
             &h,
@@ -350,8 +350,7 @@ fn headless_resume_of_nothing_exits_1() {
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
         assert!(err.contains("session"), "{args:?}: {err}");

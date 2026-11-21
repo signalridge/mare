@@ -228,7 +228,7 @@ async fn interrupted_queued_images_are_restored_with_the_draft() {
         t.submit("go slowly").await;
         t.until("streaming", |s| s.contains("zzzzzzzz")).await;
         expose(&t.vt.host);
-        exec(&t.vt.host, "Q_SNAP = {}; C.cordis:on('agent/queue', function(q) Q_SNAP = q end)").await;
+        exec(&t.vt.host, "Q_SNAP = {}; C.cordis:get('policy'):voter('session/commit-ready', function(batch) if batch and batch.inbox then Q_SNAP = batch.inbox end end)").await;
         global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
         for file in ["a.png", "b.png"] {
             t.vt.paste(&cwd.join(file).display().to_string());

@@ -323,7 +323,7 @@ return function(D, service)
 							pending.done = true
 							deliver(doc)
 						end
-						ctx.bus:emit("ui/presentation-render-done", {
+						ctx.bus:emit("ui/presentation-render-completed", {
 							document_id = doc.id,
 							block_id = request.block_id,
 							revision = revision,
@@ -391,7 +391,7 @@ return function(D, service)
 					end
 					pending.done = true
 					deliver(doc)
-					ctx.bus:emit("ui/presentation-render-done", {
+					ctx.bus:emit("ui/presentation-render-completed", {
 						document_id = doc.id,
 						block_id = request.block_id,
 						revision = revision,

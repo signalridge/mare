@@ -296,7 +296,7 @@ fn traced_models(home: &std::path::Path) -> Vec<String> {
 
 #[test]
 fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_request() {
-    use std::{io::BufReader, process::Stdio};
+    use std::process::Stdio;
     for succeeds in [true, false] {
         let home = tempfile::tempdir().unwrap();
         process_config(home.path());
@@ -308,38 +308,37 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
         };
         std::fs::write(&script, json!([{ "text": "seed answer" }, summary, { "text": "next reply" }]).to_string())
             .unwrap();
-        let mut child = mare_cmd()
-            .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        let init = rpc.call("initialize", json!({}), |_| json!(null));
+            .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+        let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
         let sid = init["result"]["session_id"].as_str().unwrap().to_string();
         let seed_start =
-            rpc.call("agent.prompt", json!({ "session_id": sid, "input": "HISTORY ".repeat(35000) }), |_| json!(null));
-        assert!(seed_start["error"].is_null(), "{seed_start}");
-        let seed =
-            rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": seed_start["result"]["turn_id"] }), |_| {
+            rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "HISTORY ".repeat(35000) }), |_| {
                 json!(null)
             });
+        assert!(seed_start["error"].is_null(), "{seed_start}");
+        let seed = rpc.call_raw(
+            "agent.wait",
+            json!({ "session_id": sid, "turn_id": seed_start["result"]["turn_id"] }),
+            |_| json!(null),
+        );
         assert!(seed["error"].is_null(), "{seed}");
-        let before = rpc.call("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
-        let options_before = rpc.call("options.get", json!({}), |_| json!(null));
+        let before = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
+        let options_before = rpc.call_raw("options.get", json!({}), |_| json!(null));
         let effort = if options_before["result"]["effort"] == "high" { "low" } else { "high" };
         let values = if succeeds {
             json!({ "model": "faux/echo2" })
         } else {
             json!({ "model": "faux/echo2", "effort": effort })
         };
-        let switched = rpc.call("options.set", json!({ "values": values }), |_| json!(null));
+        let switched = rpc.call_raw("options.set", json!({ "values": values }), |_| json!(null));
         assert_eq!(switched["error"].is_null(), succeeds, "{switched}");
-        let current = rpc.call("options.get", json!({}), |_| json!(null));
+        let current = rpc.call_raw("options.get", json!({}), |_| json!(null));
         assert_eq!(current["result"]["model"], if succeeds { "faux/echo2" } else { "faux/echo" }, "{current}");
         if !succeeds {
             assert_eq!(
@@ -348,7 +347,7 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
             );
         }
         assert_eq!(traced_models(home.path()), ["faux/echo", "faux/echo"]);
-        let after = rpc.call("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
+        let after = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
         if succeeds {
             assert!(after.to_string().contains("RPC-SWITCH-SUMMARY"), "{after}");
             assert!(!after.to_string().contains(&"HISTORY ".repeat(100)), "{after}");
@@ -356,19 +355,20 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
             assert!(switched["error"]["message"].as_str().unwrap().contains("rpc summary failed"), "{switched}");
             assert_eq!(after["result"], before["result"], "rejected switch changed the context");
         }
-        let next_start = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "continue" }), |_| json!(null));
+        let next_start =
+            rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "continue" }), |_| json!(null));
         assert!(next_start["error"].is_null(), "{next_start}");
-        let next =
-            rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": next_start["result"]["turn_id"] }), |_| {
-                json!(null)
-            });
+        let next = rpc.call_raw(
+            "agent.wait",
+            json!({ "session_id": sid, "turn_id": next_start["result"]["turn_id"] }),
+            |_| json!(null),
+        );
         assert!(next["error"].is_null(), "{next}");
         assert_eq!(
             traced_models(home.path()),
             ["faux/echo", "faux/echo", if succeeds { "faux/echo2" } else { "faux/echo" }]
         );
-        rpc.call("shutdown", json!({}), |_| json!(null));
-        assert!(child.wait().unwrap().success());
+        rpc.shutdown_and_wait();
     }
 }
 
@@ -380,18 +380,18 @@ fn headless_resume_model_override_uses_the_same_admission_gate() {
         process_config(home.path());
         let script = home.path().join("faux.json");
         std::fs::write(&script, json!([{ "text": "seed answer" }]).to_string()).unwrap();
-        let mut seed_process = mare_cmd()
+        let mut seed_cmd = mare_cmd();
+        seed_cmd
             .args(["--json", "--yolo", "--model", "faux/echo"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        seed_process.stdin.take().unwrap().write_all("HISTORY ".repeat(35000).as_bytes()).unwrap();
-        let seed = seed_process.wait_with_output().unwrap();
+            .stderr(Stdio::piped());
+        let mut seed_process = ChildGroup::spawn(&mut seed_cmd).unwrap();
+        seed_process.0.stdin.take().unwrap().write_all("HISTORY ".repeat(35000).as_bytes()).unwrap();
+        let seed = wait_output_timeout(seed_process, DEFAULT_CMD_TIMEOUT);
         assert!(seed.status.success(), "{}", String::from_utf8_lossy(&seed.stderr));
         let summary = if succeeds {
             json!({ "text": "HEADLESS-SWITCH-SUMMARY" })
@@ -405,8 +405,7 @@ fn headless_resume_model_override_uses_the_same_admission_gate() {
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert_eq!(
             resumed.status.success(),
             succeeds,
@@ -593,6 +592,75 @@ async fn resume_without_a_source_admits_only_history_already_below_the_target_bu
                 assert!(error.contains("no source model is recorded"), "{error}");
                 let context: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
                 assert!(context.contains(&"UNSOURCED-DETAIL ".repeat(100)), "{context}");
+                assert!(h.prompt("must not send", json!({})).await.is_err());
+                assert_eq!(eval::<i64>(&h, "return #REQUEST_MODELS").await, 0);
+            }
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ui_resume_command_to_sourceless_session_with_cli_model_admits_via_llm_spi() {
+    local(async {
+        for fits in [true, false] {
+            let env = TestEnv::new().await;
+            let base = super::stages::overhead(&env).await;
+            let text = if fits { "small history".to_string() } else { "UNSOURCED-DETAIL ".repeat(2000) };
+            let path = env.write_session("no-model-source.jsonl", &[msg("u1", None, "user", &text)]);
+            let h = env
+                .host()
+                .user_config(true)
+                .faux(json!([{ "text": "target reply" }]))
+                .config(switch_config(base))
+                .config(json!({ "model": "faux/echo2", "plugins": { "permissions": { "enabled": false } } }))
+                .build()
+                .await;
+            setup(&h, base).await;
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            exec(
+                &h,
+                r#"
+                N = {}
+                RESUMED = false
+                mare.ui.connected = function() return true end
+                mare.ui.notify = function(msg) N[#N + 1] = tostring(msg) end
+                C.cordis:on("session/changed", function(ev)
+                    if ev and ev.path == TARGET then RESUMED = true end
+                end)
+            "#,
+            )
+            .await;
+
+            let reply = h.submit_command(&format!("/resume {}", path.display())).await;
+            assert!(reply.get("message").and_then(|m| m.as_str()).is_none_or(|m| !m.contains("unhandled")), "{reply}");
+            wait_until(WAIT_SECS, "UI /resume outcome", || {
+                let h = h.clone();
+                async move {
+                    if fits {
+                        eval::<bool>(&h, "return RESUMED and not S:switching()").await
+                    } else {
+                        eval::<bool>(
+                            &h,
+                            r#"return table.concat(N, "\n"):find("no source model is recorded", 1, true) ~= nil"#,
+                        )
+                        .await
+                    }
+                }
+            })
+            .await;
+
+            let notices: String = eval(&h, r#"return table.concat(N, "\n")"#).await;
+            assert!(!notices.contains("cannot dispatch llm/model-changing"), "unexpected C3 failure: {notices}");
+            if fits {
+                assert!(!notices.contains("completion failed"), "unexpected completion failure on /resume: {notices}");
+                assert!(eval::<bool>(&h, "return RESUMED").await, "session should switch to TARGET");
+                assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
+                assert_eq!(h.prompt("continue", json!({})).await.unwrap()["text"], "target reply");
+                assert_eq!(eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await, "faux/echo2");
+            } else {
+                assert!(notices.contains("no source model is recorded"), "expected budget refusal notice: {notices}");
                 assert!(h.prompt("must not send", json!({})).await.is_err());
                 assert_eq!(eval::<i64>(&h, "return #REQUEST_MODELS").await, 0);
             }
@@ -893,7 +961,7 @@ async fn compaction_observers_can_yield_after_context_and_model_are_published() 
 /// reported failure is the expected refusal llm.model_unavailable (the test above).
 #[test]
 fn rpc_model_switch_hides_a_compaction_stage_exception() {
-    use std::{io::BufReader, process::Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     process_config(home.path());
     std::fs::write(
@@ -907,30 +975,27 @@ fn rpc_model_switch_hides_a_compaction_stage_exception() {
     .unwrap();
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "seed answer" }, { "text": "unused" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({}), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().unwrap().to_string();
     let seed_start =
-        rpc.call("agent.prompt", json!({ "session_id": sid, "input": "HISTORY ".repeat(35000) }), |_| json!(null));
+        rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "HISTORY ".repeat(35000) }), |_| json!(null));
     assert!(seed_start["error"].is_null(), "{seed_start}");
-    let seed = rpc
-        .call("agent.wait", json!({ "session_id": sid, "turn_id": seed_start["result"]["turn_id"] }), |_| json!(null));
+    let seed =
+        rpc.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": seed_start["result"]["turn_id"] }), |_| {
+            json!(null)
+        });
     assert!(seed["error"].is_null(), "{seed}");
-    let switched = rpc.call("options.set", json!({ "values": { "model": "faux/echo2" } }), |_| json!(null));
+    let switched = rpc.call_raw("options.set", json!({ "values": { "model": "faux/echo2" } }), |_| json!(null));
     assert_eq!(switched["error"]["data"]["code"], "internal", "{switched}");
     assert!(!switched.to_string().contains("s3cret"), "{switched}");
-    let current = rpc.call("options.get", json!({}), |_| json!(null));
+    let current = rpc.call_raw("options.get", json!({}), |_| json!(null));
     assert_eq!(current["result"]["model"], "faux/echo", "{current}");
-    rpc.call("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.shutdown_and_wait();
 }

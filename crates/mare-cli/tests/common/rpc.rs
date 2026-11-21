@@ -1,25 +1,28 @@
-//! Cross-platform JSON-RPC 2.0 test client for `mare --rpc` and its peer socket/pipe.
+//! Cross-platform JSON-RPC 2.0 test client for `mare --rpc`, `mare acp`, and peer sockets/pipes.
 
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{ensure_test_offline, mare_bin};
+use super::{ChildGroup, ensure_test_offline, mare_bin};
 
-const RPC_TIMEOUT: Duration = Duration::from_secs(20);
+const RPC_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Bound messages retained while a test waits for something else, as in the admission inbox.
+pub const RPC_MAX_KEPT: usize = 100_000;
 
 #[cfg(unix)]
 type PeerStream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 type PeerStream = std::fs::File;
 
-fn spawn_line_reader<R: std::io::Read + Send + 'static>(reader: R) -> Receiver<std::io::Result<Option<String>>> {
-    let (tx, rx) = mpsc::channel();
+fn spawn_line_reader<R: Read + Send + 'static>(reader: R) -> Receiver<Result<Option<String>, String>> {
+    let (tx, rx) = mpsc::sync_channel(RPC_MAX_KEPT);
     std::thread::spawn(move || {
         let mut buf = BufReader::new(reader);
         loop {
@@ -35,7 +38,7 @@ fn spawn_line_reader<R: std::io::Read + Send + 'static>(reader: R) -> Receiver<s
                     }
                 }
                 Err(e) => {
-                    let _ = tx.send(Err(e));
+                    let _ = tx.send(Err(format!("read error: {e}")));
                     break;
                 }
             }
@@ -44,11 +47,44 @@ fn spawn_line_reader<R: std::io::Read + Send + 'static>(reader: R) -> Receiver<s
     rx
 }
 
+/// Bounded queue of JSON-RPC messages already read while waiting for another frame.
+#[derive(Default)]
+pub struct RpcMessageBuffer {
+    messages: VecDeque<Value>,
+}
+
+impl RpcMessageBuffer {
+    pub fn ensure_capacity(&self, what: &str) {
+        assert!(
+            self.messages.len() < RPC_MAX_KEPT,
+            "{what} never arrived; {} other messages kept",
+            self.messages.len()
+        );
+    }
+
+    pub fn push(&mut self, message: Value, what: &str) {
+        self.ensure_capacity(what);
+        self.messages.push_back(message);
+    }
+
+    pub fn pop(&mut self) -> Option<Value> {
+        self.messages.pop_front()
+    }
+
+    pub fn take_matching(&mut self, predicate: impl FnMut(&Value) -> bool) -> Option<Value> {
+        let position = self.messages.iter().position(predicate)?;
+        self.messages.remove(position)
+    }
+
+    pub fn retain(&mut self, predicate: impl FnMut(&Value) -> bool) {
+        self.messages.retain(predicate);
+    }
+}
+
 /// Line-delimited JSON-RPC 2.0 connection over a peer socket (Unix) or named pipe (Windows).
 pub struct PeerClient {
-    lines: Receiver<std::io::Result<Option<String>>>,
-    writer: PeerStream,
-    next_id: u64,
+    inner: RpcClient,
+    sock_writer: PeerStream,
 }
 
 impl PeerClient {
@@ -57,12 +93,15 @@ impl PeerClient {
         let sock = home.join("state/peers").join(format!("{pid}.sock"));
         let stream = connect_peer_stream(&sock);
         let writer = stream.try_clone().expect("clone peer stream");
-        Self { lines: spawn_line_reader(stream), writer, next_id: 100 }
+        let sock_writer = stream.try_clone().expect("clone peer stream for shutdown");
+        let mut inner = RpcClient::timed(stream, writer);
+        inner.next_id = 100;
+        Self { inner, sock_writer }
     }
 
     /// Read one JSON-RPC message sent by the server over this peer socket.
     pub fn read(&mut self) -> Value {
-        self.read_frame("message")
+        self.inner.read_deadline(Instant::now() + RPC_TIMEOUT).unwrap_or_else(|e| panic!("peer read failed: {e}"))
     }
 
     /// Send a JSON-RPC frame (adding `"jsonrpc": "2.0"` if absent) over this peer socket.
@@ -70,44 +109,25 @@ impl PeerClient {
         if let Some(obj) = msg.as_object_mut() {
             obj.entry("jsonrpc").or_insert_with(|| json!("2.0"));
         }
-        let line = serde_json::to_string(&msg).expect("serialize peer frame");
-        writeln!(self.writer, "{line}").expect("write peer frame");
-        self.writer.flush().expect("flush peer frame");
+        self.inner.write_json(&msg);
     }
 
     /// Send a JSON-RPC request and read until its matching response (ignoring notifications).
     pub fn call(&mut self, method: &str, params: Value) -> Value {
-        self.next_id += 1;
-        let id = self.next_id;
-        self.send(json!({
-            "id": id,
-            "method": method,
-            "params": params,
-        }));
+        let id = self.inner.request(method, params);
         loop {
-            let reply = self.read_frame(method);
+            let reply = self.read();
             if reply.get("id").and_then(Value::as_u64) == Some(id) {
                 return reply;
             }
         }
-    }
-
-    fn read_frame(&self, what: &str) -> Value {
-        let buf = match self.lines.recv_timeout(RPC_TIMEOUT) {
-            Ok(Ok(Some(line))) => line,
-            Ok(Ok(None)) => panic!("peer closed connection before {what}"),
-            Ok(Err(e)) => panic!("read peer {what}: {e}"),
-            Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out waiting for peer {what}"),
-            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("peer reader disconnected before {what}"),
-        };
-        serde_json::from_str(&buf).expect("parse peer reply")
     }
 }
 
 impl Drop for PeerClient {
     fn drop(&mut self) {
         #[cfg(unix)]
-        let _ = self.writer.shutdown(std::net::Shutdown::Both);
+        let _ = self.sock_writer.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -137,17 +157,57 @@ fn connect_peer_stream(sock: &Path) -> PeerStream {
 
 /// Custom handler for server-initiated JSON-RPC notifications/requests.
 /// Return `true` if handled (so default dispatch is skipped).
-pub type MethodHandler = Box<dyn FnMut(&mut RpcClient, &Value) -> bool>;
-pub type ToolHandler = Box<dyn FnMut(&Value) -> Option<Value>>;
-pub type HookHandler = Box<dyn FnMut(&Value) -> Value>;
-pub type ApprovalHandler = Box<dyn FnMut(&Value) -> Value>;
+pub type MethodHandler = Box<dyn FnMut(&mut RpcClient, &Value) -> bool + Send>;
+pub type ToolHandler = Box<dyn FnMut(&Value) -> Option<Value> + Send>;
+pub type HookHandler = Box<dyn FnMut(&Value) -> Value + Send>;
+pub type ApprovalHandler = Box<dyn FnMut(&Value) -> Value + Send>;
 
-/// Subprocess `mare --rpc` client mirroring `rpc_client.py`.
+enum WireReader {
+    Sync(Box<dyn BufRead + Send>),
+    Threaded(Receiver<Result<Option<String>, String>>),
+    Closed,
+}
+
+impl WireReader {
+    fn read_optional(&mut self, enforce_jsonrpc: bool) -> std::io::Result<Option<Value>> {
+        let raw = match self {
+            Self::Sync(r) => {
+                let mut line = String::new();
+                if r.read_line(&mut line)? == 0 {
+                    return Ok(None);
+                }
+                line
+            }
+            Self::Threaded(rx) => match rx.recv() {
+                Ok(Ok(Some(line))) => line,
+                Ok(Ok(None)) | Err(_) => return Ok(None),
+                Ok(Err(e)) => return Err(std::io::Error::other(e)),
+            },
+            Self::Closed => panic!("RPC reader already closed"),
+        };
+        Ok(Some(parse_rpc_line(&raw, enforce_jsonrpc)))
+    }
+}
+
+fn parse_rpc_line(line: &str, enforce_jsonrpc: bool) -> Value {
+    let msg: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
+    if enforce_jsonrpc {
+        assert_eq!(msg.get("jsonrpc").and_then(Value::as_str), Some("2.0"), "{msg}");
+    }
+    msg
+}
+
+/// Unified JSON-RPC 2.0 test client supporting subprocesses, raw streams (sync or threaded with
+/// real deadlines), auto-dispatched handlers, and raw envelope/buffer inspection.
 pub struct RpcClient {
-    pub child: Child,
-    stdin: Option<ChildStdin>,
-    lines: Option<Receiver<std::io::Result<Option<String>>>>,
-    next_id: u64,
+    pub child: Option<ChildGroup>,
+    reader: WireReader,
+    writer: Option<Box<dyn Write + Send>>,
+    enforce_jsonrpc: bool,
+    pub next_id: u64,
+    kept: RpcMessageBuffer,
+    /// Server requests answered automatically by [`call_raw`]/[`wait_raw`], paired with their responses.
+    pub answered: Vec<(Value, Value)>,
     pub events: Vec<Value>,
     pub tool_calls: Vec<Value>,
     pub hook_calls: Vec<Value>,
@@ -161,36 +221,20 @@ pub struct RpcClient {
 }
 
 impl RpcClient {
-    /// Spawn `mare_bin()` with `args`, `env` overrides, and `cwd`.
-    pub fn spawn(args: &[&str], env: &BTreeMap<String, String>, cwd: &Path) -> Self {
-        Self::spawn_with_env_removed(args, env, cwd, &[])
-    }
-
-    /// Spawn with explicit removals for variables that must not be inherited.
-    pub fn spawn_with_env_removed(args: &[&str], env: &BTreeMap<String, String>, cwd: &Path, removed: &[&str]) -> Self {
-        ensure_test_offline();
-        let mut cmd = Command::new(mare_bin());
-        cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).current_dir(cwd);
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        for name in removed {
-            cmd.env_remove(name);
-        }
-        if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
-            cmd.env("MARE_TEST_OFFLINE", "1");
-        }
-        Self::from_child(cmd.spawn().expect("spawn mare --rpc"))
-    }
-
-    fn from_child(mut child: Child) -> Self {
-        let stdin = child.stdin.take().expect("take stdin");
-        let stdout = child.stdout.take().expect("take stdout");
+    fn with_transport(
+        child: Option<ChildGroup>,
+        reader: WireReader,
+        writer: Box<dyn Write + Send>,
+        enforce_jsonrpc: bool,
+    ) -> Self {
         Self {
             child,
-            stdin: Some(stdin),
-            lines: Some(spawn_line_reader(stdout)),
+            reader,
+            writer: Some(writer),
+            enforce_jsonrpc,
             next_id: 0,
+            kept: RpcMessageBuffer::default(),
+            answered: Vec::new(),
             events: Vec::new(),
             tool_calls: Vec::new(),
             hook_calls: Vec::new(),
@@ -204,17 +248,78 @@ impl RpcClient {
         }
     }
 
+    /// Synchronous line-delimited JSON-RPC client over `BufRead` + `Write` (dropping the reader or
+    /// calling [`close_reader`] closes the underlying FD immediately without a background thread).
+    pub fn new(r: impl BufRead + Send + 'static, w: impl Write + Send + 'static) -> Self {
+        Self::with_transport(None, WireReader::Sync(Box::new(r)), Box::new(w), false)
+    }
+
+    /// Background-thread line-delimited JSON-RPC client so [`read_deadline`], [`read_timeout`],
+    /// and [`wait_timeout`] enforce real wall-clock deadlines even when the peer stalls.
+    pub fn timed(r: impl Read + Send + 'static, w: impl Write + Send + 'static) -> Self {
+        Self::with_transport(None, WireReader::Threaded(spawn_line_reader(r)), Box::new(w), false)
+    }
+
+    /// Spawn `mare_bin()` with `args`, `env` overrides, and `cwd`.
+    pub fn spawn(args: &[&str], env: &BTreeMap<String, String>, cwd: &Path) -> Self {
+        Self::spawn_with_env_removed(args, env, cwd, &[])
+    }
+
+    /// Spawn with explicit removals for variables that must not be inherited.
+    pub fn spawn_with_env_removed(args: &[&str], env: &BTreeMap<String, String>, cwd: &Path, removed: &[&str]) -> Self {
+        ensure_test_offline();
+        let mut cmd = Command::new(mare_bin());
+        cmd.args(args).current_dir(cwd);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        for name in removed {
+            cmd.env_remove(name);
+        }
+        if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
+            cmd.env("MARE_TEST_OFFLINE", "1");
+        }
+        Self::spawn_cmd(&mut cmd)
+    }
+
+    /// Spawn `cmd` in an isolated [`ChildGroup`] with piped stdin/stdout and a timed reader.
+    pub fn spawn_cmd(cmd: &mut Command) -> Self {
+        ensure_test_offline();
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+        if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
+            cmd.env("MARE_TEST_OFFLINE", "1");
+        }
+        Self::from_child(ChildGroup::spawn(cmd).expect("spawn child process"))
+    }
+
+    pub fn from_child(mut child: ChildGroup) -> Self {
+        let stdin = child.0.stdin.take().expect("take stdin");
+        let stdout = child.0.stdout.take().expect("take stdout");
+        Self::with_transport(Some(child), WireReader::Threaded(spawn_line_reader(stdout)), Box::new(stdin), true)
+    }
+
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        self.child.as_ref().expect("RpcClient has no Child").id()
+    }
+
+    fn write_json(&mut self, value: &Value) {
+        let line = serde_json::to_string(value).expect("serialize RPC message");
+        let writer = self.writer.as_mut().expect("RPC writer already closed");
+        writeln!(writer, "{line}").expect("write to RPC stream");
+        writer.flush().expect("flush RPC stream");
+    }
+
+    /// Write a raw pre-formatted line and flush immediately (for testing invalid JSON / literal tokens).
+    pub fn write_raw_line(&mut self, line: &str) {
+        let writer = self.writer.as_mut().expect("RPC writer already closed");
+        writeln!(writer, "{line}").expect("write raw line to RPC stream");
+        writer.flush().expect("flush RPC stream");
     }
 
     pub fn send(&mut self, mut msg: Value) {
         let obj = msg.as_object_mut().expect("RPC message must be a JSON object");
         obj.insert("jsonrpc".to_string(), json!("2.0"));
-        let line = serde_json::to_string(&msg).expect("serialize RPC message");
-        let stdin = self.stdin.as_mut().expect("stdin already closed");
-        writeln!(stdin, "{line}").expect("write to mare stdin");
-        stdin.flush().expect("flush mare stdin");
+        self.write_json(&msg);
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> u64 {
@@ -228,39 +333,154 @@ impl RpcClient {
         self.send(json!({ "method": method, "params": params }));
     }
 
-    pub fn tool_update(&mut self, call_id: &str, partial: Value) {
-        self.notify("tool.update", json!({ "callId": call_id, "partial": partial }));
+    pub fn tool_update(&mut self, request_id: &Value, partial: Value) {
+        self.notify("callback.update", json!({ "id": request_id, "partial": partial }));
+    }
+
+    pub fn read_optional(&mut self) -> std::io::Result<Option<Value>> {
+        if let Some(message) = self.kept.pop() {
+            return Ok(Some(message));
+        }
+        self.reader.read_optional(self.enforce_jsonrpc)
     }
 
     pub fn read(&mut self) -> Value {
-        self.read_timeout(RPC_TIMEOUT).unwrap_or_else(|| {
-            self.kill_and_wait();
-            panic!("timed out after {}s waiting for mare --rpc stdout line", RPC_TIMEOUT.as_secs());
-        })
+        if self.child.is_some() {
+            return self.read_timeout(RPC_TIMEOUT).unwrap_or_else(|| {
+                self.kill_and_wait();
+                panic!("timed out after {}s waiting for mare --rpc stdout line", RPC_TIMEOUT.as_secs());
+            });
+        }
+        match self.reader {
+            WireReader::Sync(_) => self.read_optional().unwrap().expect("connection closed"),
+            WireReader::Threaded(_) => {
+                self.read_deadline(Instant::now() + RPC_TIMEOUT).unwrap_or_else(|e| panic!("{e}"))
+            }
+            WireReader::Closed => panic!("RPC reader already closed"),
+        }
     }
 
     pub fn read_timeout(&mut self, timeout: Duration) -> Option<Value> {
-        let rx = self.lines.as_ref().expect("stdout already closed");
-        let line = match rx.recv_timeout(timeout) {
-            Ok(Ok(Some(line))) => line,
-            Ok(Ok(None)) => {
-                self.kill_and_wait();
-                panic!("mare closed stdout");
-            }
-            Ok(Err(e)) => {
-                self.kill_and_wait();
-                panic!("read mare stdout: {e}");
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => return None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                self.kill_and_wait();
-                panic!("mare stdout reader disconnected");
-            }
+        if let Some(message) = self.kept.pop() {
+            return Some(message);
+        }
+        let line = match &self.reader {
+            WireReader::Threaded(rx) => match rx.recv_timeout(timeout) {
+                Ok(Ok(Some(line))) => line,
+                Ok(Ok(None)) => {
+                    self.kill_and_wait();
+                    panic!("mare closed stdout");
+                }
+                Ok(Err(e)) => {
+                    self.kill_and_wait();
+                    panic!("read mare stdout: {e}");
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => return None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.kill_and_wait();
+                    panic!("mare stdout reader disconnected");
+                }
+            },
+            WireReader::Sync(_) => panic!("read_timeout requires RpcClient::timed or RpcClient::spawn"),
+            WireReader::Closed => panic!("RPC reader already closed"),
         };
-        let msg: Value =
-            serde_json::from_str(&line).unwrap_or_else(|e| panic!("non-JSON on mare stdout ({e}): {line}"));
-        assert_eq!(msg.get("jsonrpc").and_then(Value::as_str), Some("2.0"), "{msg}");
-        Some(msg)
+        Some(parse_rpc_line(&line, self.enforce_jsonrpc))
+    }
+
+    fn read_stream_deadline(&mut self, deadline: Instant) -> Result<Value, String> {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        let line = match &self.reader {
+            WireReader::Threaded(rx) => match rx.recv_timeout(rem) {
+                Ok(Ok(Some(line))) => line,
+                Ok(Ok(None)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("connection closed (EOF)".to_string());
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err("timed out waiting for RPC line".to_string()),
+            },
+            WireReader::Sync(_) => {
+                return Err("read_deadline requires RpcClient::timed or RpcClient::spawn".to_string());
+            }
+            WireReader::Closed => return Err("RPC reader already closed".to_string()),
+        };
+        let msg = serde_json::from_str::<Value>(&line).map_err(|e| format!("not JSON ({e}): {line}"))?;
+        if self.enforce_jsonrpc && msg.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Err(format!("missing jsonrpc 2.0: {msg}"));
+        }
+        Ok(msg)
+    }
+
+    /// Read next buffered or wire frame, returning `Err` if `deadline` elapses, EOF occurs, or
+    /// invalid JSON is received.
+    pub fn read_deadline(&mut self, deadline: Instant) -> Result<Value, String> {
+        if let Some(message) = self.kept.pop() {
+            return Ok(message);
+        }
+        self.read_stream_deadline(deadline)
+    }
+
+    /// Drop the read side immediately (for output-loss disconnect tests).
+    pub fn close_reader(&mut self) {
+        self.reader = WireReader::Closed;
+    }
+
+    /// Close stdin/writer without sending `shutdown` (for disconnect-mid-callback tests).
+    pub fn close_stdin(&mut self) {
+        self.writer.take();
+    }
+
+    /// Close writer and return the synchronous reader, if backed by [`RpcClient::new`].
+    pub fn into_reader(mut self) -> Option<Box<dyn BufRead + Send>> {
+        self.writer.take();
+        match std::mem::replace(&mut self.reader, WireReader::Closed) {
+            WireReader::Sync(r) => Some(r),
+            WireReader::Threaded(_) | WireReader::Closed => None,
+        }
+    }
+
+    /// Close writer and drain all buffered and remaining wire messages until EOF.
+    pub fn into_messages(mut self) -> impl Iterator<Item = Value> {
+        self.writer.take();
+        let mut kept = std::mem::take(&mut self.kept);
+        let mut reader = std::mem::replace(&mut self.reader, WireReader::Closed);
+        let _child = self.child.take();
+        let enforce = self.enforce_jsonrpc;
+        std::iter::from_fn(move || {
+            let _keep_alive = &_child;
+            if let Some(msg) = kept.pop() {
+                return Some(msg);
+            }
+            reader.read_optional(enforce).unwrap()
+        })
+    }
+
+    /// Close writer, drain remaining wire messages up to [`RPC_TIMEOUT`], and verify clean child exit.
+    pub fn drain_and_wait(mut self) -> Vec<Value> {
+        self.writer.take();
+        let mut out = Vec::new();
+        while let Some(msg) = self.kept.pop() {
+            out.push(msg);
+        }
+        let deadline = Instant::now() + RPC_TIMEOUT;
+        loop {
+            match &self.reader {
+                WireReader::Threaded(_) => match self.read_stream_deadline(deadline) {
+                    Ok(msg) => out.push(msg),
+                    Err(e) if e == "connection closed (EOF)" => break,
+                    Err(e) => {
+                        self.kill_and_wait();
+                        panic!("drain_and_wait failed: {e}");
+                    }
+                },
+                WireReader::Sync(_) => match self.reader.read_optional(self.enforce_jsonrpc).unwrap() {
+                    Some(msg) => out.push(msg),
+                    None => break,
+                },
+                WireReader::Closed => break,
+            }
+        }
+        self.wait_exit();
+        out
     }
 
     pub fn dispatch(&mut self, msg: Value) -> Option<Value> {
@@ -278,29 +498,46 @@ impl RpcClient {
         }
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         match method {
-            "event" => self.events.push(params),
-            "status/changed" => self.statuses.push(params),
-            "ui.notify" => self.notices.push(params),
-            "tool.call" => {
-                self.tool_calls.push(params);
-                let result =
-                    if let Some(cb) = self.on_tool.as_mut() { cb(&msg) } else { Some(json!({ "content": "ok" })) };
-                if let Some(result) = result {
-                    self.send(json!({ "id": msg["id"], "result": result }));
+            "event" => {
+                if params.get("type").and_then(Value::as_str) == Some("status/changed")
+                    && let Some(data) = params.get("data")
+                {
+                    self.statuses.push(data.clone());
                 }
+                self.events.push(params);
             }
+            "ui.notify" => self.notices.push(params),
             "callback.call" => {
-                let arguments = params["arguments"].clone();
-                self.hook_calls.push(arguments.clone());
-                let call = &arguments["args"][0];
-                let value = if let Some(cb) = self.on_hook.as_mut() {
-                    cb(&arguments)
-                } else if call.get("name").and_then(Value::as_str) == Some("bash") {
-                    json!({ "decision": "deny", "reason": "denied by host" })
+                if params.get("callback").and_then(Value::as_str) == Some("execute") {
+                    let arguments = params["arguments"].clone();
+                    self.tool_calls.push(arguments.clone());
+                    let synthetic = json!({
+                        "jsonrpc": "2.0",
+                        "id": msg["id"],
+                        "method": "callback.call",
+                        "params": arguments,
+                    });
+                    let result = if let Some(cb) = self.on_tool.as_mut() {
+                        cb(&synthetic)
+                    } else {
+                        Some(json!({ "content": "ok" }))
+                    };
+                    if let Some(result) = result {
+                        self.send(json!({ "id": msg["id"], "result": result }));
+                    }
                 } else {
-                    Value::Null
-                };
-                self.send(json!({ "id": msg["id"], "result": { "value": value } }));
+                    let arguments = params["arguments"].clone();
+                    self.hook_calls.push(arguments.clone());
+                    let call = &arguments["args"][0];
+                    let value = if let Some(cb) = self.on_hook.as_mut() {
+                        cb(&arguments)
+                    } else if call.get("name").and_then(Value::as_str) == Some("bash") {
+                        json!({ "decision": "deny", "reason": "denied by host" })
+                    } else {
+                        Value::Null
+                    };
+                    self.send(json!({ "id": msg["id"], "result": { "value": value } }));
+                }
             }
             "approval.request" => {
                 self.approvals.push(params.clone());
@@ -331,7 +568,11 @@ impl RpcClient {
     pub fn wait(&mut self, rid: u64) -> Result<Value, Value> {
         let deadline = Instant::now() + RPC_TIMEOUT;
         loop {
-            let msg = self.read_before(deadline, &format!("rpc response id={rid}"));
+            let msg = if let Some(m) = self.kept.pop() {
+                m
+            } else {
+                self.read_before(deadline, &format!("rpc response id={rid}"))
+            };
             if let Some(resp) = self.dispatch(msg)
                 && resp.get("id").and_then(Value::as_u64) == Some(rid)
             {
@@ -374,20 +615,118 @@ impl RpcClient {
         }
     }
 
-    /// Close stdin without sending `shutdown` (for disconnect-mid-callback tests).
-    pub fn close_stdin(&mut self) {
-        self.stdin.take();
+    fn dispatch_waiting(
+        &mut self,
+        message: Value,
+        id: u64,
+        on_call: &mut Option<&mut dyn FnMut(&Value) -> Value>,
+    ) -> Option<Value> {
+        if message.get("method").is_none() && message["id"] == id {
+            return Some(message);
+        }
+        if message.get("method").is_some()
+            && let Some(callback_id) = message.get("id")
+            && let Some(on_call) = on_call.as_mut()
+        {
+            assert!(self.answered.len() < RPC_MAX_KEPT, "the reply to {id} never arrived; too many requests answered");
+            let result = on_call(&message);
+            let response = json!({ "jsonrpc": "2.0", "id": callback_id, "result": result });
+            self.write_json(&response);
+            self.answered.push((message, response));
+        } else {
+            self.kept.push(message, &format!("the reply to {id}"));
+        }
+        None
     }
 
-    /// Close stdin and wait up to 20s for the process to exit cleanly with status 0.
-    pub fn wait_exit(&mut self) {
-        self.stdin.take();
+    fn wait_raw_inner(&mut self, id: u64, mut on_call: Option<&mut dyn FnMut(&Value) -> Value>) -> Value {
+        if let Some(reply) = self.kept.take_matching(|m| m.get("method").is_none() && m["id"] == id) {
+            return reply;
+        }
+        loop {
+            let message = match &self.reader {
+                WireReader::Sync(_) => {
+                    self.reader.read_optional(self.enforce_jsonrpc).unwrap().expect("connection closed")
+                }
+                WireReader::Threaded(_) => {
+                    let dl = Instant::now() + RPC_TIMEOUT;
+                    self.read_stream_deadline(dl).unwrap_or_else(|e| panic!("waiting for reply {id}: {e}"))
+                }
+                WireReader::Closed => panic!("RPC reader already closed"),
+            };
+            if let Some(reply) = self.dispatch_waiting(message, id, &mut on_call) {
+                return reply;
+            }
+        }
+    }
+
+    /// Wait until response `id` arrives and return the full JSON-RPC envelope; `on_call` answers
+    /// server-initiated requests meanwhile while non-matching messages remain buffered.
+    pub fn wait_raw(&mut self, id: u64, mut on_call: impl FnMut(&Value) -> Value) -> Value {
+        self.wait_raw_inner(id, Some(&mut on_call))
+    }
+
+    /// Send `method` and wait for its full JSON-RPC envelope, answering server requests via `on_call`.
+    pub fn call_raw(&mut self, method: &str, params: Value, on_call: impl FnMut(&Value) -> Value) -> Value {
+        let id = self.request(method, params);
+        self.wait_raw(id, on_call)
+    }
+
+    /// Wait until response `id` arrives while holding any server requests in the message buffer.
+    pub fn wait_holding(&mut self, id: u64) -> Value {
+        self.wait_raw_inner(id, None)
+    }
+
+    /// Send `method` and wait for its full JSON-RPC envelope while holding server requests in the buffer.
+    pub fn call_holding(&mut self, method: &str, params: Value) -> Value {
+        let id = self.request(method, params);
+        self.wait_holding(id)
+    }
+
+    fn wait_timeout_inner(
+        &mut self,
+        id: u64,
+        timeout: Duration,
+        mut on_call: Option<&mut dyn FnMut(&Value) -> Value>,
+    ) -> Result<Value, String> {
+        let deadline = Instant::now() + timeout;
+        if let Some(reply) = self.kept.take_matching(|m| m.get("method").is_none() && m["id"] == id) {
+            return Ok(reply);
+        }
+        loop {
+            let message = self.read_stream_deadline(deadline)?;
+            if let Some(reply) = self.dispatch_waiting(message, id, &mut on_call) {
+                return Ok(reply);
+            }
+        }
+    }
+
+    pub fn wait_timeout(
+        &mut self,
+        id: u64,
+        timeout: Duration,
+        mut on_call: impl FnMut(&Value) -> Value,
+    ) -> Result<Value, String> {
+        self.wait_timeout_inner(id, timeout, Some(&mut on_call))
+    }
+
+    pub fn wait_holding_timeout(&mut self, id: u64, timeout: Duration) -> Result<Value, String> {
+        self.wait_timeout_inner(id, timeout, None)
+    }
+
+    /// Close stdin and wait up to [`RPC_TIMEOUT`] for the process to exit, returning its status.
+    pub fn wait_exit_status(&mut self) -> Option<std::process::ExitStatus> {
+        self.writer.take();
         let deadline = Instant::now() + RPC_TIMEOUT;
         loop {
-            match self.child.try_wait().expect("try_wait mare --rpc") {
+            let status = {
+                let child = self.child.as_mut()?;
+                child.0.try_wait().expect("try_wait child process")
+            };
+            match status {
                 Some(status) => {
-                    assert!(status.success(), "mare exited with {status}");
-                    return;
+                    drop(self.child.take());
+                    return Some(status);
                 }
                 None if Instant::now() < deadline => {
                     // sleep-ok: bounded poll waiting for child exit after RPC shutdown
@@ -401,54 +740,188 @@ impl RpcClient {
         }
     }
 
-    /// Send `shutdown`, close stdin, and wait up to 20s for exit status 0.
+    /// Close stdin and wait up to [`RPC_TIMEOUT`] for the process to exit cleanly with status 0.
+    pub fn wait_exit(&mut self) {
+        if let Some(status) = self.wait_exit_status() {
+            assert!(status.success(), "mare exited with {status}");
+        }
+    }
+
+    /// Send `shutdown`, close stdin, and wait up to [`RPC_TIMEOUT`] for exit status 0.
     pub fn shutdown_and_wait(&mut self) {
         self.call("shutdown", json!({}));
         self.wait_exit();
     }
 
-    /// Close stdin/stdout and kill the process (for crash-recovery and timeout cleanup).
+    /// Close stdin/stdout and kill the process tree (for crash-recovery and timeout cleanup).
     pub fn kill_and_wait(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        self.stdin.take();
-        self.lines.take();
+        drop(self.child.take());
+        self.writer.take();
+        self.reader = WireReader::Closed;
     }
 }
 
 impl Drop for RpcClient {
     fn drop(&mut self) {
-        if let Ok(None) = self.child.try_wait() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        drop(self.child.take());
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
+    use std::sync::{Arc, Mutex};
 
-    // Feed the existing client's real reader a known wire order, including the case where the
-    // notification has already been consumed while waiting for the prompt reply.
+    #[derive(Clone, Default)]
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SharedBuf {
+        fn written(&self) -> Vec<Value> {
+            let guard = self.0.lock().unwrap();
+            std::str::from_utf8(&guard).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+        }
+    }
+
+    fn scripted(messages: &[Value]) -> Cursor<Vec<u8>> {
+        let lines = messages.iter().map(|message| format!("{message}\n")).collect::<String>();
+        Cursor::new(lines.into_bytes())
+    }
+
+    #[test]
+    fn rpc_client_retains_notification_before_reply() {
+        let notification = json!({"jsonrpc":"2.0", "method":"event", "params":{"type":"early"}});
+        let next = json!({"jsonrpc":"2.0", "method":"event", "params":{"type":"next"}});
+        let reply = json!({"jsonrpc":"2.0", "id":1, "result":"done"});
+        for mut rpc in [
+            RpcClient::new(scripted(&[notification.clone(), next.clone(), reply.clone()]), SharedBuf::default()),
+            RpcClient::timed(scripted(&[notification.clone(), next.clone(), reply.clone()]), SharedBuf::default()),
+        ] {
+            assert_eq!(rpc.call_raw("go", json!({}), |_| panic!("unexpected request")), reply);
+            assert_eq!(rpc.read(), notification);
+            assert_eq!(rpc.read(), next);
+        }
+    }
+
+    #[test]
+    fn rpc_client_retains_other_reply_before_awaited_reply() {
+        let other = json!({"jsonrpc":"2.0", "id":2, "result":"other"});
+        let awaited = json!({"jsonrpc":"2.0", "id":1, "result":"done"});
+        let mut sync_rpc = RpcClient::new(scripted(&[other.clone(), awaited.clone()]), SharedBuf::default());
+        assert_eq!(sync_rpc.wait_raw(1, |_| panic!("unexpected request")), awaited);
+        assert_eq!(sync_rpc.wait_raw(2, |_| panic!("unexpected request")), other);
+
+        let mut timed_rpc = RpcClient::timed(scripted(&[other.clone(), awaited.clone()]), SharedBuf::default());
+        assert_eq!(
+            timed_rpc.wait_timeout(1, Duration::from_secs(1), |_| panic!("unexpected request")).unwrap(),
+            awaited
+        );
+        assert_eq!(timed_rpc.wait_timeout(2, Duration::from_secs(1), |_| panic!("unexpected request")).unwrap(), other);
+    }
+
+    #[test]
+    fn rpc_client_records_the_request_and_automatic_answer() {
+        let request = json!({"jsonrpc":"2.0", "id":"callback", "method":"hook.call"});
+        let response = json!({"jsonrpc":"2.0", "id":"callback", "result":{"decision":"allow"}});
+        let reply = json!({"jsonrpc":"2.0", "id":1, "result":"done"});
+        for timed in [false, true] {
+            let out = SharedBuf::default();
+            let src = scripted(&[request.clone(), reply.clone()]);
+            let mut rpc = if timed { RpcClient::timed(src, out.clone()) } else { RpcClient::new(src, out.clone()) };
+            assert_eq!(rpc.call_raw("go", json!({}), |_| json!({"decision":"allow"})), reply);
+            assert_eq!(out.written()[1], response);
+            assert_eq!(rpc.answered, vec![(request.clone(), response.clone())]);
+        }
+    }
+
+    #[test]
+    fn rpc_client_holding_preserves_the_request_without_answering() {
+        let request = json!({"jsonrpc":"2.0", "id":"callback", "method":"hook.call"});
+        let reply = json!({"jsonrpc":"2.0", "id":1, "result":"done"});
+        let later_reply = json!({"jsonrpc":"2.0", "id":2, "result":"later"});
+
+        let out = SharedBuf::default();
+        let mut sync_rpc =
+            RpcClient::new(scripted(&[request.clone(), reply.clone(), later_reply.clone()]), out.clone());
+        assert_eq!(sync_rpc.call_holding("go", json!({})), reply);
+        assert_eq!(sync_rpc.wait_raw(2, |_| panic!("held request must stay unanswered")), later_reply);
+        assert_eq!(out.written(), vec![json!({"jsonrpc":"2.0", "id":1, "method":"go", "params":{}})]);
+        assert!(sync_rpc.answered.is_empty());
+        assert_eq!(sync_rpc.read(), request);
+        let response = json!({"jsonrpc":"2.0", "id":"callback", "result":"manual"});
+        sync_rpc.send(response.clone());
+        assert_eq!(out.written()[1], response);
+
+        let out2 = SharedBuf::default();
+        let mut timed_rpc = RpcClient::timed(scripted(&[request.clone(), reply, later_reply.clone()]), out2.clone());
+        assert_eq!(timed_rpc.call_holding("go", json!({})), json!({"jsonrpc":"2.0", "id":1, "result":"done"}));
+        assert_eq!(
+            timed_rpc.wait_timeout(2, Duration::from_secs(1), |_| panic!("held request must stay unanswered")).unwrap(),
+            later_reply
+        );
+        assert_eq!(timed_rpc.read_deadline(Instant::now() + Duration::from_secs(1)).unwrap(), request);
+        timed_rpc.send(response.clone());
+        assert_eq!(out2.written()[1], response);
+    }
+
+    #[test]
+    fn rpc_client_drain_reads_kept_messages_before_the_stream() {
+        let early = json!({"jsonrpc":"2.0", "method":"event", "params":{"type":"early"}});
+        let reply = json!({"jsonrpc":"2.0", "id":1, "result":"done"});
+        let late = json!({"jsonrpc":"2.0", "method":"event", "params":{"type":"late"}});
+        let mut rpc = RpcClient::new(scripted(&[early.clone(), reply, late.clone()]), Vec::new());
+        rpc.call_raw("go", json!({}), |_| panic!("unexpected request"));
+        assert_eq!(rpc.into_messages().collect::<Vec<_>>(), vec![early, late]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the reply to 1")]
+    fn rpc_client_sync_bound_names_the_reply_being_awaited() {
+        let chatter = format!("{}\n", json!({"method":"event"})).repeat(100_001);
+        let mut rpc = RpcClient::new(Cursor::new(chatter.into_bytes()), Vec::new());
+        rpc.wait_raw(1, |_| panic!("unexpected request"));
+    }
+
+    #[test]
+    #[should_panic(expected = "the reply to 1")]
+    fn rpc_client_timed_bound_names_the_reply_being_awaited() {
+        let chatter = format!("{}\n", json!({"method":"event"})).repeat(100_001);
+        let mut rpc = RpcClient::timed(Cursor::new(chatter.into_bytes()), Vec::new());
+        rpc.wait_timeout(1, Duration::from_secs(30), |_| panic!("unexpected request")).unwrap();
+    }
+
+    #[cfg(unix)]
     fn event_and_reply_in_order(event_first: bool) {
-        let event = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"agent/tool-start"}}"#;
+        let event = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"item/started"}}"#;
         let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"status":"started"}}"#;
         let (first, second) = if event_first { (event, reply) } else { (reply, event) };
         let script = format!("IFS= read -r request; printf '%s\\n' '{first}' '{second}'");
-        let child =
-            Command::new("sh").args(["-c", &script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &script]).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let child = ChildGroup::spawn(&mut cmd).unwrap();
         let mut client = RpcClient::from_child(child);
         assert_eq!(client.call("agent.prompt", json!({}))["status"], "started");
-        assert_eq!(client.wait_event("agent/tool-start")["type"], "agent/tool-start");
+        assert_eq!(client.wait_event("item/started")["type"], "item/started");
         client.wait_exit();
     }
 
+    #[cfg(unix)]
     #[test]
     fn web_rpc_event_before_prompt_reply_is_retained() {
         event_and_reply_in_order(true);
     }
 
+    #[cfg(unix)]
     #[test]
     fn web_rpc_event_after_prompt_reply_is_read() {
         event_and_reply_in_order(false);

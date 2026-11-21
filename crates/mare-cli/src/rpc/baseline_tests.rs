@@ -28,11 +28,8 @@ async fn open_test_conn(
     rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
     let (init, _) = read_reply_and_pre(&mut cr, 1).await;
     assert!(init.get("error").is_none(), "{init}");
-    let sid = init["result"]["session_id"]
-        .as_str()
-        .or_else(|| init["result"]["sessionId"].as_str())
-        .unwrap_or_else(|| panic!("missing session id in {init}"))
-        .to_string();
+    let sid =
+        init["result"]["session_id"].as_str().unwrap_or_else(|| panic!("missing session id in {init}")).to_string();
     (cr, cw, server_task, sid)
 }
 
@@ -135,16 +132,12 @@ async fn a_slow_peer_gets_lagged_then_a_new_baseline_without_disconnect_inproc()
             for i in 0..=(mare_kernel::SESSION_LOG_CAPACITY + 64) {
                 host.kernel
                     .event_log()
-                    .admit_json("agent/notice", json!({"level": "info", "text": format!("msg-{i}")}))
+                    .admit_json("notice", json!({"level": "info", "text": format!("msg-{i}")}))
                     .await
                     .unwrap();
             }
             tokio::task::yield_now().await;
-            host.kernel
-                .event_log()
-                .admit_json("agent/notice", json!({"level": "info", "text": "after-lag"}))
-                .await
-                .unwrap();
+            host.kernel.event_log().admit_json("notice", json!({"level": "info", "text": "after-lag"})).await.unwrap();
 
             let mut saw_lagged = false;
             let mut saw_snapshot_after_lagged = false;
@@ -273,7 +266,7 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
             .await;
             half_stream_sent.notified().await;
 
-            // Drain Live Client 1 events until we observe the "alpha" agent/stream notification!
+            // Drain Live Client 1 events until we observe the "alpha" item/delta notification!
             let mut live_text = String::new();
             let mut pre_cut_events = Vec::new();
             loop {
@@ -282,8 +275,8 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
                     panic!("prompt failed unexpectedly: {m}");
                 }
                 if m["method"] == "event" {
-                    if m["params"]["type"] == "agent/stream"
-                        && m["params"]["data"]["type"] == "text_delta"
+                    if m["params"]["type"] == "item/delta"
+                        && m["params"]["data"]["kind"] == "text"
                     {
                         live_text.push_str(m["params"]["data"]["delta"].as_str().unwrap());
                     }
@@ -305,7 +298,6 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
             let (init2, _) = read_reply_and_pre(&mut cr2, 1).await;
             let session_id = init2["result"]["session_id"]
                 .as_str()
-                .or_else(|| init2["result"]["sessionId"].as_str())
                 .unwrap_or_else(|| panic!("missing session id in {init2}"))
                 .to_string();
             rpc_send(
@@ -333,12 +325,12 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
             loop {
                 let m = rpc_read(&mut cr1).await;
                 if m["method"] == "event" {
-                    if m["params"]["type"] == "agent/stream"
-                        && m["params"]["data"]["type"] == "text_delta"
+                    if m["params"]["type"] == "item/delta"
+                        && m["params"]["data"]["kind"] == "text"
                     {
                         live_text.push_str(m["params"]["data"]["delta"].as_str().unwrap());
                     }
-                    if m["params"]["type"] == "agent/end" {
+                    if m["params"]["type"] == "turn/completed" {
                         break;
                     }
                 }
@@ -370,7 +362,7 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
             assert!(ent_data.iter().any(|e| e["type"] == "message" && e["message"]["role"] == "user"));
             assert!(!ent_data.iter().any(|e| e["type"] == "message" && e["message"]["role"] == "assistant"));
 
-            while !buf2.iter().any(|v| v["method"] == "event" && v["params"]["type"] == "agent/end") {
+            while !buf2.iter().any(|v| v["method"] == "event" && v["params"]["type"] == "turn/completed") {
                 buf2.push(rpc_read(&mut cr2).await);
             }
             let evs: Vec<&J> = buf2.iter().filter(|v| v["method"] == "event").collect();
@@ -379,7 +371,7 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
                 assert_eq!(w[1]["params"]["seq"].as_u64(), Some(w[0]["params"]["seq"].as_u64().unwrap() + 1));
             }
             for ev in evs {
-                if ev["params"]["type"] == "agent/stream" && ev["params"]["data"]["type"] == "text_delta" {
+                if ev["params"]["type"] == "item/delta" && ev["params"]["data"]["kind"] == "text" {
                     rc_text.push_str(ev["params"]["data"]["delta"].as_str().unwrap());
                 }
             }
@@ -645,7 +637,7 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
             // Emit an unread s1 event, then switch host to s2 with sensitive queued s2 text and overflow ring.
             host.kernel
                 .event_log()
-                .admit_json("agent/notice", json!({"level":"info","text":"s1-unread"}))
+                .admit_json("notice", json!({"level":"info","text":"s1-unread"}))
                 .await
                 .unwrap();
             rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
@@ -660,7 +652,7 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
             for i in 0..=(mare_kernel::SESSION_LOG_CAPACITY + 64) {
                 host.kernel
                     .event_log()
-                    .admit_json("agent/notice", json!({"level":"info","text": format!("s2-{i}")}))
+                    .admit_json("notice", json!({"level":"info","text": format!("s2-{i}")}))
                     .await
                     .unwrap();
             }
@@ -685,7 +677,7 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
             assert!(res_s1.get("error").is_none(), "session.load back to s1 failed: {res_s1}");
             host.kernel
                 .event_log()
-                .admit_json("agent/notice", json!({"level":"info","text":"s1-resumed-after-lag"}))
+                .admit_json("notice", json!({"level":"info","text":"s1-resumed-after-lag"}))
                 .await
                 .unwrap();
             let mut saw_resumed_s1_event = false;
@@ -796,8 +788,8 @@ async fn baseline_reconstructs_tool_call_delta_tool_execution_and_primary_approv
             loop {
                 let m = rpc_read(&mut cr1).await;
                 if m["method"] == "event"
-                    && m["params"]["type"] == "agent/stream"
-                    && m["params"]["data"]["type"] == "tool_call_delta"
+                    && m["params"]["type"] == "item/delta"
+                    && m["params"]["data"]["kind"] == "tool_arguments"
                 {
                     break;
                 }

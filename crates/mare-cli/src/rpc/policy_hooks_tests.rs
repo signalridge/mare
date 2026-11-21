@@ -1,5 +1,5 @@
-use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
+use crate::rpc::rpc_harness::{HOST_LOCK, TestRpc, rpc_read, rpc_send, test_host};
 
 /// Remote voters on decision points (A3: a remote participant in a policy decision point the
 /// policy service lists): without `capabilities.callbacks` nothing subscribes; a deny, `false`,
@@ -11,23 +11,8 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let host = test_host(dir.path()).await;
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
             let events = ["tool/before", "tool/approval", "net/approval", "permission/verdict", "request/ready"];
             rpc_send(
                 &mut cw,
@@ -245,27 +230,12 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let host = test_host(dir.path()).await;
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"tools":true,"callbacks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
@@ -300,7 +270,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
             assert_eq!(msg["error"]["code"], codes::INVALID_PARAMS, "{msg}");
             assert!(!has_tool("atomic_t1"), "atomic_t1 must be rolled back when atomic_t2 fails");
 
-            // Valid batch registration returns revocable IDs, and tools.unregister removes them idempotently.
+            // Valid batch registration returns revocable IDs, and registrations.release removes them idempotently.
             rpc_send(
                 &mut cw,
                 json!({
@@ -328,7 +298,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc": "2.0", "id": 4, "method": "tools.unregister", "params": {"ids": [tool_ids[0].clone(), "nonexistent"]}}),
+                json!({"jsonrpc": "2.0", "id": 4, "method": "registrations.release", "params": {"registration_id": tool_ids[0].clone()}}),
             )
             .await;
             let unreg = loop {
@@ -337,12 +307,24 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                     break m;
                 }
             };
-            assert_eq!(unreg["result"]["removed"], json!([tool_ids[0]]), "{unreg}");
+            assert_eq!(unreg["result"], json!({}), "{unreg}");
             assert!(!has_tool("rev_t1"), "rev_t1 must be removed");
             assert!(has_tool("rev_t2"), "rev_t2 must remain registered");
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc": "2.0", "id": 40, "method": "tools.unregister", "params": {"ids": [tool_ids[1].clone()]}}),
+            )
+            .await;
+            let removed_unreg = loop {
+                let m = rpc_read(&mut cr).await;
+                if m["id"] == 40 {
+                    break m;
+                }
+            };
+            assert_eq!(removed_unreg["error"]["code"], codes::METHOD_NOT_FOUND, "{removed_unreg}");
 
             // Process-only events cannot be subscribed remotely.
-            let before_count = host.kernel.listener_count("agent/queue");
+            let before_count = host.kernel.listener_count("queue/changed");
             rpc_send(
                 &mut cw,
                 json!({
@@ -360,11 +342,11 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                 }
             };
             assert_eq!(h_err["error"]["code"], codes::INVALID_PARAMS, "{h_err}");
-            assert_eq!(host.kernel.listener_count("agent/queue"), before_count);
+            assert_eq!(host.kernel.listener_count("queue/changed"), before_count);
 
             // Valid hooks.subscribe returns registration_id, and registrations.release removes it.
             let mut hook_ids = Vec::new();
-            for (idx, event) in ["agent/queue", "status/changed"].iter().enumerate() {
+            for (idx, event) in ["queue/changed", "status/changed"].iter().enumerate() {
                 let id = 6 + idx as i64;
                 rpc_send(
                     &mut cw,
@@ -386,7 +368,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                 hook_ids.push(h_sub["result"]["registration_id"].as_str().unwrap().to_string());
             }
             let status_before = host.kernel.listener_count("status/changed") - 1;
-            assert_eq!(host.kernel.listener_count("agent/queue"), before_count + 1);
+            assert_eq!(host.kernel.listener_count("queue/changed"), before_count + 1);
 
             rpc_send(
                 &mut cw,
@@ -399,8 +381,8 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                     break m;
                 }
             };
-            assert_eq!(h_unsub["result"]["removed"], json!(true), "{h_unsub}");
-            assert_eq!(host.kernel.listener_count("agent/queue"), before_count);
+            assert_eq!(h_unsub["result"], json!({}), "{h_unsub}");
+            assert_eq!(host.kernel.listener_count("queue/changed"), before_count);
             assert_eq!(host.kernel.listener_count("status/changed"), status_before + 1);
 
             drop(cw);
@@ -417,23 +399,8 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let host = test_host(dir.path()).await;
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
 
             rpc_send(
                 &mut cw,
@@ -453,7 +420,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                         "jsonrpc":"2.0",
                         "id":id,
                         "method":"hooks.subscribe",
-                        "params":{"event":event,"priority":10000,"callbacks":["handle"]}
+                        "params":{"event":event,"prepend":true,"callbacks":["handle"]}
                     }),
                 )
                 .await;
@@ -547,7 +514,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                     "jsonrpc":"2.0",
                     "id":4,
                     "method":"hooks.subscribe",
-                    "params":{"event":"net/approval","priority":10000,"callbacks":["handle"]}
+                    "params":{"event":"net/approval","prepend":true,"callbacks":["handle"]}
                 }),
             )
             .await;
@@ -616,23 +583,8 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let host = test_host(dir.path()).await;
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
 
             rpc_send(
                 &mut cw,
@@ -649,7 +601,7 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
                         "jsonrpc":"2.0",
                         "id":id,
                         "method":"hooks.subscribe",
-                        "params":{"event":event,"priority":10000,"callbacks":["handle"]}
+                        "params":{"event":event,"prepend":true,"callbacks":["handle"]}
                     }),
                 )
                 .await;

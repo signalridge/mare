@@ -331,10 +331,10 @@ async fn ui_override_keeps_wait_hook_and_interaction_events_outermost() {
             &host,
             r#"
             local log = {}
-            mare.on("ui/wait-start", function(ev)
+            mare.on("ui/wait-started", function(ev)
                 table.insert(log, "ws:" .. ev.kind .. ":" .. tostring(ev.title))
             end)
-            mare.on("ui/wait-end", function(ev)
+            mare.on("ui/wait-ended", function(ev)
                 table.insert(log, "we:" .. ev.kind .. ":" .. tostring(ev.title))
             end)
             mare.on("interaction/requested", function(ev)
@@ -410,7 +410,7 @@ async fn ui_override_plugin_owner_cleanup_and_init_lua_reload() {
                 name = "ov-a",
                 inject = { "ui" },
                 apply = function(ctx)
-                    ctx.ui:override("notify", function(opts, next)
+                    ctx.ui:register_override("notify", function(opts, next)
                         opts.text = "[A]" .. tostring(opts.text)
                         return next(opts)
                     end)
@@ -424,7 +424,7 @@ async fn ui_override_plugin_owner_cleanup_and_init_lua_reload() {
                 name = "ov-b",
                 inject = { "ui" },
                 apply = function(ctx)
-                    ctx.ui:override("notify", function(opts, next)
+                    ctx.ui:register_override("notify", function(opts, next)
                         opts.text = "[B]" .. tostring(opts.text)
                         return next(opts)
                     end)

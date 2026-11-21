@@ -30,30 +30,25 @@ fn primary_rpc_prompt_resets_jobs_max_wakeups() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        cmd.process_group(0);
-    }
-    let mut child = cmd.spawn().unwrap();
-    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut c = RpcClient::timed(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
-    c.call("events.subscribe", json!({ "include": ["agent/end", "agent/error", "agent/start"] }), |_| json!(null));
+    c.call_raw("events.subscribe", json!({ "include": ["turn/completed", "notice", "turn/started"] }), |_| json!(null));
 
-    let p1 = c.call("agent.prompt", json!({ "session_id": sid, "input": "start 1" }), |_| json!(null));
+    let p1 = c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "start 1" }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
-    let _ = c.call("agent.wait", json!({ "session_id": sid, "turn_id": p1["result"]["turn_id"] }), |_| json!(null));
-    wait_end(&mut c, &mut child, "woke-1", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
+    let _ = c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": p1["result"]["turn_id"] }), |_| json!(null));
+    wait_end(&mut c, &mut child.0, "woke-1", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
 
     // Exhausted max_wakeups=1; a second primary RPC prompt must reset the counter.
-    let p2 = c.call("agent.prompt", json!({ "session_id": sid, "input": "start 2" }), |_| json!(null));
+    let p2 = c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "start 2" }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
-    let _ = c.call("agent.wait", json!({ "session_id": sid, "turn_id": p2["result"]["turn_id"] }), |_| json!(null));
-    wait_end(&mut c, &mut child, "woke-2", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
+    let _ = c.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": p2["result"]["turn_id"] }), |_| json!(null));
+    wait_end(&mut c, &mut child.0, "woke-2", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
 
-    c.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.call_raw("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait_timeout(std::time::Duration::from_secs(30));
 }
 
 fn read_stderr_bounded(mut err: std::process::ChildStderr, timeout: std::time::Duration) -> String {
@@ -132,8 +127,8 @@ fn kill_and_collect_diagnostics(child: &mut std::process::Child) -> String {
     format!("status={status}; stderr={stderr:?}")
 }
 
-fn wait_end<W: std::io::Write>(
-    c: &mut TimedLineRpc<W>,
+fn wait_end(
+    c: &mut RpcClient,
     child: &mut std::process::Child,
     expected: &str,
     timeout: std::time::Duration,
@@ -141,14 +136,14 @@ fn wait_end<W: std::io::Write>(
     let mut seen = Vec::new();
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        match c.read_timeout(deadline) {
+        match c.read_deadline(deadline) {
             Ok(m) => {
                 if m["method"] == "event" {
                     let ty = m["params"]["type"].as_str().unwrap_or("");
-                    if ty == "agent/end" && m["params"]["data"]["text"] == expected {
+                    if ty == "turn/completed" && m["params"]["data"]["text"] == expected {
                         if !m["params"]["data"]["error"].is_null() {
                             let diag = kill_and_collect_diagnostics(child);
-                            return Err(format!("unexpected agent/end error: {m}; {diag}"));
+                            return Err(format!("unexpected turn/completed error: {m}; {diag}"));
                         }
                         return Ok(());
                     }
@@ -157,7 +152,9 @@ fn wait_end<W: std::io::Write>(
             }
             Err(reason) => {
                 let diag = kill_and_collect_diagnostics(child);
-                return Err(format!("timed out waiting for agent/end `{expected}` ({reason}); {diag}; seen: {seen:?}"));
+                return Err(format!(
+                    "timed out waiting for turn/completed `{expected}` ({reason}); {diag}; seen: {seen:?}"
+                ));
             }
         }
     }
@@ -169,21 +166,19 @@ fn wait_end<W: std::io::Write>(
 #[cfg(unix)]
 #[test]
 fn wait_end_times_out_and_kills_hung_child_before_collecting_diagnostics() {
-    let mut child = std::process::Command::new("sh")
-        .args(["-c", "echo hung-diag >&2; exec sleep 60"])
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "echo hung-diag >&2; exec sleep 60"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let pid = child.id();
-    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut c = RpcClient::timed(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let res = wait_end(&mut c, &mut child, "woke-1", std::time::Duration::from_millis(200));
-        let exited = child.try_wait().map(|s| s.is_some()).unwrap_or(false);
-        let _ = child.kill();
-        let _ = child.wait();
+        let res = wait_end(&mut c, &mut child.0, "woke-1", std::time::Duration::from_millis(200));
+        let exited = child.0.try_wait().map(|s| s.is_some()).unwrap_or(false);
+        drop(child);
         let _ = tx.send((res, exited));
     });
     match rx.recv_timeout(std::time::Duration::from_secs(2)) {
@@ -229,7 +224,7 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .process_group(0);
-    let mut child = cmd.spawn().unwrap();
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let pid = child.id();
     let guard = PgGuard(pid);
     let desc_pid: libc::pid_t = {
@@ -245,13 +240,12 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     };
-    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut c = RpcClient::timed(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let res = wait_end(&mut c, &mut child, "woke-1", std::time::Duration::from_millis(200));
-        let exited = child.try_wait().map(|s| s.is_some()).unwrap_or(false);
-        let _ = child.kill();
-        let _ = child.wait();
+        let res = wait_end(&mut c, &mut child.0, "woke-1", std::time::Duration::from_millis(200));
+        let exited = child.0.try_wait().map(|s| s.is_some()).unwrap_or(false);
+        drop(child);
         let _ = tx.send((res, exited));
     });
     match rx.recv_timeout(std::time::Duration::from_secs(2)) {
@@ -367,31 +361,7 @@ fn read_stderr_bounded_caps_non_utf8_and_multibyte_boundaries_within_64_kib() {
 
 #[cfg(unix)]
 fn pid_stopped(pid: libc::pid_t) -> bool {
-    let rc = unsafe { libc::kill(pid, 0) };
-    if rc == -1 {
-        return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            && let Some((_, rest)) = stat.rsplit_once(')')
-            && let Some(state) = rest.trim_start().chars().next()
-        {
-            return matches!(state, 'Z' | 'X' | 'x');
-        }
-        false
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        if let Ok(out) = std::process::Command::new("ps").args(["-o", "state=", "-p", &pid.to_string()]).output() {
-            if !out.status.success() {
-                return unsafe { libc::kill(pid, 0) } == -1
-                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-            }
-            return String::from_utf8_lossy(&out.stdout).trim_start().starts_with('Z');
-        }
-        false
-    }
+    !pid_alive(pid as u32)
 }
 
 #[cfg(unix)]

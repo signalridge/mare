@@ -52,6 +52,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/subagent.lua", mare_macro::preset_text!("types/mare/subagent.lua")),
         ("mare/config.lua", mare_macro::preset_text!("types/mare/config.lua")),
         ("mare/events.lua", mare_macro::preset_text!("types/mare/events.lua")),
+        ("mare/events.gen.lua", mare_macro::preset_text!("types/mare/events.gen.lua")),
         ("mare/flags.lua", mare_macro::preset_text!("types/mare/flags.lua")),
         ("mare/fs.lua", mare_macro::preset_text!("types/mare/fs.lua")),
         ("mare/host/prims.lua", mare_macro::preset_text!("types/mare/host/prims.lua")),
@@ -84,6 +85,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
             mare_macro::preset_text!("types/mare/services/contracts/baseline.lua"),
         ),
         ("mare/services/contracts/schema.lua", mare_macro::preset_text!("types/mare/services/contracts/schema.lua")),
+        ("mare/services/contracts/events.lua", mare_macro::preset_text!("types/mare/services/contracts/events.lua")),
         ("mare/services/contracts/agent.lua", mare_macro::preset_text!("types/mare/services/contracts/agent.lua")),
         ("mare/services/contracts/compact.lua", mare_macro::preset_text!("types/mare/services/contracts/compact.lua")),
         ("mare/services/contracts/context.lua", mare_macro::preset_text!("types/mare/services/contracts/context.lua")),
@@ -168,13 +170,16 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
     ]
 }
 
-/// Built-in service method contracts, loaded by the host before plugin activation.
+/// Built-in service method and event contracts, loaded by the host before plugin activation.
 pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
     use std::fmt::Write as _;
-    // one manifest from the per-service files: schema.lua's helpers and types are passed to each
+    // one manifest from the per-service files: schema.lua's helpers and expanded protocol
+    // components (no $ref, SPEC §5.8.3) are passed to each contract file as `(S, C)`
     let schema = mare_macro::preset_text!("types/mare/services/contracts/schema.lua");
+    let components = mare_kernel::contracts::protocol_components_lua();
     let parts = [
         mare_macro::preset_text!("types/mare/services/contracts/baseline.lua"),
+        mare_macro::preset_text!("types/mare/services/contracts/events.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/names.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/agent.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/compact.lua"),
@@ -201,11 +206,12 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
         mare_macro::preset_text!("types/mare/services/contracts/web.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/session.lua"),
     ];
-    let mut chunk = format!("local S = (function(...)\n{schema}\nend)()\nlocal contracts = {{}}\n");
+    let mut chunk =
+        format!("local S = (function(...)\n{schema}\nend)()\nlocal C = {components}\nlocal contracts = {{}}\n");
     for part in parts {
         let _ = writeln!(
             chunk,
-            "for name, contract in pairs((function(...)\n{part}\nend)(S)) do\n  assert(contracts[name] == nil, 'contract ' .. name .. ' is declared twice')\n  contracts[name] = contract\nend"
+            "for name, contract in pairs((function(...)\n{part}\nend)(S, C)) do\n  assert(contracts[name] == nil, 'contract ' .. name .. ' is declared twice')\n  contracts[name] = contract\nend"
         );
     }
     chunk.push_str("return contracts\n");
@@ -865,9 +871,10 @@ mod tests {
             !events_lua.contains("model/changed {model,"),
             "DF8: model/changed must not document executable model field"
         );
-        assert!(events_lua.contains("agent/turn-end {message, results, usage?}"));
+        assert!(events_lua.contains("turn/started {turn_id, trigger, input_item_ids?, text?, source?}"));
+        assert!(events_lua.contains("step/completed {turn_id, step_id, status, stop_reason?, usage?, error?, kind?, will_retry?, attempt?, delay_ms?, reset?}"));
         assert!(events_lua.contains(
-            "agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?, turn_id?}"
+            "turn/completed {turn_id, status = \"completed\"|\"cancelled\"|\"failed\", termination_reason?, text?, structured?, usage?, error?, error_kind?, not_sent?}"
         ));
         assert!(events_lua.contains("agent/settled {turn_id, busy}"));
         assert!(events_lua.contains("permission/changed {preset?, label?, partial?}"));
@@ -876,9 +883,9 @@ mod tests {
         let reasons: std::collections::BTreeSet<_> =
             session.split("reason").nth(1).unwrap().split('"').skip(1).step_by(2).collect();
         assert_eq!(reasons, std::collections::BTreeSet::from(["resume", "new", "fork"]));
-        assert!(events_lua.contains("agent/message-start {message}"));
-        assert!(events_lua.contains("agent/message-update {message?, event}"));
-        assert!(events_lua.contains("agent/message-end {message}"));
+        assert!(events_lua.contains("item/started {turn_id?, item_id, step_id?, item}"));
+        assert!(events_lua.contains("item/delta {turn_id, item_id, kind, delta, offset, call_id?, partial?, event?}"));
+        assert!(events_lua.contains("item/completed {turn_id?, item_id, status, item?, item_omitted?}"));
     }
 
     #[test]

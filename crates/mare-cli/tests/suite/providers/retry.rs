@@ -269,7 +269,7 @@ async fn backoff_jitter_is_within_ten_percent() {
         let server = MockServer::start().await;
         server.route("/google", vec![Resp::status(500, "{}"), Resp::sse(fixture("google.sse"))]);
         let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retry_base_ms": 100 } } })).await;
-        exec(&h, r#"DELAYS = {}; mare.on("llm/retry", function(e) DELAYS[#DELAYS + 1] = e.delay_ms end)"#).await;
+        exec(&h, r#"DELAYS = {}; mare.on("step/completed", function(e) if e.will_retry then DELAYS[#DELAYS + 1] = e.delay_ms end end)"#).await;
         assert_fixture_message("google", &stream(&h, "google/gemini-2.5-pro").await, 0);
         let d: f64 = eval(&h, "return DELAYS[1]").await;
         assert!((90.0..=110.0).contains(&d), "symmetric ±10% around 100ms: {d}");
@@ -412,9 +412,9 @@ async fn text_streamed_before_an_idle_failure_reaches_the_sink_and_is_reset_on_r
                 &h,
                 &format!(
                     r#"local seen = {{}}
-                       C.cordis:on("llm/retry", function(ev) seen[#seen + 1] = "retry reset=" .. tostring(ev.reset) end)
+                       C.cordis:on("step/completed", function(ev) if ev.will_retry then seen[#seen + 1] = "retry reset=" .. tostring(ev.reset) end end)
                        local m = assert(LLM:resolve("{model}"))
-                       local msg = LLM:stream({{ model = m, system = "S",
+                       local msg = LLM:stream({{ model = m, system = "S", turn_id = "turn-1", step_id = "step-1",
                            messages = {{ {{ role = "user", content = {{ {{ type = "text", text = "hi" }} }} }} }} }},
                            function(ev) if ev.type == "text_delta" then seen[#seen + 1] = "text " .. ev.delta end end)
                        local text = {{}}
@@ -449,7 +449,7 @@ async fn retry_emits_reset_true_after_partial_stream_and_false_before_output() {
             &h,
             r#"
 RESETS = {}
-mare.on("llm/retry", function(e) RESETS[#RESETS + 1] = e.reset end)
+mare.on("step/completed", function(e) if e.will_retry then RESETS[#RESETS + 1] = e.reset end end)
 "#,
         )
         .await;
@@ -528,7 +528,7 @@ async fn llm_exponential_backoff_sequence_is_pinned_with_paused_time() {
             json!({ "plugins": { "llm": { "retry_base_ms": 100, "retry_max_ms": 250, "retries": 3 } } }),
         )
         .await;
-        exec(&h, r#"DELAYS = {}; mare.on("llm/retry", function(e) DELAYS[#DELAYS + 1] = e.delay_ms end)"#).await;
+        exec(&h, r#"DELAYS = {}; mare.on("step/completed", function(e) if e.will_retry then DELAYS[#DELAYS + 1] = e.delay_ms end end)"#).await;
         assert_fixture_message("google", &stream(&h, "google/gemini-2.5-pro").await, 0);
         assert_eq!(server.count("/google"), 4);
         let delays: Vec<f64> = eval(&h, "return DELAYS").await;

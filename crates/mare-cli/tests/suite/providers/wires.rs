@@ -350,13 +350,13 @@ async fn a_spec_wire_sends_and_decodes_through_the_shared_path() {
           })
           LLM:provider("opencode-go").routes.echo.wire = "spec-chat"
           local seen = {}
-          C.cordis:on("provider/request", function(w, next)
+          C.cordis:on("provider/request", function(w, ev)
             w.headers["x-wire-hook"] = "yes"
-            return next()
+            return ev.next()
           end)
-          C.cordis:on("provider/event", function(ev, info, next)
+          C.cordis:on("provider/event", function(data, ev)
             seen[#seen + 1] = "raw"
-            return next()
+            return ev.next()
           end)
           local msg = LLM:stream({ model = LLM:resolve("opencode-go/crouton-alpha-free"),
             messages = {}, no_fallback = true }, function(ev) seen[#seen + 1] = ev.delta end)

@@ -85,9 +85,9 @@ impl Kernel {
     /// The plugins taking part in `event`, in the order they run: a decision point's voters /
     /// rewriters, else its bus listeners (diagnostics and order tests).
     pub fn listener_owners(&self, event: &str) -> Vec<String> {
-        let kind = if super::policy::POLICY_POINTS.contains(&event) {
+        let kind = if self.is_policy_point(event) {
             Some("voters")
-        } else if super::policy::REWRITE_POINTS.contains(&event) {
+        } else if self.is_rewrite_point(event) {
             Some("rewriters")
         } else {
             None
@@ -116,8 +116,9 @@ impl Kernel {
         mare_shared::lua::call_async::<MultiValue>(self.lua(), &f, args).await.map(Some)
     }
 
-    fn with_event(&self, event: &str, args: MultiValue) -> mlua::Result<MultiValue> {
+    fn with_ev_event(&self, ev: &super::tap::EventEnvelope, event: &str, args: MultiValue) -> mlua::Result<MultiValue> {
         let mut all = MultiValue::new();
+        all.push_back(Value::Table(ev.to_lua(self.lua())?));
         all.push_back(Value::String(self.lua().create_string(event)?));
         all.extend(args);
         Ok(all)
@@ -134,9 +135,9 @@ impl Kernel {
     }
 
     /// `emit`: every tree listener, a failing one reported and the rest still run.
-    pub(crate) async fn tree_emit(&self, event: &str, args: MultiValue) {
-        let result = match self.with_event(event, args) {
-            Ok(args) => self.bus_call("emit", args).await,
+    pub(crate) async fn tree_emit(&self, event: &str, ev: &super::tap::EventEnvelope, args: MultiValue) {
+        let result = match self.with_ev_event(ev, event, args) {
+            Ok(args) => self.bus_call("emit_ev", args).await,
             Err(e) => Err(e),
         };
         match result {
@@ -147,8 +148,13 @@ impl Kernel {
     }
 
     /// `emit_checked`: the first failing tree listener fails the dispatch.
-    pub(crate) async fn tree_emit_checked(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
-        let Some(mut out) = self.bus_call("emit_checked", self.with_event(event, args)?).await? else {
+    pub(crate) async fn tree_emit_checked(
+        &self,
+        event: &str,
+        ev: &super::tap::EventEnvelope,
+        args: MultiValue,
+    ) -> mlua::Result<()> {
+        let Some(mut out) = self.bus_call("emit_checked_ev", self.with_ev_event(ev, event, args)?).await? else {
             return Ok(());
         };
         let Value::String(plugin) = out.pop_front().unwrap_or(Value::Nil) else { return Ok(()) };
@@ -163,11 +169,20 @@ impl Kernel {
     }
 
     /// `bail`: the first non-nil result of the tree's (synchronous) listeners.
-    pub(crate) async fn tree_bail(&self, event: &str, before: Option<Function>, args: MultiValue) -> Value {
-        let result = match self.with_event(event, args) {
+    pub(crate) async fn tree_bail(
+        &self,
+        event: &str,
+        ev: &super::tap::EventEnvelope,
+        before: Option<Function>,
+        args: MultiValue,
+    ) -> Value {
+        let result = match self.with_ev_event(ev, event, args) {
             Ok(mut args) => {
+                // `bail_each_ev(ev, before, event, ...)` -> keep `ev` at slot 1 and `before` at slot 2.
+                let ev_val = args.pop_front().unwrap_or(Value::Nil);
                 args.push_front(before.map(Value::Function).unwrap_or(Value::Nil));
-                self.bus_call("bail_each", args).await
+                args.push_front(ev_val);
+                self.bus_call("bail_each_ev", args).await
             }
             Err(e) => Err(e),
         };
@@ -190,6 +205,7 @@ impl Kernel {
     pub(crate) async fn tree_waterfall(
         &self,
         event: &str,
+        ev: &super::tap::EventEnvelope,
         value: Value,
         extra: MultiValue,
         checked: bool,
@@ -197,8 +213,8 @@ impl Kernel {
         let mut args = MultiValue::new();
         args.push_back(value.clone());
         args.extend(extra);
-        let method = if checked { "waterfall_checked" } else { "waterfall" };
-        let out = match self.bus_call(method, self.with_event(event, args)?).await {
+        let method = if checked { "waterfall_checked_ev" } else { "waterfall_ev" };
+        let out = match self.bus_call(method, self.with_ev_event(ev, event, args)?).await {
             Ok(Some(out)) => out,
             Ok(None) => return Ok(value),
             Err(e) if checked => return Err(e),

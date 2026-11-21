@@ -63,7 +63,7 @@ fn approval_voters(host: &Host) -> [usize; 2] {
 }
 
 fn is_turn_end(m: &J) -> bool {
-    m["method"] == "event" && m["params"]["type"] == "agent/end"
+    m["method"] == "event" && m["params"]["type"] == "turn/completed"
 }
 
 #[tokio::test]

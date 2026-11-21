@@ -1,18 +1,18 @@
-//! Host → mare requests: one `handle` match over every method (with attachments, prompt
-//! dedup and session lookup).
+//! Host → mare requests: one `handle` match over every method, delegating input media,
+//! prompt admission, and stream subscriptions to dedicated submodules.
 
 use super::access::{has_method, protocol_methods};
 use super::forward_approvals::set_approvals;
 use super::forward_ui::forward_ui;
-use super::host_tools::{register_tools_batch, unregister_tools};
+use super::host_tools::register_tools_batch;
 use super::inbound::inbound_message;
 use super::options::{config_describe, options_get, options_set};
+use super::stream_pump::{handle_events_subscribe, maybe_finish_session_switch};
 use super::*;
 
-fn rpc_err(code: proto::ErrorCode, message: impl Into<String>) -> proto::RpcError {
+pub(super) fn rpc_err(code: proto::ErrorCode, message: impl Into<String>) -> proto::RpcError {
     proto::RpcError::core(code, message)
 }
-
 const MAX_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
 
 fn effective_verdict_policy(
@@ -155,8 +155,8 @@ pub(super) async fn read_policy_image(
     let unresolved = mare_binding::fs::resolve_path(&conn.host.cwd, raw_path);
     let path = mare_binding::fs::normalize_lexical(&unresolved);
     let policy = check_permissions_read(&conn.host, &path).await?;
-    super::fs_rpc::check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)
-        .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
+    mare_binding::fs::check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)
+        .map_err(|m| proto::RpcError::coded("invalid_arguments", m))?;
 
     let cwd = conn.host.cwd.clone();
     let path_for_open = unresolved.clone();
@@ -174,8 +174,8 @@ pub(super) async fn read_policy_image(
             format!("image path `{raw_path}` resolved to unexpected target `{}`", opened.display()),
         ));
     }
-    super::fs_rpc::check_policy(policy.as_ref(), "read", &opened, &conn.host.cwd)
-        .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
+    mare_binding::fs::check_policy(policy.as_ref(), "read", &opened, &conn.host.cwd)
+        .map_err(|m| proto::RpcError::coded("invalid_arguments", m))?;
     let reopened = mare_binding::fs::opened_path(&file).map_err(|e| {
         rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot re-verify opened image path `{raw_path}`: {e}"))
     })?;
@@ -210,83 +210,6 @@ pub(super) async fn read_policy_image(
     .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?
     .map_err(|e| rpc_err(proto::ErrorCode::InvalidArguments, e.to_string()))?;
     mare_binding::image::load_bytes(&bytes, 2000).map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))
-}
-
-fn track_active_session(conn: &Conn, info: &J) {
-    if let Some(id) = info.get("session_id").or_else(|| info.get("id")).and_then(J::as_str) {
-        *conn.session_id.borrow_mut() = Some(id.to_string());
-    }
-}
-
-fn finish_session_switch(
-    conn: &Rc<Conn>,
-    host: &Arc<Host>,
-    info: &J,
-    subscribe: Option<bool>,
-    activations: &mut Vec<PendingActivation>,
-) {
-    track_active_session(conn, info);
-    if subscribe != Some(false) && access::events_stream_allowed(conn) {
-        let target: mare_kernel::SessionTarget = conn.session_id.borrow().clone().into();
-        let (_, cur_epoch) = host.kernel.event_log().session_identity();
-        let filter = conn.default_filter.borrow().clone();
-        match conn.open_subscription(target, Some(&cur_epoch), Some(0), false, filter, false) {
-            Ok((_, _, _, activation)) => activations.push(activation),
-            Err(e) => tracing::warn!("baseline subscribe on session switch failed: {}", e.message()),
-        }
-    }
-}
-
-fn maybe_finish_session_switch(
-    conn: &Rc<Conn>,
-    host: &Arc<Host>,
-    service: &str,
-    operation: &str,
-    arguments: Option<&J>,
-    value: &J,
-    activations: &mut Vec<PendingActivation>,
-) {
-    if service == "session" && matches!(operation, "create" | "load" | "fork") {
-        let subscribe = arguments.and_then(|a| a.get("subscribe")).and_then(J::as_bool);
-        finish_session_switch(conn, host, value, subscribe, activations);
-    }
-}
-
-fn handle_events_subscribe(
-    conn: &Rc<Conn>,
-    host: &Arc<Host>,
-    ep: proto::EventsSubscribeParams,
-    activations: &mut Vec<PendingActivation>,
-) -> Result<proto::EventsSubscribeResult, proto::RpcError> {
-    access::check_events_subscribe(conn, ep.include.as_deref(), &ep.exclude.clone().unwrap_or_default())?;
-    let current_open = host.kernel.event_log().session_identity().0;
-    if let Some(ref requested) = ep.session_id
-        && current_open.as_deref() != Some(requested.as_str())
-    {
-        return Err(proto::RpcError::coded(
-            "unknown_session",
-            format!("session `{requested}` is not open in this process"),
-        ));
-    }
-
-    let filter_only = ep.session_id.is_none() && ep.session_epoch.is_none() && ep.last_seq.is_none();
-    let new_filter = EventFilter { include: ep.include, exclude: ep.exclude.unwrap_or_default() };
-    let target: mare_kernel::SessionTarget = ep.session_id.or(current_open).into();
-
-    if filter_only && conn.subscriptions.borrow().contains_key(&target) {
-        let (cur_epoch, cur_tail) = host.kernel.event_log().session_tail(&target);
-        activations.push(PendingActivation::Filter { target, filter: new_filter });
-        return Ok(proto::EventsSubscribeResult {
-            mode: proto::SubscribeMode::Live,
-            session_epoch: cur_epoch,
-            seq: cur_tail + 1,
-        });
-    }
-
-    let (mode, session_epoch, seq, activation) =
-        conn.open_subscription(target, ep.session_epoch.as_deref(), ep.last_seq, filter_only, new_filter, filter_only)?;
-    activations.push(activation);
-    Ok(proto::EventsSubscribeResult { mode, session_epoch, seq })
 }
 
 /// Handle one host → mare request and return any stream cursor activations to install after sending the reply.
@@ -342,21 +265,10 @@ async fn handle(
         return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection not initialized; call `initialize` first"));
     }
     match method {
-        methods::SERVICES_CALL => {
-            let value = super::services::handle(conn, method, p).await?;
-            if let Some(obj) = p.as_ref().and_then(J::as_object)
-                && let (Some(svc), Some(op)) =
-                    (obj.get("service").and_then(J::as_str), obj.get("method").and_then(J::as_str))
-            {
-                maybe_finish_session_switch(conn, host, svc, op, obj.get("arguments"), &value, activations);
-            }
-            Ok(value)
+        methods::SERVICES_LIST | methods::SERVICES_REGISTER | methods::REGISTRATIONS_RELEASE => {
+            super::services::handle(conn, method, p).await
         }
-        methods::SERVICES_LIST
-        | methods::SERVICES_REGISTER
-        | methods::SERVICES_UNREGISTER
-        | methods::REGISTRATIONS_RELEASE => super::services::handle(conn, method, p).await,
-        methods::PROVIDERS_REGISTER | methods::PROVIDERS_UNREGISTER => super::providers::handle(conn, method, p)
+        methods::PROVIDERS_REGISTER => super::providers::handle(conn, method, p)
             .await
             .map_err(|(code, message)| proto::RpcError::coded(code, message)),
         methods::INITIALIZE => {
@@ -402,16 +314,11 @@ async fn handle(
                 forward_ui(conn).map_err(|e| internal(e.into()))?;
             }
             set_approvals(conn, caps.approvals).map_err(|e| internal(e.into()))?;
-            if !caps.tools {
-                conn.active_tool_calls.borrow_mut().clear();
-            }
             super::mcp::set_elicitation(conn, caps.elicitation).map_err(|e| internal(e.into()))?;
             let withdraw_ui = conn.caps.borrow().ui && !caps.ui;
             let withdraw_callbacks = conn.caps.borrow().callbacks && !caps.callbacks;
             host.kernel
                 .set_callback_channel(conn.ctx_id, caps.callbacks.then(|| super::services::callback_channel(conn)));
-            let withdraw_services = conn.caps.borrow().services && !caps.services;
-            let withdraw_providers = conn.caps.borrow().providers && !caps.providers;
             *conn.caps.borrow_mut() = caps;
             if withdraw_ui {
                 conn.host.answerer.restore_ui(conn.host.lua(), conn.id);
@@ -430,6 +337,9 @@ async fn handle(
                     Some(methods::CALLBACK_CALL),
                     proto::RpcError::coded("unsupported", "this connection no longer answers callback.call"),
                 );
+                for id in conn.host.kernel.owner_registrations_matching(conn.ctx_id, "service:") {
+                    let _ = conn.host.kernel.release_registration(conn.ctx_id, &id).await;
+                }
             }
             if !wants_answerer {
                 host.answerer.release(host.lua(), conn.id, "answerer capabilities withdrawn");
@@ -437,15 +347,7 @@ async fn handle(
             // Admit subsequent pipelined requests before the best-effort session lookup awaits.
             conn.initialized.set(true);
             if let Ok(info) = call_service(host, "session", "info", vec![]).await {
-                track_active_session(conn, &info);
-            }
-            if withdraw_services {
-                conn.cancel_pending(Some(methods::SERVICE_CALL), "services capability withdrawn");
-                super::services::withdraw_all(conn).await;
-            }
-            if withdraw_providers {
-                conn.cancel_pending(Some(methods::PROVIDER_STREAM), "providers capability withdrawn");
-                super::providers::withdraw_all(conn).await;
+                super::stream_pump::track_active_session(conn, &info);
             }
             let mut methods: Vec<String> =
                 protocol_methods().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
@@ -458,12 +360,30 @@ async fn handle(
             };
             Ok(serde_json::to_value(r).unwrap_or(J::Null))
         }
+        methods::WORKSPACE_GET => {
+            let wp: proto::WorkspaceGetParams = params_req(p).map_err(invalid)?;
+            let target = resolve_workspace_host(conn, &wp.cwd)?;
+            let res = proto::WorkspaceGetResult {
+                root: target.workspace_root().to_string_lossy().into_owned(),
+                trusted: target.is_project_trusted(),
+                dirs: target.workspace_dirs().map_err(|e| internal(e.into()))?,
+            };
+            Ok(serde_json::to_value(res).unwrap_or(J::Null))
+        }
+        methods::WORKSPACE_SET_TRUST => {
+            let wp: proto::WorkspaceSetTrustParams = params_req(p).map_err(invalid)?;
+            let target = resolve_workspace_host(conn, &wp.cwd)?;
+            target.set_workspace_trust(wp.trusted, wp.save.unwrap_or(true)).await.map_err(internal)?;
+            Ok(json!({}))
+        }
         methods::OPTIONS_GET => {
             let gp: proto::OptionsGetParams = params(p).map_err(invalid)?;
+            resolve_session_target(conn, gp.session_id.as_deref(), None).await?;
             options_get(host, gp.keys, gp.describe).await.map_err(internal)
         }
         methods::OPTIONS_SET => {
             let sp: proto::OptionsSetParams = params_req(p).map_err(invalid)?;
+            resolve_session_target(conn, sp.session_id.as_deref(), None).await?;
             options_set(conn, sp.values).await?;
             Ok(ok())
         }
@@ -471,7 +391,11 @@ async fn handle(
             let dp: proto::ConfigDescribeParams = params(p).map_err(invalid)?;
             config_describe(host, dp.keys).await.map_err(internal)
         }
-        methods::STATE_GET => Ok(host.state().await),
+        methods::STATE_GET => {
+            let st: proto::SessionTargetParams = params(p).map_err(invalid)?;
+            resolve_session_target(conn, st.session_id.as_deref(), None).await?;
+            Ok(host.state().await)
+        }
         methods::STATE_SNAPSHOT => serde_json::to_value(
             mare_binding::state_namespace::snapshot(host.lua(), p.clone().unwrap_or(J::Null)).await,
         )
@@ -497,23 +421,28 @@ async fn handle(
         }
         methods::EVENTS_LIST => {
             let _: proto::EmptyParams = params(p).map_err(invalid)?;
-            Ok(serde_json::to_value(proto::EventsListResult { data: proto::event_registry::list_events() })
+            Ok(serde_json::to_value(proto::EventsListResult { data: conn.host.kernel.list_events() })
                 .unwrap_or(J::Null))
         }
         methods::EVENTS_SUBSCRIBE => {
             let ep: proto::EventsSubscribeParams = params(p).map_err(invalid)?;
+            validate_registration_scope(conn, ep.scope, ep.session_id.as_deref()).await?;
+            if let Some(epoch) = ep.session_epoch.as_deref() {
+                if epoch.trim().is_empty() {
+                    return Err(invalid("session_epoch must not be empty".into()));
+                }
+                if ep.session_id.is_some() {
+                    resolve_session_target(conn, ep.session_id.as_deref(), None).await?;
+                }
+            }
             let res = handle_events_subscribe(conn, host, ep, activations)?;
             Ok(serde_json::to_value(res).unwrap_or_else(|_| ok()))
         }
         methods::TOOLS_REGISTER => {
             let tp: proto::ToolsRegisterParams = params_req(p).map_err(invalid)?;
+            validate_registration_scope(conn, tp.scope, tp.session_id.as_deref()).await?;
             let ids = register_tools_batch(conn, tp.tools).await?;
-            Ok(serde_json::to_value(proto::ToolsRegisterResult { ok: true, ids }).unwrap_or_else(|_| ok()))
-        }
-        methods::TOOLS_UNREGISTER => {
-            let up: proto::ToolsUnregisterParams = params_req(p).map_err(invalid)?;
-            let removed = unregister_tools(conn, up.ids).await?;
-            Ok(serde_json::to_value(proto::ToolsUnregisterResult { ok: true, removed }).unwrap_or_else(|_| ok()))
+            Ok(serde_json::to_value(proto::ToolsRegisterResult { ids }).unwrap_or_else(|_| ok()))
         }
         methods::PEER_INFO => {
             let me = mare_binding::peers::self_entry().unwrap_or(J::Null);
@@ -537,12 +466,11 @@ async fn handle(
                 inbound_message(conn, mp).await.map_err(|(code, message)| proto::RpcError::coded(code, message))?;
             Ok(serde_json::to_value(status).unwrap_or(J::Null))
         }
-        methods::FS_WATCH => fs_rpc::handle_watch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
-        methods::FS_UNWATCH => fs_rpc::handle_unwatch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
         methods::FLAGS_LIST => Ok(super::packages::flags_list(host)),
         methods::FLAGS_GET => super::packages::flags_get(host, p),
         methods::UI_SELECT_HIGHLIGHT => {
             let hp: proto::UiSelectHighlightParams = params_req(p).map_err(invalid)?;
+            resolve_session_target(conn, hp.session_id.as_deref(), None).await?;
             let cb = host.answerer.get_active_select(conn.id, &hp.select_id);
             let Some(cb) = cb else {
                 return Ok(serde_json::to_value(proto::UiSelectHighlightResult { preview: None }).unwrap_or(J::Null));
@@ -560,166 +488,5 @@ async fn handle(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
-        if std::env::var_os("MARE_ISOLATED_TEST").is_none() {
-            let home = tempfile::tempdir().unwrap();
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "rpc::dispatch::tests::rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path",
-                ])
-                .env("MARE_HOME", home.path())
-                .env("MARE_ISOLATED_TEST", "1")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "isolated child test failed:\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr),
-            );
-            return;
-        }
-
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-
-        let mare_home = std::path::PathBuf::from(std::env::var_os("MARE_HOME").expect("MARE_HOME must be set"));
-        let isolated_sessions = mare_shared::paths::sessions_dir();
-        assert!(isolated_sessions.starts_with(&mare_home), "{}", isolated_sessions.display());
-
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let local = tokio::task::LocalSet::new();
-        let ws = mare_home.join("ws");
-        let proj_dir = isolated_sessions.join("proj");
-        std::fs::create_dir_all(&ws).unwrap();
-        std::fs::create_dir_all(&proj_dir).unwrap();
-        let iso_path = proj_dir.join("2026-01-01T00-00-00_iso.jsonl");
-        let iso_id = "isolated-sess-0001";
-        std::fs::write(
-            &iso_path,
-            format!(
-                "{}\n{}\n",
-                json!({"type": "session", "version": 2, "id": iso_id, "cwd": &ws}),
-                json!({"type": "name", "name": "isolated-target"}),
-            ),
-        )
-        .unwrap();
-
-        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let release_rx = std::sync::Mutex::new(release_rx);
-
-        *crate::session_addr::TEST_SESSIONS_ROOT.lock().unwrap() = Some(isolated_sessions.clone());
-        *crate::session_addr::TEST_INDEX_HOOK.lock().unwrap() = Some(Box::new(move || {
-            let _ = entered_tx.send(());
-            let _ = release_rx.lock().unwrap().recv();
-        }));
-
-        local.block_on(&rt, async move {
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.clone(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-            let server_task =
-                tokio::task::spawn_local(super::super::serve::serve(host.clone(), sr, sw, true, async move {
-                    let _ = shutdown_rx.await;
-                }));
-
-            let resolve_host = host.clone();
-            let resolve_task = tokio::task::spawn_local(async move {
-                crate::session_addr::resolve_session(&resolve_host, "isolated-target", true, false).await
-            });
-
-            // Drive the client from a separate OS thread with bounded timeouts so a blocked
-            // single-threaded server LocalSet fails promptly instead of hanging.
-            let client_thread = std::thread::spawn(move || {
-                let crt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-                crt.block_on(async move {
-                    let (cr, mut cw) = tokio::io::split(client);
-                    let mut cr = tokio::io::BufReader::new(cr);
-                    let mut line = String::new();
-
-                    cw.write_all(br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#)
-                        .await
-                        .unwrap();
-                    cw.write_all(b"\n").await.unwrap();
-                    cw.flush().await.unwrap();
-                    tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
-                        .await
-                        .expect("initialize timeout")
-                        .unwrap();
-
-                    entered_rx
-                        .recv_timeout(std::time::Duration::from_secs(5))
-                        .expect("resolve_session did not enter index work");
-
-                    // While index work is held, options.get must still respond.
-                    cw.write_all(br#"{"jsonrpc":"2.0","id":3,"method":"options.get","params":{}}"#).await.unwrap();
-                    cw.write_all(b"\n").await.unwrap();
-                    cw.flush().await.unwrap();
-
-                    line.clear();
-                    tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
-                        .await
-                        .expect("options.get blocked while index work was held")
-                        .unwrap();
-                    let opt_resp: J = serde_json::from_str(&line).unwrap();
-                    assert_eq!(opt_resp["id"], 3, "{opt_resp}");
-                    assert!(opt_resp["result"].is_object(), "{opt_resp}");
-
-                    // Release index work, then load the isolated session via `session.load`.
-                    release_tx.send(()).unwrap();
-                    cw.write_all(
-                        br#"{"jsonrpc":"2.0","id":2,"method":"session.load","params":{"session_id":"isolated-target"}}"#,
-                    )
-                    .await
-                    .unwrap();
-                    cw.write_all(b"\n").await.unwrap();
-                    cw.flush().await.unwrap();
-                    let res_resp: J = loop {
-                        line.clear();
-                        tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
-                            .await
-                            .expect("session.load did not finish after release")
-                            .unwrap();
-                        let v: J = serde_json::from_str(&line).unwrap();
-                        if v.get("id").is_some() {
-                            break v;
-                        }
-                    };
-                    assert_eq!(res_resp["id"], 2, "{res_resp}");
-                    assert_eq!(res_resp["result"]["session_id"], iso_id, "{res_resp}");
-                });
-            });
-
-            // Poll until the client OS thread finishes so the LocalSet drives the server.
-            while !client_thread.is_finished() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            client_thread.join().unwrap();
-            assert_eq!(resolve_task.await.unwrap().unwrap(), iso_path.to_string_lossy());
-            assert!(isolated_sessions.join(mare_store::index::DB_NAME).is_file());
-            let _ = shutdown_tx.send(());
-            server_task.await.unwrap();
-            host.shutdown().await;
-        });
-
-        *crate::session_addr::TEST_INDEX_HOOK.lock().unwrap() = None;
-        *crate::session_addr::TEST_SESSIONS_ROOT.lock().unwrap() = None;
-    }
-}
+#[path = "dispatch_tests.rs"]
+mod tests;

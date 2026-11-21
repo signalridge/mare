@@ -16,8 +16,7 @@ fn doctor_reports_torn_and_damaged_session_files() {
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let report: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
     let checks = report.as_array().or(report["checks"].as_array()).unwrap_or_else(|| panic!("{text}"));
@@ -50,8 +49,7 @@ fn doctor_reports_the_session_index_state() {
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         let report: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
         let checks = report.as_array().or(report["checks"].as_array()).cloned().unwrap_or_default();
@@ -89,7 +87,7 @@ fn doctor_fix_creates_directories_and_tightens_permissions() {
         if fix {
             c.arg("--fix");
         }
-        String::from_utf8_lossy(&c.output().unwrap().stdout).to_string()
+        String::from_utf8_lossy(&c.run_output().stdout).to_string()
     };
     let before = doctor(false);
     // the Windows wording names users, not mode bits
@@ -129,7 +127,7 @@ fn doctor_scans_and_fixes_nested_session_file_permissions() {
         if fix {
             c.arg("--fix");
         }
-        String::from_utf8_lossy(&c.output().unwrap().stdout).to_string()
+        String::from_utf8_lossy(&c.run_output().stdout).to_string()
     };
     let before = doctor(false);
     let loose = if cfg!(windows) { "readable by other users" } else { "readable by group/others" };
@@ -158,8 +156,7 @@ fn doctor_warns_when_essential_key_has_no_binding() {
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let report: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
     let checks = report["checks"].as_array().unwrap_or_else(|| panic!("{text}"));

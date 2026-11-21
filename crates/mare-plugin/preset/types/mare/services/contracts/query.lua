@@ -67,5 +67,13 @@ return {
 				},
 			},
 		},
+		events = {
+			["changed"] = {
+				doc = "Registered query providers or their operations changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+			},
+		},
 	},
 }

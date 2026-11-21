@@ -132,7 +132,12 @@ mod tests {
     use serde_json::json;
 
     async fn push_text_event(log: &mare_kernel::EventLog, i: usize) {
-        log.admit_json("agent/stream", json!({ "type": "text_delta", "delta": format!("chunk-{i}") })).await.unwrap();
+        log.admit_json(
+            "item/delta",
+            json!({ "turn_id": "t-1", "item_id": "it-1", "kind": "text", "delta": format!("chunk-{i}"), "offset": i }),
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

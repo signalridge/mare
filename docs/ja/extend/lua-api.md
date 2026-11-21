@@ -6,10 +6,11 @@
 
 ## ctx
 
-定義元 `types/mare/services/ctx.lua`.
+定義元 `types/mare/events.gen.lua`, `types/mare/services/ctx.lua`.
 
 | | |
 |---|---|
+| `ctx:on(name, listener, options)` |  |
 | `ctx:after(ms, fn)` | Run `fn` once after `ms`; cancelled when the plugin is disposed. Errors are shown in the UI. |
 | `ctx:every(ms, fn)` | Run `fn` every `ms` until it returns false or the plugin is disposed. Errors are shown in the UI (the timer keeps going). |
 | `ctx:spawn(fn, ...)` | Run `fn(...)` as a task of this plugin, cancelled when the plugin is disposed. |
@@ -175,6 +176,7 @@
 | `ctx.fs:list(path)` | List directory entries filtered by the active sandbox read policy. |
 | `ctx.fs:read(path, opts)` | Read a file as base64, bounded by active sandbox policy and optional max_bytes. |
 | `ctx.fs:stat(path)` | Inspect file metadata within the active sandbox read policy. |
+| `ctx.fs:watch(path)` | Watch a workspace path for policy-filtered filesystem changes (emits `fs/changed`; release via `registrations.release`). |
 | `ctx.fs:write(path, data_base64, opts)` | Write base64 bytes to a file within writable sandbox roots and protected-path exclusions. |
 
 ## ctx.hooks
@@ -183,7 +185,7 @@
 
 | | |
 |---|---|
-| `ctx.hooks:subscribe(event, opts)` | Subscribe `handle(event, mode, args)` to a bus event or policy decision point. Returns a registration removed on release or client disconnect. `prepend = false` keeps append order (`priority > 0` prepends when `prepend` is omitted); `timeout_ms` requires `>= 1` and is clamped to the host policy timeout ceiling for remote callers. |
+| `ctx.hooks:subscribe(event, opts)` | Subscribe `handle(event, mode, args)` to a bus event or policy decision point. Returns a registration removed on release or client disconnect. `prepend = true` inserts before earlier listeners (`prepend = false` keeps append order); `timeout_ms` requires `>= 1` and is clamped to the host policy timeout ceiling for remote callers. |
 
 ## ctx.images
 
@@ -464,7 +466,7 @@
 | `ctx.session:child(spec)` | A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl` in the normal session format, locked for writing like any session. The header records `parent_session`, `run_id`, `label`, `meta`; then `{type="state", state="running"}`, and "closed" when the handle closes (the agents list reads running / done / crashed from them). Closed when the caller is disposed. `meta` the agents list reads: `phase`, `task`, `type`. Raises an error without creating a transcript under `--no-session` or in a child agent. |
 | `ctx.session:children(run_id)` | Sub-session files, newest run first. |
 | `ctx.session:short_id(id)` | The shortest prefix (8+ characters) of a session id no other session in the index shares, like git's short hashes: what `-r <id>` and `/resume <id>` resolve back. |
-| `ctx.session:open_transcript(path, title, opts)` | Open any session file — including one still being written — in the transcript view; refreshed live while open. |
+| `ctx.session:load_transcript(path, title, opts)` | Open any session file — including one still being written — in the transcript view; refreshed live while open. |
 | `ctx.session:entries(opts)` |  |
 | `ctx.session:path_to(leaf)` |  |
 | `ctx.session:leaf()` | The id of the entry the session continues from (nil before the first message). |
@@ -601,7 +603,7 @@
 | `ctx.ui:card(spec)` | Emit a durable, reflowable titled markdown card in the transcript. When `spec.persist` is true, confirms owner-bound durable `session:record` persistence (`sync = true`) before pushing UI blocks or emitting `"ui/card"`; returns `nil, err` on failure. |
 | `ctx.ui:renderer(kind, r)` | A renderer (`mare.ui.renderer`), removed when the plugin is disposed. |
 | `ctx.ui:style(name, spec)` | Set a named style (`mare.ui.style`); the previous value returns when the plugin is disposed. |
-| `ctx.ui:override(name, fn)` | Wrap or replace `select`, `input`, `confirm`, or `notify` (`mare.ui.override`); released on dispose. |
+| `ctx.ui:register_override(name, fn)` | Wrap or replace `select`, `input`, `confirm`, or `notify` (`mare.ui.override`); released on dispose. |
 | `ctx.ui:notify(text, level)` |  |
 | `ctx.ui:select(t)` |  |
 | `ctx.ui:input(t)` |  |
@@ -839,6 +841,7 @@
 | `mare.fs.list(p, opts)` |  |
 | `mare.fs.walk(dir, opts)` |  |
 | `mare.fs.index(dir, opts)` | An incrementally maintained, gitignore-aware file list (the `@` completion index). |
+| `mare.fs.watch(path, on_change)` | Watch `path` for policy-filtered filesystem changes, invoking `on_change({ changed_paths, truncated })`. |
 
 ## mare.http
 

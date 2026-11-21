@@ -23,6 +23,7 @@ return {
 		local current
 		local live = true
 		local side_calls = {}
+		local bypass_get_route = 0
 		local widget = "conversations:side"
 
 		local function project_value(v)
@@ -55,6 +56,17 @@ return {
 			end
 		end
 
+		local function is_parent_busy()
+			local ag = ctx:get("agent")
+			if not ag then
+				return false
+			end
+			bypass_get_route = bypass_get_route + 1
+			local ok, st = pcall(ag.get, ag)
+			bypass_get_route = bypass_get_route - 1
+			return ok and type(st) == "table" and st.busy == true or false
+		end
+
 		local parent
 		parent = side_parent_mod(ctx, function(id)
 			return (id and side_calls[id] == true) or (id == nil and next(side_calls) ~= nil)
@@ -67,7 +79,7 @@ return {
 					parent_status = parent.get(),
 				})
 			end
-		end)
+		end, is_parent_busy)
 
 		local function render(side)
 			if current ~= side or not side.selected or not ui_connected() then
@@ -411,65 +423,67 @@ return {
 		end, { prepend = true })
 
 		-- Frontend routing interception (`prepend = true`): only claims when side is focused.
-		ctx:on("frontend/prompt", function(req)
-			if active() then
-				return service.send(service, ctx, req.text, req.opts)
+		ctx:on("agent/frontend-route", function(req)
+			if not active() or type(req) ~= "table" then
+				return
 			end
-		end, true)
-		for _, event in ipairs({ "frontend/steer", "frontend/follow-up" }) do
-			ctx:on(event, function(req)
-				if active() then
-					ctx:spawn(function()
-						service.send(service, ctx, req.text, req.opts)
-					end)
-					return true
+			local op = req.op
+			if op == "prompt" then
+				return { handled = true, result = service.send(service, ctx, req.text, req.opts) }
+			elseif op == "steer" or op == "follow_up" then
+				ctx:spawn(function()
+					service.send(service, ctx, req.text, req.opts)
+				end)
+				return { handled = true, result = true }
+			elseif op == "busy" then
+				return { handled = true, result = current.busy }
+			elseif op == "state" or op == "get" then
+				if bypass_get_route > 0 then
+					return
 				end
-			end, true)
-		end
-		ctx:on("frontend/busy", function()
-			if active() then
-				return current.busy
-			end
-		end, true)
-		ctx:on("frontend/state", function()
-			if active() then
 				local info = service.info(service, ctx)
 				return {
-					busy = info.busy,
-					turn_id = info.turn_id,
-					model = info.model,
-					message_count = info.message_count,
-					session_id = info.session_id,
-					side_id = info.id,
-					parent_status = info.parent_status,
-					params = info.params,
-					effort = info.params and info.params.effort or nil,
-					queued = #current.queue,
+					handled = true,
+					result = {
+						busy = info.busy,
+						turn_id = info.turn_id,
+						model = info.model,
+						message_count = info.message_count,
+						session_id = info.session_id,
+						side_id = info.id,
+						parent_status = info.parent_status,
+						params = info.params,
+						effort = info.params and info.params.effort or nil,
+						queued = #current.queue,
+						turn_cancelled = false,
+						interrupted = false,
+						activity = {
+							extra = {},
+							extra_errors = {},
+						},
+					},
 				}
-			end
-		end, true)
-		ctx:on("frontend/continue", function()
-			if active() then
-				return { error = "Send a side question, or /side back to leave the side conversation" }
-			end
-		end, true)
-		ctx:on("frontend/abort", function()
-			if active() then
-				close()
-				return { ok = true, cancelled = mare.json.array({}), side_only = true }
-			end
-		end, true)
-		ctx:on("frontend/abort-turn", function(req)
-			if
-				current
-				and type(req) == "table"
-				and type(req.turn_id) == "string"
-				and current.turn_id == req.turn_id
-			then
-				if current.turn_cancel then
-					current.turn_cancel:cancel()
+			elseif op == "continue" then
+				return {
+					handled = true,
+					result = { error = "Send a side question, or /side back to leave the side conversation" },
+				}
+			elseif op == "cancel" then
+				local opts = req.opts
+				if type(opts) == "table" and opts.turn_id ~= nil then
+					if type(opts.turn_id) == "string" and current.turn_id == opts.turn_id then
+						if current.turn_cancel then
+							current.turn_cancel:cancel()
+						end
+						return { handled = true, result = true }
+					end
+					return
 				end
-				return true
+				close()
+				return {
+					handled = true,
+					result = { removed = mare.json.array({}), side_only = true },
+				}
 			end
 		end, true)
 

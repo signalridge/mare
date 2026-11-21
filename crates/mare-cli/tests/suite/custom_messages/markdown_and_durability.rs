@@ -93,23 +93,19 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
     let faux = tmp.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "slow turn ".repeat(4000), "delay_ms": 20 }]).to_string()).unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--peer", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--peer", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", tmp.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .env("MARE_DISABLE_UPDATE_CHECK", "1")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(std::process::Stdio::null());
 
-    let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
 
     // Unauthorized peer is denied on all message.* RPC methods without peer.allow.
-    let mut peer = crate::common::rpc::PeerClient::connect(tmp.path(), child.id());
+    let mut peer = crate::common::rpc::PeerClient::connect(tmp.path(), rpc.pid());
     peer.call("initialize", json!({ "protocolVersion": init["result"]["protocolVersion"] }));
     for (m, p) in [
         ("message.list_types", json!({})),
@@ -127,7 +123,7 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
         json!({ "session_id": sid, "type": "bad/card", "content": [{ "type": "text", "text": 123 }] }),
         json!({ "session_id": sid, "type": "bad/card", "content": "ok", "delivery": "next_turn" }),
     ] {
-        let err = rpc.call("message.append", bad_params, |_| json!(null));
+        let err = rpc.call_raw("message.append", bad_params, |_| json!(null));
         assert_eq!(err["error"]["code"], -32602, "expected -32602 invalid_arguments, got: {err}");
         assert_eq!(err["error"]["data"]["code"], "invalid_arguments", "{err}");
     }
@@ -141,15 +137,15 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
         "delivery": { "deliver_as": "next_turn" },
         "request_id": "vol-next-1"
     });
-    let nt1 = rpc.call("message.append", nt_req.clone(), |_| json!(null));
+    let nt1 = rpc.call_raw("message.append", nt_req.clone(), |_| json!(null));
     assert_eq!(nt1["result"]["status"], "queued", "{nt1}");
     assert!(nt1["result"].get("ok").is_none(), "{nt1}");
     assert!(nt1["result"].get("duplicate").is_none(), "{nt1}");
-    let nt_live_dup = rpc.call("message.append", nt_req.clone(), |_| json!(null));
+    let nt_live_dup = rpc.call_raw("message.append", nt_req.clone(), |_| json!(null));
     assert_eq!(nt_live_dup["result"]["duplicate"], true, "{nt_live_dup}");
 
     // Busy deferred path with request_id also must not write durable operation receipt.
-    rpc.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }), |_| json!(null));
+    rpc.call_raw("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }), |_| json!(null));
     let mut held_req: Option<Value> = None;
     let prompt_id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": "hold" }));
     loop {
@@ -173,7 +169,7 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
         "content": "remember-across-resume-deferred",
         "request_id": "vol-def-1"
     });
-    let def1 = rpc.call("message.append", def_req.clone(), |_| json!(null));
+    let def1 = rpc.call_raw("message.append", def_req.clone(), |_| json!(null));
     assert_eq!(def1["result"]["status"], "deferred", "{def1}");
     assert!(def1["result"].get("ok").is_none(), "{def1}");
     let abort_id = rpc.request("agent.cancel", json!({ "session_id": sid }));
@@ -189,18 +185,18 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
     }
 
     // Switch away and resume `sid`: volatile queues are cleared, so retrying same request_id must re-queue!
-    let other = rpc.call("session.create", json!({}), |_| json!(null));
+    let other = rpc.call_raw("session.create", json!({}), |_| json!(null));
     assert!(other["error"].is_null(), "{other}");
-    let resumed = rpc.call("session.load", json!({ "session_id": sid }), |_| json!(null));
+    let resumed = rpc.call_raw("session.load", json!({ "session_id": sid }), |_| json!(null));
     assert!(resumed["error"].is_null(), "{resumed}");
-    let nt_after_resume = rpc.call("message.append", nt_req, |_| json!(null));
+    let nt_after_resume = rpc.call_raw("message.append", nt_req, |_| json!(null));
     assert_eq!(nt_after_resume["result"]["status"], "queued", "{nt_after_resume}");
     assert_ne!(
         nt_after_resume["result"].get("duplicate").and_then(Value::as_bool),
         Some(true),
         "volatile next_turn after session.resume must not be falsely skipped as duplicate: {nt_after_resume}"
     );
-    let def_after_resume = rpc.call("message.append", def_req, |_| json!(null));
+    let def_after_resume = rpc.call_raw("message.append", def_req, |_| json!(null));
     assert_eq!(def_after_resume["result"]["status"], "appended", "{def_after_resume}");
     assert_ne!(
         def_after_resume["result"].get("duplicate").and_then(Value::as_bool),
@@ -208,7 +204,7 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
         "volatile deferred after session.resume must not be falsely skipped as duplicate: {def_after_resume}"
     );
 
-    let shut = rpc.call("shutdown", json!({}), |_| json!(null));
+    let shut = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shut["error"].is_null(), "{shut}");
-    let _ = child.wait();
+    rpc.wait_exit();
 }

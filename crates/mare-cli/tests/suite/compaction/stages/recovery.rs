@@ -80,8 +80,8 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
                 if req.purpose == "compact" then requests[#requests + 1] = mare.json.encode(req.messages) end
                 return complete(self, req)
             end
-            C.cordis:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
-            C.cordis:on("compact/stalled", function() STALLED = true end)
+            C.cordis:on("compact/stage", function(ev) if ev.stage == "local" and ev.phase == "candidate" then ATTEMPTS = ATTEMPTS + 1 end end)
+            C.cordis:on("compact/completed", function(ev) if ev.stalled then STALLED = true end end)
             K:register_stage("rescue", function()
                 RESCUED = true
                 A:set_messages({})
@@ -93,9 +93,9 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
                 { role = "user", content = { { type = "text", text = string.rep("last ", 300) } } },
             })
             local after = nil
-            C.cordis:on("compact/after", function(ev) after = ev end)
-            C.cordis:get("bus"):waterfall("context/transform", A:messages(), L:current())
-            return after and after.ok == true, ATTEMPTS, RESCUED, STALLED, #requests,
+            C.cordis:on("compact/completed", function(ev) after = ev end)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = L:current() })
+            return after and after.status == "completed", ATTEMPTS, RESCUED, STALLED, #requests,
                 #requests == 2 and requests[1] ~= requests[2]"#,
         )
         .await;
@@ -249,14 +249,14 @@ async fn overflow_reports_a_stage_exception_even_after_persisted_progress() {
                    if req.purpose == "agent" then AGENT_REQUESTS = AGENT_REQUESTS + 1 end
                    return stream(self, req, sink)
                end
-               C.cordis:on("compact/after", function(e) AFTER[#AFTER + 1] = e end)
+               C.cordis:on("compact/completed", function(e) AFTER[#AFTER + 1] = e end)
                K:register_stage("boom", function() error("mkdir: permission denied", 0) end)"#,
         )
         .await;
         let res = h.prompt("continue", json!({})).await.unwrap();
         assert!(res["error"].is_string(), "the turn ends with an error, not a retried request: {res}");
         let (compact_ok, compact_err): (bool, String) =
-            eval(&h, "local e = AFTER[#AFTER]; return e.ok == true, tostring(e.error)").await;
+            eval(&h, "local e = AFTER[#AFTER]; return e.status == 'completed', tostring(e.error)").await;
         assert!(!compact_ok, "the overflow compaction must report failure");
         assert!(compact_err.contains("mkdir: permission denied"), "the stage error is reported: {compact_err}");
         assert_ne!(res["text"], "MUST NOT BE SENT AGAIN", "the request must not be retried: {res}");
@@ -435,7 +435,7 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                local before_est = K:measure()
                U:set_context(50000)
                local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
-               local ok, err = reply.ok == true, reply.res
+               local ok, err = reply.succeeded == true, reply.res
                local after_est = K:measure()
                return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err), before_est, after_est"#,
         )
@@ -473,7 +473,7 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                end)
                U:set_context(50000)
                local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
-               local ok, err = reply.ok == true, reply.res
+               local ok, err = reply.succeeded == true, reply.res
                return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err)"#,
         )
         .await;
@@ -509,7 +509,7 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                local b = K:measure()
                U:set_context(50000)
                local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
-               local ok, err = reply.ok == true, reply.res
+               local ok, err = reply.succeeded == true, reply.res
                local a = K:measure()
                return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err), b, a"#,
         )

@@ -293,8 +293,8 @@ return function(D)
 		wire.connect_timeout_ms = wire.connect_timeout_ms or pc.connect_timeout_ms
 		return wire
 	end
-	ctx:on("provider/request", function(wire, nextFn)
-		return nextFn(configure(wire))
+	ctx:on("provider/request", function(wire, ev)
+		return ev.next(configure(wire))
 	end)
 	--- provider_config(name) -> its mare.provider table (read-only use)
 	function llm.provider_config(_, _, name)

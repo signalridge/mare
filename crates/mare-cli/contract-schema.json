@@ -1775,6 +1775,33 @@
       "type": "object"
     }
   },
+  "fs.watch": {
+    "description": "Watch a workspace path for policy-filtered filesystem changes (emits `fs/changed`; release via `registrations.release`).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
   "fs.write": {
     "description": "Write base64 bytes to a file within writable sandbox roots and protected-path exclusions.",
     "params": {
@@ -1806,7 +1833,7 @@
     }
   },
   "hooks.subscribe": {
-    "description": "Subscribe `handle(event, mode, args)` to a bus event or policy decision point. Returns a registration removed on release or client disconnect. `prepend = false` keeps append order (`priority > 0` prepends when `prepend` is omitted); `timeout_ms` requires `>= 1` and is clamped to the host policy timeout ceiling for remote callers.",
+    "description": "Subscribe `handle(event, mode, args)` to a bus event or policy decision point. Returns a registration removed on release or client disconnect. `prepend = true` inserts before earlier listeners (`prepend = false` keeps append order); `timeout_ms` requires `>= 1` and is clamped to the host policy timeout ceiling for remote callers.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -1816,8 +1843,15 @@
         "prepend": {
           "type": "boolean"
         },
-        "priority": {
-          "type": "integer"
+        "scope": {
+          "enum": [
+            "all",
+            "session"
+          ],
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
         },
         "timeout_ms": {
           "minimum": 1,

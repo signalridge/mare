@@ -23,7 +23,7 @@ return function(D)
 		ctx.commands:register(n, { alias_of = target })
 	end
 	local ended, new_pending = 0, false
-	ctx:on("agent/end", function()
+	ctx:on("turn/completed", function()
 		ended = ended + 1
 	end)
 	reg("new", {
@@ -376,6 +376,7 @@ return function(D)
 			end
 			if ctx.agent:activity().busy then
 				ctx.agent:cancel()
+				ctx.agent:cancel()
 			end
 			local name = S.name or string.match(S.path, "([^/\\]+)$")
 			local prev_id, prev_generation, prev_path, prev_file = S.id, S.generation, S.path, S.file
@@ -451,6 +452,7 @@ return function(D)
 				end
 				local p, id = S.path, S.id
 				if ctx.agent:activity().busy then
+					ctx.agent:cancel()
 					ctx.agent:cancel()
 				end
 				-- Explicitly switch first: `session.delete` never switches implicitly and cannot remove

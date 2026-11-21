@@ -1,6 +1,6 @@
-use super::fs_rpc::{MAX_WATCHES_PER_CONN, active_watch_count};
 use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
+use mare_binding::fs::{MAX_WATCHES_PER_CONN, active_watch_count};
 use mare_binding::proc::{MAX_PROCS_PER_OWNER, active_proc_count};
 
 async fn call_rpc(
@@ -62,7 +62,7 @@ async fn proc_service_spawn_enforces_per_owner_limit_and_cleans_up_on_exit_and_d
                     local ok, err = pcall(function()
                         P:spawn({ process_id = "p-over", command = { "cat" } })
                     end)
-                    assert(not ok and tostring(err):find("busy", 1, true), "expected busy error, got: " .. tostring(err))
+                    assert(not ok and tostring(err):find("proc.process_limit_reached", 1, true), "expected proc.process_limit_reached error, got: " .. tostring(err))
                     P:kill({ process_id = "p-0" })
                     for _ = 1, 200 do
                         if p0_exited then break end
@@ -118,7 +118,7 @@ async fn rpc_fs_watch_enforces_per_conn_limit_and_cleans_up_on_unwatch_and_disco
             for _ in 0..MAX_WATCHES_PER_CONN {
                 let res = call_rpc(&mut cw, &mut cr, req_id, "fs.watch", json!({"path": "."})).await;
                 req_id += 1;
-                let id = res["result"]["watchId"].as_str().expect("watchId").to_string();
+                let id = res["result"]["registration_id"].as_str().expect("registration_id").to_string();
                 watch_ids.push(id);
             }
             assert_eq!(active_watch_count(), MAX_WATCHES_PER_CONN);
@@ -129,14 +129,16 @@ async fn rpc_fs_watch_enforces_per_conn_limit_and_cleans_up_on_unwatch_and_disco
             assert_eq!(over["error"]["data"]["code"], "busy", "{over}");
             assert_eq!(active_watch_count(), MAX_WATCHES_PER_CONN);
 
-            // Unwatching one releases its slot so a new watch succeeds.
-            let unwatch = call_rpc(&mut cw, &mut cr, req_id, "fs.unwatch", json!({"watchId": watch_ids[0]})).await;
+            // Releasing one frees its slot so a new watch succeeds.
+            let unwatch =
+                call_rpc(&mut cw, &mut cr, req_id, "registrations.release", json!({"registration_id": watch_ids[0]}))
+                    .await;
             req_id += 1;
-            assert!(unwatch.get("result").is_some(), "{unwatch}");
+            assert_eq!(unwatch["result"], json!({}), "{unwatch}");
             assert_eq!(active_watch_count(), MAX_WATCHES_PER_CONN - 1);
 
             let replacement = call_rpc(&mut cw, &mut cr, req_id, "fs.watch", json!({"path": "."})).await;
-            assert!(replacement["result"]["watchId"].as_str().is_some(), "{replacement}");
+            assert!(replacement["result"]["registration_id"].as_str().is_some(), "{replacement}");
             assert_eq!(active_watch_count(), MAX_WATCHES_PER_CONN);
 
             // Disconnect must abort and clean up all remaining watches.

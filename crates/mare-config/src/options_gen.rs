@@ -35,7 +35,6 @@ pub const CORE_OPTIONS: &[&str] = &[
     "policy_timeout_ms",
     "prompt",
     "providers",
-    "public_events",
     "reduce_motion",
     "shutdown_grace_ms",
     "slow_callback_ms",

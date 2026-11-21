@@ -17,13 +17,6 @@ async fn request(
     }
 }
 
-fn start_request_build_waterfall(host: &Arc<Host>) -> tokio::task::JoinHandle<mlua::Result<mlua::Value>> {
-    let lua = host.lua().clone();
-    tokio::task::spawn_local(async move {
-        lua.load(r#"return rb_ctx:get("bus"):waterfall_checked("request/build", { model = "m" })"#).eval_async().await
-    })
-}
-
 async fn next_hook_call(cr: &mut Reader) -> J {
     loop {
         let msg = rpc_read(cr).await;
@@ -53,7 +46,7 @@ async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
     let (pr, mut pw) = tokio::io::split(peer);
     let mut pr = BufReader::new(pr);
     let init =
-        request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities": {"providers": true}})).await;
+        request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities": {"callbacks": true}})).await;
     assert!(init["error"].is_null(), "{init}");
     let peer_denied = request(
         &mut pr,
@@ -73,7 +66,7 @@ async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
     tokio::time::timeout(Duration::from_secs(10), peer_task).await.unwrap().unwrap();
 
     let p_init =
-        request(&mut cr, &mut cw, "init-providers", methods::INITIALIZE, json!({"capabilities": {"providers": true}}))
+        request(&mut cr, &mut cw, "init-providers", methods::INITIALIZE, json!({"capabilities": {"callbacks": true}}))
             .await;
     assert!(p_init["error"].is_null(), "{p_init}");
     host.lua().load("WEAK_PROVIDERS = setmetatable({}, {__mode='v'})").exec().unwrap();
@@ -121,7 +114,7 @@ async fn rpc_primary_provider_disconnect_does_not_retain_its_table() {
             let _host_guard = HOST_LOCK.lock().await;
             let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
             let init = request(&mut cr, &mut cw, "init-providers", methods::INITIALIZE,
-                json!({"capabilities": {"providers": true}})).await;
+                json!({"capabilities": {"callbacks": true}})).await;
             assert!(init["error"].is_null(), "{init}");
             let effect_count = || -> i64 {
                 host.lua().load("local rpc = rb_ctx:get('rpc'); for _, c in pairs(rpc.contexts) do return #c.fiber._disposables:values() end").eval().unwrap()
@@ -231,7 +224,41 @@ async fn rpc_cancelled_voter_does_not_hang_subsequent_calls() {
 async fn primary_waterfall_revoked_in_flight() {
     let _host_guard = HOST_LOCK.lock().await;
     let Rig { host, server, mut cr, mut cw, _dir } = rig_with_peer_hooks(None, true).await;
-    // Peer cannot subscribe `hooks.subscribe` even when `peer.allow` lists it and `request/build` is public.
+    let plugin_path = _dir.path().join("wfprobe.lua");
+    std::fs::write(
+        &plugin_path,
+        r#"return {
+    name = "wfprobe-plugin",
+    contracts = {
+        wfprobe = {
+            methods = {},
+            events = {
+                pass = {
+                    doc = "Public contract waterfall event.",
+                    mode = "waterfall",
+                    expose = "both",
+                    delivery = "required",
+                    ignorable = true,
+                    data = { type = "object", properties = { model = { type = "string" } } },
+                    example = { model = "base" },
+                },
+            },
+        },
+    },
+}"#,
+    )
+    .unwrap();
+    let def = host
+        .kernel
+        .load_def(&mare_kernel::PluginSource {
+            name_hint: "wfprobe-plugin".into(),
+            path: Some(plugin_path),
+            code: None,
+            origin: mare_kernel::Origin::User,
+        })
+        .unwrap();
+    let (_, refused) = host.kernel.merge_defs(vec![def]);
+    assert!(refused.is_empty(), "{refused:?}");
     let (peer, peer_server) = tokio::io::duplex(1 << 20);
     let (sr, sw) = tokio::io::split(peer_server);
     let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
@@ -245,7 +272,7 @@ async fn primary_waterfall_revoked_in_flight() {
         &mut pw,
         "sub",
         "hooks.subscribe",
-        json!({"event":"request/build", "prepend":true, "callbacks":["handle"]}),
+        json!({"event":"wfprobe/pass", "prepend":true, "callbacks":["handle"]}),
     )
     .await;
     assert_eq!(p_sub["error"]["data"]["code"], "denied", "hooks.subscribe must deny peers: {p_sub}");
@@ -258,11 +285,16 @@ async fn primary_waterfall_revoked_in_flight() {
         &mut cw,
         "sub",
         "hooks.subscribe",
-        json!({"event":"request/build", "prepend":true, "callbacks":["handle"]}),
+        json!({"event":"wfprobe/pass", "prepend":true, "callbacks":["handle"]}),
     )
     .await;
     assert!(sub["error"].is_null(), "{sub}");
-    let waterfall = start_request_build_waterfall(&host);
+    let lua = host.lua().clone();
+    let waterfall = tokio::task::spawn_local(async move {
+        lua.load("return rb_ctx:get('bus'):waterfall_checked('wfprobe/pass', { model = 'base' })")
+            .eval_async::<mlua::Value>()
+            .await
+    });
     let call = next_hook_call(&mut cr).await;
     for (id, callbacks) in [("revoke", false), ("restore", true)] {
         let response =
@@ -289,7 +321,6 @@ async fn rpc_peer_waterfall_reply_stays_revoked_after_the_grant_is_restored() {
 async fn rpc_peer_waterfall_reply_stays_revoked_after_public_events_withdrawn_in_flight() {
     tokio::task::LocalSet::new().run_until(primary_waterfall_revoked_in_flight()).await;
 }
-
 /// CK-2 audit B4 #3 (the design constraint), CK-2 quick review #4: a model tool's sandboxed work
 /// (inside a real `mare.exec.run`, which binds the thread's exec_ctx) cannot register a policy
 /// voter or rewriter, neither with the policy service nor through the `hooks` service;

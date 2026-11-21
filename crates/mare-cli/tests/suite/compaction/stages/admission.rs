@@ -15,7 +15,7 @@ async fn auto_compaction_summarizes_and_resume_sees_the_same_context() {
         expose(&h);
         exec(
             &h,
-            r#"COMPACTED = 0 C.cordis:on("compact/end", function(ev) if not ev.error then COMPACTED = COMPACTED + 1 end end)
+            r#"COMPACTED = 0 C.cordis:on("compact/completed", function(ev) if not ev.error then COMPACTED = COMPACTED + 1 end end)
                C.cordis:on("request/build", function(req, next) LAST = mare.json.encode(req.messages) return next() end)"#,
         )
         .await;
@@ -94,9 +94,15 @@ async fn stages_run_in_order_and_stop_once_below_the_threshold() {
         ]);
         let h = env.host().faux(script).config(cfg).build().await;
         expose(&h);
-        exec(&h, r#"STAGES, SUMMARIZED = {}, 0
-            C.cordis:on("compact/stage", function(ev) if ev.phase == "after" then STAGES[#STAGES + 1] = ev.stage .. (ev.changed and "+" or "-") end end)
-            C.cordis:on("compact/start", function() SUMMARIZED = SUMMARIZED + 1 end)"#).await;
+        exec(
+            &h,
+            r#"STAGES, SUMMARIZED = {}, 0
+            C.cordis:on("compact/stage", function(ev)
+                if ev.phase == "after" then STAGES[#STAGES + 1] = ev.stage .. (ev.changed and "+" or "-") end
+                if ev.stage == "local" and ev.phase == "candidate" then SUMMARIZED = SUMMARIZED + 1 end
+            end)"#,
+        )
+        .await;
         h.prompt("read big.txt", json!({})).await.unwrap();
         // the next prompt crosses the threshold; the (now old) big output is pruned instead
         let res = h.prompt(&"please answer now ".repeat(1000), json!({})).await.unwrap();
@@ -166,8 +172,8 @@ async fn auto_compaction_impossible_budget_stalls_without_summary_requests() {
                 if req.purpose == "compact" then REQUESTS = REQUESTS + 1 end
                 return complete(self, req)
             end
-            C.cordis:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
-            C.cordis:on("compact/stalled", function(ev) STALLED = ev end)"#,
+            C.cordis:on("compact/stage", function(ev) if ev.stage == "local" and ev.phase == "candidate" then ATTEMPTS = ATTEMPTS + 1 end end)
+            C.cordis:on("compact/completed", function(ev) if ev.stalled then STALLED = ev end end)"#,
         )
         .await;
         let res = h.prompt("read notes.txt in steps", json!({})).await.unwrap();
@@ -219,7 +225,7 @@ async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
             REQUESTS, STALLED = 0, false
             L.complete = function() REQUESTS = REQUESTS + 1; return { stop_reason = "stop", content = {
                 { type = "text", text = "summary" } } } end
-            C.cordis:on("compact/stalled", function() STALLED = true end)
+            C.cordis:on("compact/completed", function(ev) if ev.stalled then STALLED = true end end)
             A:set_messages({
                 { role = "user", content = { { type = "text", text = string.rep("first ", 1000) } } },
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1000) } } },
@@ -227,9 +233,9 @@ async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
             })
             local before = mare.json.encode(A:list_messages().data)
             local after = nil
-            C.cordis:on("compact/after", function(ev) after = ev end)
-            C.cordis:get("bus"):waterfall("context/transform", A:list_messages().data, L:current())
-            return after and after.ok == true, REQUESTS, STALLED, before == mare.json.encode(A:list_messages().data)"#).await;
+            C.cordis:on("compact/completed", function(ev) after = ev end)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = L:current() })
+            return after and after.status == "completed", REQUESTS, STALLED, before == mare.json.encode(A:list_messages().data)"#).await;
         assert!(!ok && stalled && unchanged, "unreachable budget must fail without changing the history");
         assert_eq!(requests, 0, "even the minimum retained user message cannot fit");
         h.shutdown().await;
@@ -256,7 +262,7 @@ async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
                 return { role = "assistant", stop_reason = "stop", content = {
                     { type = "text", text = string.rep("long summary ", 500) } } }
             end
-            C.cordis:on("compact/stalled", function(ev) STALLED = ev end)
+            C.cordis:on("compact/completed", function(ev) if ev.stalled then STALLED = ev end end)
             A:set_messages({
                 { role = "user", content = { { type = "text", text = string.rep("request ", 400) } } },
                 { role = "assistant", content = { { type = "tool_call", id = "call-1", name = "read",
@@ -264,12 +270,12 @@ async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
                 { role = "tool_result", tool_call_id = "call-1", content = {
                     { type = "text", text = string.rep("result ", 400) } } },
             })
-            A.busy = function() return true end
+            A.activity = function() return { busy = true } end
             local before = mare.json.encode(A:list_messages().data)
             local after = nil
-            C.cordis:on("compact/after", function(ev) after = ev end)
-            C.cordis:get("bus"):waterfall("context/transform", A:list_messages().data, L:current())
-            return after and after.ok == true, REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1,
+            C.cordis:on("compact/completed", function(ev) after = ev end)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = L:current() })
+            return after and after.status == "completed", REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1,
                 before == mare.json.encode(A:list_messages().data)"#,
         )
         .await;
@@ -290,7 +296,7 @@ async fn provider_usage_is_void_after_compaction() {
         exec(&h, &long_history(4)).await;
         global(&h, "K", h.service_table("compact").unwrap());
         // the provider reported a nearly full window for the current context
-        exec(&h, r#"C.cordis:get("bus"):emit("agent/message", { message = { role = "assistant", usage = { input = 90000, output = 0, cache_read = 0, cache_write = 0 } } })"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("item/completed", { item_id = "it-usage", status = "completed", item = { id = "it-usage", type = "assistant_message", message = { role = "assistant", usage = { input = 90000, output = 0, cache_read = 0, cache_write = 0 } } } })"#).await;
         let stale: i64 = eval(&h, "return K:measure()").await;
         assert!(stale >= 90000, "usage of the current context counts: {stale}");
         let (ok, fresh): (bool, i64) = eval(&h, "local r = K:run(); return r.status == 'compacted', K:measure()").await;
@@ -344,7 +350,7 @@ async fn a_model_without_a_pressure_budget_is_a_configuration_error() {
         let cfg = json!({ "plugins": { "compact": { "headroom_tokens": 99_000 } } });
         let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
-        exec(&h, r#"NOTICES = {} C.cordis:on("agent/notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
+        exec(&h, r#"NOTICES = {} C.cordis:on("notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, &long_history(3)).await;
         global(&h, "K", h.service_table("compact").unwrap());

@@ -27,7 +27,7 @@ local function stub(answer)
 		},
 	}
 	local modes = {
-		["agent/queue"] = "emit",
+		["queue/changed"] = "emit",
 		["request/prepare"] = "serial",
 		["probe/collect"] = "parallel",
 		["request/build"] = "waterfall",
@@ -92,10 +92,10 @@ describe("rpc and hooks host plugins", function()
 			end
 			return { value = "from-remote:" .. params.event }
 		end)
-		hooks:subscribe("agent/queue", { handle = make_handle() })
+		hooks:subscribe("queue/changed", { handle = make_handle() })
 		hooks:subscribe("request/prepare", { handle = make_handle() })
 		hooks:subscribe("probe/collect", { handle = make_handle() })
-		root:emit("agent/queue", { size = 2 })
+		root:emit("queue/changed", { items = {}, size = 2 })
 		expect.eq(sent[1].method, "callback.call")
 		expect.eq(sent[1].params.mode, "emit")
 		expect.eq(sent[1].params.args[1].size, 2)
@@ -142,9 +142,9 @@ describe("rpc and hooks host plugins", function()
 		local root, rpc, hooks, sent, make_handle = setup(function()
 			return nil
 		end)
-		hooks:subscribe("agent/queue", { handle = make_handle() })
+		hooks:subscribe("queue/changed", { handle = make_handle() })
 		cordis.await(rpc:disconnect(1))
-		root:emit("agent/queue", {})
+		root:emit("queue/changed", { items = {} })
 		expect.eq(#sent, 0)
 		local ok, err = pcall(rpc.provide, rpc, 1, "x", {})
 		expect.eq(ok, false)

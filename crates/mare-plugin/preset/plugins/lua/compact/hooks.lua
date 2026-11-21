@@ -114,7 +114,9 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 	-- threshold; a status hint when within 10% of it (Kimi contextBudgetReminder). A waterfall
 	-- step in the around form (`next` passes the messages on); prepended, so it runs before the
 	-- other listeners and they see the compacted context.
-	ctx:on("context/transform", function(msgs, model, next)
+	ctx:on("context/transform", function(data, ev)
+		local msgs = type(data) == "table" and data.messages or {}
+		local model = type(data) == "table" and data.model or nil
 		if cfg.auto and model and model.context_window then
 			local limit = metrics.threshold(model)
 			local used = metrics.measure(msgs)
@@ -132,6 +134,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 				if called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged") then
 					fail_backoff, retry_at = nil, 0
 					msgs = table.copy((ctx.agent --[[@as mare.AgentSpi]]):messages())
+					data = { messages = msgs, model = model }
 					S.last_compacted = metrics.estimate(msgs) + metrics.overhead(model)
 				else
 					fail_backoff =
@@ -148,7 +151,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 		end
 		-- Old tool outputs are NOT rewritten per request: that would change the request prefix
 		-- and defeat prompt caching (SPEC §5.5); they shrink only in a compaction stage.
-		return next(msgs, model)
+		return ev.next(data)
 	end, { prepend = true })
 
 	ctx:on("session/new", function()
@@ -167,11 +170,11 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 			cancel = req and req.cancel,
 			reason = "overflow",
 		})
-		return { handled = true, ok = called, res = res }
+		return { handled = true, succeeded = called, res = res }
 	end)
 
-	ctx:on("compact/after", function(ev)
-		if ev.reason ~= "auto" and ev.ok then
+	ctx:on("compact/completed", function(ev)
+		if ev.reason ~= "auto" and ev.status == "completed" then
 			reset_compaction_guard()
 			S.last_compacted = metrics.estimate((ctx.agent --[[@as mare.AgentSpi]]):messages()) + metrics.overhead()
 		end
@@ -179,12 +182,12 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 end
 
 local function setup_ui_and_command(ctx, S, metrics, compact)
-	ctx:on("compact/start", function()
+	ctx:on("compact/started", function()
 		if mare.ui.connected() then
 			mare.ui.working("Compacting conversation")
 		end
 	end)
-	ctx:on("compact/end", function(ev)
+	ctx:on("compact/completed", function(ev)
 		if not mare.ui.connected() then
 			return
 		end

@@ -1,7 +1,7 @@
 //! In-memory ring buffer storage, wire JSON encoding, epoch rotation, and eviction.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use mare_protocol::EventParams;
 use serde_json::Value;
@@ -58,16 +58,24 @@ pub(super) struct ProjectedPayload {
     active: bool,
 }
 
+/// Contract-declared tap delivery metadata synced from loaded service contracts.
+#[derive(Clone, Copy, Debug)]
+pub struct ContractTapMeta {
+    pub expose_both: bool,
+    pub scope: mare_protocol::EventScope,
+    pub delivery: mare_protocol::EventDelivery,
+    pub ignorable: bool,
+    pub retain: bool,
+}
+
 pub(super) struct EventLogState {
     pub(super) limits: EventLogLimits,
-    pub(super) public_extra: Vec<String>,
     pub(super) wire_projector: mare_shared::wire_projection::WireProjectorSlot,
     pub(super) epoch_nonce: String,
     pub(super) epoch_counter: u64,
     pub(super) session_id: Option<String>,
     pub(super) session_epoch: String,
     pub(super) next_seq: u64,
-    pub(super) active_turn_id: Option<String>,
     pub(super) tail_offset: u64,
     pub(super) total_bytes: usize,
     pub(super) entries: VecDeque<LogEntry>,
@@ -107,14 +115,12 @@ impl Default for EventLogState {
         epoch_meta.insert(session_epoch.clone(), (None, 1));
         Self {
             limits: EventLogLimits::default(),
-            public_extra: Vec::new(),
             wire_projector: mare_shared::wire_projection::WireProjectorSlot::default(),
             epoch_nonce,
             epoch_counter: 1,
             session_id: None,
             session_epoch,
             next_seq: 1,
-            active_turn_id: None,
             tail_offset: 0,
             total_bytes: 0,
             entries: VecDeque::new(),
@@ -129,8 +135,15 @@ impl Default for EventLogState {
     }
 }
 
+pub(super) fn is_external_in_map(contract_events: &HashMap<String, ContractTapMeta>, event: &str) -> bool {
+    !mare_protocol::headless::is_process_only(event)
+        && (mare_protocol::event_registry::is_protocol_event(event)
+            || contract_events.get(event).is_some_and(|m| m.expose_both))
+}
+
 pub(super) struct EventLogInner {
     pub(super) state: Mutex<EventLogState>,
+    pub(super) contract_events: RwLock<HashMap<String, ContractTapMeta>>,
     pub(super) required_gate: tokio::sync::Mutex<()>,
     pub(super) space_wake: Arc<Notify>,
 }
@@ -213,12 +226,8 @@ pub(super) fn latest_session_epoch_and_tail(st: &EventLogState, target: &Session
     }
 }
 
-pub(super) fn derive_turn_id(st: &EventLogState, event: &str, payload: &Value) -> Option<String> {
-    payload
-        .get("turn_id")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| (event != "agent/start").then(|| st.active_turn_id.clone()).flatten())
+pub(super) fn payload_turn_id(payload: &Value) -> Option<String> {
+    payload.get("turn_id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string)
 }
 
 pub(super) fn target_session_id(st: &EventLogState, target: &SessionTarget) -> Option<String> {
@@ -267,7 +276,6 @@ pub(super) fn rotate_epoch(st: &mut EventLogState, next_session_id: Option<Strin
     st.epoch_counter += 1;
     set_current_epoch(st, next_session_id);
     st.next_seq = 1;
-    st.active_turn_id = None;
     st.pending_retained.clear();
     let current_sid = st.session_id.clone();
     st.retained_by_session
@@ -363,7 +371,7 @@ pub(super) fn flush_retained_locked(st: &mut EventLogState, reserve_bytes: Optio
 }
 
 pub(super) enum CommitOutcome {
-    Committed,
+    Committed(u64),
     Full(usize),
     Dropped,
 }
@@ -414,7 +422,7 @@ pub(super) fn commit_entry_locked(
     project_payload(st, payload, cache);
     let payload = &cache.as_ref().expect("projection cache initialized").value;
     let seq = st.next_seq;
-    let turn_id = derive_turn_id(st, event, payload);
+    let turn_id = payload_turn_id(payload);
     let wire_json = match encode_wire_event(st, event, seq, turn_id.as_deref(), ignorable, payload) {
         Ok(wire) => wire,
         Err(_) => {
@@ -435,16 +443,10 @@ pub(super) fn commit_entry_locked(
     if !has_room(st, needed.saturating_add(reserved), capacity, max_bytes) {
         return CommitOutcome::Full(needed);
     }
-    if event == "agent/start" {
-        st.active_turn_id = payload.get("turn_id").and_then(Value::as_str).map(str::to_string);
-    }
 
     st.next_seq += 1;
     let offset = st.tail_offset;
     st.tail_offset += 1;
-    if event == "agent/end" {
-        st.active_turn_id = None;
-    }
 
     st.total_bytes += wire_json.len();
     st.entries.push_back(LogEntry {
@@ -471,5 +473,5 @@ pub(super) fn commit_entry_locked(
             c.wake.notify_waiters();
         }
     }
-    CommitOutcome::Committed
+    CommitOutcome::Committed(seq)
 }

@@ -36,7 +36,6 @@ return function(D)
 			if not ok_schema then
 				S.run_error = "invalid output_schema: " .. tostring(compiled)
 				S.error_kind = "invalid"
-				ctx.bus:emit("agent/error", { error = S.run_error })
 			else
 				S.compiled_output_schema = compiled
 			end
@@ -63,7 +62,6 @@ return function(D)
 		elseif not prepared then
 			S.run_error = tostring(prepare_error)
 			S.termination_reason = "error"
-			ctx.bus:emit("agent/error", { error = S.run_error })
 		else
 			-- Own the entire admission callback scope without placing an opaque token in
 			-- the public policy payload. Cancellation closes nested provider preparation too.
@@ -77,7 +75,6 @@ return function(D)
 			elseif not readiness or readiness.decision ~= "allow" then
 				S.run_error = (readiness and readiness.reason) or "request readiness was not approved"
 				S.termination_reason = "error"
-				ctx.bus:emit("agent/error", { error = S.run_error })
 			end
 		end
 	end
@@ -105,7 +102,6 @@ return function(D)
 		end
 		if not lease then
 			S.run_error = lease_error or "request readiness was not approved"
-			ctx.bus:emit("agent/error", { error = S.run_error })
 			return nil
 		end
 		return lease
@@ -163,7 +159,6 @@ return function(D)
 			if not ok_out then
 				S.run_error = "output schema validation failed: " .. tostring(parsed)
 				S.error_kind = "invalid_output"
-				ctx.bus:emit("agent/error", { error = S.run_error })
 			else
 				S.structured = parsed
 			end

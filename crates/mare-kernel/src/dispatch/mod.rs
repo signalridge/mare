@@ -3,6 +3,7 @@
 
 pub(crate) mod baseline;
 pub(crate) mod bus;
+pub(crate) mod contract_events;
 pub(crate) mod contract_prims;
 pub mod contracts;
 pub(crate) mod events;

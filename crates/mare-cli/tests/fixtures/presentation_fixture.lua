@@ -9,7 +9,7 @@ return {
 	apply = function(ctx)
 		local turn_ended = false
 		local turn_tx, turn_rx = mare.task.channel()
-		ctx:on("agent/end", function()
+		ctx:on("turn/completed", function()
 			local p = mare.env("PRESENTATION_SESSION_REPORT")
 			if p then
 				mare.fs.write(p, mare.json.encode(ctx.session:info()))
@@ -20,7 +20,7 @@ return {
 		local slow_done_tx, slow_done_rx = mare.task.channel()
 		local cancel_seq, cancel_barrier = 0, nil
 		local pending_cancel_requests = {}
-		ctx:on("ui/presentation-render-done", function(ev)
+		ctx:on("ui/presentation-render-completed", function(ev)
 			local req_id = ev and ev.request_id
 			local entry = req_id and pending_cancel_requests[req_id]
 			if

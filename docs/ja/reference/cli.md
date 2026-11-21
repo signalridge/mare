@@ -43,7 +43,7 @@ Options:
       --json
           Shorthand for --mode json
       --stream-deltas
-          With --json: also emit the streaming deltas (`agent/stream`, `agent/tool-update`); without it the stream is item level (starts, messages, tool calls, usage)
+          With --json: also emit the streaming deltas (`item/delta`); without it the stream is item level (starts, messages, tool calls, usage)
       --output-schema <FILE>
           JSON Schema file that the final assistant output must conform to (headless runs: -p / --json)
       --rpc

@@ -44,7 +44,7 @@ async fn waterfall_checked_stops_on_listener_error() {
         .await
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn once_listeners_timers_and_task_errors_reach_the_ui() {
     tokio::task::LocalSet::new().run_until(once_timers_inner()).await
 }
@@ -99,7 +99,7 @@ async fn once_timers_inner() {
 
 /// The timers a schedule plugin builds on (SPEC §3 kernel, §5.3 `schedule`): the handle cancels
 /// one, and unloading the plugin stops the rest.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn timers_stop_when_aborted_or_when_their_plugin_is_disposed() {
     tokio::task::LocalSet::new().run_until(timers_stop_inner()).await
 }
@@ -123,9 +123,9 @@ async fn timers_stop_inner() {
         k.lua().load("return mare._a, mare._b").eval().unwrap()
     }
     async fn wait_until(k: &Kernel, f: impl Fn((i64, i64)) -> bool) {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(crate::common::WAIT_SECS);
+        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(crate::common::WAIT_SECS);
         while !f(count(k)) {
-            assert!(std::time::Instant::now() < end, "timers stuck at {:?}", count(k));
+            assert!(tokio::time::Instant::now() < end, "timers stuck at {:?}", count(k));
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     }
@@ -141,7 +141,7 @@ async fn timers_stop_inner() {
     assert_eq!(count(&k), (a, b), "disposing the plugin stops its timers");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_policy_listener_without_timeout_ms_gets_the_default_and_denies() {
     tokio::task::LocalSet::new().run_until(policy_default_inner()).await
 }
@@ -157,6 +157,12 @@ async fn policy_default_inner() {
     };
     lua::install(&l, &env).unwrap();
     let k = Kernel::new(l, serde_json::json!({ "policy_timeout_ms": 200 })).unwrap();
+    let contracts: mlua::Table = k
+        .lua()
+        .load(r#"return { agent = { methods = {}, events = { ["step-ready"] = { mode = "policy" } } } }"#)
+        .eval()
+        .unwrap();
+    k.install_service_contracts(contracts).unwrap();
     let def = k
         .load_def(&src(
             "slow",
@@ -167,7 +173,7 @@ async fn policy_default_inner() {
         .unwrap();
     k.set_defs(vec![def]);
     k.start().await.unwrap();
-    let t0 = std::time::Instant::now();
+    let t0 = tokio::time::Instant::now();
     let v = k.policy("agent/step-ready", mlua::MultiValue::new()).await.unwrap();
     assert_eq!(v.get::<String>("decision").unwrap(), "deny");
     assert!(v.get::<String>("reason").unwrap().contains("timed out after 200ms"));
@@ -248,8 +254,28 @@ async fn process_only_events_reach_every_listener_once_and_no_tap() {
 async fn listener_calls_of_every_dispatch_mode_are_timed_and_failures_reported() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let k = kernel();
-            k.set_config(serde_json::json!({ "slow_callback_ms": 0 }));
+            let l = lua::new_lua().unwrap();
+            let env = Env {
+                cwd: std::env::current_dir().unwrap(),
+                mode: Mode::Child,
+                ui: UiShared::new(),
+                config: Default::default(),
+                args: serde_json::Value::Null,
+            };
+            lua::install(&l, &env).unwrap();
+            let k = Kernel::new(l, serde_json::json!({ "slow_callback_ms": 0 })).unwrap();
+            let contracts: mlua::Table = k
+                .lua()
+                .load(
+                    r#"return {
+                        agent = { methods = {}, events = { ["step-ready"] = { mode = "policy" } } },
+                        tools = { methods = {} },
+                        tool = { owner = "tools", events = { rewrite = { mode = "rewrite" } } },
+                    }"#,
+                )
+                .eval()
+                .unwrap();
+            k.install_service_contracts(contracts).unwrap();
             let def = k
                 .load_def(&src(
                     "hook_probe",
@@ -323,8 +349,9 @@ async fn a_listener_failure_reaches_no_public_event() {
                 .unwrap();
             k.set_defs(vec![def]);
             k.start().await.unwrap();
-            let mut cursor =
-                k.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
+            let mut cursor = k.open_cursor(std::sync::Arc::new(|e| {
+                mare_protocol::event_registry::is_protocol_event(e).then_some(true)
+            }));
             k.emit_json("test/leak", serde_json::json!({})).await;
             tokio::task::yield_now().await;
             assert!(cursor.failure().borrow().is_none());

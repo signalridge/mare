@@ -67,13 +67,13 @@ impl Pressure {
                     finished_res = nil
                     __PREPARE__
                     ctx:spawn(function()
-                        ctx.bus:emit("agent/start", {turn_id=tid,text=text})
-                        ctx.bus:emit("agent/notice", {level="info",text="pressure-block:" .. string.rep("x",524288)})
-                        for i=1,__NOTICE_COUNT__ do ctx.bus:emit("agent/notice", {level="info",text="pressure:" .. i}) end
+                        ctx.bus:emit("turn/started", {turn_id=tid,trigger="prompt",text=text})
+                        ctx.bus:emit("notice", {level="info",text="pressure-block:" .. string.rep("x",524288)})
+                        for i=1,__NOTICE_COUNT__ do ctx.bus:emit("notice", {level="info",text="pressure:" .. i}) end
                         mare.http.request({ url = __FLOOD_BARRIER__, timeout_ms = 15000 })
                         local message = {id="pressure-final",role="assistant",content=mare.json.array({{type="text",text="pressure-done"}})}
-                        ctx.bus:emit("agent/message", {message=message})
-                        ctx.bus:emit("agent/end", {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"})
+                        ctx.bus:emit("item/completed", {turn_id=tid,item_id="pressure-final",status="completed",item={id="pressure-final",type="assistant_message",message=message}})
+                        ctx.bus:emit("turn/completed", {turn_id=tid,status="completed",text="pressure-done",usage={},termination_reason="completed"})
                         finished_res = {turn_id=tid,status="completed",text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed",started_at=0}
                         active_turn = nil
                         done_tx:send(finished_res)
@@ -208,7 +208,7 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
             );
         }
         match record["type"].as_str().unwrap() {
-            "agent/notice" => {
+            "notice" => {
                 notices += 1;
                 if let Some(number) = record["data"]["text"].as_str().unwrap().strip_prefix("pressure:") {
                     let number: usize = number.parse().unwrap();
@@ -222,7 +222,7 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
                 skipped += record["data"]["count"].as_u64().unwrap() as usize;
                 dropped = Some(index);
             }
-            "agent/message" => {
+            "item/completed" if record["data"]["item"]["type"] == "assistant_message" => {
                 assert!(message.is_none());
                 message = Some(index);
             }
@@ -243,7 +243,7 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
     assert!(dropped.unwrap() < message.unwrap(), "Dropped must precede the required message");
     assert_eq!(records.last().unwrap()["type"], "settled");
     assert_eq!(records.last().unwrap()["data"]["text"], "pressure-done");
-    assert_eq!(records.iter().filter(|r| r["type"] == "agent/end").count(), 1);
+    assert_eq!(records.iter().filter(|r| r["type"] == "turn/completed").count(), 1);
     assert_eq!(records.iter().filter(|r| r["type"] == "settled").count(), 1);
 }
 
@@ -339,8 +339,7 @@ fn flood_barrier_drop_does_not_hang_when_wakeup_connect_fails() {
             "--nocapture",
         ])
         .env(CHILD_ENV, "1")
-        .output()
-        .expect("spawn fd exhaustion child");
+        .run_output();
     assert!(
         output.status.success(),
         "fd exhaustion child failed ({}):\nstdout:\n{}\nstderr:\n{}",
@@ -376,8 +375,7 @@ fn nofile_guard_restores_rlimit_on_panic() {
     let output = std::process::Command::new(exe)
         .args(["--exact", "suite::frontends::headless_pressure::nofile_guard_restores_rlimit_on_panic", "--nocapture"])
         .env(CHILD_ENV, "1")
-        .output()
-        .expect("spawn NofileGuard panic child");
+        .run_output();
     assert!(
         output.status.success(),
         "NofileGuard panic child failed ({}):\nstdout:\n{}\nstderr:\n{}",

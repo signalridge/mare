@@ -48,12 +48,12 @@ async fn tool_round_with_a_cut_answer_is_retried_saved_and_resumed(wire: Wire) {
             r#"
                 RETRIES = 0
                 PRE_RETRY_DELTAS = {}
-                C.cordis:on("agent/stream", function(e)
-                    if e.type == "text_delta" and RETRIES == 0 then
+                C.cordis:on("item/delta", function(e)
+                    if e.kind == "text" and RETRIES == 0 then
                         table.insert(PRE_RETRY_DELTAS, e.delta)
                     end
                 end)
-                C.cordis:on("llm/retry", function() RETRIES = RETRIES + 1 end)
+                C.cordis:on("step/completed", function(e) if e.will_retry then RETRIES = RETRIES + 1 end end)
             "#,
         )
         .await;
@@ -286,8 +286,7 @@ fn scripted_model_refuses_the_live_override() {
         .args(["--exact", "suite::providers::agent_turns::scripted_start_under_the_live_override", "--ignored"])
         .env(LIVE_CHILD, "1")
         .env("MARE_TEST_ALLOW_LIVE", "1")
-        .output()
-        .unwrap();
+        .run_output();
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(!out.status.success(), "ScriptedModel started under MARE_TEST_ALLOW_LIVE=1:\n{text}");
     assert!(text.contains("never run with MARE_TEST_ALLOW_LIVE=1"), "failed for another reason:\n{text}");

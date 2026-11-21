@@ -287,7 +287,7 @@ return function(D)
 			::next_entry::
 		end
 		if S.queue then
-			local q = { steer = {}, follow = {} }
+			local q = { steer = mare.json.array(), follow = mare.json.array() }
 			for _, target in ipairs({ "steer", "follow" }) do
 				for _, e in ipairs(S.queue[target] or {}) do
 					if not consumed[e.id] then

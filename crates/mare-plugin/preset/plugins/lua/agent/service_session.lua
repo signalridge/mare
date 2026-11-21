@@ -142,7 +142,7 @@ return function(S)
 		if attempt > cfg.request_retries then
 			A.resume_request = nil
 			notify_reset(pcall(mare.crash.finish, "req:" .. rec.request_id))
-			ctx.bus:emit("agent/notice", {
+			ctx.bus:emit("notice", {
 				level = "warning",
 				text = ("the last request was interrupted %d times; not retried automatically — /continue or a new prompt"):format(
 					prev
@@ -321,6 +321,10 @@ return function(S)
 		return A.persist_error or (A.persist_inflight > 0 and "session persistence in progress" or nil)
 	end
 	function agent.get(_, _)
+		local handled, routed = S.route_frontend("get")
+		if handled then
+			return routed
+		end
 		local m = ctx.llm:current()
 		local extra, extra_errors = D.activity.extras()
 		return {

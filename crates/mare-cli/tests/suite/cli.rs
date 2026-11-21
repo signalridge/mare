@@ -2,9 +2,9 @@
 //! exec/tests/suite/prompt_stdin.rs), headless output and signals, RPC input limits, config
 //! warnings, `--set` validation, `mare doctor` colour / JSON, version and completion.
 
-use std::io::Read;
 use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
+use std::time::Duration;
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -20,12 +20,12 @@ fn headless(home: &std::path::Path, args: &[&str], stdin: Option<&[u8]>) -> (Opt
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     c.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child = c.spawn().unwrap();
+    let mut child = ChildGroup::spawn(&mut c).unwrap();
     if let Some(data) = stdin {
-        let mut w = child.stdin.take().unwrap();
+        let mut w = child.0.stdin.take().unwrap();
         w.write_all(data).unwrap();
     }
-    let out = child.wait_with_output().unwrap();
+    let out = wait_output_timeout(child, DEFAULT_CMD_TIMEOUT);
     (
         out.status.code(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -66,23 +66,17 @@ fn piped_stdin_is_appended_read_with_dash_or_alone_and_empty_input_is_handled() 
 #[test]
 fn a_stdin_pipe_without_eof_does_not_hang_a_prompt_argument() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["-p", "--model", "faux/echo", "--no-session", "hello"])
+    let mut cmd = mare_cmd();
+    cmd.args(["-p", "--model", "faux/echo", "--no-session", "hello"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let _keep_open = child.stdin.take().unwrap();
-    let t0 = std::time::Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        assert!(t0.elapsed() < std::time::Duration::from_secs(30), "the run waited for stdin forever");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let mut out = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        .stderr(Stdio::piped());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let _keep_open = child.0.stdin.take().unwrap();
+    let out = wait_output_timeout(child, Duration::from_secs(30));
+    let out = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.trim_end(), "echo: hello");
 }
 
@@ -95,32 +89,23 @@ fn headless_stops_quietly_when_stdout_is_closed() {
     let script = home.path().join("faux.json");
     // a slow, long stream: the run would take ~20 s if it kept going for nobody
     std::fs::write(&script, json!([{ "text": "x".repeat(2000), "delay_ms": 10 }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--json", "--model", "faux/echo", "--no-session", "go"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--json", "--model", "faux/echo", "--no-session", "go"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut out = BufReader::new(child.stdout.take().unwrap());
+        .stderr(Stdio::piped());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut out = BufReader::new(child.0.stdout.take().unwrap());
     let mut first = String::new();
     out.read_line(&mut first).unwrap();
     assert!(first.contains("\"session\""), "{first}");
     drop(out); // the reader goes away, like `head -1`
-    let t0 = std::time::Instant::now();
-    let status = loop {
-        if let Some(s) = child.try_wait().unwrap() {
-            break s;
-        }
-        assert!(t0.elapsed() < std::time::Duration::from_secs(15), "kept running after stdout closed");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
-    let mut err = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
-    assert_eq!(status.code(), Some(141), "{err}");
+    let out = wait_output_timeout(child, Duration::from_secs(15));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(141), "{err}");
     assert!(!err.contains("panicked") && !err.contains("crash"), "{err}");
     assert!(!home.path().join("state/crashes").exists(), "no crash report");
 }
@@ -137,28 +122,22 @@ fn headless_sigterm_ends_the_run() {
             .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--json", "--model", "faux/echo", "--no-session", "--yolo", "go"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--json", "--model", "faux/echo", "--no-session", "--yolo", "go"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    let child = ChildGroup::spawn(&mut cmd).unwrap();
     let t0 = std::time::Instant::now();
     while !home.path().join("started").exists() {
         assert!(t0.elapsed() < std::time::Duration::from_secs(30), "the command never started");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-    let t0 = std::time::Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        assert!(t0.elapsed() < std::time::Duration::from_secs(15), "SIGTERM didn't end the run");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let out = child.wait_with_output().unwrap();
+    unsafe { libc::kill(child.0.id() as i32, libc::SIGTERM) };
+    let out = wait_output_timeout(child, Duration::from_secs(15));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let last: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
     assert_eq!(last["type"], "settled", "{stdout}");
@@ -171,17 +150,16 @@ fn headless_sigterm_ends_the_run() {
 #[test]
 fn rpc_rejects_malformed_oversized_and_unknown_requests_and_keeps_going() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut w = child.stdin.take().unwrap();
-    let mut r = BufReader::new(child.stdout.take().unwrap());
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut w = child.0.stdin.take().unwrap();
+    let mut r = BufReader::new(child.0.stdout.take().unwrap());
     // responses only (skip notifications)
     let mut next = || loop {
         let mut l = String::new();
@@ -207,7 +185,7 @@ fn rpc_rejects_malformed_oversized_and_unknown_requests_and_keeps_going() {
     w.write_all(
         format!(
             "{}\n",
-            json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": "2.0" } })
+            json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": "3.0" } })
         )
         .as_bytes(),
     )
@@ -220,7 +198,7 @@ fn rpc_rejects_malformed_oversized_and_unknown_requests_and_keeps_going() {
     assert_eq!(v["id"], 10, "{v}");
     assert!(v.get("result").is_some(), "still serving after bad input: {v}");
     drop(w);
-    let _ = child.wait();
+    let _ = wait_output_timeout(child, DEFAULT_CMD_TIMEOUT);
 }
 
 /// Headless runs print configuration warnings on stderr; `--strict-config` refuses to start.
@@ -299,7 +277,7 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
                 cmd.arg("--strict-config");
             }
             cmd.args(["--set", &format!("{key}={value}"), "hi"]);
-            let output = cmd.output().unwrap();
+            let output = cmd.run_output();
             let err = String::from_utf8_lossy(&output.stderr);
             assert_eq!(output.status.code(), Some(if strict { 2 } else { non_strict_code }), "{key}: {err}");
             assert!(err.contains(warning) && err.contains("cli"), "{key}: {err}");
@@ -363,7 +341,7 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
             if strict {
                 cmd.arg("--strict-config");
             }
-            let output = cmd.arg("hi").output().unwrap();
+            let output = cmd.arg("hi").run_output();
             let err = String::from_utf8_lossy(&output.stderr);
             assert_eq!(output.status.code(), Some(if strict { 2 } else { non_strict_code }), "{var}: {err}");
             assert!(err.contains(expected) && err.contains(var), "{var}: {err}");
@@ -428,8 +406,7 @@ fn strict_config_rpc_startup_rejects_invocation_type_warnings() {
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let err = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{set_arg}: {err}");
         assert!(err.contains(expected) && err.contains("cli") && err.contains("--strict-config"), "{set_arg}: {err}");
@@ -440,8 +417,7 @@ fn strict_config_rpc_startup_rejects_invocation_type_warnings() {
         .env("MARE_REDUCE_MOTION", "oops")
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{err}");
     assert!(
@@ -475,8 +451,7 @@ fn a_nested_mare_does_not_take_the_injected_session_model_as_its_model() {
         .env("MARE_SESSION_EFFORT", "max")
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert_eq!(stdout.trim_end(), "echo: hi", "{stderr}");
@@ -539,8 +514,7 @@ fn invalid_set_values_are_usage_errors() {
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert_eq!(out.status.code(), Some(2));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let last: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
@@ -560,8 +534,7 @@ fn sandbox_status_requires_a_self_test_only_when_requested() {
             .env("MARE_SANDBOX_DIR", home.path().join("not-installed"))
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(out.status.code(), Some(expected), "{text}; stderr={:?}", out.stderr);
         assert!(text.contains("setup: not installed"), "{text}");
@@ -581,8 +554,7 @@ fn doctor_has_no_colour_off_a_terminal_and_a_json_mode() {
             .env("NO_COLOR", "1")
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let text = run(&[]);
@@ -595,7 +567,7 @@ fn doctor_has_no_colour_off_a_terminal_and_a_json_mode() {
 
 #[test]
 fn version_is_long_and_completion_scripts_are_generated() {
-    let out = mare_cmd().arg("--version").output().unwrap();
+    let out = mare_cmd().arg("--version").run_output();
     let v = String::from_utf8_lossy(&out.stdout);
     assert!(v.contains("commit:") && v.contains("target:"), "{v}");
     let head = fixture_git(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
@@ -606,11 +578,11 @@ fn version_is_long_and_completion_scripts_are_generated() {
         let expected = String::from_utf8_lossy(&head.stdout).trim().to_string();
         assert!(v.contains(&format!("commit: {expected}")), "the binary must report its source revision: {v}");
     }
-    let out = mare_cmd().args(["completion", "bash"]).output().unwrap();
+    let out = mare_cmd().args(["completion", "bash"]).run_output();
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("_mare"), "bash completion");
     // --timeout is for headless runs only
-    let out = mare_cmd().args(["--rpc", "--timeout", "5s"]).stdin(Stdio::null()).output().unwrap();
+    let out = mare_cmd().args(["--rpc", "--timeout", "5s"]).stdin(Stdio::null()).run_output();
     assert_eq!(out.status.code(), Some(2));
 }
 
@@ -656,8 +628,7 @@ return {
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(help_out.status.success());
     let help = String::from_utf8_lossy(&help_out.stdout);
     assert!(help.contains("Extension CLI Flags"), "{help}");
@@ -666,52 +637,29 @@ return {
     assert!(help.contains("--plugin-str <VALUE>"), "{help}");
 
     // 2. Passing extension flags reaches runtime `flags.get` / `flags.list` via `--rpc`.
-    let mut child = mare_cmd()
-        .args(["--rpc", "--plugin-bool", "--plugin-str", "canary"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--plugin-bool", "--plugin-str", "canary"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        use std::io::{BufRead, BufReader, Write};
-        let mut w = child.stdin.take().unwrap();
-        let mut r = BufReader::new(child.stdout.take().unwrap());
-        let mut rpc_call = |id: i64, method: &str, params: Value| -> Value {
-            let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-            writeln!(w, "{line}").unwrap();
-            w.flush().unwrap();
-            loop {
-                let mut buf = String::new();
-                assert!(r.read_line(&mut buf).unwrap() > 0, "rpc closed");
-                let v: Value = serde_json::from_str(&buf).unwrap();
-                if v.get("id") == Some(&json!(id)) {
-                    return v;
-                }
-            }
-        };
-        let init = rpc_call(1, "initialize", json!({ "protocolVersion": "2.0" }));
-        assert!(init.get("result").is_some(), "{init}");
-        let res = rpc_call(2, "flags.get", json!({ "name": "plugin-bool" }));
-        assert_eq!(res["result"]["registered"], true, "{res}");
-        assert_eq!(res["result"]["value"], true, "{res}");
-        let res = rpc_call(3, "flags.get", json!({ "name": "plugin-str" }));
-        assert_eq!(res["result"]["value"], "canary", "{res}");
-        let res = rpc_call(4, "flags.get", json!({ "name": "init-mode" }));
-        assert_eq!(res["result"]["value"], "fast", "{res}");
-        let res = rpc_call(5, "flags.get", json!({ "name": "missing-flag" }));
-        assert_eq!(res["result"]["registered"], false, "{res}");
-        assert!(res["result"].get("value").is_none(), "{res}");
-        let list = rpc_call(6, "flags.list", json!({}));
-        let names: Vec<&str> =
-            list["result"]["flags"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
-        assert_eq!(names, vec!["init-mode", "plugin-bool", "plugin-str"]);
-        let _ = rpc_call(7, "shutdown", json!({}));
-    }
-    let status = child.wait().unwrap();
-    assert!(status.success(), "{status}");
+        .stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0" }), |_| json!(null));
+    assert!(init.get("result").is_some(), "{init}");
+    let res = rpc.call_raw("flags.get", json!({ "name": "plugin-bool" }), |_| json!(null));
+    assert_eq!(res["result"]["registered"], true, "{res}");
+    assert_eq!(res["result"]["value"], true, "{res}");
+    let res = rpc.call_raw("flags.get", json!({ "name": "plugin-str" }), |_| json!(null));
+    assert_eq!(res["result"]["value"], "canary", "{res}");
+    let res = rpc.call_raw("flags.get", json!({ "name": "init-mode" }), |_| json!(null));
+    assert_eq!(res["result"]["value"], "fast", "{res}");
+    let res = rpc.call_raw("flags.get", json!({ "name": "missing-flag" }), |_| json!(null));
+    assert_eq!(res["result"]["registered"], false, "{res}");
+    assert!(res["result"].get("value").is_none(), "{res}");
+    let list = rpc.call_raw("flags.list", json!({}), |_| json!(null));
+    let names: Vec<&str> =
+        list["result"]["flags"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+    assert_eq!(names, vec!["init-mode", "plugin-bool", "plugin-str"]);
+    rpc.shutdown_and_wait();
 
     // 3. `--no-plugins` does not discover user flags, so `--plugin-bool` fails as unknown.
     let (code, _, err) = headless(home.path(), &["--no-plugins", "--plugin-bool", "hi"], None);
@@ -730,8 +678,7 @@ return {
         .args(["-C", proj.to_str().unwrap(), "--proj-only", "--json", "-p", "--model", "faux/echo", "hi"])
         .env("MARE_HOME", home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert_eq!(denied.status.code(), Some(2));
     let approved = mare_cmd()
         .args([
@@ -747,8 +694,7 @@ return {
         ])
         .env("MARE_HOME", home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(approved.status.success(), "{}", String::from_utf8_lossy(&approved.stderr));
 }
 
@@ -795,8 +741,7 @@ fn extension_cli_flags_reject_missing_values_type_errors_and_emit_settled_on_jso
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert_eq!(out.status.code(), Some(2), "args={args:?}");
         let stdout = String::from_utf8_lossy(&out.stdout);
         let settled: Value = serde_json::from_str(stdout.lines().last().unwrap_or(""))
@@ -820,7 +765,7 @@ fn token_rotate_creates_0600_token_and_rotates_without_printing_secret() {
         for (k, v) in extra_env {
             cmd1.env(k, v);
         }
-        let out1 = cmd1.output().unwrap();
+        let out1 = cmd1.run_output();
         assert!(out1.status.success(), "{}", String::from_utf8_lossy(&out1.stderr));
         let tok1 = std::fs::read_to_string(&token_path).unwrap();
         assert_eq!(tok1.len(), 43);
@@ -839,7 +784,7 @@ fn token_rotate_creates_0600_token_and_rotates_without_printing_secret() {
         for (k, v) in extra_env {
             cmd2.env(k, v);
         }
-        let out2 = cmd2.output().unwrap();
+        let out2 = cmd2.run_output();
         assert!(out2.status.success(), "{}", String::from_utf8_lossy(&out2.stderr));
         let tok2 = std::fs::read_to_string(&token_path).unwrap();
         assert_eq!(tok2.len(), 43);
@@ -862,7 +807,7 @@ fn token_rotate_creates_0600_token_and_rotates_without_printing_secret() {
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
-        let out = cmd.output().unwrap();
+        let out = cmd.run_output();
         assert!(!out.status.success(), "expected refusal, got success");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains("SANDBOX_INSUFFICIENT"), "{stderr}");
@@ -924,8 +869,7 @@ fn attached_short_cwd_approves_that_project_and_never_runs_the_current_directory
         .args([format!("-C{}", b.path().display()), "--approve".into(), "--help".into()])
         .env("MARE_HOME", home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(!a.path().join("a-ran").exists(), "the unapproved current directory's init.lua ran");
     assert!(b.path().join("b-ran").exists(), "the approved -C project was not the one evaluated");
@@ -946,8 +890,7 @@ fn non_utf8_cwd_args_do_not_panic_in_startup_or_parse_error() {
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!stderr.contains("panicked"), "panic on {arg:?}: {stderr}");
         assert!(out.status.success(), "expected exit 0 for {arg:?} --help, got {:?}: {stderr}", out.status.code());
@@ -962,8 +905,7 @@ fn non_utf8_cwd_args_do_not_panic_in_startup_or_parse_error() {
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("panicked"), "panic on --json parse error: {stderr}");
     assert_eq!(out.status.code(), Some(2), "expected usage error exit 2, got {:?}: {stderr}", out.status.code());
@@ -984,8 +926,7 @@ fn mare_plugins_follows_the_global_flags() {
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let dump: Value = serde_json::from_slice(&out.stdout).unwrap();
         dump.as_array().unwrap().iter().filter_map(|r| r["id"].as_str().map(str::to_owned)).collect()

@@ -141,7 +141,7 @@ function M.create(ctx, cfg, S)
 	function m.check_model(model)
 		local _, err = m.budgets(model)
 		if err then
-			ctx.bus:emit("agent/notice", { level = "error", text = err })
+			ctx.bus:emit("notice", { level = "error", text = err })
 			if mare.ui.connected() then
 				ui.notify(err, "error")
 			end

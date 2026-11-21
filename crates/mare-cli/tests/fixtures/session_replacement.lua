@@ -24,7 +24,7 @@ return {
       child = function() return nil end,
       children = function() return {} end,
       short_id = function(_, id) return id end,
-      open_transcript = function() end,
+      load_transcript = function() end,
       create = function()
         open("stub-")
         return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }

@@ -280,8 +280,9 @@ return function(D)
 				end
 			end
 			local msgs = (ctx.agent --[[@as mare.AgentSpi]]):messages()
+			local source_unknown = false
 			if requested and not source_model and #msgs > 0 then
-				ctx.bus:emit_checked("llm/model-changing", { model = D.follow.llm():current(), source_unknown = true })
+				source_unknown = true
 			end
 			if not requested or rec or source_model then
 				restoring_model = true
@@ -309,12 +310,10 @@ return function(D)
 					if not restored then
 						warn("session model not restored: " .. tostring(err))
 						if requested then
-							ctx.bus:emit_checked(
-								"llm/model-changing",
-								{ model = D.follow.llm():current(), source_unknown = true }
-							)
+							source_unknown = true
+						else
+							restored_default_model = restore_default_model()
 						end
-						restored_default_model = restore_default_model()
 					end
 				end
 				if rec and not rec.effort and not requested and not restored_default_model then
@@ -336,7 +335,11 @@ return function(D)
 				-- CLI/child overrides must pass the same budget gate as Lua and RPC.
 				-- Failure leaves the restored model in place and blocks startup requests.
 				restoring_model = false
-				critical_call(llm_spi().select_model, llm_spi(), requested, { save = false, checked = true })
+				critical_call(llm_spi().select_model, llm_spi(), requested, {
+					save = false,
+					checked = true,
+					source_unknown = source_unknown or nil,
+				})
 			end
 		end
 	end

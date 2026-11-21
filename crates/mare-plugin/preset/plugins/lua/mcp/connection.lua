@@ -86,15 +86,18 @@ return function(D)
 			end
 		end
 	end
-	ctx:on("agent/turn-start", function()
+	ctx:on("step/started", function()
 		in_turn = true
 	end)
-	ctx:on("agent/turn-end", function()
+	ctx:on("step/completed", function(ev)
+		if ev and ev.will_retry then
+			return
+		end
 		in_turn = false
 		flush_tool_updates()
 	end)
-	-- Failed or interrupted requests can exit without an agent/turn-end.
-	ctx:on("agent/end", function()
+	-- Failed or interrupted requests can exit without a non-retry step/completed.
+	ctx:on("turn/completed", function()
 		cancel_inputs()
 		in_turn = false
 		flush_tool_updates()

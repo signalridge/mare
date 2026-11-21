@@ -1,10 +1,10 @@
 # RPC 参考
 
-`mare --rpc` 的全部方法、通知和回调，取自 `mare rpc schema`。字段名使用 camelCase。会话如何经 RPC 运行以及示例见 [JSON-RPC](../integrate/rpc.md)。
+`mare --rpc` 的全部方法、通知和回调，取自 `mare rpc schema`。字段名以各条目 schema 为准（信封与握手字段使用 camelCase；`session_id`、`registration_id` 与契约服务方法使用 snake_case）。会话如何经 RPC 运行以及示例见 [JSON-RPC](../integrate/rpc.md)。
 
 > 本页由 `scripts/gen_docs.py` 从代码生成，请勿手工修改。说明文字来自代码，保持英文。
 
-协议版本: **2.3**
+协议版本: **3.0**
 
 ## 方法（客户端 → mare）
 
@@ -398,6 +398,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `session_id` | `string \| null` |  | session id to subscribe to (when omitted, updates the filter on the connection's current session) |
 | `session_epoch` | `string \| null` |  | last observed `session_epoch`; mismatches fall back to `mode = "baseline"` |
 | `last_seq` | `integer \| null` |  | last delivered `seq` within `session_epoch` for resumptive replay |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
 | `include` | `string[] \| null` |  |  |
 | `exclude` | `string[] \| null` |  |  |
 
@@ -466,24 +467,17 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `nlink` | `integer` |  |  |
 | `size` | `integer` | 是 |  |
 
-#### `fs.unwatch`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `watchId` | `string` | 是 |  |
-
-结果: `FsUnwatchResult`
-
 #### `fs.watch`
-
-Connection-scoped policy-filtered file/tree watch (emits `fs/changed` notifications; cleaned up on disconnect).
-Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `path` | `string` | 是 |  |
 
-结果: `FsWatchResult`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
 
 #### `fs.write`
 
@@ -504,7 +498,8 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `event` | `string` | 是 |  |
 | `prepend` | `boolean` |  |  |
-| `priority` | `integer` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"handle"[]` | 是 |  |
 
@@ -520,7 +515,7 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"callbacks": false, "ui": false, "approvals": false, "elicitation": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -869,6 +864,7 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
 | `describe` | `boolean` |  | return per-key metadata (`effective`, `default`, `source`, `description`, `redacted`, …) instead of bare values (default `false`) |
 
@@ -878,9 +874,10 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `values` | `object` | 是 | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### peer
 
@@ -975,16 +972,10 @@ take it over via the `peer/inbound` event. Never an approval.
 | `defaultModel` | `string \| null` |  |  |
 | `models` | `ProviderModelSpec[]` | 是 |  |
 | `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 结果: `ProviderRegistration`
-
-#### `providers.unregister`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-
-结果: `ProviderUnregisterResult`
 
 ### query
 
@@ -1027,16 +1018,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 ### services
 
-#### `services.call`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `service` | `string` | 是 |  |
-| `method` | `string` | 是 |  |
-| `arguments` | `any` |  | (default `{}`) |
-
-结果: `any`
-
 #### `services.list`
 
 无参数。
@@ -1050,16 +1031,10 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `name` | `string` | 是 |  |
 | `methods` | `map&lt;string, MethodSpec&gt;` | 是 |  |
 | `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 结果: `Registration`
-
-#### `services.unregister`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-
-结果: `UnregisterResult`
 
 ### session
 
@@ -1376,7 +1351,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 无参数。
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### spill
 
@@ -1452,7 +1427,11 @@ Strict JSON preserves null and empty containers; deletion requires `null` and re
 
 #### `state.get`
 
-无参数。
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 结果: `object`
 
@@ -1805,18 +1784,10 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `tools` | `ToolSpec[]` | 是 |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 结果: `ToolsRegisterResult`
-
-#### `tools.unregister`
-
-`tools.unregister` (host → mare)
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `ids` | `string[]` | 是 |  |
-
-结果: `ToolsUnregisterResult`
 
 ### ui
 
@@ -1900,6 +1871,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `selectId` | `string` | 是 |  |
 | `index` | `integer ≥ 0` | 是 | 0-based item index |
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
@@ -2000,6 +1972,30 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 结果: `mare.WebSearchResult`
 
+### workspace
+
+#### `workspace.get`
+
+`workspace.get` params (`SPEC §5.8.1`).
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cwd` | `string` | 是 |  |
+
+结果: `WorkspaceGetResult`
+
+#### `workspace.set_trust`
+
+`workspace.set_trust` params (`SPEC §5.8.1`).
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cwd` | `string` | 是 |  |
+| `trusted` | `boolean` | 是 |  |
+| `save` | `boolean \| null` |  |  |
+
+结果: `object`
+
 ## 通知（mare → 客户端）
 
 ### `$/cancelRequest`
@@ -2024,7 +2020,7 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `type` | `string` | 是 | kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end` |
+| `type` | `string` | 是 | kernel event name, e.g. `turn/started`, `item/delta`, `item/completed`, `turn/completed` |
 | `session_id` | `string \| null` |  | session the event belongs to |
 | `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
 | `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |
@@ -2074,20 +2070,6 @@ with `mode = "baseline"`, and immediately after `lagged` when a live cursor is e
 | `retained` | `object` |  | Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions). (default `{}`) |
 | `parts` | `string[]` |  | Baseline parts available to page via `baseline.read` (e.g. `["entries", "active_items"]`). (default `[]`) |
 
-### `status/changed`
-
-`status/changed` (mare → host): the unified agent state of SPEC §5.10.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `state` | `string` | 是 | idle \| working \| blocked |
-| `message` | `string` |  | what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?") (default `""`) |
-| `session` | `StatusSession` |  | (default `{"session_id": null, "path": null, "resume": null}`) |
-| `cwd` | `string \| null` |  |  |
-| `model` | `string \| null` |  |  |
-| `pid` | `integer \| null` |  |  |
-| `seq` | `integer ≥ 0` | 是 | strictly increasing; drop updates with a lower seq than the last one seen |
-
 ### `stream.failed`
 
 `event` notification params — exactly one `mare -p --json` line.
@@ -2116,18 +2098,18 @@ An event stream is incomplete and this connection will close.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `document_id` | `string` | 是 |  |
+| `documentId` | `string` | 是 |  |
 | `source` | `string` | 是 |  |
 | `revision` | `integer ≥ 0` | 是 |  |
 | `generation` | `integer ≥ 0` | 是 |  |
-| `session_id` | `string \| null` |  |  |
-| `session_generation` | `string \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
+| `session_epoch` | `string \| null` |  |  |
 | `pending` | `integer ≥ 0` | 是 |  |
 | `enhanced` | `boolean` | 是 |  |
-| `supports_artifact_images` | `boolean` | 是 |  |
+| `supportsArtifactImages` | `boolean` | 是 |  |
 | `diagnostic` | `string \| null` |  |  |
 | `node` | `any` | 是 | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
-| `expanded_node` | `any` | 是 | Same Markdown document with each enhanced fence followed by its complete source. |
+| `expandedNode` | `any` | 是 | Same Markdown document with each enhanced fence followed by its complete source. |
 
 ### `ui.notify`
 
@@ -2179,21 +2161,15 @@ An event stream is incomplete and this connection will close.
 
 ## 通知（客户端 → mare）
 
-### `provider.stream_delta`
+### `callback.update`
+
+`callback.update`: client → server notification streaming a partial update for an in-flight
+`callback.call` request identified by `id` (A7-1a, SPEC §5.8.1).
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `streamId` | `string` | 是 |  |
-| `event` | `any` | 是 |  |
-
-### `tool.update`
-
-`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `callId` | `string` | 是 | Active `tool.call` identifier from [`ToolCallParams::call_id`]. |
-| `partial` | `ToolUpdatePartial` | 是 | Incremental update payload matching `tctx.update(partial)` / `agent/tool-update` (for example `{"output": "..."}`). |
+| `id` | `RequestId` | 是 |  |
+| `partial` | `any` | 是 |  |
 
 ## 回调（mare → 客户端的请求）
 
@@ -2235,6 +2211,7 @@ checked against its result schema.
 | `session_id` | `string \| null` |  |  |
 | `turn_id` | `string \| null` |  |  |
 | `call_id` | `string \| null` |  |  |
+| `caller_id` | `string \| null` |  |  |
 | `arguments` | `any` | 是 |  |
 
 结果: `any`
@@ -2255,44 +2232,6 @@ checked against its result schema.
 | `_meta` | `any` |  |  |
 
 结果: `McpElicitationResult`
-
-### `provider.stream`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `registrationId` | `string` | 是 |  |
-| `provider` | `string` | 是 |  |
-| `streamId` | `string` | 是 |  |
-| `request` | `any` | 是 |  |
-
-结果: `object`
-
-### `service.call`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `registration_id` | `string` | 是 |  |
-| `service` | `string` | 是 |  |
-| `method` | `string` | 是 |  |
-| `arguments` | `any` | 是 |  |
-| `caller_id` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
-| `session_id` | `string \| null` |  | The session a session-scoped call is bound to. |
-
-结果: `any`
-
-### `tool.call`
-
-`tool.call` (mare → host)
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `name` | `string` | 是 |  |
-| `callId` | `string` | 是 |  |
-| `arguments` | `any` |  |  |
-| `idempotencyKey` | `string \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-
-结果: `ToolCallResult`
 
 ### `ui.confirm`
 

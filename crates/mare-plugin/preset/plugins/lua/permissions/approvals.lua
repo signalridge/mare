@@ -153,7 +153,7 @@ return function(D)
 	end)
 
 	-- approvals for "this turn" end with the turn
-	ctx:on("agent/end", function()
+	ctx:on("turn/completed", function()
 		D.bump_policy_revision()
 		P.approved.turn = {}
 		for k in pairs(pending) do
@@ -331,9 +331,10 @@ return function(D)
 		end
 		return res
 	end
-	-- `tool/after` is an around waterfall (result, call, operation — types/mare/events.lua; emitters
-	-- pass all three): the hinted result goes on to the later listeners.
-	ctx:on("tool/after", function(res, call, operation, next)
-		return next(after_tool(res, call), call, operation)
+	-- `tool/after` is an around waterfall (`{ result, call, operation }`, `ev.next(data)`):
+	-- the hinted result goes on to the later listeners.
+	ctx:on("tool/after", function(data, ev)
+		data.result = after_tool(data.result, data.call)
+		return ev.next(data)
 	end)
 end

@@ -64,7 +64,7 @@ fn doctor(home: &std::path::Path, envs: &[(&str, &str)]) -> String {
     for (k, v) in envs {
         c.env(k, v);
     }
-    let out = c.output().unwrap();
+    let out = c.run_output();
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
@@ -352,11 +352,11 @@ async fn status_is_working_while_sub_agents_and_workflows_run() {
             &h,
             r#"local seen = {}
                C.cordis:on("status/changed", function(s) seen[#seen + 1] = s.state .. "|" .. s.message end)
-               C.cordis:get("bus"):emit("agent/child-start", { id = 7, label = "explorer" })
-               C.cordis:get("bus"):emit("agent/child-end", { id = 7, ok = true })
-               C.cordis:get("bus"):emit("workflow/start", { run_id = "r1", total = 3, name = "review" })
-               C.cordis:get("bus"):emit("workflow/agent-end", { run_id = "r1" })
-               C.cordis:get("bus"):emit("workflow/end", { run_id = "r1" })
+               C.cordis:get("bus"):emit("subagent/started", { id = 7, label = "explorer" })
+               C.cordis:get("bus"):emit("subagent/completed", { id = 7, status = "completed" })
+               C.cordis:get("bus"):emit("workflow/started", { run_id = "r1", total = 3, name = "review" })
+               C.cordis:get("bus"):emit("workflow/agent-completed", { run_id = "r1" })
+               C.cordis:get("bus"):emit("workflow/completed", { run_id = "r1" })
                mare.task.sleep(50)
                return seen"#,
         )
@@ -646,11 +646,11 @@ fn concurrent_auth_writes_from_two_processes_keep_both() {
         let mut c = mare_cmd();
         c.arg("doctor").env("MARE_HOME", home.path()).env("WRITER", who).current_dir(home.path());
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        c.spawn().unwrap()
+        ChildGroup::spawn(&mut c).unwrap()
     };
-    let (mut a, mut b) = (spawn("a"), spawn("b"));
-    a.wait().unwrap();
-    b.wait().unwrap();
+    let (a, b) = (spawn("a"), spawn("b"));
+    let _ = wait_output_timeout(a, DEFAULT_CMD_TIMEOUT);
+    let _ = wait_output_timeout(b, DEFAULT_CMD_TIMEOUT);
     let auth: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(home.path().join("config/auth.json")).unwrap()).unwrap();
     let keys = auth.as_object().unwrap();

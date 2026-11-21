@@ -322,14 +322,10 @@ return {
 			end
 			return msg
 		end
-		-- input/transform is a bus waterfall: a native listener takes part in its around form
-		-- (`next` last) and passes the transformed message on
-		ctx:on("input/transform", function(msg, next)
+		-- input/transform is a bus waterfall (`function(msg, ev)` with `ev.next(msg)`)
+		ctx:on("input/transform", function(msg, ev)
 			msg = transform(msg)
-			if type(next) == "function" then
-				return next(msg)
-			end
-			return msg
+			return ev.next(msg)
 		end)
 	end,
 }

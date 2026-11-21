@@ -29,7 +29,7 @@ async fn step_participants_preview_and_commit_atomically() {
                     disclosures = { { source = "demo.tx", text = "step disclosure " .. tostring(step.step) } },
                 }
             end, { output = "transaction" })
-            C.cordis:on("agent/turn-start", function(ev)
+            C.cordis:on("step/started", function(ev)
                 STARTS[#STARTS + 1] = { step_id = ev.step_id, turn_id = ev.turn_id, turn = ev.turn }
                 local p, err = A:step_preview("demo.state", ev.step_id)
                 local bad, bad_err = A:step_preview("demo.state", "wrong-step-id")
@@ -74,8 +74,8 @@ async fn step_participants_preview_and_commit_atomically() {
         .await;
         let r: Value = serde_json::from_str(&result_json).unwrap();
         assert_eq!(r["res_text"], "step-ok");
-        // STEP-EVT: agent/turn-start carries the step and run identity.
-        let step_id = r["starts"][0]["step_id"].as_str().expect("step_id on agent/turn-start");
+        // STEP-EVT: step/started carries the step and run identity.
+        let step_id = r["starts"][0]["step_id"].as_str().expect("step_id on step/started");
         assert_eq!(r["starts"][0]["turn_id"], r["turn_id"]);
         assert_eq!(r["previews"][0]["preview"]["count"], 1);
         assert!(r["previews"][0]["err"].is_null());
@@ -214,8 +214,10 @@ async fn disclosure_and_step_state_project_registered_secrets() {
                 r#"
                 local KEEP = mare.projection.register("{raw_secret}")
                 local emitted = {{}}
-                C.cordis:on("agent/message", function(ev)
-                    emitted[#emitted + 1] = ev.message
+                C.cordis:on("item/completed", function(ev)
+                    if ev.item and ev.item.message then
+                        emitted[#emitted + 1] = ev.item.message
+                    end
                 end)
                 local rm = A:step_participant("demo.secret", function()
                     return {{
@@ -239,7 +241,7 @@ async fn disclosure_and_step_state_project_registered_secrets() {
         let r: Value = serde_json::from_str(&result_json).unwrap();
         assert!(r["err"].is_null(), "{r}");
         let emitted_str = r["emitted"].to_string();
-        assert!(!emitted_str.contains(raw_secret), "secret leaked in agent/message: {emitted_str}");
+        assert!(!emitted_str.contains(raw_secret), "secret leaked in item/completed: {emitted_str}");
         let msgs_str = r["msgs"].to_string();
         assert!(!msgs_str.contains(raw_secret), "secret leaked in A.messages: {msgs_str}");
         let state_str = r["state"].to_string();

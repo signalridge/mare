@@ -24,8 +24,7 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let events: Vec<Value> = String::from_utf8(out.stdout)
         .unwrap()
@@ -35,10 +34,23 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
     assert!(events.iter().all(|e| e["type"].is_string() && e.get("data").is_some()), "every event is {{type, data}}");
     let names: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
     let at = |n: &str| names.iter().position(|x| *x == n).unwrap_or_else(|| panic!("no {n} in {names:?}"));
-    let order =
-        ["session", "agent/start", "agent/turn-start", "agent/tool-start", "agent/tool-end", "agent/end", "settled"];
+    let order = ["session", "turn/started", "item/started", "turn/completed", "settled"];
     let idx: Vec<usize> = order.iter().map(|n| at(n)).collect();
     assert!(idx.windows(2).all(|w| w[0] < w[1]), "event order {order:?} at {idx:?}");
+    let step_idx = at("step/started");
+    let tool_started_idx = events
+        .iter()
+        .position(|e| e["type"] == "item/started" && e["data"]["item"]["type"] == "tool_call")
+        .unwrap_or_else(|| panic!("no tool_call item/started in {names:?}"));
+    let tool_completed_idx = events
+        .iter()
+        .position(|e| e["type"] == "item/completed" && e["data"]["item"]["type"] == "tool_call")
+        .unwrap_or_else(|| panic!("no tool_call item/completed in {names:?}"));
+    assert!(
+        step_idx < tool_started_idx && tool_started_idx < tool_completed_idx && tool_completed_idx < idx[3],
+        "expected step/started ({step_idx}) < tool item/started ({tool_started_idx}) < tool item/completed ({tool_completed_idx}) < turn/completed ({})",
+        idx[3]
+    );
     // the contract: session record first, settled last, only public events in between
     assert_eq!(names.first(), Some(&"session"));
     assert_eq!(events[0]["data"]["protocol_version"], mare_protocol::PROTOCOL_VERSION);
@@ -46,7 +58,7 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
     assert!(events[0]["data"]["id"].is_string() && events[0]["data"]["cwd"].is_string(), "{}", events[0]);
     let internal = ["app/shutdown", "context/transform", "request/build", "input/transform", "request/prepare"];
     assert!(!names.iter().any(|n| internal.contains(n)), "internal events leaked: {names:?}");
-    let end = &events[at("agent/end")]["data"];
+    let end = &events[at("turn/completed")]["data"];
     assert!(end["error"].is_null(), "{end}");
     let settled = &events[names.len() - 1]["data"];
     assert_eq!(settled["text"], "done", "{settled}");
@@ -55,7 +67,7 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
 
 #[test]
 fn headless_usage_error_starts_with_protocol_version() {
-    let out = mare_cmd().args(["--json", "--timeout", "invalid", "go"]).stdin(Stdio::null()).output().unwrap();
+    let out = mare_cmd().args(["--json", "--timeout", "invalid", "go"]).stdin(Stdio::null()).run_output();
     assert_eq!(out.status.code(), Some(2));
     let lines: Vec<Value> =
         String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -78,8 +90,7 @@ fn headless_json_streams_deltas_only_when_asked() {
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout)
             .unwrap()
@@ -88,10 +99,10 @@ fn headless_json_streams_deltas_only_when_asked() {
             .collect()
     };
     let items = run(&[]);
-    assert!(!items.iter().any(|n| n == "agent/stream"), "deltas in plain --json: {items:?}");
-    assert!(items.iter().any(|n| n == "agent/message") && items.iter().any(|n| n == "usage/changed"), "{items:?}");
+    assert!(!items.iter().any(|n| n == "item/delta"), "deltas in plain --json: {items:?}");
+    assert!(items.iter().any(|n| n == "item/completed") && items.iter().any(|n| n == "usage/changed"), "{items:?}");
     let deltas = run(&["--stream-deltas"]);
-    assert!(deltas.iter().any(|n| n == "agent/stream"), "--stream-deltas: {deltas:?}");
+    assert!(deltas.iter().any(|n| n == "item/delta"), "--stream-deltas: {deltas:?}");
 }
 
 #[test]
@@ -106,8 +117,7 @@ fn no_session_runs_are_marked_ephemeral_in_the_session_record() {
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let first = String::from_utf8(out.stdout).unwrap().lines().next().unwrap().to_string();
         serde_json::from_str::<Value>(&first).unwrap()
@@ -145,8 +155,7 @@ fn headless_run_with(script: Value, extra: &[&str], init_lua: &str) -> (Option<i
         .env("MARE_FAUX_SCRIPT", &path)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     let last = stdout.lines().last().unwrap_or_else(|| panic!("no output: {stderr}"));
@@ -285,7 +294,7 @@ fn headless_invalid_builtin_event_reports_failure() {
     std::fs::write(
         plugins.join("bad_event.lua"),
         r#"return {name="bad_event", inject = { "bus" }, apply=function(ctx)
-        ctx:on("request/prepare", function() ctx.bus:emit("agent/start", {text="missing turn id"}) end)
+        ctx:on("request/prepare", function() ctx.bus:emit("turn/started", {turn_id="bad-turn", text="missing trigger"}) end)
     end}"#,
     )
     .unwrap();
@@ -297,8 +306,7 @@ fn headless_invalid_builtin_event_reports_failure() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(!out.status.success());
     let lines: Vec<Value> =
         String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -310,50 +318,67 @@ fn headless_invalid_builtin_event_reports_failure() {
 
 #[test]
 fn headless_plugin_events_cannot_impersonate_lifecycle_records() {
-    for (name, selection) in [
-        ("session", "session"),
-        ("turn.failed", "turn.failed"),
-        ("settled", "sett*"),
-        ("lagged", "lagged"),
-        ("dropped", "dropped"),
-    ] {
+    for name in ["session", "turn.failed", "settled", "lagged", "dropped"] {
         let home = tempfile::tempdir().unwrap();
         let plugins = home.path().join("config/plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(
             plugins.join("collision.lua"),
             format!(
-                r#"return {{name="collision", inject = {{ "bus" }}, apply=function(ctx)
-                  ctx:on("request/prepare", function()
-                    ctx.bus:emit("example/event", {{ value = "kept" }})
-                    ctx.bus:emit("{name}", {{ value = "impostor" }})
-                  end)
-                end}}"#
+                r#"return {{
+                    name = "collision",
+                    inject = {{ "bus" }},
+                    contracts = {{
+                        collision = {{
+                            methods = {{}},
+                            events = {{
+                                event = {{
+                                    doc = "test public event",
+                                    mode = "emit",
+                                    expose = "both",
+                                    delivery = "required",
+                                    ignorable = false,
+                                    data = {{ type = "object" }},
+                                    example = {{ value = "kept" }},
+                                }},
+                            }},
+                        }},
+                    }},
+                    apply = function(ctx)
+                        ctx:on("request/prepare", function()
+                            ctx.bus:emit("collision/event", {{ value = "kept" }})
+                            ctx.bus:emit("{name}", {{ value = "impostor" }})
+                        end)
+                    end
+                }}"#
             ),
         )
         .unwrap();
         let script = home.path().join("script.json");
         std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
-        let set = format!("public_events={}", json!(["example/event", selection]));
         let out = mare_cmd()
-            .args(["--json", "--model", "faux/echo", "--no-session", "--set", &set, "go"])
+            .args(["--json", "--model", "faux/echo", "--no-session", "go"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(!out.status.success(), "{name}");
+            .run_output();
         let lines: Vec<Value> =
             String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         assert_eq!(lines[0]["type"], "session", "{name}: {lines:?}");
-        assert!(lines.iter().any(|line| line["type"] == "example/event" && line["data"]["value"] == "kept"));
+        assert!(lines.iter().any(|line| line["type"] == "collision/event" && line["data"]["value"] == "kept"));
         assert!(!lines.iter().any(|line| line["data"]["value"] == "impostor"));
         assert_eq!(lines.iter().filter(|line| line["type"] == "session").count(), 1);
-        assert_eq!(lines.iter().filter(|line| line["type"] == "turn.failed").count(), 1);
         assert_eq!(lines.iter().filter(|line| line["type"] == "settled").count(), 1);
         assert_eq!(lines.last().unwrap()["type"], "settled");
-        assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0);
+        if name == "session" {
+            assert!(!out.status.success(), "{name}");
+            assert_eq!(lines.iter().filter(|line| line["type"] == "turn.failed").count(), 1);
+            assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0);
+        } else {
+            assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(lines.last().unwrap()["data"]["exit_code"], 0);
+        }
     }
 }
 
@@ -369,8 +394,7 @@ fn headless_timeout_during_streaming_emits_turn_failed_and_settled() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert_eq!(out.status.code(), Some(4));
     let lines: Vec<Value> =
         String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -402,8 +426,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8(out.stdout).unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
@@ -422,8 +445,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
         .env("MARE_FAUX_SCRIPT", &script_resume)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(resumed.status.success(), "{}", String::from_utf8_lossy(&resumed.stderr));
     assert_eq!(String::from_utf8_lossy(&resumed.stdout).trim(), "resumed ok");
 
@@ -434,8 +456,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(no_sess.status.success(), "{}", String::from_utf8_lossy(&no_sess.stderr));
     let no_sess_err = String::from_utf8_lossy(&no_sess.stderr);
     assert!(!no_sess_err.contains("Resume this session with:"), "unexpected hint under --no-session:\n{no_sess_err}");
@@ -447,8 +468,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(json_out.status.success(), "{}", String::from_utf8_lossy(&json_out.stderr));
     let events: Vec<Value> = String::from_utf8(json_out.stdout)
         .unwrap()
@@ -469,8 +489,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(json_no_sess.status.success(), "{}", String::from_utf8_lossy(&json_no_sess.stderr));
     let json_no_sess_err = String::from_utf8_lossy(&json_no_sess.stderr);
     assert!(

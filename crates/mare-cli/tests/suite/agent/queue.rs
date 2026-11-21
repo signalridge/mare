@@ -109,7 +109,7 @@ async fn frontend_queue_acknowledges_errors_and_returns_cancelled_inputs() {
         exec(&h, r#"
             local held_tx, held_rx = mare.task.channel()
             local rel_tx, rel_rx = mare.task.channel()
-            C.cordis:on('agent/start', function()
+            C.cordis:on('turn/started', function()
                 if held_tx then
                     local tx = held_tx; held_tx = nil
                     tx:send(true)
@@ -131,7 +131,7 @@ async fn frontend_queue_acknowledges_errors_and_returns_cancelled_inputs() {
         exec(&h, r#"
             local held_tx, held_rx = mare.task.channel()
             local rel_tx, rel_rx = mare.task.channel()
-            C.cordis:on('agent/start', function()
+            C.cordis:on('turn/started', function()
                 if held_tx then
                     local tx = held_tx; held_tx = nil
                     tx:send(true)
@@ -241,7 +241,7 @@ async fn abort_queue_write_failure_retains_full_inputs() {
         exec(&h, r#"
             local held_tx, held_rx = mare.task.channel()
             local rel_tx, rel_rx = mare.task.channel()
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 if held_tx then
                     local tx = held_tx; held_tx = nil
                     tx:send(true)
@@ -303,7 +303,7 @@ async fn abort_cancels_active_token_even_when_queue_clear_is_refused() {
             local events,session=loaded['agent.service_events'],loaded['agent.service_session']
             loaded['agent.service_events']=function(d) service=d.agent end
             loaded['agent.service_session']=function() end
-            local ctx={on=function() end,on_local=function() end,on_dispose=function() end,with_service=function() end,inject=function() end}
+            local ctx={on=function() end,on_local=function() end,on_dispose=function() end,with_service=function() end,inject=function() end,bus={bail=function() end,emit=function() end}}
             -- the plugin's D: optional services are followers (no session here)
             local built,err=pcall(require('agent.service'),{ctx=ctx,cfg={},A=state,persist={},inputs={mutate=function() error('disk failure') end},loop={},follow={session=function() end}})
             loaded['agent.service_events'],loaded['agent.service_session']=events,session
@@ -349,8 +349,8 @@ async fn concurrent_inbox_acceptance_is_ordered_and_broadcast_to_all_observers()
                 end
             end)
             local notifications=0
-            C.cordis:on('agent/queue',function() notifications=notifications+1; return true end)
-            C.cordis:on('agent/queue',function() notifications=notifications+1 end)
+            C.cordis:on('queue/changed',function() notifications=notifications+1; return true end)
+            C.cordis:on('queue/changed',function() notifications=notifications+1 end)
             local a=mare.task.spawn(function() done_tx:send(pcall(A.prompt, A, 'A', { when_busy = 'queue' })) end)
             entered_rx:recv()
             local started_tx,started_rx=mare.task.channel()
@@ -588,7 +588,7 @@ async fn malformed_attachment_marker_identity_is_rejected_before_queue_acceptanc
         let rejected:i64=eval(&h,r#"
             local held_tx, held_rx = mare.task.channel()
             local rel_tx, rel_rx = mare.task.channel()
-            C.cordis:on('agent/start', function()
+            C.cordis:on('turn/started', function()
                 if held_tx then
                     local tx = held_tx; held_tx = nil
                     tx:send(true)
@@ -645,7 +645,7 @@ async fn abort_keep_inbox_during_consume_retains_queued_followup_across_restart(
             local started_tx, started_rx = mare.task.channel()
             local done_tx, done_rx = mare.task.channel()
             local delivered = 0
-            C.cordis:on("agent/turn-start", function()
+            C.cordis:on("step/started", function()
                 delivered = delivered + 1
             end)
             local gating = true
@@ -732,7 +732,7 @@ async fn abort_keep_inbox_during_turn_stopping_stops_before_next_turn() {
             local release_tx, release_rx = mare.task.channel()
             local started_tx, started_rx = mare.task.channel()
             local turns = 0
-            C.cordis:on("agent/turn-start", function()
+            C.cordis:on("step/started", function()
                 turns = turns + 1
             end)
             C.cordis:on("agent/turn-stopping", function()
@@ -790,7 +790,7 @@ async fn frontend_abort_turn_retains_queued_followup_across_restart() {
             local release_tx, release_rx = mare.task.channel()
             local started_tx, started_rx = mare.task.channel()
             local delivered = 0
-            C.cordis:on("agent/turn-start", function()
+            C.cordis:on("step/started", function()
                 delivered = delivered + 1
             end)
             local gating = true
@@ -939,7 +939,7 @@ async fn queued_prompt_refused_by_request_lease_preserves_queue_and_attachments(
             local held_tx, held_rx = mare.task.channel()
             local rel_tx, rel_rx = mare.task.channel()
             local gating = true
-            C.cordis:on('agent/start', function()
+            C.cordis:on('turn/started', function()
                 if gating then
                     gating = false
                     held_tx:send(true)
@@ -1004,49 +1004,53 @@ async fn concurrent_queue_observer_notifications_arrive_in_commit_order() {
         let env = TestEnv::new().await;
         let h = env.host().build().await;
         expose(&h);
-        let (seen, final_queued): (String, i64) = eval(
-            &h,
-            r#"
-            local hold_tx, hold_rx = mare.task.channel()
-            local rel_tx, rel_rx = mare.task.channel()
-            C.cordis:get('policy'):voter('request/ready', function()
-                if hold_tx then
-                    local tx = hold_tx; hold_tx = nil
-                    tx:send(true)
-                    rel_rx:recv()
-                    return { decision = 'deny', reason = 'gate' }
-                end
-            end)
-            local held_turn = A:prompt('hold')
-            hold_rx:recv()
-            local entered_tx, entered_rx = mare.task.channel()
-            local release_tx, release_rx = mare.task.channel()
-            local gate = true
-            local order = {}
-            C.cordis:on('agent/queue', function(ev)
-                if gate and #(ev.follow or {}) == 1 then
-                    gate = false
-                    entered_tx:send(true)
-                    release_rx:recv()
-                end
-            end)
-            C.cordis:on('agent/queue', function(ev)
-                order[#order + 1] = tostring(#(ev.follow or {}))
-            end)
+        let (seen, final_queued): (String, i64) = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            eval(
+                &h,
+                r#"
+                local hold_tx, hold_rx = mare.task.channel()
+                local rel_tx, rel_rx = mare.task.channel()
+                C.cordis:get('policy'):voter('request/ready', function()
+                    if hold_tx then
+                        local tx = hold_tx; hold_tx = nil
+                        tx:send(true)
+                        rel_rx:recv()
+                        return { decision = 'deny', reason = 'gate' }
+                    end
+                end)
+                local held_turn = A:prompt('hold')
+                hold_rx:recv()
+                local entered_tx, entered_rx = mare.task.channel()
+                local release_tx, release_rx = mare.task.channel()
+                local gate = true
+                local order = {}
+                C.cordis:on('queue/changed', function(ev)
+                    if gate and #(ev.follow or {}) == 1 then
+                        gate = false
+                        entered_tx:send(true)
+                        release_rx:recv()
+                    end
+                end)
+                C.cordis:on('queue/changed', function(ev)
+                    order[#order + 1] = tostring(#(ev.follow or {}))
+                end)
 
-            local t1 = mare.task.spawn(function() assert(A:prompt('first', { when_busy = 'queue' }).status == 'queued') end)
-            entered_rx:recv()
-            local t2 = mare.task.spawn(function() assert(A:prompt('second', { when_busy = 'queue' }).status == 'queued') end)
-            t2:wait()
-            release_tx:send(true)
-            t1:wait()
-            A:cancel({ turn_id = held_turn.turn_id, clear_queue = false })
-            rel_tx:send(true)
-            A:wait(held_turn.turn_id)
-            return table.concat(order, ','), #A:list_queue().data
-            "#,
+                local t1 = mare.task.spawn(function() assert(A:prompt('first', { when_busy = 'queue' }).status == 'queued') end)
+                entered_rx:recv()
+                local t2 = mare.task.spawn(function() assert(A:prompt('second', { when_busy = 'queue' }).status == 'queued') end)
+                t2:wait()
+                release_tx:send(true)
+                t1:wait()
+                A:cancel({ turn_id = held_turn.turn_id, clear_queue = false })
+                rel_tx:send(true)
+                A:wait(held_turn.turn_id)
+                return table.concat(order, ','), #A:list_queue().data
+                "#,
+            ),
         )
-        .await;
+        .await
+        .expect("timed out waiting for queue observer notifications");
         assert_eq!(seen, "1,2", "observers must receive queue snapshots in commit order");
         assert_eq!(final_queued, 2);
         h.shutdown().await;

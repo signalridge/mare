@@ -7,6 +7,7 @@
 //! - Dynamic emit sites are enumerated explicitly with reasons.
 //! - Generated `docs/{en,ja,zh}/reference/events.md` documents every registered public event.
 
+use crate::common::ChildCommandExt;
 use mare_protocol::event_registry::PROTOCOL_EVENTS;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -238,130 +239,24 @@ fn scan_rust_emit_sites(root: &Path, out: &mut ScanResult) {
 /// `ServiceContract.events`. New emit sites must NOT be added casually; register public events in
 /// `crates/mare-protocol/src/event_registry.rs` (`protocol_events!`).
 const INTERNAL_EMITTED_EVENTS: &[&str] = &[
-    "agent/activity-changed",
-    "agent/approval-queue",
-    "agent/child-approval",
-    "agent/commit",
-    "agent/messages-replaced",
-    "agent/queue",
-    "agent/request-resumed",
     "agent/run-end",
-    "agent/settled",
-    "agent/step-committed",
-    "agent/turn-stopping",
     "app/exit_requested",
     "app/ready",
     "app/shutdown",
-    "changes/rewound",
-    "compact/approaching",
-    "compact/before",
-    "compact/idle",
-    "compact/overflow",
-    "compact/summary-error",
-    "context/report",
-    "context/system",
-    "context/transform",
-    "conversation/changed",
-    "conversation/closed",
-    "conversation/opened",
-    "conversation/settled",
-    "conversation/stream",
     "copy/done",
-    "copy/request",
     "doctor",
-    "editor/changed",
-    "fs/changes-inexact",
-    "fs/observed",
-    "input/queue-cancel",
-    "input/submit",
-    "input/transform",
-    "jobs/internal-changed",
     "kernel/error",
     "kernel/reloaded",
     "key/interrupt",
-    "llm/crash-limit",
-    "llm/fallback",
-    "llm/login",
-    "llm/logout",
-    "llm/model-changed",
-    "llm/model-changing",
-    "llm/params-adjusted",
-    "llm/params-changed",
-    "llm/providers-changed",
-    "llm/rate-limits",
-    "llm/usage",
-    "login/cli",
-    "mcp/changed",
-    "mcp/cli",
-    "mcp/codemode",
-    "mcp/error",
-    "mcp/ready",
     "option/apply",
     "option/changed",
     "option/current",
-    "peer/held",
-    "peer/message",
-    "peer/rejected",
-    "peer/released",
-    "permission/parse",
-    "pipeline/approval-decided",
-    "pipeline/approval-reviewed",
-    "pipeline/tool-dispatching",
-    "pkg/done",
-    "pkg/extra",
-    "profile/tools-changed",
-    "projection/changed",
-    "provider/request",
-    "provider/transport",
-    "query/changed",
     "reload/done",
-    "repeat-guard/reminder",
-    "request/build",
-    "request/prepare",
-    "review/done",
-    "sandbox/changed",
-    "session/damaged",
-    "session/loaded",
-    "session/named",
-    "session/new",
-    "session/deleted",
-    "session/retry",
-    "session/start",
-    "session/switch-complete",
-    "session/transition-committed",
-    "session/transition-failed",
-    "session/transition-finished",
-    "spill/backends-changed",
-    "status/exit",
-    "status/session",
-    "theme/changed",
-    "theme/palette",
-    "tool/after",
-    "tool/authorized",
-    "tool/program-result",
-    "tool/snapshot-void",
-    "tools/executors-changed",
-    "tools/loaded",
     "trust/changed",
     "trust/resolve",
-    "ui/background",
-    "ui/caps",
-    "ui/caps-changed",
     "ui/commit:after",
     "ui/commit:before",
     "ui/external_output",
-    // PROCESS_ONLY (`crates/mare-protocol/src/headless.rs`): carries internal `owner` fiber uid;
-    // `rpc/serve.rs` forwards projected `methods::MARKDOWN_CHANGED` per connection.
-    "ui/markdown-changed",
-    "ui/presentation-render-done",
-    "ui/presenter-changed",
-    "ui/ready",
-    "ui/reflow",
-    "ui/resize",
-    "ui/resume",
-    "update-check/available",
-    "working-directory/change",
-    "workspace/changed",
 ];
 
 /// Dynamic emit calls where the event name is computed at runtime rather than a literal.
@@ -402,11 +297,6 @@ const DYNAMIC_EMIT_SITES: &[(&str, &str, &str)] = &[
         "ctx.bus native dispatch primitive forwards caller event name",
     ),
     ("crates/mare-host/src/frontend.rs", ".emit_json(event)", "Host::emit_json forwards dynamic event name to kernel"),
-    (
-        "crates/mare-host/src/ui_wait.rs",
-        ".emit(&event)",
-        "ui_wait forwards internal dialog response events (ui/select, ui/confirm, etc.)",
-    ),
     ("crates/mare-cli/src/app/mod.rs", ".emit_json(event)", "App::emit wrapper dispatches internal TUI events"),
     (
         "crates/mare-cli/src/app/input/keys.rs",
@@ -427,18 +317,26 @@ fn event_registry_emitters_match_declarations() {
     scan_lua_bus_sites(&root, &mut scan);
     scan_rust_emit_sites(&root, &mut scan);
 
-    let registry_names: BTreeSet<&str> = PROTOCOL_EVENTS.iter().map(|d| d.name).collect();
-    let internal_names: BTreeSet<&str> = INTERNAL_EMITTED_EVENTS.iter().copied().collect();
+    let mut registry_names: BTreeSet<String> = PROTOCOL_EVENTS.iter().map(|d| d.name.to_string()).collect();
+    let lua = mlua::Lua::new();
+    let contracts_val: mlua::Value = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+    let parsed_contracts = mare_kernel::contracts::parse_contracts(&lua, contracts_val).unwrap();
+    for contract in parsed_contracts.values() {
+        for spec in contract.events.values() {
+            registry_names.insert(spec.name.clone());
+        }
+    }
+    let internal_names: BTreeSet<String> = INTERNAL_EMITTED_EVENTS.iter().map(|s| (*s).to_string()).collect();
     assert_eq!(
         internal_names.len(),
         INTERNAL_EMITTED_EVENTS.len(),
         "INTERNAL_EMITTED_EVENTS contains duplicate entries"
     );
 
-    let overlap: Vec<&str> = registry_names.intersection(&internal_names).copied().collect();
-    assert!(overlap.is_empty(), "events in both protocol_events! and INTERNAL_EMITTED_EVENTS: {overlap:?}");
+    let overlap: Vec<String> = registry_names.intersection(&internal_names).cloned().collect();
+    assert!(overlap.is_empty(), "events in both registry and INTERNAL_EMITTED_EVENTS: {overlap:?}");
 
-    // Check (a): every emitted literal event must be declared in protocol_events! (or explicitly internal).
+    // Check (a): every emitted literal event must be declared in protocol_events! or contracts (or explicitly internal).
     let mut undeclared = Vec::new();
     for (name, sites) in &scan.literals {
         if !registry_names.contains(name.as_str()) && !internal_names.contains(name.as_str()) {
@@ -447,12 +345,12 @@ fn event_registry_emitters_match_declarations() {
     }
     assert!(
         undeclared.is_empty(),
-        "emitted event(s) neither declared in protocol_events! nor listed in INTERNAL_EMITTED_EVENTS: {undeclared:?}"
+        "emitted event(s) neither declared nor listed in INTERNAL_EMITTED_EVENTS: {undeclared:?}"
     );
 
     // Keep INTERNAL_EMITTED_EVENTS free of stale names that no longer have any emit site.
-    let stale_internal: Vec<&str> =
-        internal_names.iter().copied().filter(|name| !scan.literals.contains_key(*name)).collect();
+    let stale_internal: Vec<String> =
+        internal_names.iter().filter(|name| !scan.literals.contains_key(name.as_str())).cloned().collect();
     assert!(
         stale_internal.is_empty(),
         "INTERNAL_EMITTED_EVENTS has stale name(s) with no emit site: {stale_internal:?}"
@@ -527,5 +425,487 @@ fn event_registry_docs_cover_every_declared_event() {
                 page.display()
             );
         }
+    }
+}
+
+/// C1 (A7-2a): `contracts.<root>.events` enforces metadata, naming, schema, `lossy`/`retain`,
+/// `scope = "turn"`, `components` (no `$ref`), and example checks, rejecting every invalid variant.
+#[test]
+fn contract_events_c1_validation_rejects_invalid_declarations() {
+    let lua = mlua::Lua::new();
+
+    // Valid event-only root + service root using expanded `components` and every retain/mode shape.
+    let valid: mlua::Value = lua
+        .load(
+            r#"return {
+                widget = {
+                    methods = {
+                        ping = { doc = "ping", expose = "both", result = { type = "boolean" } },
+                    },
+                    events = {
+                        ["state-changed"] = {
+                            doc = "Widget state changed.",
+                            mode = "emit",
+                            expose = "both",
+                            scope = "turn",
+                            delivery = "lossy",
+                            ignorable = false,
+                            retain = "last",
+                            on_error = "continue",
+                            data = {
+                                type = "object",
+                                properties = {
+                                    turn_id = { type = "string" },
+                                    count = { type = "integer" },
+                                },
+                                required = { "turn_id", "count" },
+                                additionalProperties = false,
+                            },
+                            example = { turn_id = "t-1", count = 2 },
+                        },
+                        ["item-started"] = {
+                            doc = "Keyed item started.",
+                            mode = "waterfall",
+                            expose = "lua",
+                            retain = { key = "item_id", cleared_by = "widget/item-completed" },
+                            data = {
+                                type = "object",
+                                properties = { item_id = { type = "string" } },
+                                required = { "item_id" },
+                            },
+                            result = { type = "object" },
+                        },
+                        ["item-completed"] = {
+                            mode = "parallel",
+                            expose = "spi",
+                        },
+                    },
+                },
+                ["widget-extra"] = {
+                    owner = "widget",
+                    events = {
+                        updated = {
+                            doc = "External event-only root.",
+                            expose = "both",
+                            delivery = "required",
+                            ignorable = true,
+                            data = { type = "object", properties = { ok_count = { type = "integer" } } },
+                            example = { ok_count = 1 },
+                        },
+                    },
+                },
+            }"#,
+        )
+        .eval()
+        .unwrap();
+    let parsed = mare_kernel::contracts::parse_contracts(&lua, valid).unwrap();
+    assert!(parsed["widget"].events.contains_key("state-changed"));
+    assert_eq!(parsed["widget-extra"].owner.as_deref(), Some("widget"));
+    assert!(parsed["widget-extra"].events.contains_key("updated"));
+
+    let invalid_cases = [
+        ("underscore event name", "return { s = { owner = 'svc', events = { bad_name = {} } } }"),
+        ("colon event name", "return { s = { owner = 'svc', events = { ['bad:name'] = {} } } }"),
+        ("trailing start", "return { s = { owner = 'svc', events = { ['job-start'] = {} } } }"),
+        ("trailing end", "return { s = { owner = 'svc', events = { ['job-end'] = {} } } }"),
+        ("trailing done", "return { s = { owner = 'svc', events = { ['job-done'] = {} } } }"),
+        ("trailing finished", "return { s = { owner = 'svc', events = { ['job-finished'] = {} } } }"),
+        ("changed without retain", "return { s = { owner = 'svc', events = { ['state-changed'] = {} } } }"),
+        (
+            "lossy without retain or ignorable",
+            "return { s = { owner = 'svc', events = { pinged = { expose = 'both', doc = 'd', delivery = 'lossy', ignorable = false, data = { type = 'object' }, example = {} } } } }",
+        ),
+        (
+            "expose both missing example",
+            "return { s = { owner = 'svc', events = { pinged = { expose = 'both', doc = 'd', delivery = 'required', ignorable = true, data = { type = 'object' } } } } }",
+        ),
+        (
+            "example fails schema",
+            "return { s = { owner = 'svc', events = { pinged = { expose = 'both', doc = 'd', delivery = 'required', ignorable = true, data = { type = 'object', properties = { n = { type = 'integer' } }, required = { 'n' } }, example = { n = 'nope' } } } } }",
+        ),
+        (
+            "turn scope without turn_id",
+            "return { s = { owner = 'svc', events = { pinged = { scope = 'turn', expose = 'both', doc = 'd', delivery = 'required', ignorable = true, data = { type = 'object', properties = { x = { type = 'string' } } }, example = { x = 'a' } } } } }",
+        ),
+        (
+            "result on emit mode",
+            "return { s = { owner = 'svc', events = { pinged = { mode = 'emit', result = { type = 'string' } } } } }",
+        ),
+        (
+            "$ref in data schema",
+            "return { s = { owner = 'svc', events = { pinged = { data = { type = 'object', properties = { x = { ['$ref'] = '#/$defs/Foo' } } } } } } }",
+        ),
+        (
+            "camelCase payload field",
+            "return { s = { owner = 'svc', events = { pinged = { data = { type = 'object', properties = { callId = { type = 'string' } } } } } } }",
+        ),
+        (
+            "forbidden ok field",
+            "return { s = { owner = 'svc', events = { pinged = { data = { type = 'object', properties = { ok = { type = 'boolean' } } } } } } }",
+        ),
+        (
+            "underscore-prefixed field",
+            "return { s = { owner = 'svc', events = { pinged = { data = { type = 'object', properties = { _hidden = { type = 'string' } } } } } } }",
+        ),
+        (
+            "retain.key missing from data",
+            "return { s = { owner = 'svc', events = { pinged = { retain = { key = 'missing', cleared_by = 's/other' }, data = { type = 'object', properties = { present = { type = 'string' } } } } } } }",
+        ),
+        ("unknown field on event", "return { s = { owner = 'svc', events = { pinged = { bogon = 1 } } } }"),
+        (
+            "affirmative on non-policy event",
+            "return { s = { owner = 'svc', events = { pinged = { mode = 'emit', affirmative = true } } } }",
+        ),
+        (
+            "join_ask_reasons on non-policy event",
+            "return { s = { owner = 'svc', events = { pinged = { mode = 'emit', join_ask_reasons = true } } } }",
+        ),
+        (
+            "on_error on policy event",
+            "return { s = { owner = 'svc', events = { pinged = { mode = 'policy', on_error = 'abort' } } } }",
+        ),
+        (
+            "on_error on rewrite event",
+            "return { s = { owner = 'svc', events = { pinged = { mode = 'rewrite', on_error = 'continue' } } } }",
+        ),
+    ];
+    for (label, code) in invalid_cases {
+        let value: mlua::Value = lua.load(code).eval().unwrap();
+        let res = mare_kernel::contracts::parse_contracts(&lua, value);
+        assert!(res.is_err(), "C1 expected rejection for `{label}`");
+    }
+}
+
+/// C2 (A7-2a): Conflict, reserved root, `owner`, and third-party unload/reload cleanup checks.
+#[test]
+fn contract_events_c2_conflicts_reserved_roots_and_plugin_lifecycle() {
+    let lua = mlua::Lua::new();
+
+    // Missing owner on event-only root and protocol-reserved roots must fail.
+    for code in [
+        "return { lonely = { events = { pinged = {} } } }",
+        "return { turn = { owner = 'agent', events = { custom = {} } } }",
+        "return { step = { owner = 'agent', events = { custom = {} } } }",
+        "return { item = { owner = 'agent', events = { custom = {} } } }",
+        "return { agent = { methods = {}, events = { start = {} } } }",
+        "return { status = { owner = 'other', events = { pinged = {} } } }",
+    ] {
+        let val: mlua::Value = lua.load(code).eval().unwrap();
+        assert!(mare_kernel::contracts::parse_contracts(&lua, val).is_err(), "expected failure: {code}");
+    }
+
+    // Kernel rejects event-only contract naming an unknown owner service at startup.
+    let kernel = mare_kernel::Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let bad_contracts: mlua::Table =
+        kernel.lua().load("return { ghost = { owner = 'no-such-service', events = { pinged = {} } } }").eval().unwrap();
+    assert!(kernel.install_service_contracts(bad_contracts).is_err());
+
+    // Third-party plugin loading: reserved protocol roots and conflicts with built-in events fail,
+    // while valid custom events enter `list_events` while loaded and disappear on unload/set_defs.
+    let ok_builtin: mlua::Table = kernel
+        .lua()
+        .load("return { custom = { methods = {}, events = { pinged = { doc = 'p', expose = 'both', delivery = 'required', ignorable = true, data = { type = 'object' }, example = {} } } } }")
+        .eval()
+        .unwrap();
+    kernel.install_service_contracts(ok_builtin).unwrap();
+    assert!(kernel.list_events().iter().any(|e| e.name == "custom/pinged"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let p_reserved = dir.path().join("bad_reserved.lua");
+    std::fs::write(
+        &p_reserved,
+        "return { name = 'bad-res', contracts = { status = { owner = 'badsvc', events = { foo = {} } } } }",
+    )
+    .unwrap();
+    let err_reserved = kernel
+        .load_def(&mare_kernel::PluginSource {
+            name_hint: "bad-res".into(),
+            path: Some(p_reserved),
+            code: None,
+            origin: mare_kernel::Origin::User,
+        })
+        .err()
+        .expect("third-party cannot use protocol-reserved event root");
+    assert!(err_reserved.to_string().contains("reserved"), "{err_reserved}");
+
+    let p_valid = dir.path().join("tp_ok.lua");
+    std::fs::write(
+        &p_valid,
+        "return { name = 'tp-ok', contracts = { tpsvc = { methods = {}, events = { pulsed = { doc = 'tp', expose = 'both', delivery = 'required', ignorable = true, data = { type = 'object', properties = { seq_n = { type = 'integer' } } }, example = { seq_n = 1 } } } } } }",
+    )
+    .unwrap();
+    let def_valid = kernel
+        .load_def(&mare_kernel::PluginSource {
+            name_hint: "tp-ok".into(),
+            path: Some(p_valid),
+            code: None,
+            origin: mare_kernel::Origin::User,
+        })
+        .unwrap();
+    let p_dup = dir.path().join("tp_dup.lua");
+    std::fs::write(
+        &p_dup,
+        "return { name = 'tp-dup', contracts = { ['custom'] = { owner = 'tpsvc', events = { pinged = {} } } } }",
+    )
+    .unwrap();
+    // Third-party plugin declaring a built-in contract root is already refused cleanly.
+    assert!(
+        kernel
+            .load_def(&mare_kernel::PluginSource {
+                name_hint: "tp-dup".into(),
+                path: Some(p_dup),
+                code: None,
+                origin: mare_kernel::Origin::User,
+            })
+            .is_err()
+    );
+
+    kernel.set_defs(vec![def_valid]);
+    assert!(kernel.list_events().iter().any(|e| e.name == "tpsvc/pulsed"));
+    // Unload plugin -> event disappears from runtime `list_events()`.
+    kernel.set_defs(vec![]);
+    assert!(!kernel.list_events().iter().any(|e| e.name == "tpsvc/pulsed"));
+}
+
+/// C6 + `components` injection + live `events.list` RPC merge (A7-2a).
+#[test]
+fn contract_events_luals_components_and_live_events_list() {
+    // 1. Protocol `components` have no `$ref`/`$schema` and are injected as `(S, C)` into built-in contracts.
+    let components = mare_protocol::protocol_components();
+    let raw = components.to_string();
+    assert!(!raw.contains("\"$ref\""), "components must not contain $ref: {raw}");
+    assert!(!raw.contains("\"$schema\""), "components must not contain $schema: {raw}");
+    for key in ["attachment", "content_part", "tool_result_block", "tool_result_content", "error"] {
+        assert!(components.get(key).is_some(), "missing protocol component `{key}`");
+    }
+    let lua = mlua::Lua::new();
+    let comp_expr = mare_kernel::contracts::protocol_components_lua();
+    let comp_contract: mlua::Value = lua
+        .load(format!(
+            "local C = {comp_expr}\n\
+             return {{ comp = {{ owner = 'agent', events = {{ attached = {{ doc = 'd', expose = 'both', delivery = 'required', ignorable = true, data = {{ type = 'object', properties = {{ file = C.attachment, err = C.error }}, required = {{ 'file' }}, additionalProperties = false }}, example = {{ file = {{ path = 'a.txt' }} }} }} }} }} }}"
+        ))
+        .eval()
+        .unwrap();
+    let comp_parsed = mare_kernel::contracts::parse_contracts(&lua, comp_contract).unwrap();
+    assert!(comp_parsed["comp"].events["attached"].data["properties"]["file"]["properties"]["path"].is_object());
+
+    // 2. `luals_events` reflects changes immediately (C6 counter-test) and generates `mare.EventEnvelope` + overloads.
+    let render = |extra_field: &str| {
+        let lua = mlua::Lua::new();
+        let val: mlua::Value = lua
+            .load(format!(
+                "return {{ demo = {{ owner = 'agent', events = {{ pinged = {{ doc = 'd', expose = 'both', delivery = 'required', ignorable = true, data = {{ type = 'object', properties = {{ {extra_field} = {{ type = 'string' }} }} }}, example = {{}} }} }} }} }}"
+            ))
+            .eval()
+            .unwrap();
+        let parsed = mare_kernel::contracts::parse_contracts(&lua, val).unwrap();
+        mare_kernel::contracts::luals_events(&parsed)
+    };
+    let a = render("alpha");
+    let b = render("beta");
+    assert!(a.contains("---@class mare.EventEnvelope"));
+    assert!(a.contains("---@class mare.event.demo__pinged"));
+    assert!(a.contains("function Ctx:on(name, listener, options) end"));
+    assert_ne!(a, b, "C6: changing contract event payload must change generated LuaLS");
+
+    // 3. `mare rpc schema` includes `events` section.
+    let schema_out = crate::common::mare_cmd().args(["rpc", "schema"]).run_output();
+    assert!(schema_out.status.success(), "{}", String::from_utf8_lossy(&schema_out.stderr));
+    let schema: serde_json::Value = serde_json::from_slice(&schema_out.stdout).unwrap();
+    let schema_events = schema["events"].as_object().expect("schema must contain top-level `events`");
+    for def in PROTOCOL_EVENTS {
+        assert!(schema_events.contains_key(def.name), "rpc schema events missing `{}`", def.name);
+    }
+
+    // 4. Live RPC `events.list` includes events declared by loaded third-party plugin contracts.
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    std::fs::write(home.join("config/init.lua"), "").unwrap();
+    std::fs::write(
+        home.join("config/plugins/ev_plugin.lua"),
+        r#"return {
+    name = "ev-plugin",
+    contracts = {
+        ["ev-demo"] = {
+            methods = {},
+            events = {
+                pulsed = {
+                    doc = "Plugin emitted pulse.",
+                    mode = "emit",
+                    expose = "both",
+                    delivery = "required",
+                    ignorable = true,
+                    data = {
+                        type = "object",
+                        properties = { seq_id = { type = "string" } },
+                        required = { "seq_id" },
+                        additionalProperties = false,
+                    },
+                    example = { seq_id = "p-1" },
+                },
+            },
+        },
+    },
+}"#,
+    )
+    .unwrap();
+    let faux = root.path().join("faux.json");
+    std::fs::write(&faux, "[]").unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
+    client.call("initialize", serde_json::json!({}));
+    let listed = client.call("events.list", serde_json::json!({}));
+    let decoded: mare_protocol::EventsListResult = serde_json::from_value(listed).unwrap();
+    let pulse = decoded.data.iter().find(|e| e.name == "ev-demo/pulsed").expect("events.list missing ev-demo/pulsed");
+    assert!(pulse.public);
+    assert_eq!(pulse.example, serde_json::json!({ "seq_id": "p-1" }));
+    client.shutdown_and_wait();
+}
+
+/// C3: runtime dispatch gate rejects undeclared events under a registered root, verb/mode
+/// mismatches, and Lua dispatches from non-owner plugins.
+#[tokio::test]
+async fn contract_events_c3_runtime_dispatch_gate() {
+    crate::common::local(async {
+        let env = crate::common::TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/c3_owner.lua"),
+            r#"return {
+                name = "c3-owner",
+                provide = { "c3_svc" },
+                contracts = {
+                    c3_svc = {
+                        methods = {},
+                        events = {
+                            pinged = { doc = "emit event", mode = "emit", expose = "lua" },
+                            gated = { doc = "policy point", mode = "policy", expose = "lua" },
+                        },
+                    },
+                },
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/c3_impostor.lua"),
+            r#"return {
+                name = "c3-impostor",
+                inject = { "bus" },
+                apply = function(ctx)
+                    local ok_undec, err_undec = pcall(function() ctx.bus:emit("c3_svc/undeclared", {}) end)
+                    local ok_verb, err_verb = pcall(function() ctx.bus:emit("c3_svc/gated", {}) end)
+                    local ok_owner, err_owner = pcall(function() ctx.bus:emit("c3_svc/pinged", {}) end)
+                    mare._c3_probe = {
+                        ok_undec = ok_undec, err_undec = tostring(err_undec),
+                        ok_verb = ok_verb, err_verb = tostring(err_verb),
+                        ok_owner = ok_owner, err_owner = tostring(err_owner),
+                    }
+                end,
+            }"#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().no_session().build().await;
+        let raw: String = crate::common::eval(&h, "return mare.json.encode(mare._c3_probe)").await;
+        let probe: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(probe["ok_undec"], false, "{probe}");
+        assert!(probe["err_undec"].as_str().unwrap_or("").contains("undeclared"), "{probe}");
+        assert_eq!(probe["ok_verb"], false, "{probe}");
+        assert!(probe["err_verb"].as_str().unwrap_or("").contains("mode"), "{probe}");
+        assert_eq!(probe["ok_owner"], false, "{probe}");
+        assert!(probe["err_owner"].as_str().unwrap_or("").contains("c3-impostor"), "{probe}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// C8 (M4-R6): exhaustive match over every `ProtocolEvent` variant (no `_` wildcard)
+/// paired with a live headless `--json --stream-deltas` faux run asserting every protocol event decodes
+/// and validates against `schema.json`.
+#[test]
+fn c8_exhaustive_protocol_event_match_and_faux_roundtrip() {
+    fn tag_of(ev: &mare_protocol::events::ProtocolEvent) -> &'static str {
+        use mare_protocol::events::ProtocolEvent::*;
+        match ev {
+            TurnStarted(_) => "turn/started",
+            TurnCompleted(_) => "turn/completed",
+            StepStarted(_) => "step/started",
+            StepCompleted(_) => "step/completed",
+            ItemStarted(_) => "item/started",
+            ItemDelta(_) => "item/delta",
+            ItemCompleted(_) => "item/completed",
+            QueueChanged(_) => "queue/changed",
+            Notice(_) => "notice",
+            SubagentStarted(_) => "subagent/started",
+            SubagentCompleted(_) => "subagent/completed",
+            ApprovalRequested(_) => "approval/requested",
+            ApprovalResolved(_) => "approval/resolved",
+            StatusChanged(_) => "status/changed",
+            InteractionRequested(_) => "interaction/requested",
+            InteractionResolved(_) => "interaction/resolved",
+        }
+    }
+
+    // 1. Every declared protocol example round-trips through ProtocolEvent and exhaustive match.
+    for def in PROTOCOL_EVENTS {
+        let env = serde_json::json!({ "type": def.name, "data": (def.example)() });
+        let parsed: mare_protocol::events::ProtocolEvent =
+            serde_json::from_value(env).unwrap_or_else(|e| panic!("failed ProtocolEvent decode for {}: {e}", def.name));
+        assert_eq!(tag_of(&parsed), def.name);
+    }
+
+    // 2. Live faux run with a tool call exercises turn/*, step/*, and item/* end-to-end.
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("note.txt"), "hello c8").unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(
+        &script,
+        serde_json::json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "note.txt" } }] },
+            { "text": "done-c8" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let out = crate::common::mare_cmd()
+        .args(["--json", "--stream-deltas", "--model", "faux/echo", "--no-session", "run"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(std::process::Stdio::null())
+        .run_output();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let catalog = mare_protocol::schema();
+    let mut seen = BTreeSet::new();
+    for line in String::from_utf8(out.stdout).unwrap().lines() {
+        let record: serde_json::Value = serde_json::from_str(line).unwrap();
+        let kind = record["type"].as_str().unwrap();
+        seen.insert(kind.to_string());
+        if PROTOCOL_EVENTS.iter().any(|d| d.name == kind) {
+            mare_protocol::validate_schema_at(&catalog, "#/headless/line", &record)
+                .unwrap_or_else(|e| panic!("schema rejected headless line {record}: {e}"));
+            let parsed: mare_protocol::events::ProtocolEvent =
+                serde_json::from_value(serde_json::json!({ "type": kind, "data": record["data"] }))
+                    .unwrap_or_else(|e| panic!("ProtocolEvent rejected live {kind}: {e}\nline={record}"));
+            assert_eq!(tag_of(&parsed), kind);
+        }
+    }
+    for required in [
+        "turn/started",
+        "step/started",
+        "item/started",
+        "item/delta",
+        "item/completed",
+        "step/completed",
+        "turn/completed",
+    ] {
+        assert!(seen.contains(required), "live faux stream missing `{required}` in {seen:?}");
     }
 }

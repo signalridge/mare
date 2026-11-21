@@ -95,14 +95,16 @@ ctx.tools:register("text_stats", {
 
 ## 第 3 步：事件监听器
 
-用 `agent/tool-end` 统计工具调用，并在每一轮开始时重置：
+在 `item/completed` 中统计工具调用，并在每一轮开始时重置：
 
 ```lua
 local calls = 0
 
-ctx:on("agent/start", function() calls = 0 end)
-ctx:on("agent/tool-end", function(ev)
-  calls = calls + 1
+ctx:on("turn/started", function() calls = 0 end)
+ctx:on("item/completed", function(data)
+  if data.item and data.item.type == "tool_call" then
+    calls = calls + 1
+  end
 end)
 ```
 
@@ -130,10 +132,12 @@ config_schema = {
 在监听器中使用它：
 
 ```lua
-ctx:on("agent/tool-end", function()
-  calls = calls + 1
-  if calls == cfg.warn_after + 1 then
-    ui.notify(("tally: more than %d tool calls in this turn"):format(cfg.warn_after), "warning")
+ctx:on("item/completed", function(data)
+  if data.item and data.item.type == "tool_call" then
+    calls = calls + 1
+    if calls == cfg.warn_after + 1 then
+      ui.notify(("tally: more than %d tool calls in this turn"):format(cfg.warn_after), "warning")
+    end
   end
 end)
 ```
@@ -177,7 +181,7 @@ end
 
 ```sh
 printf '%s\n' \
-  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2.0","client":{"name":"t"},"capabilities":{}}}' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"3.0","client":{"name":"t"},"capabilities":{}}}' \
   '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}' | mare --rpc >/dev/null
 ```
 

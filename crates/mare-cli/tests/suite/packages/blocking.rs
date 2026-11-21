@@ -297,8 +297,7 @@ fn a_permissions_slot_holder_is_an_explicit_disable_when_it_runs_and_blocks_when
             .env("HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned(), outside.exists())
     };
     let disabled = run();

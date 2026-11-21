@@ -46,38 +46,33 @@ fn host_tool_results_require_typed_content() {
 
 #[test]
 fn envelopes_roundtrip() {
-    let line = r#"{"jsonrpc":"2.0","id":7,"method":"agent.prompt","params":{"session_id":"s1","input":"hi"}}"#;
+    let line = r#"{"jsonrpc":"2.0","id":7,"method":"registrations.release","params":{"registration_id":"reg-1"}}"#;
     let m: Message = serde_json::from_str(line).unwrap();
     assert_eq!(m.id, Some(RequestId::Number(7)));
-    let p: services::CallParams = serde_json::from_value(serde_json::json!({
-        "service": "agent",
-        "method": "prompt",
-        "arguments": m.params.unwrap(),
-    }))
-    .unwrap();
-    assert_eq!(p.arguments["input"], "hi");
-    assert!(compatible("2.0") && compatible("2.1") && !compatible("1.6"));
+    let p: services::ReleaseParams = serde_json::from_value(m.params.unwrap()).unwrap();
+    assert_eq!(p.registration_id, "reg-1");
+    assert!(compatible("3.0") && compatible("3.1") && !compatible("2.0"));
 }
 
 #[test]
 fn protocol_version_requires_strict_major_minor() {
-    assert_eq!(parse_version("2.0"), Some((2, 0)));
-    assert_eq!(parse_version("2.12"), Some((2, 12)));
-    assert!(compatible("2.0"));
-    assert!(compatible("2.5"));
+    assert_eq!(parse_version("3.0"), Some((3, 0)));
+    assert_eq!(parse_version("3.12"), Some((3, 12)));
+    assert!(compatible("3.0"));
+    assert!(compatible("3.5"));
     for bad in [
         "1.7",
-        "3.0",
-        "2",
-        "2.",
+        "2.0",
+        "3",
+        "3.",
         ".0",
-        "2.invalid",
-        "2.0.1",
+        "3.invalid",
+        "3.0.1",
         "",
         " ",
-        " 2.0",
-        "2.0 ",
-        "2. 0",
+        " 3.0",
+        "3.0 ",
+        "3. 0",
         "+2.0",
         "-2.0",
         "2.-1",

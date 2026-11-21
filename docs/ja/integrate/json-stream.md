@@ -13,7 +13,7 @@ mare --json "Run the tests and fix any failures"
 開始できない実行は、次のようになります。不正な引数でも `settled` レコードで終わるため、読み手は必ず結果を得られます。
 
 ```json
-{"type":"session","data":{"protocol_version":"2.3","cwd":"/work/app"}}
+{"type":"session","data":{"protocol_version":"3.0","cwd":"/work/app"}}
 {"type":"turn.failed","data":{"error":"unexpected argument '--bogus' found"}}
 {"type":"settled","data":{"text":"","error":"unexpected argument '--bogus' found","exit_code":2,"reason":"usage"}}
 ```
@@ -24,7 +24,7 @@ mare --json "Run the tests and fix any failures"
 
 | キー | 意味 |
 |---|---|
-| `type` | `session`、イベント名、`lagged`、`turn.failed`、`settled` のいずれか。 |
+| `type` | `session`、イベント名、`lagged`、`dropped`、`turn.failed`、`settled` のいずれか。 |
 | `data` | レコードのペイロード。常にオブジェクト。 |
 
 読み手は、知らないキーを無視してください。新しいフィールドは予告なく追加されますが、既存のフィールドの意味は変わりません。
@@ -54,26 +54,23 @@ mare --json "Run the tests and fix any failures"
 mare.setup { public_events = { "myplugin/done", "workflow/*" } }
 ```
 
-組み込みイベントは、配信前にスキーマに照らして検査されます。ペイロードはプレーンな JSON である必要があります。予約された名前 (`session`、`turn.failed`、`settled`、`lagged`) を使うプラグインイベントは、ストリームエラーで実行を失敗させます。ペイロードのスキーマは `mare rpc schema` で出力できます。ストリーム自体のレコードは、その `headless` キーの下にあります。
+組み込みイベントは、配信前にスキーマに照らして検査されます。ペイロードはプレーンな JSON である必要があります。予約された名前 (`session`、`turn.failed`、`settled`、`lagged`、`dropped`) を使うプラグインイベントは、ストリームエラーで実行を失敗させます。ペイロードのスキーマは `mare rpc schema` で出力できます。ストリーム自体のレコードは、その `headless` キーの下にあります。
 
-`agent/tool-result` は、ツール呼び出しの、モデルから見える結果です。その `result_status` は `success`、`error`、`denied`、`cancelled`、`persist-failed` のいずれかです。これらのステータスは、副作用が起きたかどうかを示すものではありません。`agent/tool-end` はより早い段階の、場合によっては切り詰められた結果であり、経路によっては発行されません。
+ツール呼び出しが完了すると、`item/completed` が `item.type == "tool_call"` のアイテムを運びます。ここには `call`、`message`、`result_status` (`success`、`error`、`denied`、`cancelled`、`persist-failed`)、`execution_status` が含まれます。これらのステータスは、副作用が起きたかどうかを示すものではありません。
 
 ### アイテム単位とデルタ
 
-既定では、ストリームはアイテム単位です。開始、完成したメッセージ、ツール呼び出しとその結果、使用量です。チャンクごとに発生する次の 2 つのイベントは除外されます。
+既定では、ストリームはチャンクごとに発生する `ignorable` なデルタ／補助イベント（テキスト・推論・ツール出力の `item/delta` など）を省き、ライフサイクル境界とアイテムイベント（`turn/*`、`step/*`、`item/started`、`item/completed`）を配信します。
 
-- `agent/stream`: テキスト、推論、ツール呼び出しのデルタ。
-- `agent/tool-update`: ツールの途中経過。
-
-これらを含めるには、`--stream-deltas` を追加します。
+`item/delta` などの `ignorable` イベントも含めるには `--stream-deltas` を追加します。
 
 ```sh
-mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="agent/stream" and .data.type=="text_delta") | .data.delta'
+mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="item/delta" and .data.kind=="text") | .data.delta'
 ```
 
-### `lagged`
+### `lagged` と `dropped`
 
-`{"type":"lagged","data":{"skipped":N}}` は、読み手が mare より遅かったために、N 個のベストエフォートのイベントが破棄されたことを示します。保持された次のイベントの前に書かれ、最終的な件数は終端のレコードの前に書かれます。トランスクリプトを定義するイベントは破棄されません。`agent/stream`、`agent/message`、`agent/tool-result`、`agent/turn-end`、`agent/end` は、空きができるのを待ちます。
+`{"type":"lagged","data":{"from_seq":A,"to_seq":B}}` は、読み手が mare より遅かったためにスキップされた連続シーケンス範囲を示し、`{"type":"dropped","data":{"count":N}}` は負荷や拒否により省略された未保持 `lossy` イベントの件数を示します。`delivery = "required"` のイベント（`turn/*`、`step/*`、`item/started`、`item/delta`、`item/completed`、`subagent/*`）は空きができるのを待ち、静かに破棄されることはありません。
 
 ### `turn.failed`
 
@@ -130,7 +127,7 @@ exit "$code"
 
 ```sh
 mare --json "Update the changelog" \
-  | jq -r 'select(.type == "agent/tool-end") | "tool: \(.data.call.name)"'
+  | jq -r 'select(.type == "item/completed" and .data.item.type == "tool_call") | "tool: \(.data.item.name)"'
 ```
 
 結果だけを表示します。
@@ -158,8 +155,8 @@ for line in proc.stdout:
     kind, data = record["type"], record["data"]
     if kind == "session":
         print("session", data.get("id"), data["cwd"])
-    elif kind == "agent/tool-end":
-        print("tool", data["call"].get("name"))
+    elif kind == "item/completed" and (data.get("item") or {}).get("type") == "tool_call":
+        print("tool", data["item"].get("name"))
     elif kind == "settled":
         settled = data
 code = proc.wait()

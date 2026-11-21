@@ -174,7 +174,7 @@ fn check_cwd_policy(
     policy.check("read", &path.to_string_lossy(), base_cwd).map_err(|d| {
         let marker = policy.denial_marker(&d);
         let detail = d.path.as_deref().unwrap_or("");
-        ("invalid_arguments", if detail.is_empty() { marker } else { format!("{marker}: {detail}") })
+        ("denied", if detail.is_empty() { marker } else { format!("{marker}: {detail}") })
     })
 }
 
@@ -311,7 +311,7 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
     if mgr.inner.borrow().procs.len() >= MAX_PROCS_PER_OWNER {
         return err_tuple(
             lua,
-            "busy",
+            "process_limit_reached",
             format!("too many active processes ({MAX_PROCS_PER_OWNER} max per owner); kill or wait for one to exit"),
         );
     }
@@ -320,12 +320,12 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
     let cwd_opt: Option<String> = opts.get("cwd")?;
     let cwd = cwd_opt.as_deref().map(|c| resolve_path(&base_cwd, c)).unwrap_or_else(|| base_cwd.clone());
     if let Err(e) = exec_ctx::check(lua, "read", &cwd.to_string_lossy()) {
-        return err_tuple(lua, "invalid_arguments", e.to_string());
+        return err_tuple(lua, "denied", e.to_string());
     }
     let policy = match exec_ctx::active(lua) {
         Ok(Some(active)) => Some(active.policy),
         Ok(None) => ossandbox::enforce_ceiling(lua, ossandbox::current(lua)),
-        Err(e) => return err_tuple(lua, "invalid_arguments", e.to_string()),
+        Err(e) => return err_tuple(lua, "denied", e.to_string()),
     };
     if let Err((code, msg)) = check_cwd_policy(policy.as_ref(), &cwd, &base_cwd) {
         return err_tuple(lua, code, msg);
@@ -481,7 +481,7 @@ async fn write_process(lua: Lua, mgr: ProcManager, opts: Table) -> mlua::Result<
     let target = {
         let st = mgr.inner.borrow();
         let Some(entry) = st.procs.get(&process_id) else {
-            return err_tuple(&lua, "invalid_arguments", format!("unknown process_id `{process_id}`"));
+            return err_tuple(&lua, "unknown_process", format!("unknown process_id `{process_id}`"));
         };
         match entry {
             ProcEntry::Piped { stdin, .. } => Target::Piped(stdin.clone()),
@@ -530,7 +530,7 @@ fn resize_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mul
     let pty = {
         let st = mgr.inner.borrow();
         let Some(entry) = st.procs.get(&process_id) else {
-            return err_tuple(lua, "invalid_arguments", format!("unknown process_id `{process_id}`"));
+            return err_tuple(lua, "unknown_process", format!("unknown process_id `{process_id}`"));
         };
         match entry {
             ProcEntry::Pty { pty, .. } => pty.clone(),
@@ -550,7 +550,7 @@ fn kill_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Multi
     let process_id: String = opts.get("process_id")?;
     let mut st = mgr.inner.borrow_mut();
     let Some(entry) = st.procs.get_mut(&process_id) else {
-        return err_tuple(lua, "invalid_arguments", format!("unknown process_id `{process_id}`"));
+        return err_tuple(lua, "unknown_process", format!("unknown process_id `{process_id}`"));
     };
     entry.kill();
     Ok(MultiValue::from_vec(vec![mlua::Value::Boolean(true)]))

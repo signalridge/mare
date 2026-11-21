@@ -229,7 +229,7 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
             local release_tx, release_rx = mare.task.channel()
             local queued_texts = {}
 
-            C.cordis:on("agent/queue", function(snap)
+            C.cordis:on("queue/changed", function(snap)
                 queued_texts = {}
                 for _, item in ipairs(snap.follow or {}) do
                     queued_texts[item.text] = true

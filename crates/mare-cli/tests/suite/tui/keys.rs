@@ -728,7 +728,7 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
             exec(&t.vt.host,r#"
                 local moved_tx,moved_rx=mare.task.channel()
                 MOVED=moved_rx
-                C.cordis:on('agent/queue',function() if MENU_PENDING then MENU_PENDING=false;moved_tx:send(true) end end,{prepend = true})
+                C.cordis:on('queue/changed',function() if MENU_PENDING then MENU_PENDING=false;moved_tx:send(true) end end,{prepend = true})
                 local ready_tx,ready_rx=mare.task.channel()
                 local release_tx,release_rx=mare.task.channel()
                 READY,RELEASE=ready_rx,release_tx

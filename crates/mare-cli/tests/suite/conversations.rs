@@ -505,7 +505,8 @@ return {
         let m = rx
             .recv_timeout(rem)
             .unwrap_or_else(|e| panic!("timeout waiting for parent prompt completion ({e:?}); trace={trace:?}"));
-        if m["method"] == "event" && m["params"]["type"] == "agent/end" {
+        if m["method"] == "event" && m["params"]["type"] == "turn/completed" {
+            assert_eq!(m["params"]["data"]["status"], "completed", "{m}");
             assert_eq!(m["params"]["data"]["termination_reason"], "completed", "{m}");
             assert_eq!(m["params"]["data"]["text"], "parent completed after approval", "{m}");
             break;

@@ -104,6 +104,13 @@ function FileIndex:files() end
 ---@return mare.FileIndex
 function mare.fs.index(dir, opts) end
 
+--- Watch `path` for policy-filtered filesystem changes, invoking `on_change({ changed_paths, truncated })`.
+---@async
+---@param path string
+---@param on_change fun(ev: { changed_paths: string[], truncated: boolean })
+---@return { truncated: boolean, stop: fun() }
+function mare.fs.watch(path, on_change) end
+
 ---@class mare.FileLockGuard
 local FileLockGuard = {}
 function FileLockGuard:release() end

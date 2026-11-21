@@ -1,8 +1,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
+pub(super) use crate::rpc::rpc_harness::{HOST_LOCK, rpc_read, rpc_send};
 
 async fn call_rpc(
     cw: &mut (impl AsyncWrite + Unpin),

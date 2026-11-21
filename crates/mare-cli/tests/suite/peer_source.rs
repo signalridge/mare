@@ -27,9 +27,9 @@ async fn a_peers_input_stays_a_peers_when_peer_is_a_registered_value() {
             KEEP_PEER = mare.projection.register("peer")
             SEEN = nil
             -- runs after file-ref: what the transform produced for the agent
-            C.cordis:on("input/transform", function(msg, next)
+            C.cordis:on("input/transform", function(msg, ev)
                 SEEN = { source = msg.source, content = mare.json.encode(msg.content) }
-                return next()
+                return ev.next()
             end)"#,
         )
         .await;

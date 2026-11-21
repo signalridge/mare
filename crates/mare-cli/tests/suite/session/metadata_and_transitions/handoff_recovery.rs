@@ -62,7 +62,7 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
             &h2,
             r#"
             RECOVERED_EV = nil
-            C.cordis:on('session/transition-finished', function(ev)
+            C.cordis:on('session/transition-completed', function(ev)
                 RECOVERED_EV = ev
                 SIGNAL_RECOVERED()
             end)
@@ -153,7 +153,7 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
             &h4,
             r#"
             RECOVERED_B_EV = nil
-            C.cordis:on('session/transition-finished', function(ev)
+            C.cordis:on('session/transition-completed', function(ev)
                 RECOVERED_B_EV = ev
                 SIGNAL_RECOVERED_B()
             end)
@@ -285,7 +285,7 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
             &h3,
             r#"
             LZ11_EV = nil
-            C.cordis:on('session/transition-finished', function(ev)
+            C.cordis:on('session/transition-completed', function(ev)
                 LZ11_EV = ev
                 SIGNAL_LZ11()
             end)

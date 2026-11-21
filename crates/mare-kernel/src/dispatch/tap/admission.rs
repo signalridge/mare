@@ -7,8 +7,8 @@ use serde_json::Value;
 use super::EventLog;
 use super::log::{
     CommitOutcome, PendingRetained, ProjectedPayload, commit_entry_locked, encode_wire_event, evict_unpinned,
-    fail_next_blocking_fixed_consumer, flush_retained_locked, has_room, project_payload,
-    record_drop_for_matching_locked, record_retained_locked,
+    fail_next_blocking_fixed_consumer, flush_retained_locked, has_room, is_external_in_map, payload_turn_id,
+    project_payload, record_drop_for_matching_locked, record_retained_locked,
 };
 
 impl EventLog {
@@ -23,13 +23,46 @@ impl EventLog {
     /// matching external stream consumer receives `Dropped { count }`, and `Err` is returned only
     /// on JSON serialization failure so the kernel can record a diagnostic without throwing to
     /// the emitter.
-    pub async fn admit_json(&self, event: &str, mut payload: Value) -> Result<(), String> {
+    pub async fn admit_json(&self, event: &str, payload: Value) -> Result<(), String> {
+        self.admit_json_scoped(event, payload, None).await
+    }
+
+    pub(crate) async fn admit_json_scoped(
+        &self,
+        event: &str,
+        payload: Value,
+        scope: Option<mare_protocol::EventScope>,
+    ) -> Result<(), String> {
+        self.admit_json_scoped_seq(event, payload, scope).await.map(|_| ())
+    }
+
+    pub(crate) async fn admit_json_scoped_seq(
+        &self,
+        event: &str,
+        mut payload: Value,
+        scope: Option<mare_protocol::EventScope>,
+    ) -> Result<Option<u64>, String> {
         if headless::is_process_only(event) {
-            return Ok(());
+            return Ok(None);
         }
         let encoded = {
+            let contract_meta =
+                self.inner.contract_events.read().unwrap_or_else(|e| e.into_inner()).get(event).copied();
+            let public = {
+                let map = self.inner.contract_events.read().unwrap_or_else(|e| e.into_inner());
+                is_external_in_map(&map, event)
+            };
             let mut st = self.lock();
-            let public = headless::is_public_with(event, &st.public_extra);
+            let resolved_scope = scope
+                .or_else(|| event_registry::scope_of(event))
+                .or_else(|| contract_meta.map(|m| m.scope))
+                .unwrap_or(mare_protocol::EventScope::Session);
+            if resolved_scope == mare_protocol::EventScope::Turn
+                && payload.get("turn_id").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty())
+            {
+                record_drop_for_matching_locked(&mut st, event);
+                return Err(format!("turn-scoped event `{event}` requires non-empty string `turn_id`"));
+            }
             let mut filter_wants = false;
             let mut headless_required = false;
             for c in &st.consumers {
@@ -46,16 +79,19 @@ impl EventLog {
                 }
             }
             if !public && !filter_wants {
-                return Ok(());
+                return Ok(None);
             }
             let def = event_registry::find(event);
-            let required = def.map(|d| d.delivery == EventDelivery::Required).unwrap_or(headless_required);
-            let retain = def.is_some_and(|d| d.retain);
-            let ignorable = def.is_some_and(|d| d.ignorable);
+            let required = def
+                .map(|d| d.delivery == EventDelivery::Required)
+                .or_else(|| contract_meta.map(|m| m.delivery == EventDelivery::Required))
+                .unwrap_or(headless_required);
+            let retain = def.map(|d| d.retain).or_else(|| contract_meta.map(|m| m.retain)).unwrap_or(false);
+            let ignorable = def.map(|d| d.ignorable).or_else(|| contract_meta.map(|m| m.ignorable)).unwrap_or(false);
             let mut projected = None;
             project_payload(&st, &payload, &mut projected);
             payload = projected.as_ref().expect("projection cache initialized").value.clone();
-            let turn_id = super::log::derive_turn_id(&st, event, &payload);
+            let turn_id = payload_turn_id(&payload);
             let wire_json = match encode_wire_event(&st, event, st.next_seq, turn_id.as_deref(), ignorable, &payload) {
                 Ok(wire_json) => wire_json,
                 Err(err) => {
@@ -65,7 +101,7 @@ impl EventLog {
             };
             if wire_json.len() > st.limits.max_event_bytes {
                 record_drop_for_matching_locked(&mut st, event);
-                return Ok(());
+                return Ok(None);
             }
             if retain {
                 record_retained_locked(&mut st, event, projected.as_ref().expect("projection cache initialized"));
@@ -75,8 +111,7 @@ impl EventLog {
         let (required, retain, ignorable, encoded_bytes, projected) = encoded;
 
         if !required {
-            self.admit_lossy(event, payload, encoded_bytes, retain, ignorable, projected);
-            return Ok(());
+            return Ok(self.admit_lossy(event, payload, encoded_bytes, retain, ignorable, projected));
         }
 
         let _req_guard = self.inner.required_gate.lock().await;
@@ -91,7 +126,7 @@ impl EventLog {
         retain: bool,
         ignorable: bool,
         mut projected: Option<ProjectedPayload>,
-    ) {
+    ) -> Option<u64> {
         let mut st = self.lock();
         let limit_cap = st.limits.capacity;
         let limit_bytes = st.limits.max_bytes;
@@ -102,7 +137,8 @@ impl EventLog {
                 flush_retained_locked(&mut st, Some(encoded_bytes));
                 if has_room(&st, encoded_bytes, limit_cap, limit_bytes) {
                     match commit_entry_locked(&mut st, event, &payload, ignorable, None, &mut projected) {
-                        CommitOutcome::Committed | CommitOutcome::Dropped => return,
+                        CommitOutcome::Committed(seq) => return Some(seq),
+                        CommitOutcome::Dropped => return None,
                         CommitOutcome::Full(needed) => encoded_bytes = needed,
                     }
                 }
@@ -130,6 +166,7 @@ impl EventLog {
         } else {
             record_drop_for_matching_locked(&mut st, event);
         }
+        None
     }
 
     async fn admit_required(
@@ -138,7 +175,7 @@ impl EventLog {
         payload: &Value,
         ignorable: bool,
         mut projected: Option<ProjectedPayload>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<u64>, String> {
         struct WaiterGuard<'a> {
             log: &'a EventLog,
             active: bool,
@@ -159,13 +196,21 @@ impl EventLog {
             {
                 let mut st = self.lock();
                 match commit_entry_locked(&mut st, event, payload, ignorable, None, &mut projected) {
-                    CommitOutcome::Committed | CommitOutcome::Dropped => {
+                    CommitOutcome::Committed(seq) => {
                         if waiter.active {
                             st.pending_required_waiters = st.pending_required_waiters.saturating_sub(1);
                             waiter.active = false;
                         }
                         flush_retained_locked(&mut st, None);
-                        return Ok(());
+                        return Ok(Some(seq));
+                    }
+                    CommitOutcome::Dropped => {
+                        if waiter.active {
+                            st.pending_required_waiters = st.pending_required_waiters.saturating_sub(1);
+                            waiter.active = false;
+                        }
+                        flush_retained_locked(&mut st, None);
+                        return Ok(None);
                     }
                     CommitOutcome::Full(_) => {}
                 }
@@ -175,20 +220,26 @@ impl EventLog {
                         waiter.active = false;
                     }
                     // Fail blocking fixed consumers until unpinned eviction frees enough room.
+                    let mut committed_seq = None;
                     loop {
                         if !fail_next_blocking_fixed_consumer(&mut st) {
                             record_drop_for_matching_locked(&mut st, event);
                             break;
                         }
                         match commit_entry_locked(&mut st, event, payload, ignorable, None, &mut projected) {
-                            CommitOutcome::Committed | CommitOutcome::Dropped => {
+                            CommitOutcome::Committed(seq) => {
+                                flush_retained_locked(&mut st, None);
+                                committed_seq = Some(seq);
+                                break;
+                            }
+                            CommitOutcome::Dropped => {
                                 flush_retained_locked(&mut st, None);
                                 break;
                             }
                             CommitOutcome::Full(_) => {}
                         }
                     }
-                    return Ok(());
+                    return Ok(committed_seq);
                 }
                 if !waiter.active {
                     st.pending_required_waiters += 1;

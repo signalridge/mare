@@ -307,27 +307,33 @@ return {
 		-------------------------------------------------------------------------
 		-- inputs
 		-------------------------------------------------------------------------
-		ctx:on("agent/start", function()
+		ctx:on("turn/started", function()
 			turn, tool = true, nil
 			publish()
 		end)
-		ctx:on("agent/tool-start", function(ev)
-			tool = summarize(ev and ev.call)
-			publish()
+		ctx:on("item/started", function(ev)
+			local item = type(ev) == "table" and ev.item
+			if item and item.type == "tool_call" then
+				tool = summarize(item.call or item)
+				publish()
+			end
 		end)
-		ctx:on("agent/tool-end", function()
-			tool = nil
-			publish()
+		ctx:on("item/completed", function(ev)
+			local item = type(ev) == "table" and ev.item
+			if item and item.type == "tool_call" then
+				tool = nil
+				publish()
+			end
 		end)
-		ctx:on("agent/end", function()
+		ctx:on("turn/completed", function()
 			turn, tool = false, nil
 			publish()
 		end)
-		ctx:on("ui/wait-start", function(ev)
+		ctx:on("ui/wait-started", function(ev)
 			table.insert(waits, { kind = ev and ev.kind, title = ev and ev.title, id = ev and ev.id })
 			publish()
 		end)
-		ctx:on("ui/wait-end", function(ev)
+		ctx:on("ui/wait-ended", function(ev)
 			-- close this wait, not whichever opened last (two can overlap); an end without an id
 			-- (an older emitter) closes the newest
 			local id = type(ev) == "table" and ev.id or nil
@@ -369,13 +375,13 @@ return {
 				end
 			end, "status peer publication")
 		end
-		ctx:on("agent/child-start", function(ev)
+		ctx:on("subagent/started", function(ev)
 			if type(ev) == "table" and ev.id then
 				children[ev.id] = ev.label or false
 				publish()
 			end
 		end)
-		ctx:on("agent/child-end", function(ev)
+		ctx:on("subagent/completed", function(ev)
 			if type(ev) == "table" and ev.id then
 				children[ev.id] = nil
 				publish()
@@ -384,7 +390,7 @@ return {
 		local function wf_key(ev)
 			return type(ev) == "table" and (ev.run_id or ev.id or "workflow") or "workflow"
 		end
-		ctx:on("workflow/start", function(ev)
+		ctx:on("workflow/started", function(ev)
 			local k = wf_key(ev)
 			workflows[k] = {
 				done = 0,
@@ -393,14 +399,14 @@ return {
 			}
 			publish()
 		end)
-		ctx:on("workflow/agent-start", function(ev)
+		ctx:on("workflow/agent-started", function(ev)
 			local w = workflows[wf_key(ev)]
 			if w and type(ev) == "table" and tonumber(ev.total) then
 				w.total = tonumber(ev.total)
 			end
 			publish()
 		end)
-		ctx:on("workflow/agent-end", function(ev)
+		ctx:on("workflow/agent-completed", function(ev)
 			local k = wf_key(ev)
 			local w = workflows[k] or { done = 0 }
 			workflows[k] = w
@@ -410,7 +416,7 @@ return {
 			end
 			publish()
 		end)
-		ctx:on("workflow/end", function(ev)
+		ctx:on("workflow/completed", function(ev)
 			workflows[wf_key(ev)] = nil
 			publish()
 		end)
@@ -433,7 +439,7 @@ return {
 				publish_session()
 			end
 		end
-		ctx:on("session/start", on_session)
+		ctx:on("session/started", on_session)
 		ctx:on("session/changed", on_session)
 		ctx:on("model/changed", function(ev)
 			model = ev and ev.ref or model

@@ -9,10 +9,10 @@
 //!
 //! Directions:
 //! * host → mare requests: [`methods`] (`initialize`, `session.*`, `prompt`, …)
-//! * host → mare notifications: `tool.update` ([`ToolUpdateParams`])
+//! * host → mare notifications: `callback.update` ([`CallbackUpdateParams`])
 //! * mare → host notifications: `event` ([`EventParams`], identical to `mare -p --json` lines)
 //!   `ui.notify` and `status/changed` ([`StatusParams`], the unified agent state, SPEC §5.10)
-//! * mare → host requests (callbacks): `callback.call`, `tool.call`, `approval.request`,
+//! * mare → host requests (callbacks): `callback.call`, `approval.request`,
 //!   `ui.select`, `ui.input`, `ui.confirm` — only sent when the host declared the capability in
 //!   `initialize`.
 
@@ -27,7 +27,7 @@ pub use state_namespace::{
 
 /// Single source of truth for protocol built-in public events (`protocol_events!`).
 pub mod event_registry;
-pub use event_registry::{EventDelivery, EventInfo, EventMode, EventOnError, EventsListResult};
+pub use event_registry::{EventDelivery, EventInfo, EventMode, EventOnError, EventScope, EventsListResult};
 /// Typed built-in event payloads.
 pub mod events;
 /// Policy-constrained filesystem and process RPC payloads.
@@ -49,15 +49,17 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
-pub use schema::{MethodAccess, method_access, protocol_methods, schema, schema_text, validate_schema_at};
+pub use schema::{
+    MethodAccess, method_access, protocol_components, protocol_methods, schema, schema_text, validate_schema_at,
+};
 mod registrations;
 /// Host tool registration, invocation, and incremental progress wire types.
 pub mod tools;
 pub use registrations::*;
 
 pub use tools::{
-    ToolCallParams, ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdateParams, ToolUpdatePartial,
-    ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams, ToolsUnregisterResult,
+    ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdatePartial, ToolsRegisterParams,
+    ToolsRegisterResult,
 };
 /// Typed option and config introspection payloads (`options.get`, `options.set`, `config.describe`).
 pub mod options;
@@ -69,7 +71,7 @@ pub mod content;
 pub use content::{AUDIO_EXTENSIONS, Attachment, AttachmentKind, ContentPart, MediaKind, VIDEO_EXTENSIONS};
 pub mod services;
 
-pub use fs_proc::{FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult};
+pub use fs_proc::FsChangedNotification;
 
 /// Structured agent run outcomes.
 pub mod outcome;
@@ -79,7 +81,7 @@ pub mod session_records;
 pub use outcome::{AgentRunResult, AgentTerminationReason};
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "2.3";
+pub const PROTOCOL_VERSION: &str = "3.0";
 /// Longest accepted `prompt` `requestId`, in UTF-8 bytes (the schema states it as `maxLength`,
 /// which counts characters, so for non-ASCII ids the byte limit is the binding one).
 pub const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;
@@ -334,19 +336,16 @@ impl Message {
 pub mod methods {
     pub const INITIALIZE: &str = "initialize";
     pub const SERVICES_LIST: &str = "services.list";
-    pub const SERVICES_CALL: &str = "services.call";
     pub const SERVICES_REGISTER: &str = "services.register";
-    pub const SERVICES_UNREGISTER: &str = "services.unregister";
-    pub const SERVICE_CALL: &str = "service.call";
     /// Release one registration returned to this connection (`{registration_id}`).
     pub const REGISTRATIONS_RELEASE: &str = "registrations.release";
     /// server → client: invoke one contract callback the client implements (D11, SPEC 5.8.1 "回调")
     pub const CALLBACK_CALL: &str = "callback.call";
+    /// client → server notification: partial update for an in-flight `callback.call` (A7-1a, SPEC 5.8.1)
+    pub const CALLBACK_UPDATE: &str = "callback.update";
     pub const PROVIDERS_REGISTER: &str = "providers.register";
-    pub const PROVIDERS_UNREGISTER: &str = "providers.unregister";
-    pub const PROVIDER_STREAM: &str = "provider.stream";
-    pub const PROVIDER_STREAM_DELTA: &str = "provider.stream_delta";
-
+    pub const WORKSPACE_GET: &str = "workspace.get";
+    pub const WORKSPACE_SET_TRUST: &str = "workspace.set_trust";
     pub const OPTIONS_GET: &str = "options.get";
     pub const OPTIONS_SET: &str = "options.set";
     pub const CONFIG_DESCRIBE: &str = "config.describe";
@@ -357,7 +356,6 @@ pub mod methods {
     pub const EVENTS_LIST: &str = "events.list";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const TOOLS_REGISTER: &str = "tools.register";
-    pub const TOOLS_UNREGISTER: &str = "tools.unregister";
     /// available models and the current one (pi `get_available_models`)
     pub const MODELS_LIST: &str = "models.list";
     /// list registered extension CLI flags and their resolved values
@@ -368,13 +366,9 @@ pub mod methods {
     pub const PEER_INFO: &str = "peer.info";
     /// peer socket: the only entry point for messages from other sessions
     pub const PEER_MESSAGE: &str = "peer.message";
-    /// policy-constrained filesystem watch operations
-    pub const FS_WATCH: &str = "fs.watch";
-    pub const FS_UNWATCH: &str = "fs.unwatch";
     pub const UI_SELECT_HIGHLIGHT: &str = "ui.select.highlight";
 
     /// host → mare notifications
-    pub const TOOL_UPDATE: &str = "tool.update";
     pub const MARKDOWN_CHANGED: &str = "ui.markdown_changed";
 
     /// mare → host notifications
@@ -391,15 +385,12 @@ pub mod methods {
     pub const UI_EDITOR_CONFIG: &str = "ui.editor_config";
     pub const UI_WIDGET: &str = "ui.widget";
     pub const UI_STATUS: &str = "ui.status";
-    /// the unified agent state changed (sent to every connection, unaffected by events.subscribe)
-    pub const STATUS_CHANGED: &str = "status/changed";
     /// peer socket: the receiving user's decision on a held `peer.message`
     pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
     /// watched filesystem target changed (policy-filtered)
     pub const FS_CHANGED: &str = "fs/changed";
 
     /// mare → host requests (callbacks)
-    pub const TOOL_CALL: &str = "tool.call";
     /// typed approval request (Codex `item/*/requestApproval`, dsh `approval/request`)
     pub const APPROVAL_REQUEST: &str = "approval.request";
     /// MCP server elicitation request (primary connection only)
@@ -447,18 +438,9 @@ pub struct ClientInfo {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientCapabilities {
-    /// host answers `service.call` for explicitly registered JSON service providers
-    #[serde(default)]
-    pub services: bool,
-    /// host answers `callback.call` for contract callbacks it implements
+    /// host answers `callback.call` for contract callbacks, providers, tools, services, web, and renderers it registers
     #[serde(default)]
     pub callbacks: bool,
-    /// host answers `provider.stream` for providers it registers
-    #[serde(default)]
-    pub providers: bool,
-    /// host answers `tool.call` for tools it registers
-    #[serde(default)]
-    pub tools: bool,
     /// host answers `ui.select` / `ui.input` / `ui.confirm` and shows `ui.notify`
     #[serde(default)]
     pub ui: bool,
@@ -499,8 +481,53 @@ pub struct ServerCapabilities {
     pub callbacks: ClientCapabilities,
 }
 
+/// Connection registration / subscription scope (`SPEC §5.13.1` #3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RegistrationScopeKind {
+    /// Scoped to a single open session (`session_id` required).
+    Session,
+    /// Host-wide across sessions (primary connection only).
+    All,
+}
+
+/// Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionTargetParams {
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// `workspace.get` params (`SPEC §5.8.1`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceGetParams {
+    pub cwd: String,
+}
+
+/// `workspace.get` result (`{ root, trusted, dirs }`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceGetResult {
+    pub root: String,
+    pub trusted: bool,
+    pub dirs: Vec<String>,
+}
+
+/// `workspace.set_trust` params (`SPEC §5.8.1`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSetTrustParams {
+    pub cwd: String,
+    pub trusted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save: Option<bool>,
+}
+
 // ---------------------------------------------------------------------------
 // prompting
+// ---------------------------------------------------------------------------
+// empty params
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -508,15 +535,18 @@ pub struct ServerCapabilities {
 pub struct EmptyParams {}
 
 // ---------------------------------------------------------------------------
-// options / state / compaction
+// options / state
 // ---------------------------------------------------------------------------
 
+/// Empty object result for side-effect methods with no resource payload (`{}`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct OkResult {
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
+pub struct EmptyResult {}
+
+/// Uniform registration result (`{ registration_id }`) for `registrations.release`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegistrationResult {
+    pub registration_id: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -603,6 +633,7 @@ pub struct PeerMessageStatus {
 
 /// `events.subscribe`: subscribe to (or filter) a session's event stream (`SPEC §5.8.3`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EventsSubscribeParams {
     /// session id to subscribe to (when omitted, updates the filter on the connection's current session)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -614,6 +645,8 @@ pub struct EventsSubscribeParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<RegistrationScopeKind>,
+    #[serde(default)]
     pub include: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<Vec<String>>,
@@ -679,7 +712,7 @@ pub struct StreamFailedParams {
 /// Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and headless streams.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct EventParams {
-    /// kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end`
+    /// kernel event name, e.g. `turn/started`, `item/delta`, `item/completed`, `turn/completed`
     #[serde(rename = "type")]
     pub kind: String,
     /// session the event belongs to
@@ -844,6 +877,8 @@ pub struct UiSelectCloseParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSelectHighlightParams {
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub select_id: String,
     /// 0-based item index
     pub index: usize,
@@ -1038,40 +1073,6 @@ pub struct UiQuestionsResult {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-}
-
-/// `status/changed` (mare → host): the unified agent state of SPEC §5.10.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct StatusParams {
-    /// idle | working | blocked
-    pub state: String,
-    /// what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?")
-    #[serde(default)]
-    pub message: String,
-    #[serde(default)]
-    pub session: StatusSession,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub pid: Option<u32>,
-    /// strictly increasing; drop updates with a lower seq than the last one seen
-    pub seq: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct StatusSession {
-    #[serde(default, rename = "session_id")]
-    pub session_id: Option<String>,
-    /// the session JSONL file
-    #[serde(default)]
-    pub path: Option<String>,
-    /// argv that resumes this session, e.g. ["mare", "-r", "<id>"]
-    #[serde(default)]
-    pub resume: Option<Vec<String>>,
 }
 
 // ---------------------------------------------------------------------------

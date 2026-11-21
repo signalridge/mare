@@ -1,25 +1,30 @@
-//! Shared positive and negative tests for `agent/tool-result` across Rust validation,
-//! `schema.json`, Lua kernel payloads, headless `--json`, and `--rpc`.
+//! Shared positive and negative tests for `item/completed` (`item.type == "tool_call"`) across
+//! Rust validation, `schema.json`, Lua kernel payloads, headless `--json`, and `--rpc`.
 
-use std::io::BufReader;
 use std::process::Stdio;
 
 use crate::common::*;
 use serde_json::{Value, json};
 
-pub(crate) fn assert_valid_tool_result_payload(catalog: &Value, payload: &Value) {
-    mare_protocol::events::validate_builtin("agent/tool-result", payload)
-        .unwrap_or_else(|e| panic!("validate_builtin rejected {payload}: {e}"));
-    let parsed: mare_protocol::events::ToolResult = serde_json::from_value(payload.clone())
-        .unwrap_or_else(|e| panic!("ToolResult::deserialize rejected {payload}: {e}"));
-    assert_eq!(parsed.call.id, parsed.message.tool_call_id, "{payload}");
-    assert!(!parsed.call.id.is_empty(), "{payload}");
-    assert!(!parsed.call.name.is_empty(), "{payload}");
+pub(crate) fn assert_valid_tool_result_payload(catalog: &Value, item: &Value) {
+    let payload = json!({
+        "turn_id": "t-1",
+        "item_id": item["id"],
+        "status": item["status"],
+        "item": item,
+    });
+    mare_protocol::events::validate_protocol("item/completed", &payload)
+        .unwrap_or_else(|e| panic!("validate_protocol rejected {payload}: {e}"));
+    let parsed: mare_protocol::events::ToolResult =
+        serde_json::from_value(item.clone()).unwrap_or_else(|e| panic!("ToolResult::deserialize rejected {item}: {e}"));
+    assert_eq!(parsed.call.id, parsed.message.tool_call_id, "{item}");
+    assert!(!parsed.call.id.is_empty(), "{item}");
+    assert!(!parsed.call.name.is_empty(), "{item}");
 
-    let envelope = json!({ "type": "agent/tool-result", "data": payload });
-    for pointer in ["#/notifications/event", "#/headless/line", "#/headless/builtinEvent"] {
+    let envelope = json!({ "type": "item/completed", "data": payload });
+    for pointer in ["#/notifications/event", "#/headless/line"] {
         mare_protocol::validate_schema_at(catalog, pointer, &envelope)
-            .unwrap_or_else(|e| panic!("schema {pointer} rejected {payload}: {e}"));
+            .unwrap_or_else(|e| panic!("schema {pointer} rejected {envelope}: {e}"));
     }
 }
 
@@ -45,8 +50,7 @@ fn headless_json_tool_result_satisfies_typed_schema_and_id_correspondence() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let catalog = mare_protocol::schema();
@@ -54,14 +58,14 @@ fn headless_json_tool_result_satisfies_typed_schema_and_id_correspondence() {
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
-        .filter(|e| e["type"] == "agent/tool-result")
-        .map(|e| e["data"].clone())
+        .filter(|e| e["type"] == "item/completed" && e["data"]["item"]["type"] == "tool_call")
+        .map(|e| e["data"]["item"].clone())
         .collect();
     assert_eq!(results.len(), 2, "{results:?}");
     assert_eq!(results[0]["result_status"], "success");
     assert_eq!(results[1]["result_status"], "error");
-    for payload in &results {
-        assert_valid_tool_result_payload(&catalog, payload);
+    for item in &results {
+        assert_valid_tool_result_payload(&catalog, item);
     }
 }
 
@@ -81,33 +85,32 @@ fn rpc_tool_result_satisfies_typed_schema_and_id_correspondence() {
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = c.call("initialize", json!({}), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
+    let init = c.call_raw("initialize", json!({}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().unwrap().to_string();
-    c.call("events.subscribe", json!({"include": ["agent/tool-result"]}), |_| json!(null));
+    c.call_raw("events.subscribe", json!({"include": ["item/completed"]}), |_| json!(null));
 
-    let started = c.call("agent.prompt", json!({"session_id": sid, "input": "go"}), |_| json!(null));
+    let started = c.call_raw("agent.prompt", json!({"session_id": sid, "input": "go"}), |_| json!(null));
     assert!(started["error"].is_null(), "{started}");
     let wait_id = c.request("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}));
     let catalog = mare_protocol::schema();
     let mut results = Vec::new();
     loop {
         let line = c.read();
-        if line["method"] == "event" && line["params"]["type"] == "agent/tool-result" {
+        if line["method"] == "event"
+            && line["params"]["type"] == "item/completed"
+            && line["params"]["data"]["item"]["type"] == "tool_call"
+        {
             mare_protocol::validate_schema_at(&catalog, "#/notifications/event", &line["params"])
                 .unwrap_or_else(|e| panic!("RPC event failed schema: {e}: {line}"));
-            assert_valid_tool_result_payload(&catalog, &line["params"]["data"]);
-            results.push(line["params"]["data"].clone());
+            assert_valid_tool_result_payload(&catalog, &line["params"]["data"]["item"]);
+            results.push(line["params"]["data"]["item"].clone());
         } else if line.get("id").and_then(Value::as_u64) == Some(wait_id) {
             assert!(line.get("result").is_some(), "{line}");
             break;
@@ -116,9 +119,7 @@ fn rpc_tool_result_satisfies_typed_schema_and_id_correspondence() {
     assert_eq!(results.len(), 2, "{results:?}");
     assert_eq!(results[0]["result_status"], "success");
     assert_eq!(results[1]["result_status"], "error");
-    c.call("shutdown", json!({}), |_| json!(null));
-    drop(c);
-    assert!(child.wait().unwrap().success());
+    c.shutdown_and_wait();
 }
 
 #[test]
@@ -126,26 +127,26 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
     let cases = [
         (
             "empty_objects",
-            r#"{call={}, message={}, result_status="success", execution_status="unknown"}"#,
-            json!({"call": {}, "message": {}, "result_status": "success", "execution_status": "unknown"}),
+            r#"{item_id="c1", status="completed", item={type="tool_call", id="c1", call_id="c1", name="read", status="completed", call={}, message={}, result_status="success", execution_status="unknown"}}"#,
+            json!({"item_id": "c1", "status": "completed", "item": {"type": "tool_call", "id": "c1", "call_id": "c1", "name": "read", "status": "completed", "call": {}, "message": {}, "result_status": "success", "execution_status": "unknown"}}),
             true,
         ),
         (
             "missing_call_id",
-            r#"{call={name="read"}, message={role="tool_result", tool_call_id="c1", content=mare.json.array()}, result_status="success", execution_status="unknown"}"#,
-            json!({"call": {"name": "read"}, "message": {"role": "tool_result", "tool_call_id": "c1", "content": []}, "result_status": "success", "execution_status": "unknown"}),
+            r#"{item_id="c1", status="completed", item={type="tool_call", id="c1", call_id="c1", name="read", status="completed", call={name="read"}, message={role="tool_result", tool_call_id="c1", content=mare.json.array()}, result_status="success", execution_status="unknown"}}"#,
+            json!({"item_id": "c1", "status": "completed", "item": {"type": "tool_call", "id": "c1", "call_id": "c1", "name": "read", "status": "completed", "call": {"name": "read"}, "message": {"role": "tool_result", "tool_call_id": "c1", "content": []}, "result_status": "success", "execution_status": "unknown"}}),
             true,
         ),
         (
             "non_array_content",
-            r#"{call={id="c1", name="read"}, message={role="tool_result", tool_call_id="c1", content={}}, result_status="success", execution_status="unknown"}"#,
-            json!({"call": {"id": "c1", "name": "read"}, "message": {"role": "tool_result", "tool_call_id": "c1", "content": {}}, "result_status": "success", "execution_status": "unknown"}),
+            r#"{item_id="c1", status="completed", item={type="tool_call", id="c1", call_id="c1", name="read", status="completed", call={id="c1", name="read"}, message={role="tool_result", tool_call_id="c1", content={}}, result_status="success", execution_status="unknown"}}"#,
+            json!({"item_id": "c1", "status": "completed", "item": {"type": "tool_call", "id": "c1", "call_id": "c1", "name": "read", "status": "completed", "call": {"id": "c1", "name": "read"}, "message": {"role": "tool_result", "tool_call_id": "c1", "content": {}}, "result_status": "success", "execution_status": "unknown"}}),
             true,
         ),
         (
             "mismatched_tool_call_id",
-            r#"{call={id="c1", name="read"}, message={role="tool_result", tool_call_id="c2", content=mare.json.array()}, result_status="success", execution_status="unknown"}"#,
-            json!({"call": {"id": "c1", "name": "read"}, "message": {"role": "tool_result", "tool_call_id": "c2", "content": []}, "result_status": "success", "execution_status": "unknown"}),
+            r#"{item_id="c1", status="completed", item={type="tool_call", id="c1", call_id="c1", name="read", status="completed", call={id="c1", name="read"}, message={role="tool_result", tool_call_id="c2", content=mare.json.array()}, result_status="success", execution_status="unknown"}}"#,
+            json!({"item_id": "c1", "status": "completed", "item": {"type": "tool_call", "id": "c1", "call_id": "c1", "name": "read", "status": "completed", "call": {"id": "c1", "name": "read"}, "message": {"role": "tool_result", "tool_call_id": "c2", "content": []}, "result_status": "success", "execution_status": "unknown"}}),
             false,
         ),
     ];
@@ -153,15 +154,15 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
     let catalog = mare_protocol::schema();
     for (label, lua_payload, json_payload, schema_rejects) in cases {
         assert!(
-            mare_protocol::events::validate_builtin("agent/tool-result", &json_payload).is_err(),
-            "{label} must fail validate_builtin"
+            mare_protocol::events::validate_protocol("item/completed", &json_payload).is_err(),
+            "{label} must fail validate_protocol"
         );
         if schema_rejects {
             assert!(
                 mare_protocol::validate_schema_at(
                     &catalog,
                     "#/notifications/event",
-                    &json!({"type": "agent/tool-result", "data": json_payload}),
+                    &json!({"type": "item/completed", "data": json_payload}),
                 )
                 .is_err(),
                 "{label} must fail JSON Schema validation"
@@ -175,7 +176,7 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
             plugins.join("bad_tool_result.lua"),
             format!(
                 r#"return {{name="bad_tool_result", inject={{"bus"}}, apply=function(ctx)
-                ctx:on("request/prepare", function() ctx.bus:emit("agent/tool-result", {lua_payload}) end)
+                ctx:on("request/prepare", function() ctx.bus:emit("item/completed", {lua_payload}) end)
             end}}"#
             ),
         )
@@ -190,8 +191,7 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(!out.status.success(), "{label}: headless unexpectedly succeeded");
         let lines: Vec<Value> =
             String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -199,21 +199,17 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
         assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0, "{label}: {lines:?}");
 
         // RPC --rpc fails the stream cleanly with stream.failed.
-        let mut child = mare_cmd()
-            .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        let init = c.call("initialize", json!({}), |_| json!(null));
+            .stderr(Stdio::null());
+        let mut c = RpcClient::spawn_cmd(&mut cmd);
+        let init = c.call_raw("initialize", json!({}), |_| json!(null));
         let sid = init["result"]["session_id"].as_str().unwrap().to_string();
-        c.call("events.subscribe", json!({"include": ["agent/tool-result"]}), |_| json!(null));
-        let started = c.call("agent.prompt", json!({"session_id": sid, "input": "go"}), |_| json!(null));
+        c.call_raw("events.subscribe", json!({"include": ["item/completed"]}), |_| json!(null));
+        let started = c.call_raw("agent.prompt", json!({"session_id": sid, "input": "go"}), |_| json!(null));
         assert!(started["error"].is_null(), "{started}");
         let wait_id = c.request("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}));
         loop {
@@ -221,13 +217,12 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
             assert_ne!(
                 line.get("id").and_then(Value::as_u64),
                 Some(wait_id),
-                "{label}: invalid agent/tool-result did not fail RPC stream: {line}"
+                "{label}: invalid item/completed tool_call did not fail RPC stream: {line}"
             );
             if line["method"] == "stream.failed" {
                 break;
             }
         }
-        drop(c);
-        let _ = child.wait();
+        c.kill_and_wait();
     }
 }

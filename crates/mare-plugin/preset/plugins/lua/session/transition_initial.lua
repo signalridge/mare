@@ -297,7 +297,7 @@ return function(T)
 			outcome.initial_status = "settled"
 			outcome.turn_id = turn_id
 		end
-		ctx.bus:emit("session/transition-finished", copy_bounded(outcome))
+		ctx.bus:emit("session/transition-completed", copy_bounded(outcome))
 		return outcome, false
 	end
 
@@ -365,7 +365,7 @@ return function(T)
 					ok, err, failure_status = nil, val_err, "rejected"
 				end
 				if ok then
-					ctx.bus:emit("session/transition-finished", {
+					ctx.bus:emit("session/transition-completed", {
 						status = "applied",
 						id = rec.transition_id,
 						mode = rec.mode or "new",

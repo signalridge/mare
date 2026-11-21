@@ -59,7 +59,7 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
                  local S = require('cordis').class('ProbeSession', mare.Service)
                  function S:constructor(c) S.super.constructor(self, c, 'session') end
                  for _, name in ipairs({
-                   'record', 'set_sandbox_mode', 'short_id', 'open_transcript', 'create', 'close', 'load',
+                   'record', 'set_sandbox_mode', 'short_id', 'load_transcript', 'create', 'close', 'load',
                    'set_leaf', 'set_name', 'update', 'label_item', 'archive', 'unarchive', 'delete',
                    'search', 'search_items', 'get_item', 'trace', 'trace_item',
                    'rewind', 'rewind_conversation', 'fork', 'snapshot', 'snapshot_context', 'commit', 'append_compaction', 'append_prune',
@@ -126,8 +126,10 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
         exec(
             &h,
             r#"EMITTED_IDS = {}
-               C.cordis:on("agent/message", function(ev)
-                   EMITTED_IDS[#EMITTED_IDS + 1] = ev.entry_id
+               C.cordis:on("item/completed", function(ev)
+                   local item = ev and ev.item
+                   local id = item and (item.entry_id or item.result_entry_id) or nil
+                   if id then EMITTED_IDS[#EMITTED_IDS + 1] = id end
                end)"#,
         )
         .await;
@@ -147,7 +149,7 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
         )
         .await;
         assert_eq!(states, "prepared,started,completed");
-        assert!(all_probe_ids, "agent/message.entry_id must propagate SPI-returned provider id");
+        assert!(all_probe_ids, "item/completed.entry_id must propagate SPI-returned provider id");
         // The probe intentionally acknowledges in memory: the host cannot verify that an
         // arbitrary third-party provider actually made its acknowledgement durable.
         h.shutdown().await;
@@ -454,7 +456,11 @@ async fn persistence_fault_stops_all_tools_until_missing_records_are_rewritten()
                 return orig_ts(...)
             end
             RESULTS = {}
-            C.cordis:on("agent/tool-result", function(e) RESULTS[#RESULTS + 1] = e end)"#,
+            C.cordis:on("item/completed", function(e)
+                if e and e.item and e.item.type == "tool_call" then
+                    RESULTS[#RESULTS + 1] = e.item
+                end
+            end)"#,
         )
         .await;
         let res = h.prompt("first", json!({})).await.unwrap();
@@ -743,11 +749,11 @@ async fn tool_result_with_non_utf8_bytes_saves_resumes_and_emits_warning() {
                        return { content = "ok" }
                    end,
                })
-               C.cordis:on("tool/after", function(res, call, operation, next)
-                   if call.name == "raw_bytes_tool" then
-                       res.details = { raw = "prefix\228\184suffix" }
+               C.cordis:on("tool/after", function(data, ev)
+                   if data.call.name == "raw_bytes_tool" then
+                       data.result.details = { raw = "prefix\228\184suffix" }
                    end
-                   return next(res, call, operation)
+                   return ev.next(data)
                end)"#,
         )
         .await;

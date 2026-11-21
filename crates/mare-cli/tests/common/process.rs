@@ -17,6 +17,110 @@ impl ChildGroup {
         }
         Ok(Self(child))
     }
+
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Wait up to `timeout` for the direct child to exit, killing and reaping the group on timeout.
+    pub fn wait_timeout(mut self, timeout: Duration) -> std::process::ExitStatus {
+        let deadline = std::time::Instant::now() + timeout;
+        let status = loop {
+            match self.0.try_wait().expect("try_wait child process") {
+                Some(status) => break Some(status),
+                None if std::time::Instant::now() >= deadline => break None,
+                None => {
+                    // sleep-ok: bounded poll waiting for child exit up to deadline
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        };
+        drop(self);
+        status.unwrap_or_else(|| panic!("child process timed out after {}s", timeout.as_secs()))
+    }
+}
+
+pub const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Run `cmd` inside an isolated [`ChildGroup`], capturing stdout/stderr with [`DEFAULT_CMD_TIMEOUT`].
+/// Any timeout or panic kills and reaps the entire process tree.
+pub fn run_output(cmd: &mut std::process::Command) -> std::process::Output {
+    run_output_timeout(cmd, DEFAULT_CMD_TIMEOUT)
+}
+
+/// Wait on an already-spawned [`ChildGroup`] whose stdout/stderr were piped (or taken/null), up to `timeout`.
+pub fn wait_output_timeout(mut group: ChildGroup, timeout: Duration) -> std::process::Output {
+    use std::io::Read as _;
+    let out = group.0.stdout.take();
+    let err = group.0.stderr.take();
+    let out_thread = out.map(|mut out| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_thread = err.map(|mut err| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = err.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match group.0.try_wait().expect("try_wait child process") {
+            Some(status) => break Some(status),
+            None if std::time::Instant::now() >= deadline => break None,
+            None => {
+                // sleep-ok: bounded poll waiting for child exit up to deadline
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+    drop(group);
+    let stdout = out_thread.map_or_else(Vec::new, |t| t.join().unwrap_or_default());
+    let stderr = err_thread.map_or_else(Vec::new, |t| t.join().unwrap_or_default());
+    match status {
+        Some(status) => std::process::Output { status, stdout, stderr },
+        None => panic!(
+            "command timed out after {}s; stderr:\n{}\nstdout:\n{}",
+            timeout.as_secs(),
+            String::from_utf8_lossy(&stderr),
+            String::from_utf8_lossy(&stdout),
+        ),
+    }
+}
+
+/// Run `cmd` inside an isolated [`ChildGroup`] up to `timeout`, killing and reaping on timeout.
+pub fn run_output_timeout(cmd: &mut std::process::Command, timeout: Duration) -> std::process::Output {
+    use std::process::Stdio;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let group = ChildGroup::spawn(cmd).expect("spawn child process");
+    wait_output_timeout(group, timeout)
+}
+
+/// Async wrapper for [`run_output_timeout`] on blocking pool.
+pub async fn run_output_async(mut cmd: std::process::Command, timeout: Duration) -> std::process::Output {
+    tokio::task::spawn_blocking(move || run_output_timeout(&mut cmd, timeout)).await.unwrap()
+}
+
+/// Extension methods on [`std::process::Command`] to run blocking `.output()` inside a bounded [`ChildGroup`].
+pub trait ChildCommandExt {
+    /// Run the command inside an isolated [`ChildGroup`] up to [`DEFAULT_CMD_TIMEOUT`].
+    fn run_output(&mut self) -> std::process::Output;
+    /// Run the command inside an isolated [`ChildGroup`] up to `timeout`.
+    fn run_output_timeout(&mut self, timeout: Duration) -> std::process::Output;
+}
+
+impl ChildCommandExt for std::process::Command {
+    fn run_output(&mut self) -> std::process::Output {
+        run_output(self)
+    }
+
+    fn run_output_timeout(&mut self, timeout: Duration) -> std::process::Output {
+        run_output_timeout(self, timeout)
+    }
 }
 
 const CHILD_GROUP_REAP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -130,15 +234,35 @@ impl Drop for AcceptBarrier {
     }
 }
 
-/// Whether a process with this pid runs (Unix: a zombie, killed but not yet reaped, counts as
-/// gone).
+/// Whether a process with this pid runs (Unix: a zombie or exiting process counts as gone).
 pub fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        let exists = unsafe { libc::kill(pid as i32, 0) == 0 };
-        exists
-            && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                && let Some((_, rest)) = stat.rsplit_once(')')
+                && let Some(state) = rest.trim_start().chars().next()
+            {
+                return !matches!(state, 'Z' | 'X' | 'x');
+            }
+            rc == 0
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            if let Ok(out) = std::process::Command::new("ps").args(["-o", "state=", "-p", &pid.to_string()]).output() {
+                if !out.status.success() {
+                    return unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+                        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+                }
+                return !String::from_utf8_lossy(&out.stdout).trim_start().starts_with('Z');
+            }
+            rc == 0
+        }
     }
     #[cfg(windows)]
     {
@@ -177,4 +301,62 @@ pub fn sandbox_helper_bin() -> &'static str {
 /// The scripted MCP servers (`tests/fake_mcp`): `scripted <config>`, `simple`, `tiered …`, `http …`.
 pub fn fake_mcp_bin() -> &'static str {
     env!("CARGO_BIN_EXE_mare-test-mcp")
+}
+
+/// Owned `mare-test-mcp http` mock server in an isolated [`ChildGroup`]; kills and reaps the
+/// entire process tree in [`Drop`] (even on panic).
+pub struct FakeHttpMcp {
+    child: ChildGroup,
+    port: u16,
+    headers_file: std::path::PathBuf,
+}
+
+impl FakeHttpMcp {
+    /// Start `mare-test-mcp http` using unique state files under `dir` and wait until its port is ready.
+    pub fn spawn(dir: &std::path::Path) -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port_file = dir.join(format!("fake-mcp-http-{id}.port"));
+        let headers_file = dir.join(format!("fake-mcp-http-{id}.headers"));
+        let _ = std::fs::remove_file(&port_file);
+        let _ = std::fs::remove_file(&headers_file);
+
+        let mut cmd = std::process::Command::new(fake_mcp_bin());
+        cmd.arg("http").arg(&headers_file).arg(&port_file);
+        let mut child = ChildGroup::spawn(&mut cmd).expect("spawn mare-test-mcp http");
+
+        let t0 = std::time::Instant::now();
+        let port = loop {
+            if let Ok(raw) = std::fs::read_to_string(&port_file)
+                && !raw.trim().is_empty()
+            {
+                break raw.trim().parse::<u16>().expect("fake-mcp http port must be u16");
+            }
+            if let Ok(Some(status)) = child.0.try_wait() {
+                panic!("mare-test-mcp http exited before writing port: {status}");
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "mock MCP server didn't start");
+            // sleep-ok: polls mock HTTP MCP server port file until bound or deadline
+            std::thread::sleep(Duration::from_millis(50));
+        };
+
+        Self { child, port, headers_file }
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/mcp", self.port)
+    }
+
+    pub fn headers_file(&self) -> &std::path::Path {
+        &self.headers_file
+    }
+
+    /// Terminate and reap the mock server immediately (also performed automatically on drop).
+    pub fn shutdown(self) {
+        drop(self.child);
+    }
 }

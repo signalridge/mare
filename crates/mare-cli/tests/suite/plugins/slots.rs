@@ -262,31 +262,24 @@ async fn a_full_reload_recomputes_the_preset() {
 /// The commands a `mare --rpc` process with these args lists (`commands.list`): `/review` exists
 /// only while the `review` plugin is loaded.
 fn rpc_commands(home: &std::path::Path, work: &std::path::Path, args: &[&str]) -> Vec<String> {
-    use std::io::BufReader;
     use std::process::Stdio;
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .args(args)
         .env("MARE_HOME", home)
         .env("HOME", home)
         .current_dir(work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({}), |_| json!(null));
-    let list = rpc.call("commands.list", json!({}), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let list = rpc.call_raw("commands.list", json!({}), |_| json!(null));
     let names = list["result"]["data"]
         .as_array()
         .unwrap_or_else(|| panic!("{list}"))
         .iter()
         .filter_map(|c| c["name"].as_str().map(str::to_string))
         .collect();
-    rpc.call("shutdown", json!({}), |_| json!(null));
-    drop(rpc);
-    let _ = child.wait();
+    rpc.shutdown_and_wait();
     names
 }
 

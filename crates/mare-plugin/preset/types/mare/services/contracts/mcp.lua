@@ -117,5 +117,50 @@ return {
 			},
 			catalog = {},
 		},
+		events = {
+			["changed"] = {
+				doc = "An MCP server's resources, prompts, or connection state changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+				data = object({ server = string }, { "server" }),
+			},
+			["cli"] = {
+				doc = "Internal CLI /mcp subcommand dispatch.",
+				mode = "emit",
+				expose = "spi",
+				data = { type = "object", additionalProperties = true },
+			},
+			["codemode"] = {
+				doc = "MCP server exposed code-mode tools for registration.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					server = string,
+					tools = { type = "array", items = open_object },
+				}, { "server", "tools" }),
+			},
+			["elicit"] = {
+				doc = "MCP server requested interactive user elicitation.",
+				mode = "bail",
+				expose = "spi",
+				data = object({ server = string }, { "server" }, true),
+			},
+			["error"] = {
+				doc = "An MCP server failed or reported a connection/refresh error.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ server = string, error = string }, { "server", "error" }),
+			},
+			["ready"] = {
+				doc = "An MCP server connected and exposed its direct tools.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					server = string,
+					tools = { type = "array", items = string },
+				}, { "server", "tools" }),
+			},
+		},
 	},
 }

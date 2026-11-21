@@ -1,12 +1,15 @@
 -- Tracks parent turn/approval/input status for an open side conversation.
 -- Only observes public agent/*, approval/*, and interaction/* events, ignoring side-owned calls.
-return function(ctx, is_side_call, on_change)
-	local function get_agent()
-		return ctx:get("agent")
+return function(ctx, is_side_call, on_change, is_parent_busy)
+	local function parent_busy()
+		if is_parent_busy then
+			return is_parent_busy()
+		end
+		local ag = ctx:get("agent")
+		return ag and (ag:get() or {}).busy == true or false
 	end
 
-	local initial_ag = get_agent()
-	local initial = initial_ag and (initial_ag:get() or {}).busy and "working" or "finished"
+	local initial = parent_busy() and "working" or "finished"
 	local state = {
 		state = initial,
 		detail = nil,
@@ -34,8 +37,7 @@ return function(ctx, is_side_call, on_change)
 			state.detail = state.pending_approvals[first]
 			return
 		end
-		local ag = get_agent()
-		if ag and (ag:get() or {}).busy then
+		if parent_busy() then
 			state.state = "working"
 			state.detail = nil
 		elseif state.state == "working" or state.state == "needs_approval" or state.state == "needs_input" then
@@ -44,7 +46,7 @@ return function(ctx, is_side_call, on_change)
 		end
 	end
 
-	ctx:on("agent/start", function()
+	ctx:on("turn/started", function()
 		state.pending_approvals = {}
 		state.pending_inputs = {}
 		state.pending_calls = {}
@@ -53,18 +55,25 @@ return function(ctx, is_side_call, on_change)
 		notify()
 	end)
 
-	ctx:on("agent/tool-start", function(ev)
-		local call = type(ev) == "table" and ev.call or nil
-		---@cast call table<string, any>?
-		local cid = type(call) == "table" and call.id or nil
+	ctx:on("item/started", function(ev)
+		local item = type(ev) == "table" and ev.item or nil
+		if type(item) ~= "table" or item.type ~= "tool_call" then
+			return
+		end
+		local call = type(item.call) == "table" and item.call or nil
+		local cid = (call and call.id) or item.call_id or item.id or ev.item_id
 		if cid and not is_side_call(cid) then
-			state.pending_calls[cid] = call.name or "tool"
+			state.pending_calls[cid] = (call and call.name) or item.name or "tool"
 		end
 	end)
 
-	ctx:on("agent/tool-end", function(ev)
-		local call = type(ev) == "table" and ev.call or nil
-		local cid = type(call) == "table" and call.id or nil
+	ctx:on("item/completed", function(ev)
+		local item = type(ev) == "table" and ev.item or nil
+		if type(item) ~= "table" or item.type ~= "tool_call" then
+			return
+		end
+		local call = type(item.call) == "table" and item.call or nil
+		local cid = (call and call.id) or item.call_id or item.id or ev.item_id
 		if cid then
 			state.pending_calls[cid] = nil
 		end
@@ -114,12 +123,12 @@ return function(ctx, is_side_call, on_change)
 		notify()
 	end)
 
-	ctx:on("agent/end", function(ev)
+	ctx:on("turn/completed", function(ev)
 		state.pending_approvals = {}
 		state.pending_inputs = {}
 		state.pending_calls = {}
 		if type(ev) == "table" then
-			if ev.termination_reason == "interrupted" then
+			if ev.termination_reason == "interrupted" or ev.status == "interrupted" then
 				state.state = "interrupted"
 				state.detail = nil
 			elseif ev.error then

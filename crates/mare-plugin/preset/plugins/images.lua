@@ -43,20 +43,21 @@ return {
 			end
 		end
 
-		ctx:on("agent/message", function(ev)
-			local m = ev and ev.message
-			if cfg.user and m and m.role == "user" and not m.notification and not m.shell then
-				show(m.content)
-			end
-		end)
-
-		ctx:on("agent/tool-end", function(ev)
-			local call, res = ev and ev.call, ev and ev.result
-			if not (call and res) then
+		ctx:on("item/completed", function(ev)
+			local item = ev and ev.item
+			if not item then
 				return
 			end
-			if (call.name == "read" and cfg.read) or (call.name ~= "read" and cfg.tools) then
-				show(res.content, "     ")
+			if item.type == "tool_call" then
+				local call, res = item.call or item, item.result
+				if call and res and ((call.name == "read" and cfg.read) or (call.name ~= "read" and cfg.tools)) then
+					show(res.content, "     ")
+				end
+				return
+			end
+			local m = item.message
+			if cfg.user and m and m.role == "user" and not m.notification and not m.shell then
+				show(m.content)
 			end
 		end)
 

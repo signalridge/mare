@@ -1,10 +1,10 @@
 # RPC リファレンス
 
-`mare --rpc` のすべてのメソッド、通知、コールバック。`mare rpc schema` から抽出しています。フィールド名は camelCase です。RPC でのセッションの流れと例は [JSON-RPC](../integrate/rpc.md) を参照してください。
+`mare --rpc` のすべてのメソッド、通知、コールバック。`mare rpc schema` から抽出しています。フィールド名は各スキーマに従います（エンベロープやハンドシェイクのフィールドは camelCase、`session_id`・`registration_id`・コントラクトサービスメソッドは snake_case です）。RPC でのセッションの流れと例は [JSON-RPC](../integrate/rpc.md) を参照してください。
 
 > このページは `scripts/gen_docs.py` がコードから生成します。手で編集しないでください。説明文はコード由来のため英語のままです。
 
-プロトコルバージョン: **2.3**
+プロトコルバージョン: **3.0**
 
 ## メソッド（クライアント → mare）
 
@@ -398,6 +398,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `session_id` | `string \| null` |  | session id to subscribe to (when omitted, updates the filter on the connection's current session) |
 | `session_epoch` | `string \| null` |  | last observed `session_epoch`; mismatches fall back to `mode = "baseline"` |
 | `last_seq` | `integer \| null` |  | last delivered `seq` within `session_epoch` for resumptive replay |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
 | `include` | `string[] \| null` |  |  |
 | `exclude` | `string[] \| null` |  |  |
 
@@ -466,24 +467,17 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `nlink` | `integer` |  |  |
 | `size` | `integer` | はい |  |
 
-#### `fs.unwatch`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `watchId` | `string` | はい |  |
-
-結果: `FsUnwatchResult`
-
 #### `fs.watch`
-
-Connection-scoped policy-filtered file/tree watch (emits `fs/changed` notifications; cleaned up on disconnect).
-Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `path` | `string` | はい |  |
 
-結果: `FsWatchResult`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
 
 #### `fs.write`
 
@@ -504,7 +498,8 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `event` | `string` | はい |  |
 | `prepend` | `boolean` |  |  |
-| `priority` | `integer` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"handle"[]` | はい |  |
 
@@ -520,7 +515,7 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"callbacks": false, "ui": false, "approvals": false, "elicitation": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -869,6 +864,7 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
 | `describe` | `boolean` |  | return per-key metadata (`effective`, `default`, `source`, `description`, `redacted`, …) instead of bare values (default `false`) |
 
@@ -878,9 +874,10 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `values` | `object` | はい | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
 
-結果: `OkResult`
+結果: `EmptyResult`
 
 ### peer
 
@@ -975,16 +972,10 @@ take it over via the `peer/inbound` event. Never an approval.
 | `defaultModel` | `string \| null` |  |  |
 | `models` | `ProviderModelSpec[]` | はい |  |
 | `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 結果: `ProviderRegistration`
-
-#### `providers.unregister`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-
-結果: `ProviderUnregisterResult`
 
 ### query
 
@@ -1027,16 +1018,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 ### services
 
-#### `services.call`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `service` | `string` | はい |  |
-| `method` | `string` | はい |  |
-| `arguments` | `any` |  | (default `{}`) |
-
-結果: `any`
-
 #### `services.list`
 
 パラメーターなし。
@@ -1050,16 +1031,10 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `name` | `string` | はい |  |
 | `methods` | `map&lt;string, MethodSpec&gt;` | はい |  |
 | `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 結果: `Registration`
-
-#### `services.unregister`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-
-結果: `UnregisterResult`
 
 ### session
 
@@ -1376,7 +1351,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 パラメーターなし。
 
-結果: `OkResult`
+結果: `EmptyResult`
 
 ### spill
 
@@ -1452,7 +1427,11 @@ Strict JSON preserves null and empty containers; deletion requires `null` and re
 
 #### `state.get`
 
-パラメーターなし。
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 結果: `object`
 
@@ -1805,18 +1784,10 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `tools` | `ToolSpec[]` | はい |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 結果: `ToolsRegisterResult`
-
-#### `tools.unregister`
-
-`tools.unregister` (host → mare)
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `ids` | `string[]` | はい |  |
-
-結果: `ToolsUnregisterResult`
 
 ### ui
 
@@ -1900,6 +1871,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `selectId` | `string` | はい |  |
 | `index` | `integer ≥ 0` | はい | 0-based item index |
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
@@ -2000,6 +1972,30 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 結果: `mare.WebSearchResult`
 
+### workspace
+
+#### `workspace.get`
+
+`workspace.get` params (`SPEC §5.8.1`).
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cwd` | `string` | はい |  |
+
+結果: `WorkspaceGetResult`
+
+#### `workspace.set_trust`
+
+`workspace.set_trust` params (`SPEC §5.8.1`).
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cwd` | `string` | はい |  |
+| `trusted` | `boolean` | はい |  |
+| `save` | `boolean \| null` |  |  |
+
+結果: `object`
+
 ## 通知（mare → クライアント）
 
 ### `$/cancelRequest`
@@ -2024,7 +2020,7 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `type` | `string` | はい | kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end` |
+| `type` | `string` | はい | kernel event name, e.g. `turn/started`, `item/delta`, `item/completed`, `turn/completed` |
 | `session_id` | `string \| null` |  | session the event belongs to |
 | `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
 | `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |
@@ -2074,20 +2070,6 @@ with `mode = "baseline"`, and immediately after `lagged` when a live cursor is e
 | `retained` | `object` |  | Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions). (default `{}`) |
 | `parts` | `string[]` |  | Baseline parts available to page via `baseline.read` (e.g. `["entries", "active_items"]`). (default `[]`) |
 
-### `status/changed`
-
-`status/changed` (mare → host): the unified agent state of SPEC §5.10.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `state` | `string` | はい | idle \| working \| blocked |
-| `message` | `string` |  | what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?") (default `""`) |
-| `session` | `StatusSession` |  | (default `{"session_id": null, "path": null, "resume": null}`) |
-| `cwd` | `string \| null` |  |  |
-| `model` | `string \| null` |  |  |
-| `pid` | `integer \| null` |  |  |
-| `seq` | `integer ≥ 0` | はい | strictly increasing; drop updates with a lower seq than the last one seen |
-
 ### `stream.failed`
 
 `event` notification params — exactly one `mare -p --json` line.
@@ -2116,18 +2098,18 @@ An event stream is incomplete and this connection will close.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `document_id` | `string` | はい |  |
+| `documentId` | `string` | はい |  |
 | `source` | `string` | はい |  |
 | `revision` | `integer ≥ 0` | はい |  |
 | `generation` | `integer ≥ 0` | はい |  |
-| `session_id` | `string \| null` |  |  |
-| `session_generation` | `string \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
+| `session_epoch` | `string \| null` |  |  |
 | `pending` | `integer ≥ 0` | はい |  |
 | `enhanced` | `boolean` | はい |  |
-| `supports_artifact_images` | `boolean` | はい |  |
+| `supportsArtifactImages` | `boolean` | はい |  |
 | `diagnostic` | `string \| null` |  |  |
 | `node` | `any` | はい | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
-| `expanded_node` | `any` | はい | Same Markdown document with each enhanced fence followed by its complete source. |
+| `expandedNode` | `any` | はい | Same Markdown document with each enhanced fence followed by its complete source. |
 
 ### `ui.notify`
 
@@ -2179,21 +2161,15 @@ An event stream is incomplete and this connection will close.
 
 ## 通知（クライアント → mare）
 
-### `provider.stream_delta`
+### `callback.update`
+
+`callback.update`: client → server notification streaming a partial update for an in-flight
+`callback.call` request identified by `id` (A7-1a, SPEC §5.8.1).
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `streamId` | `string` | はい |  |
-| `event` | `any` | はい |  |
-
-### `tool.update`
-
-`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `callId` | `string` | はい | Active `tool.call` identifier from [`ToolCallParams::call_id`]. |
-| `partial` | `ToolUpdatePartial` | はい | Incremental update payload matching `tctx.update(partial)` / `agent/tool-update` (for example `{"output": "..."}`). |
+| `id` | `RequestId` | はい |  |
+| `partial` | `any` | はい |  |
 
 ## コールバック（mare → クライアントへのリクエスト）
 
@@ -2235,6 +2211,7 @@ checked against its result schema.
 | `session_id` | `string \| null` |  |  |
 | `turn_id` | `string \| null` |  |  |
 | `call_id` | `string \| null` |  |  |
+| `caller_id` | `string \| null` |  |  |
 | `arguments` | `any` | はい |  |
 
 結果: `any`
@@ -2255,44 +2232,6 @@ checked against its result schema.
 | `_meta` | `any` |  |  |
 
 結果: `McpElicitationResult`
-
-### `provider.stream`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `registrationId` | `string` | はい |  |
-| `provider` | `string` | はい |  |
-| `streamId` | `string` | はい |  |
-| `request` | `any` | はい |  |
-
-結果: `object`
-
-### `service.call`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `registration_id` | `string` | はい |  |
-| `service` | `string` | はい |  |
-| `method` | `string` | はい |  |
-| `arguments` | `any` | はい |  |
-| `caller_id` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
-| `session_id` | `string \| null` |  | The session a session-scoped call is bound to. |
-
-結果: `any`
-
-### `tool.call`
-
-`tool.call` (mare → host)
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `name` | `string` | はい |  |
-| `callId` | `string` | はい |  |
-| `arguments` | `any` |  |  |
-| `idempotencyKey` | `string \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-
-結果: `ToolCallResult`
 
 ### `ui.confirm`
 

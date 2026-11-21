@@ -34,8 +34,10 @@ async fn run_wire(wire: Wire, steps: Vec<Step>, llm_cfg: Value, setup_lua: Optio
     exec(
         &h,
         r#"RETRY = {}
-           C.cordis:on("llm/retry", function(e)
-               RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1), e.reset == true }
+           C.cordis:on("step/completed", function(e)
+               if e.will_retry and e.delay_ms ~= nil then
+                   RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1), e.reset == true }
+               end
            end)"#,
     )
     .await;
@@ -110,7 +112,7 @@ async fn partial_disconnect_with_tool_call_discards_attempt_and_never_executes_t
             &h,
             r#"RAN = 0
                RESET_COUNT = 0
-               C.cordis:on("llm/retry", function(e) if e.reset then RESET_COUNT = RESET_COUNT + 1 end end)
+               C.cordis:on("step/completed", function(e) if e.will_retry and e.reset then RESET_COUNT = RESET_COUNT + 1 end end)
                T:register("danger", {
                    description = "must not run on failed attempt",
                    parameters = { type = "object" },
@@ -238,7 +240,7 @@ async fn truncated_mid_partial_tool_call_never_executes_and_recovers() {
             &h,
             r#"RAN = 0
                RETRY_COUNT = 0
-               C.cordis:on("llm/retry", function() RETRY_COUNT = RETRY_COUNT + 1 end)
+               C.cordis:on("step/completed", function(e) if e.will_retry and e.delay_ms ~= nil then RETRY_COUNT = RETRY_COUNT + 1 end end)
                T:register("danger", {
                    description = "must not run",
                    parameters = { type = "object" },
@@ -339,8 +341,8 @@ async fn context_overflow_400_triggers_compaction_and_retries() {
             &h,
             r#"COMPACTED = 0
                RETRY_COUNT = 0
-               C.cordis:on("llm/retry", function() RETRY_COUNT = RETRY_COUNT + 1 end)
-               C.cordis:on("compact/overflow", function() COMPACTED = COMPACTED + 1 return { handled = true, ok = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } } end, { prepend = true })"#,
+               C.cordis:on("step/completed", function(e) if e.will_retry and e.delay_ms ~= nil then RETRY_COUNT = RETRY_COUNT + 1 end end)
+               C.cordis:on("compact/overflow", function() COMPACTED = COMPACTED + 1 return { handled = true, succeeded = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } } end, { prepend = true })"#,
         )
         .await;
         let res = h.prompt("go", json!({})).await.unwrap();

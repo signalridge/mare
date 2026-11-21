@@ -35,8 +35,10 @@ async fn run_wire(wire: Wire, steps: Vec<Step>, llm_cfg: Value, setup_lua: Optio
     exec(
         &h,
         r#"RETRY = {}
-           C.cordis:on("llm/retry", function(e)
-               RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1) }
+           C.cordis:on("step/completed", function(e)
+               if e.will_retry and e.delay_ms ~= nil then
+                   RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1) }
+               end
            end)"#,
     )
     .await;
@@ -116,7 +118,7 @@ async fn pi_overflow_litellm_openrouter_and_parenthesized_trigger_compaction() {
                 json!({ "retry_base_ms": 1, "retries": 1 }),
                 Some(
                     r#"COMPACTED = 0
-                       C.cordis:on("compact/overflow", function() COMPACTED = COMPACTED + 1 return { handled = true, ok = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } } end, { prepend = true })"#,
+                       C.cordis:on("compact/overflow", function() COMPACTED = COMPACTED + 1 return { handled = true, succeeded = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } } end, { prepend = true })"#,
                 ),
             )
             .await;
@@ -143,7 +145,7 @@ async fn pi_bedrock_service_unavailable_is_retried_not_overflow() {
             json!({ "retry_base_ms": 1, "retries": 1 }),
             Some(
                 r#"COMPACTED = 0
-                   C.cordis:on("compact/overflow", function() COMPACTED = COMPACTED + 1 return { handled = true, ok = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } } end, { prepend = true })"#,
+                   C.cordis:on("compact/overflow", function() COMPACTED = COMPACTED + 1 return { handled = true, succeeded = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } } end, { prepend = true })"#,
             ),
         )
         .await;

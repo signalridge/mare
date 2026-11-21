@@ -143,7 +143,7 @@ async fn a_full_reload_neither_replays_startup_nor_leaves_the_session() {
         h.prompt("second", serde_json::json!({})).await.unwrap();
         let new_id: String = eval(&h, "return C.cordis:get('session'):info().id").await;
         assert_ne!(new_id, resumed_id);
-        exec(&h, r#"mare._starts = 0 C.cordis:on("session/start", function() mare._starts = mare._starts + 1 end)"#)
+        exec(&h, r#"mare._starts = 0 C.cordis:on("session/started", function() mare._starts = mare._starts + 1 end)"#)
             .await;
         h.reload_all().await.unwrap();
         let (after, starts): (String, i64) = eval(&h, "return C.cordis:get('session'):info().id, mare._starts").await;

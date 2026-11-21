@@ -21,7 +21,7 @@ async fn openai_sends_codex_session_headers_and_replays_turn_state() {
         let h = provider_host(&mut env, &server, json!({})).await;
         openai_call(&h).await.unwrap();
         openai_call(&h).await.unwrap();
-        h.emit_json("agent/start", json!({ "turn_id": "turn-2" })).await;
+        h.emit_json("turn/started", json!({ "turn_id": "turn-2", "trigger": "prompt" })).await;
         openai_call(&h).await.unwrap();
         let reqs = server.requests();
         let first = &reqs[0];

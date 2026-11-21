@@ -260,7 +260,7 @@ async fn a_tool_call_in_a_cut_attempt_is_not_run_and_the_retry_answers(wire: Wir
         .await;
         let h = mock.host(&mut env, false).await;
         register_probes(&h).await;
-        exec(&h, r#"RETRIES = 0; C.cordis:on("llm/retry", function() RETRIES = RETRIES + 1 end)"#).await;
+        exec(&h, r#"RETRIES = 0; C.cordis:on("step/completed", function(e) if e.will_retry then RETRIES = RETRIES + 1 end end)"#).await;
         let res = h.prompt("go", json!({})).await.unwrap();
         let ran: Vec<i64> = eval(&h, "return RAN").await;
         let retries: i64 = eval(&h, "return RETRIES").await;

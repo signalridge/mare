@@ -339,7 +339,10 @@ return function(D)
 		end
 	end)
 	-- tail reads stop at the newest compaction: write the directory again after one
-	ctx:on("compact/after", function()
+	ctx:on("compact/completed", function(ev)
+		if ev and not ev.changed then
+			return
+		end
 		local session = D.svc.session
 		if shell_cwd ~= start_cwd and session then
 			pcall(session.record, session, "working-directory/change", {

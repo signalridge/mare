@@ -8,6 +8,7 @@ mod no_follow;
 mod read;
 #[cfg(all(test, unix))]
 mod tests;
+mod watch;
 mod write;
 
 #[cfg(test)]
@@ -17,6 +18,7 @@ pub use no_follow::{normalize_lexical, open_dir_no_follow, open_no_follow, opene
 #[cfg(any(test, debug_assertions))]
 pub use read::testing;
 pub use read::{read_capped, read_file_capped};
+pub use watch::{MAX_WATCHES_PER_CONN, active_watch_count, check_policy};
 #[cfg(target_os = "linux")]
 pub(crate) use write::open_beneath_fd;
 pub use write::{Beneath, WriteOptions, write_file};

@@ -10,18 +10,17 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
         {"tool_calls": [{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]},
         {"text":"done"}
     ]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let output = child.stdout.take().unwrap();
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut input = child.0.stdin.take().unwrap();
+    let output = child.0.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
@@ -68,7 +67,10 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
         match rx.recv_timeout(remaining) {
             Ok(m) => {
                 assert_ne!(m["method"], "$/cancelRequest", "approval.request was cancelled at callbackTimeoutMs");
-                assert!(!(m["method"] == "event" && m["params"]["type"] == "agent/end"), "the turn ended before abort");
+                assert!(
+                    !(m["method"] == "event" && m["params"]["type"] == "turn/completed"),
+                    "the turn ended before abort"
+                );
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
             Err(err) => panic!("RPC stream closed while the approval was pending: {err:?}"),
@@ -78,7 +80,7 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
     loop {
         let m = next("state.get response while the approval is pending", Duration::from_secs(10));
         assert_ne!(m["method"], "$/cancelRequest", "approval.request was cancelled before abort");
-        assert!(!(m["method"] == "event" && m["params"]["type"] == "agent/end"), "the turn ended before abort");
+        assert!(!(m["method"] == "event" && m["params"]["type"] == "turn/completed"), "the turn ended before abort");
         if m["id"] == 99 {
             assert!(m.get("error").is_none(), "{m}");
             assert_eq!(m["result"]["busy"], true, "the turn must still wait for the approval: {m}");
@@ -92,7 +94,7 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
     let mut ended = false;
     while !(cancelled && aborted) {
         let m = next("$/cancelRequest and abort response", Duration::from_secs(10));
-        ended |= m["method"] == "event" && m["params"]["type"] == "agent/end";
+        ended |= m["method"] == "event" && m["params"]["type"] == "turn/completed";
         if m["method"] == "$/cancelRequest" {
             assert_eq!(m["params"]["id"], ask["id"]);
             cancelled = true;
@@ -103,11 +105,11 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
     }
     send(&mut input, json!({"jsonrpc":"2.0", "id":ask["id"], "result":{"decision":"allow"}}));
     while !ended {
-        let m = next("agent/end after late approval response", Duration::from_secs(10));
-        ended = m["method"] == "event" && m["params"]["type"] == "agent/end";
+        let m = next("turn/completed after late approval response", Duration::from_secs(10));
+        ended = m["method"] == "event" && m["params"]["type"] == "turn/completed";
     }
     send(&mut input, json!({"jsonrpc":"2.0", "id":4, "method":"shutdown", "params":{}}));
-    let _ = child.wait();
+    let _ = child.wait_timeout(Duration::from_secs(10));
     assert!(!home.path().join("should-not-run").exists(), "late approval must not execute the command");
 }
 
@@ -121,18 +123,17 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
         {"tool_calls": [{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]},
         {"text":"done"}
     ]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let output = child.stdout.take().unwrap();
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut input = child.0.stdin.take().unwrap();
+    let output = child.0.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
@@ -178,13 +179,13 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
     assert_eq!(cancel["params"]["id"], ask["id"]);
     send(&mut input, json!({"jsonrpc":"2.0", "id":ask["id"], "result":{"decision":"allow"}}));
     loop {
-        let m = next("agent/end after late approval response", Duration::from_secs(10));
-        if m["method"] == "event" && m["params"]["type"] == "agent/end" {
+        let m = next("turn/completed after late approval response", Duration::from_secs(10));
+        if m["method"] == "event" && m["params"]["type"] == "turn/completed" {
             break;
         }
     }
     send(&mut input, json!({"jsonrpc":"2.0", "id":3, "method":"shutdown", "params":{}}));
-    let _ = child.wait();
+    let _ = child.wait_timeout(Duration::from_secs(10));
     assert!(!home.path().join("should-not-run").exists());
 }
 
@@ -204,43 +205,40 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args([
-            "--rpc",
-            "--permission",
-            "read-only",
-            "--approval-policy",
-            "never",
-            "--model",
-            "faux/echo",
-            "--no-session",
-        ])
-        .env("MARE_HOME", home.path())
-        .env("MARE_FAUX_SCRIPT", &script)
-        .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected callback"));
+    let mut cmd = mare_cmd();
+    cmd.args([
+        "--rpc",
+        "--permission",
+        "read-only",
+        "--approval-policy",
+        "never",
+        "--model",
+        "faux/echo",
+        "--no-session",
+    ])
+    .env("MARE_HOME", home.path())
+    .env("MARE_FAUX_SCRIPT", &script)
+    .current_dir(home.path())
+    .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init =
+        rpc.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let options =
-        rpc.call("options.get", json!({"keys":["plugins.approvals.policy"]}), |_| panic!("unexpected callback"));
+        rpc.call_raw("options.get", json!({"keys":["plugins.approvals.policy"]}), |_| panic!("unexpected callback"));
     assert_eq!(options["result"]["plugins.approvals.policy"], "never", "{options}");
     let first =
-        rpc.call("agent.prompt", json!({"session_id":sid,"input":"first"}), |_| panic!("never must not call host"));
+        rpc.call_raw("agent.prompt", json!({"session_id":sid,"input":"first"}), |_| panic!("never must not call host"));
     assert!(first.get("error").is_none(), "{first}");
-    let first_wait = rpc.call("agent.wait", json!({"session_id":sid,"turn_id":first["result"]["turn_id"]}), |_| {
+    let first_wait = rpc.call_raw("agent.wait", json!({"session_id":sid,"turn_id":first["result"]["turn_id"]}), |_| {
         panic!("never must not call host")
     });
     assert!(first_wait.get("error").is_none(), "{first_wait}");
     assert!(!home.path().join("blocked.txt").exists());
     // lazy audit 1208 #6 (Codex app-server/tests/suite/v2/config_rpc.rs:2489, several edits in one
     // batch): sibling leaves under one nested option all land, none overwrites the other
-    let nested = rpc.call(
+    let nested = rpc.call_raw(
         "options.set",
         json!({"values":{
             "plugins.approvals.policy.mode":"granular",
@@ -249,24 +247,26 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
         |_| panic!("unexpected callback"),
     );
     assert!(nested.get("error").is_none(), "{nested}");
-    let got = rpc.call("options.get", json!({"keys":["plugins.approvals.policy"]}), |_| panic!("unexpected callback"));
+    let got =
+        rpc.call_raw("options.get", json!({"keys":["plugins.approvals.policy"]}), |_| panic!("unexpected callback"));
     assert_eq!(
         got["result"]["plugins.approvals.policy"],
         json!({"mode":"granular","categories":{"tool":true,"network":false}}),
         "{got}"
     );
-    let set = rpc
-        .call("options.set", json!({"values":{"plugins.approvals.policy":"ask"}}), |_| panic!("unexpected callback"));
+    let set = rpc.call_raw("options.set", json!({"values":{"plugins.approvals.policy":"ask"}}), |_| {
+        panic!("unexpected callback")
+    });
     assert!(set.get("error").is_none(), "{set}");
     let mut approvals = 0;
-    let second_start = rpc.call("agent.prompt", json!({"session_id":sid,"input":"second"}), |request| {
+    let second_start = rpc.call_raw("agent.prompt", json!({"session_id":sid,"input":"second"}), |request| {
         assert_eq!(request["method"], "approval.request", "{request}");
         approvals += 1;
         json!({"decision":"allow"})
     });
     assert!(second_start.get("error").is_none(), "{second_start}");
     let second =
-        rpc.call("agent.wait", json!({"session_id":sid,"turn_id":second_start["result"]["turn_id"]}), |request| {
+        rpc.call_raw("agent.wait", json!({"session_id":sid,"turn_id":second_start["result"]["turn_id"]}), |request| {
             assert_eq!(request["method"], "approval.request", "{request}");
             approvals += 1;
             json!({"decision":"allow"})
@@ -274,9 +274,7 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
     assert!(second.get("error").is_none(), "{second}");
     assert_eq!(approvals, 1);
     assert_eq!(std::fs::read_to_string(home.path().join("allowed.txt")).unwrap(), "allowed");
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
@@ -292,34 +290,29 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--approval-policy", "ask", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--approval-policy", "ask", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init =
-        rpc.call("initialize", json!({"capabilities": {"tools": true, "approvals": true, "callbacks": true}}), |_| {
-            panic!("unexpected callback")
-        });
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({"capabilities": {"approvals": true, "callbacks": true}}), |_| {
+        panic!("unexpected callback")
+    });
     assert!(init.get("error").is_none(), "{init}");
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
-    let reg = rpc.call(
+    let reg = rpc.call_raw(
         "tools.register",
         json!({"tools": [{"name": "host_echo", "description": "echo", "parameters": {"type": "object"}}]}),
         |_| panic!("unexpected callback"),
     );
     assert!(reg.get("error").is_none(), "{reg}");
-    let sub = rpc.call("hooks.subscribe", json!({"event": "tool/before", "callbacks": ["handle"]}), |_| {
+    let sub = rpc.call_raw("hooks.subscribe", json!({"event": "tool/before", "callbacks": ["handle"]}), |_| {
         panic!("unexpected callback")
     });
     assert!(sub.get("error").is_none(), "{sub}");
-    let started = rpc.call("agent.prompt", json!({"session_id":sid,"input":"go"}), |_| json!(null));
+    let started = rpc.call_raw("agent.prompt", json!({"session_id":sid,"input":"go"}), |_| json!(null));
     let rid = rpc.request("agent.wait", json!({"session_id":sid,"turn_id":started["result"]["turn_id"]}));
     let mut approval_call_id = None;
     let mut tool_call_id = None;
@@ -331,8 +324,10 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         let m = rpc.read();
         if m.get("method").and_then(|v| v.as_str()) == Some("event") {
             let p = &m["params"];
-            if p.get("type").and_then(|v| v.as_str()) == Some("agent/tool-result") {
-                terminal_call_id = p["data"]["call"]["id"].as_str().map(str::to_string);
+            if p.get("type").and_then(|v| v.as_str()) == Some("item/completed")
+                && p["data"]["item"]["type"] == "tool_call"
+            {
+                terminal_call_id = p["data"]["item"]["call"]["id"].as_str().map(str::to_string);
             }
             continue;
         }
@@ -341,17 +336,21 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
                 continue;
             };
             let result = match method {
-                "callback.call" => json!({"value": {"decision": "ask", "reason": "needs approval"}}),
+                "callback.call" => match m["params"]["callback"].as_str() {
+                    Some("handle") => json!({"value": {"decision": "ask", "reason": "needs approval"}}),
+                    Some("execute") => {
+                        let args = &m["params"]["arguments"];
+                        tool_call_id = args["callId"].as_str().map(str::to_string);
+                        tool_idempotency_key = args["idempotencyKey"].as_str().map(str::to_string);
+                        tool_cwd = args["cwd"].as_str().map(str::to_string);
+                        tool_transport_id = m.get("id").cloned();
+                        json!({"content": "from-host"})
+                    }
+                    other => panic!("unexpected callback {other:?}: {m}"),
+                },
                 "approval.request" => {
                     approval_call_id = m["params"]["callId"].as_str().map(str::to_string);
                     json!({"decision": "allow"})
-                }
-                "tool.call" => {
-                    tool_call_id = m["params"]["callId"].as_str().map(str::to_string);
-                    tool_idempotency_key = m["params"]["idempotencyKey"].as_str().map(str::to_string);
-                    tool_cwd = m["params"]["cwd"].as_str().map(str::to_string);
-                    tool_transport_id = m.get("id").cloned();
-                    json!({"content": "from-host"})
                 }
                 other => panic!("unexpected callback {other}: {m}"),
             };
@@ -365,10 +364,10 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
     }
     let approval_id = approval_call_id.expect("approval.request callId");
     let call_id = tool_call_id.expect("tool.call callId");
-    let event_id = terminal_call_id.expect("agent/tool-result call.id");
+    let event_id = terminal_call_id.expect("item/completed tool_call call.id");
     assert!(!call_id.is_empty());
     assert_eq!(approval_id, call_id, "approval.request and tool.call callId must match");
-    assert_eq!(event_id, call_id, "agent/tool-result call.id and tool.call callId must match");
+    assert_eq!(event_id, call_id, "item/completed tool_call call.id and tool.call callId must match");
     assert_eq!(tool_idempotency_key.as_deref(), Some(call_id.as_str()), "tool.call idempotencyKey must match callId");
     let expected_cwd = dunce::canonicalize(home.path()).unwrap_or_else(|_| home.path().to_path_buf());
     let actual_cwd = std::path::PathBuf::from(tool_cwd.expect("tool.call cwd"));
@@ -377,10 +376,9 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
     let tid = tool_transport_id.expect("JSON-RPC request id on tool.call");
     assert_ne!(tid, json!(call_id), "JSON-RPC transport id should be distinct from callId");
     assert_ne!(call_id, "call-3");
-    let shutdown = rpc.call("shutdown", json!({}), |_| panic!("unexpected callback"));
+    let shutdown = rpc.call_raw("shutdown", json!({}), |_| panic!("unexpected callback"));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
 }
 
 /// Reference: Codex app-server `serverRequest/resolved` correlation (`turn_start.rs:3191-3206`).
@@ -402,18 +400,17 @@ fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--permission", "read-only", "--approval-policy", "ask", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--permission", "read-only", "--approval-policy", "ask", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let output = child.stdout.take().unwrap();
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut input = child.0.stdin.take().unwrap();
+    let output = child.0.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
@@ -462,7 +459,7 @@ fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
                     order.push("resolved");
                     resolved_data = Some(p["data"].clone());
                 }
-                Some("agent/end") => break,
+                Some("turn/completed") => break,
                 _ => {}
             }
         } else if m.get("method").and_then(|v| v.as_str()) == Some("approval.request") {
@@ -479,7 +476,7 @@ fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
     }
     send(&mut input, json!({"jsonrpc":"2.0", "id":3, "method":"shutdown", "params":{}}));
     while next("shutdown response", Duration::from_secs(10))["id"] != 3 {}
-    let _ = child.wait();
+    let _ = child.wait_timeout(Duration::from_secs(10));
 
     assert_eq!(order, vec!["requested", "callback", "resolved"]);
     let req = requested_data.expect("approval/requested event");

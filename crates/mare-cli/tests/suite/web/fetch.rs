@@ -245,36 +245,33 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         )
         .unwrap();
 
-        let mut child = mare_cmd()
-            .args([
-                "--rpc",
-                "--permission",
-                "read-only",
-                "--approval-policy",
-                "ask",
-                "--model",
-                "faux/echo",
-                "--no-session",
-            ])
-            .env("MARE_HOME", home.path())
-            .env("MARE_FAUX_SCRIPT", &script)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        let init = rpc.call("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
+        let mut cmd = mare_cmd();
+        cmd.args([
+            "--rpc",
+            "--permission",
+            "read-only",
+            "--approval-policy",
+            "ask",
+            "--model",
+            "faux/echo",
+            "--no-session",
+        ])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+        let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
         let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
         // Direct web.fetch RPC in read-only blocks non-public address 127.0.0.1.
-        let ro_rpc_local = rpc.call("web.fetch", json!({ "url": format!("{}/plain", server.base) }), |_| json!(null));
+        let ro_rpc_local =
+            rpc.call_raw("web.fetch", json!({ "url": format!("{}/plain", server.base) }), |_| json!(null));
         let ro_rpc_msg = ro_rpc_local["error"]["message"].as_str().unwrap_or("");
         assert!(ro_rpc_msg.contains("WEB_BLOCKED_URL"), "{ro_rpc_local}");
 
         // Direct web.fetch RPC in read-only asks approval for public IP; denying returns WEB_BLOCKED_URL.
         let mut rpc_approvals = 0;
-        let ro_rpc_pub = rpc.call("web.fetch", json!({ "url": "http://93.184.216.34/plain" }), |req| {
+        let ro_rpc_pub = rpc.call_raw("web.fetch", json!({ "url": "http://93.184.216.34/plain" }), |req| {
             assert_eq!(req["method"], "approval.request", "{req}");
             rpc_approvals += 1;
             json!({ "decision": "deny" })
@@ -283,10 +280,10 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         assert!(ro_rpc_pub["error"]["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"), "{ro_rpc_pub}");
 
         // Model tool web_fetch via prompt in read-only blocks 127.0.0.1 without hitting server.
-        let p1_s =
-            rpc.call("agent.prompt", json!({ "session_id": sid, "input": "go" }), |_| panic!("unexpected approval"));
+        let p1_s = rpc
+            .call_raw("agent.prompt", json!({ "session_id": sid, "input": "go" }), |_| panic!("unexpected approval"));
         assert!(p1_s.get("error").is_none(), "{p1_s}");
-        let p1 = rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": p1_s["result"]["turn_id"] }), |_| {
+        let p1 = rpc.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": p1_s["result"]["turn_id"] }), |_| {
             panic!("unexpected approval")
         });
         assert!(p1.get("error").is_none(), "{p1}");
@@ -294,20 +291,20 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
 
         // Model tool web_fetch via prompt in read-only asks approval for public IP; denying blocks it.
         let mut tool_approvals = 0;
-        let p2_s =
-            rpc.call("agent.prompt", json!({ "session_id": sid, "input": "go2" }), |_| panic!("unexpected approval"));
+        let p2_s = rpc
+            .call_raw("agent.prompt", json!({ "session_id": sid, "input": "go2" }), |_| panic!("unexpected approval"));
         assert!(p2_s.get("error").is_none(), "{p2_s}");
-        let p2 = rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": p2_s["result"]["turn_id"] }), |req| {
-            assert_eq!(req["method"], "approval.request", "{req}");
-            tool_approvals += 1;
-            json!({ "decision": "deny" })
-        });
+        let p2 =
+            rpc.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": p2_s["result"]["turn_id"] }), |req| {
+                assert_eq!(req["method"], "approval.request", "{req}");
+                tool_approvals += 1;
+                json!({ "decision": "deny" })
+            });
         assert!(p2.get("error").is_none(), "{p2}");
         assert_eq!(tool_approvals, 1);
 
-        assert_eq!(rpc.call("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
-        drop(rpc);
-        assert!(child.wait().unwrap().success());
+        assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
+        rpc.wait_exit();
     }
 
     // Part B: --permission auto --approval-policy untrusted with allow={"127.0.0.1"}, allow_local=true, redirect="follow"
@@ -340,34 +337,30 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         )
         .unwrap();
 
-        let mut child = mare_cmd()
-            .args([
-                "--rpc",
-                "--permission",
-                "auto",
-                "--approval-policy",
-                "untrusted",
-                "--model",
-                "faux/echo",
-                "--no-session",
-            ])
-            .current_dir(home.path())
-            .env("MARE_HOME", home.path())
-            .env("MARE_FAUX_SCRIPT", &script)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        let init = rpc.call("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
+        let mut cmd = mare_cmd();
+        cmd.args([
+            "--rpc",
+            "--permission",
+            "auto",
+            "--approval-policy",
+            "untrusted",
+            "--model",
+            "faux/echo",
+            "--no-session",
+        ])
+        .current_dir(home.path())
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+        let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
         let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
         // Model tool web_fetch asks approval under untrusted -> deny -> allow.
         let mut a1 = 0;
-        let s1 =
-            rpc.call("agent.prompt", json!({ "session_id": sid, "input": "t1" }), |_| panic!("unexpected approval"));
-        let _ = rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": s1["result"]["turn_id"] }), |req| {
+        let s1 = rpc
+            .call_raw("agent.prompt", json!({ "session_id": sid, "input": "t1" }), |_| panic!("unexpected approval"));
+        let _ = rpc.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": s1["result"]["turn_id"] }), |req| {
             assert_eq!(req["method"], "approval.request", "{req}");
             a1 += 1;
             json!({ "decision": "deny" })
@@ -376,9 +369,9 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         assert_eq!(server.count("/plain"), 0);
 
         let mut a2 = 0;
-        let s2 =
-            rpc.call("agent.prompt", json!({ "session_id": sid, "input": "t2" }), |_| panic!("unexpected approval"));
-        let _ = rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": s2["result"]["turn_id"] }), |req| {
+        let s2 = rpc
+            .call_raw("agent.prompt", json!({ "session_id": sid, "input": "t2" }), |_| panic!("unexpected approval"));
+        let _ = rpc.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": s2["result"]["turn_id"] }), |req| {
             assert_eq!(req["method"], "approval.request", "{req}");
             a2 += 1;
             json!({ "decision": "allow" })
@@ -388,9 +381,9 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
 
         // Model tool web_fetch approved at tool/before, then redirect hop to 198.18.0.5 is blocked without hitting /steal.
         let mut a3 = 0;
-        let s3 =
-            rpc.call("agent.prompt", json!({ "session_id": sid, "input": "t3" }), |_| panic!("unexpected approval"));
-        let _ = rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": s3["result"]["turn_id"] }), |req| {
+        let s3 = rpc
+            .call_raw("agent.prompt", json!({ "session_id": sid, "input": "t3" }), |_| panic!("unexpected approval"));
+        let _ = rpc.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": s3["result"]["turn_id"] }), |req| {
             assert_eq!(req["method"], "approval.request", "{req}");
             a3 += 1;
             json!({ "decision": "allow" })
@@ -399,20 +392,19 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         assert_eq!(server.count("/steal"), 0);
 
         // Direct web.fetch RPC: allowed host works, and redirect hop to 198.18.0.5 is blocked.
-        let ok_rpc = rpc.call("web.fetch", json!({ "url": format!("{}/plain", server.base) }), |req| {
+        let ok_rpc = rpc.call_raw("web.fetch", json!({ "url": format!("{}/plain", server.base) }), |req| {
             panic!("unexpected approval for allowed host: {req}");
         });
         assert!(ok_rpc["result"]["content"].as_str().unwrap_or("").contains("rpc-loopback-ok"), "{ok_rpc}");
 
-        let redir_rpc = rpc.call("web.fetch", json!({ "url": format!("{}/to-fakeip", server.base) }), |req| {
+        let redir_rpc = rpc.call_raw("web.fetch", json!({ "url": format!("{}/to-fakeip", server.base) }), |req| {
             panic!("SSRF redirect must not ask: {req}")
         });
         assert!(redir_rpc["error"]["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"), "{redir_rpc}");
         assert_eq!(server.count("/steal"), 0);
 
-        assert_eq!(rpc.call("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
-        drop(rpc);
-        assert!(child.wait().unwrap().success());
+        assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
+        rpc.wait_exit();
     }
 }
 

@@ -4,7 +4,8 @@ local function raise_if_err(ok, code, msg)
 		return
 	end
 	if type(code) == "string" and code ~= "" then
-		require("mare_lib").fail("proc." .. code, tostring(msg or code))
+		local full = (code == "invalid_arguments" or code == "denied") and code or ("proc." .. code)
+		require("mare_lib").fail(full, tostring(msg or code))
 	end
 	error(tostring(msg or "proc error"), 0)
 end
@@ -22,7 +23,7 @@ return {
 			assert(type(opts) == "table", "proc." .. method .. " expects an options table")
 			local mgr = registry.get(caller)
 			if not mgr then
-				lib.fail("proc.invalid_arguments", "unknown process_id `" .. tostring(opts.process_id) .. "`")
+				lib.fail("proc.unknown_process", "unknown process_id `" .. tostring(opts.process_id) .. "`")
 			end
 			local ok, code, err = mgr[method](mgr, opts)
 			raise_if_err(ok, code, err)

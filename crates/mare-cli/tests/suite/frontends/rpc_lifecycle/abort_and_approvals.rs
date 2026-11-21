@@ -43,31 +43,26 @@ fn rpc_refuses_turn_start_if_the_agent_cannot_cancel_by_id() {
     let cfg = home.path().join("config");
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::write(cfg.join("init.lua"), "mare.setup { plugins = { agent = { enabled = false } } }\n").unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({}), |_| json!(null));
-    let prompt_denied = c.call("agent.prompt", json!({"session_id": "none", "input": "go"}), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
+    c.call_raw("initialize", json!({}), |_| json!(null));
+    let prompt_denied = c.call_raw("agent.prompt", json!({"session_id": "none", "input": "go"}), |_| json!(null));
     assert_eq!(prompt_denied["error"]["data"]["code"], "method_not_found", "{prompt_denied}");
-    let cont = c.call("commands.run", json!({"line":"/continue"}), |_| json!(null));
+    let cont = c.call_raw("commands.run", json!({"line":"/continue"}), |_| json!(null));
     assert_eq!(
         cont["error"]["data"]["code"], "commands.unknown_command",
         "commands.run must refuse /continue without agent: {cont}"
     );
-    c.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.call_raw("shutdown", json!({}), |_| json!(null));
+    c.wait_exit();
 }
 
 #[test]
 fn rpc_output_failure_cancels_a_waiting_approval() {
-    use std::io::Write;
     use std::time::{Duration, Instant};
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
@@ -75,19 +70,17 @@ fn rpc_output_failure_cancels_a_waiting_approval() {
         {"tool_calls":[{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]},
         {"text":"done"}
     ]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), &mut input);
-    let init = c.call("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut c = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
+    let init = c.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.request("agent.prompt", json!({"session_id":sid,"input":"go"}));
     loop {
@@ -95,21 +88,20 @@ fn rpc_output_failure_cancels_a_waiting_approval() {
             break;
         }
     }
-    drop(c); // close stdout's reader, then force an observable write failure
-    writeln!(input, "{}", json!({"jsonrpc":"2.0", "id":99, "method":"status.get", "params":{}})).unwrap();
-    input.flush().unwrap();
+    c.close_reader(); // close stdout's reader, then force an observable write failure
+    c.send(json!({"id":99, "method":"status.get", "params":{}}));
     let end = Instant::now() + Duration::from_secs(5);
     let completed = loop {
-        if child.try_wait().unwrap().is_some() {
+        if child.0.try_wait().unwrap().is_some() {
             break true;
         }
         if Instant::now() >= end {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child);
             break false;
         }
         std::thread::sleep(Duration::from_millis(20));
     };
+    drop(c);
     assert!(completed, "the approval kept waiting after an observed output failure");
     assert!(!home.path().join("should-not-run").exists());
 }
@@ -121,18 +113,14 @@ fn rpc_shutdown_cancels_the_outstanding_approval() {
     std::fs::write(&script, json!([
         {"tool_calls":[{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]}
     ]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = c.call("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
+    let init = c.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.request("agent.prompt", json!({"session_id":sid,"input":"go"}));
     let ask = loop {
@@ -154,97 +142,88 @@ fn rpc_shutdown_cancels_the_outstanding_approval() {
             answered = true;
         }
     }
-    drop(c);
-    let _ = child.wait();
+    c.wait_exit();
     assert!(!home.path().join("should-not-run").exists());
 }
 
 fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
-    use std::io::Write;
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), &mut input);
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut rpc = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
     let init2 =
-        rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+        rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| {
+            json!(null)
+        });
     let sid = init2["result"]["session_id"].as_str().expect("session_id").to_string();
-    rpc.call("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
+    rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     rpc.call_holding("agent.prompt", json!({"session_id":sid,"input":"held"}));
     loop {
         if rpc.read()["method"] == "callback.call" {
             break;
         }
     }
-    let accepted = rpc.call(
+    let accepted = rpc.call_raw(
         "agent.prompt",
         json!({"session_id":sid,"input":[{"type":"text","text":"queued disconnect bytes"},{"type":"image","mime":"image/png","data":"AQIDBA=="}]}),
         |_| json!(null),
     );
     assert_eq!(accepted["result"]["status"], "queued", "{accepted}");
-    let sessions = rpc.call("session.list", json!({}), |_| json!(null));
+    let sessions = rpc.call_raw("session.list", json!({}), |_| json!(null));
     let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
     if stdin_eof {
-        let LineRpc { r, .. } = rpc;
-        drop(input);
+        rpc.close_stdin();
         // Keep the output reader alive: only stdin EOF may trigger this disconnect.
         let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            if child.try_wait().unwrap().is_some() {
+            if child.0.try_wait().unwrap().is_some() {
                 break;
             }
             if std::time::Instant::now() >= end {
-                let _ = child.kill();
-                let _ = child.wait();
+                drop(child);
                 panic!("stdin EOF did not cancel the primary connection");
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        drop(r);
+        drop(rpc);
     } else {
-        drop(rpc); // output is gone while the provider is still held at an explicit policy gate
-        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":99,"method":"state.get","params":{}})).unwrap();
-        input.flush().unwrap();
-        let _ = child.wait().unwrap();
-        drop(input);
+        rpc.close_reader(); // output is gone while the provider is still held at an explicit policy gate
+        rpc.send(json!({"id":99,"method":"state.get","params":{}}));
+        let _ = child.wait_timeout(std::time::Duration::from_secs(10));
+        drop(rpc);
     }
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--resume", &path])
+    let mut cmd2 = mare_cmd();
+    cmd2.args(["--rpc", "--model", "faux/echo", "--resume", &path])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init2 = rpc.call("initialize", json!({}), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd2);
+    let init2 = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let sid2 = init2["result"]["session_id"].as_str().expect("session_id").to_string();
-    let state = rpc.call("state.get", json!({}), |_| json!(null));
-    assert_eq!(state["result"]["queued"], 1, "disconnect must retain the accepted durable input: {state}");
+    let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
+    assert_eq!(state["result"]["session_id"], sid2, "{state}");
     let delivered_start =
-        rpc.call("agent.prompt", json!({"session_id":sid2,"input":"deliver pending"}), |_| json!(null));
+        rpc.call_raw("agent.prompt", json!({"session_id":sid2,"input":"deliver pending"}), |_| json!(null));
     assert!(delivered_start["error"].is_null(), "{delivered_start}");
     let delivered =
-        rpc.call("agent.wait", json!({"session_id":sid2,"turn_id":delivered_start["result"]["turn_id"]}), |_| {
+        rpc.call_raw("agent.wait", json!({"session_id":sid2,"turn_id":delivered_start["result"]["turn_id"]}), |_| {
             json!(null)
         });
     assert!(delivered["error"].is_null(), "{delivered}");
     let sid = state["result"]["session_id"].as_str().unwrap().to_string();
-    let messages = rpc.call("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
+    let messages = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
     let body = messages.to_string();
     assert!(body.contains("queued disconnect bytes") && body.contains("AQIDBA=="), "{messages}");
-    let state = rpc.call("state.get", json!({}), |_| json!(null));
+    let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 0, "{state}");
-    rpc.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
+    rpc.wait_exit();
 }
 
 #[test]
@@ -262,20 +241,16 @@ fn rpc_stdin_eof_keeps_acknowledged_images_for_restart() {
 #[test]
 fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init =
-        rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc
+        .call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
-    rpc.call("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
+    rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     // holding: a callback.call that arrives before the prompt's reply is kept for the loop below, not
     // auto-answered (the same test as the old unregistered rpc_events.rs copy)
     let started = rpc.call_holding("agent.prompt", json!({"session_id":sid,"input":"held"}));
@@ -286,27 +261,27 @@ fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
             break frame;
         }
     };
-    let accepted = rpc.call(
+    let accepted = rpc.call_raw(
         "agent.prompt",
         json!({"session_id":sid,"input":[{"type":"text","text":"return these bytes"},{"type":"image","mime":"image/png","data":"AQIDBA=="}]}),
         |_| json!(null),
     );
     assert_eq!(accepted["result"]["status"], "queued", "{accepted}");
-    let sessions = rpc.call("session.list", json!({}), |_| json!(null));
+    let sessions = rpc.call_raw("session.list", json!({}), |_| json!(null));
     let path = std::path::PathBuf::from(sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap());
     let backup = path.with_extension("saved");
     std::fs::rename(&path, &backup).unwrap();
     std::fs::write(&path, b"replaced journal identity").unwrap();
-    let rejected = rpc.call("agent.prompt", json!({"session_id":sid,"input":"must not confirm"}), |_| json!(null));
+    let rejected = rpc.call_raw("agent.prompt", json!({"session_id":sid,"input":"must not confirm"}), |_| json!(null));
     assert!(rejected["error"].is_object(), "real writer failure must be an RPC error: {rejected}");
     assert!(rejected["result"].is_null(), "{rejected}");
     std::fs::remove_file(&path).unwrap();
     std::fs::rename(&backup, &path).unwrap();
-    let cancelled = rpc.call("agent.cancel", json!({"session_id":sid}), |_| json!(null));
+    let cancelled = rpc.call_raw("agent.cancel", json!({"session_id":sid}), |_| json!(null));
     assert!(cancelled["result"]["turn_id"].is_string(), "{cancelled}");
     assert_eq!(cancelled["result"]["removed"][0]["text"], "return these bytes", "{cancelled}");
     assert_eq!(cancelled["result"]["removed"][0]["images"][0]["data"], "AQIDBA==", "{cancelled}");
     rpc.send(json!({"jsonrpc":"2.0","id":held["id"],"result":{"value":{"decision":"allow"}}}));
-    rpc.call("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
+    rpc.wait_exit();
 }

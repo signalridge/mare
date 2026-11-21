@@ -1,0 +1,189 @@
+use super::*;
+use mare_host::session_state::{SessionPromptReceipts, prompt_content_fingerprint};
+
+fn fp(s: &str) -> [u8; 32] {
+    prompt_content_fingerprint(s)
+}
+
+#[test]
+fn prompt_request_cache_session_removal_cleans_deleted_session_only() {
+    let receipts = SessionPromptReceipts::new();
+    receipts.insert("lz225-deleted".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
+    receipts.insert("lz225-active".into(), "r1".into(), fp("c2"), json!({"turn": 2}));
+
+    receipts.remove_session("lz225-deleted");
+
+    assert!(receipts.get("lz225-deleted", "r1").is_none(), "deleted session entry must be cleared");
+    assert_eq!(receipts.get("lz225-active", "r1").unwrap().1, json!({"turn": 2}));
+}
+
+#[test]
+fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
+    if std::env::var_os("MARE_ISOLATED_TEST").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "rpc::dispatch::tests::rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path",
+            ])
+            .env("MARE_HOME", home.path())
+            .env("MARE_ISOLATED_TEST", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "isolated child test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        return;
+    }
+
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let mare_home = std::path::PathBuf::from(std::env::var_os("MARE_HOME").expect("MARE_HOME must be set"));
+    let isolated_sessions = mare_shared::paths::sessions_dir();
+    assert!(isolated_sessions.starts_with(&mare_home), "{}", isolated_sessions.display());
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let local = tokio::task::LocalSet::new();
+    let ws = mare_home.join("ws");
+    let proj_dir = isolated_sessions.join("proj");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&proj_dir).unwrap();
+    let iso_path = proj_dir.join("2026-01-01T00-00-00_iso.jsonl");
+    let iso_id = "isolated-sess-0001";
+    std::fs::write(
+        &iso_path,
+        format!(
+            "{}\n{}\n",
+            json!({"type": "session", "version": 2, "id": iso_id, "cwd": &ws}),
+            json!({"type": "name", "name": "isolated-target"}),
+        ),
+    )
+    .unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+
+    local.block_on(&rt, async move {
+        let host = Host::new(mare_host::HostOptions {
+            cwd: ws.clone(),
+            mode: mare_plugin::Mode::Print,
+            config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
+            load_init: false,
+            project_trusted: false,
+            args: json!({}),
+            no_user_plugins: true,
+        })
+        .await
+        .unwrap();
+
+        {
+            let lua = host.lua();
+            let store: mlua::Table = lua.globals().get::<mlua::Table>("mare").unwrap().get("store").unwrap();
+            let orig_read: mlua::Function = store.get("index_read").unwrap();
+            let gate_entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let wrapper = lua
+                .create_async_function(move |lua, args: mlua::MultiValue| {
+                    let orig = orig_read.clone();
+                    let entered_tx = entered_tx.clone();
+                    let release_rx = release_rx.clone();
+                    let first = !gate_entered.swap(true, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        let _ = &lua;
+                        if first {
+                            tokio::task::spawn_blocking(move || {
+                                let _ = entered_tx.send(());
+                                let _ = release_rx.lock().unwrap().recv();
+                            })
+                            .await
+                            .unwrap();
+                        }
+                        orig.call_async::<mlua::MultiValue>(args).await
+                    }
+                })
+                .unwrap();
+            store.set("index_read", wrapper).unwrap();
+        }
+
+        let (crate::rpc::rpc_harness::TestRpc { server: server_task, mut cr, mut cw, .. }, shutdown_tx) =
+            crate::rpc::rpc_harness::TestRpc::connect_with_shutdown(host.clone(), true);
+
+        // Drive the client from a separate OS thread with bounded timeouts so a blocked
+        // single-threaded server LocalSet fails promptly instead of hanging.
+        let client_thread = std::thread::spawn(move || {
+            let crt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            crt.block_on(async move {
+                let mut line = String::new();
+
+                cw.write_all(br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#)
+                    .await
+                    .unwrap();
+                cw.write_all(b"\n").await.unwrap();
+                cw.flush().await.unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
+                    .await
+                    .expect("initialize timeout")
+                    .unwrap();
+
+                // Start session.load; it must enter spawn_blocking(load_index_for_query)
+                // against the isolated session root.
+                cw.write_all(
+                    br#"{"jsonrpc":"2.0","id":2,"method":"session.load","params":{"session_id":"isolated-target"}}"#,
+                )
+                .await
+                .unwrap();
+                cw.write_all(b"\n").await.unwrap();
+                cw.flush().await.unwrap();
+
+                entered_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("session.load did not enter index work");
+
+                // While session.load's index work is held, options.get must still respond.
+                cw.write_all(br#"{"jsonrpc":"2.0","id":3,"method":"options.get","params":{}}"#).await.unwrap();
+                cw.write_all(b"\n").await.unwrap();
+                cw.flush().await.unwrap();
+
+                line.clear();
+                tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
+                    .await
+                    .expect("options.get blocked while session.load index work was held")
+                    .unwrap();
+                let opt_resp: J = serde_json::from_str(&line).unwrap();
+                assert_eq!(opt_resp["id"], 3, "{opt_resp}");
+                assert!(opt_resp["result"].is_object(), "{opt_resp}");
+
+                // Release session.load and verify it actually indexed and resolved the
+                // isolated session (skipping any session/switch-complete event notifications).
+                release_tx.send(()).unwrap();
+                let res_resp: J = loop {
+                    line.clear();
+                    tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
+                        .await
+                        .expect("session.load did not finish after release")
+                        .unwrap();
+                    let v: J = serde_json::from_str(&line).unwrap();
+                    if v.get("id").is_some() {
+                        break v;
+                    }
+                };
+                assert_eq!(res_resp["id"], 2, "{res_resp}");
+                assert_eq!(res_resp["result"]["session_id"], iso_id, "{res_resp}");
+            });
+        });
+
+        // Poll until the client OS thread finishes so the LocalSet drives the server.
+        while !client_thread.is_finished() {
+            // sleep-ok: poll OS client thread completion while LocalSet drives the server
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        client_thread.join().unwrap();
+        assert!(isolated_sessions.join(mare_store::index::DB_NAME).is_file());
+        let _ = shutdown_tx.send(());
+        server_task.await.unwrap();
+        host.shutdown().await;
+    });
+}

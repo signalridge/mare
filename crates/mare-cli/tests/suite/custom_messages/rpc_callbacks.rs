@@ -35,22 +35,19 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
 
         let script_path = env.home.path().join("faux_script.json");
         std::fs::write(&script_path, json!([]).to_string()).unwrap();
-        let mut child = mare_cmd()
-            .env("MARE_HOME", env.home.path())
+        let mut cmd = mare_cmd();
+        cmd.env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &script_path)
             .current_dir(&env.cwd)
             .args(["--rpc", "--model", "faux/echo"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+            .stderr(Stdio::piped());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
-        let init =
-            rpc.call("initialize", json!({ "protocolVersion": "2.1", "client": { "name": "c10-rpc-test" } }), |_| {
-                json!(null)
-            });
+        let init = rpc.call_raw(
+            "initialize",
+            json!({ "protocolVersion": "3.0", "client": { "name": "c10-rpc-test" } }),
+            |_| json!(null),
+        );
         assert!(init["error"].is_null(), "{init}");
         let advertised = init["result"]["capabilities"]["methods"].as_array().unwrap();
         for name in ["message.append", "message.list_types", "session.add_record", "ui.transform_markdown"] {
@@ -219,19 +216,21 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
         assert_eq!(prompt["result"]["text"], "echo: after-rpc-custom", "{prompt}");
 
         assert!(
-            events.iter().any(|e| e["type"] == "session/entry" && e["data"]["entry"]["kind"] == "rpc/entry"),
-            "expected session/entry notification in RPC stream: {events:?}"
+            events.iter().any(|e| e["type"] == "item/completed"
+                && e["data"]["item"]["type"] == "custom"
+                && e["data"]["item"]["kind"] == "rpc/entry"),
+            "expected custom item/completed notification for rpc/entry in RPC stream: {events:?}"
         );
         assert!(
-            events.iter().any(|e| e["type"] == "agent/message"
-                && e["data"]["message"]["role"] == "custom"
-                && e["data"]["message"]["custom_type"] == "rpc/card"),
-            "expected agent/message custom notification in RPC stream: {events:?}"
+            events.iter().any(|e| e["type"] == "item/completed"
+                && e["data"]["item"]["message"]["role"] == "custom"
+                && e["data"]["item"]["message"]["custom_type"] == "rpc/card"),
+            "expected custom item/completed notification for rpc/card in RPC stream: {events:?}"
         );
 
         let shut = rpc_call_collecting(&mut rpc, "shutdown", json!({}), &mut events);
         assert!(shut["error"].is_null(), "{shut}");
-        let _ = child.wait();
+        rpc.wait_exit();
     })
     .await;
 }
@@ -242,23 +241,19 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         let env = TestEnv::new().await;
         let script_path = env.home.path().join("faux_script.json");
         std::fs::write(&script_path, json!([]).to_string()).unwrap();
-        let mut child = mare_cmd()
-            .env("MARE_HOME", env.home.path())
+        let mut cmd = mare_cmd();
+        cmd.env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &script_path)
             .current_dir(&env.cwd)
             .args(["--rpc", "--model", "faux/echo"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+            .stderr(Stdio::piped());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
         // Missing capabilities.callbacks refuses remote callback registration with `unsupported`.
-        let init_no_cb = rpc.call(
+        let init_no_cb = rpc.call_raw(
             "initialize",
             json!({
-                "protocolVersion": "2.1",
+                "protocolVersion": "3.0",
                 "client": { "name": "c10-client-parity" },
                 "capabilities": {}
             }),
@@ -266,15 +261,15 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         );
         assert!(init_no_cb["error"].is_null(), "{init_no_cb}");
         let unsupported =
-            rpc.call("message.register_type", json!({ "type": "client/card", "callbacks": ["validate"] }), |_| {
+            rpc.call_raw("message.register_type", json!({ "type": "client/card", "callbacks": ["validate"] }), |_| {
                 json!(null)
             });
         assert_eq!(unsupported["error"]["data"]["code"], "unsupported", "{unsupported}");
 
-        let init = rpc.call(
+        let init = rpc.call_raw(
             "initialize",
             json!({
-                "protocolVersion": "2.1",
+                "protocolVersion": "3.0",
                 "client": { "name": "c10-client-parity" },
                 "capabilities": { "callbacks": true }
             }),
@@ -287,21 +282,21 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         }
         assert_eq!(init["result"]["capabilities"]["callbacks"]["callbacks"], true, "{init}");
 
-        let sess = rpc.call("session.create", json!({}), |_| json!(null));
+        let sess = rpc.call_raw("session.create", json!({}), |_| json!(null));
         let sid = sess["result"]["session_id"].as_str().unwrap().to_string();
 
-        let reg_type = rpc.call(
+        let reg_type = rpc.call_raw(
             "message.register_type",
             json!({ "type": "client/card", "callbacks": ["validate", "render"] }),
             |_| json!(null),
         );
         let reg_id = reg_type["result"]["registration_id"].as_str().expect("registration_id").to_string();
 
-        let types = rpc.call("message.list_types", json!({}), |_| json!(null));
+        let types = rpc.call_raw("message.list_types", json!({}), |_| json!(null));
         assert_eq!(types["result"]["data"], json!([{ "type": "client/card" }]), "{types}");
 
         let mut validate_calls = vec![];
-        let bad = rpc.call(
+        let bad = rpc.call_raw(
             "message.append",
             json!({ "session_id": sid, "type": "client/card", "content": "nope", "details": { "ok": false } }),
             |cb| {
@@ -318,7 +313,7 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         assert_eq!(validate_calls.len(), 1, "{validate_calls:?}");
         assert_eq!(validate_calls[0]["params"]["registration_id"], reg_id, "{validate_calls:?}");
 
-        let good = rpc.call(
+        let good = rpc.call_raw(
             "message.append",
             json!({ "session_id": sid, "type": "client/card", "content": "accepted", "details": { "ok": true } }),
             |cb| {
@@ -335,18 +330,19 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         assert_eq!(validate_calls.len(), 2, "{validate_calls:?}");
 
         // Releasing the registration removes the custom message type cleanly.
-        let rel = rpc.call("registrations.release", json!({ "registration_id": reg_id }), |_| json!(null));
-        assert_eq!(rel["result"]["removed"], true, "{rel}");
-        let after_rel = rpc.call("message.list_types", json!({}), |_| json!(null));
+        let rel = rpc.call_raw("registrations.release", json!({ "registration_id": reg_id }), |_| json!(null));
+        assert_eq!(rel["result"], json!({}), "{rel}");
+        let after_rel = rpc.call_raw("message.list_types", json!({}), |_| json!(null));
         assert_eq!(after_rel["result"]["data"], json!([]), "{after_rel}");
 
-        let reg_entry =
-            rpc.call("ui.register_entry_renderer", json!({ "kind": "client/entry", "callbacks": ["render"] }), |_| {
-                json!(null)
-            });
+        let reg_entry = rpc.call_raw(
+            "ui.register_entry_renderer",
+            json!({ "kind": "client/entry", "callbacks": ["render"] }),
+            |_| json!(null),
+        );
         assert!(reg_entry["result"]["registration_id"].is_string(), "{reg_entry}");
 
-        let reg_xform = rpc.call(
+        let reg_xform = rpc.call_raw(
             "ui.register_markdown_transform",
             json!({ "message_types": ["custom"], "callbacks": ["transform"] }),
             |_| json!(null),
@@ -355,7 +351,7 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
 
         let mut xform_calls = vec![];
         let xformed =
-            rpc.call("ui.transform_markdown", json!({ "text": "hello RAW", "message_type": "custom" }), |cb| {
+            rpc.call_raw("ui.transform_markdown", json!({ "text": "hello RAW", "message_type": "custom" }), |cb| {
                 if cb["method"] == "callback.call" && cb["params"]["callback"] == "transform" {
                     xform_calls.push(cb.clone());
                     let text = cb["params"]["arguments"]["text"].as_str().unwrap_or("");
@@ -368,7 +364,7 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         assert_eq!(xform_calls[0]["params"]["registration_id"], xform_id);
 
         let untouched =
-            rpc.call("ui.transform_markdown", json!({ "text": "hello RAW", "message_type": "user" }), |cb| {
+            rpc.call_raw("ui.transform_markdown", json!({ "text": "hello RAW", "message_type": "user" }), |cb| {
                 if cb["method"] == "callback.call" {
                     xform_calls.push(cb.clone());
                 }
@@ -378,13 +374,15 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         assert_eq!(xform_calls.len(), 1, "user surface should not invoke custom-only transform");
 
         let blank_kind =
-            rpc.call("ui.register_entry_renderer", json!({ "kind": "   ", "callbacks": ["render"] }), |_| json!(null));
+            rpc.call_raw("ui.register_entry_renderer", json!({ "kind": "   ", "callbacks": ["render"] }), |_| {
+                json!(null)
+            });
         assert_eq!(blank_kind["error"]["code"], -32602, "{blank_kind}");
 
-        let rel_xform = rpc.call("registrations.release", json!({ "registration_id": xform_id }), |_| json!(null));
-        assert_eq!(rel_xform["result"]["removed"], true, "{rel_xform}");
+        let rel_xform = rpc.call_raw("registrations.release", json!({ "registration_id": xform_id }), |_| json!(null));
+        assert_eq!(rel_xform["result"], json!({}), "{rel_xform}");
         let after_xform_rel =
-            rpc.call("ui.transform_markdown", json!({ "text": "hello RAW", "message_type": "custom" }), |cb| {
+            rpc.call_raw("ui.transform_markdown", json!({ "text": "hello RAW", "message_type": "custom" }), |cb| {
                 if cb["method"] == "callback.call" {
                     xform_calls.push(cb.clone());
                 }
@@ -393,9 +391,9 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         assert_eq!(after_xform_rel["result"]["text"], "hello RAW", "{after_xform_rel}");
         assert_eq!(xform_calls.len(), 1, "released transform must not fire");
 
-        let shut = rpc.call("shutdown", json!({}), |_| json!(null));
+        let shut = rpc.call_raw("shutdown", json!({}), |_| json!(null));
         assert!(shut["error"].is_null(), "{shut}");
-        let _ = child.wait();
+        rpc.wait_exit();
     })
     .await;
 }
@@ -408,56 +406,54 @@ async fn rpc_custom_message_capabilities_and_invalid_inputs_fail_closed() {
         let env = TestEnv::new().await;
         let script_path = env.home.path().join("faux_c10_neg.json");
         std::fs::write(&script_path, json!([]).to_string()).unwrap();
-        let mut child = mare_cmd()
-            .env("MARE_HOME", env.home.path())
+        let mut cmd = mare_cmd();
+        cmd.env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &script_path)
             .current_dir(&env.cwd)
             .args(["--rpc", "--model", "faux/echo", "--no-session"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+            .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
         // Initialize WITHOUT capabilities.callbacks.
-        let init = rpc.call("initialize", json!({ "protocolVersion": "2.1", "capabilities": {} }), |_| json!(null));
+        let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "capabilities": {} }), |_| json!(null));
         assert!(init["error"].is_null(), "{init}");
         let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
 
-        let empty_type = rpc.call("message.register_type", json!({ "type": "   " }), |_| json!(null));
+        let empty_type = rpc.call_raw("message.register_type", json!({ "type": "   " }), |_| json!(null));
         assert_eq!(empty_type["error"]["code"], -32602, "{empty_type}");
         let empty_kind =
-            rpc.call("ui.register_entry_renderer", json!({ "kind": "", "callbacks": ["render"] }), |_| json!(null));
+            rpc.call_raw("ui.register_entry_renderer", json!({ "kind": "", "callbacks": ["render"] }), |_| json!(null));
         assert_eq!(empty_kind["error"]["code"], -32602, "{empty_kind}");
-        let no_cb_entry =
-            rpc.call("ui.register_entry_renderer", json!({ "kind": "nocap/entry", "callbacks": ["render"] }), |_| {
-                panic!("unexpected callback when capability absent")
-            });
+        let no_cb_entry = rpc.call_raw(
+            "ui.register_entry_renderer",
+            json!({ "kind": "nocap/entry", "callbacks": ["render"] }),
+            |_| panic!("unexpected callback when capability absent"),
+        );
         assert_eq!(no_cb_entry["error"]["data"]["code"], "unsupported", "{no_cb_entry}");
 
-        let reg = rpc.call("message.register_type", json!({ "type": "nocap/card", "callbacks": ["validate"] }), |_| {
-            panic!("unexpected callback when capability absent")
-        });
+        let reg =
+            rpc.call_raw("message.register_type", json!({ "type": "nocap/card", "callbacks": ["validate"] }), |_| {
+                panic!("unexpected callback when capability absent")
+            });
         assert_eq!(reg["error"]["data"]["code"], "unsupported", "{reg}");
         assert!(
             reg["error"]["message"].as_str().unwrap_or("").contains("callback.call"),
             "missing capabilities.callbacks must fail explicitly without callback or hang: {reg}"
         );
 
-        let bad_delivery = rpc.call(
+        let bad_delivery = rpc.call_raw(
             "message.append",
             json!({ "session_id": sid, "type": "free/card", "content": "x", "delivery": { "deliver_as": "bogus" } }),
             |_| json!(null),
         );
         assert!(bad_delivery["error"].is_object(), "invalid deliver_as must fail: {bad_delivery}");
 
-        let msgs = rpc.call("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
+        let msgs = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
         assert_eq!(msgs["result"]["data"], json!([]), "failed appends must not leak into messages: {msgs}");
 
-        let shut = rpc.call("shutdown", json!({}), |_| json!(null));
+        let shut = rpc.call_raw("shutdown", json!({}), |_| json!(null));
         assert!(shut["error"].is_null(), "{shut}");
-        let _ = child.wait();
+        rpc.wait_exit();
     })
     .await;
 }
@@ -531,7 +527,7 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
                 &mut cw,
                 1,
                 "initialize",
-                json!({ "protocolVersion": "2.1", "capabilities": { "callbacks": false } }),
+                json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": false } }),
                 &mut |_| json!(null),
             )
             .await;
@@ -591,7 +587,7 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             &mut cw,
             10,
             "initialize",
-            json!({ "protocolVersion": "2.1", "capabilities": { "callbacks": true } }),
+            json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }),
             &mut |_| json!(null),
         )
         .await;

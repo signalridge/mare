@@ -73,7 +73,7 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
             let state = loop {
                 let m = rpc_read(&mut cr).await;
                 assert_ne!(m["method"], "$/cancelRequest", "the approval was cancelled at callbackTimeoutMs: {m}");
-                assert!(!(m["method"] == "event" && m["params"]["type"] == "agent/end"), "the turn ended: {m}");
+                assert!(!(m["method"] == "event" && m["params"]["type"] == "turn/completed"), "the turn ended: {m}");
                 if m["id"] == 99 {
                     break m;
                 }
@@ -86,7 +86,7 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":ask["id"],"result":{"decision":"allow"}})).await;
             loop {
                 let m = rpc_read(&mut cr).await;
-                if m["method"] == "event" && m["params"]["type"] == "agent/end" {
+                if m["method"] == "event" && m["params"]["type"] == "turn/completed" {
                     break;
                 }
             }

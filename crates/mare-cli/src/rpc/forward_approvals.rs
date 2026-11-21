@@ -74,6 +74,7 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 if !conn.is_answerer() || !conn.caps.borrow().approvals {
                     return unavailable("RPC host withdrew capabilities.approvals");
                 }
+                let args = mare_kernel::strip_event_envelope(args);
                 if kind != "tool" && args.len() > 1 {
                     return vote("deny", Some(format!("{kind} approval accepts at most 1 arguments")), None);
                 }

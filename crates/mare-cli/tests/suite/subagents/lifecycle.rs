@@ -277,7 +277,7 @@ async fn shutdown_drains_real_grandchildren_and_child_config_cannot_raise_depth(
           return {name="tree-probe", apply=function(ctx)
             if mare.mode ~= "child" then return end
             local depth = mare.config.probe_depth or 1
-            ctx:on("agent/start", function()
+            ctx:on("turn/started", function()
               local ok, err = pcall(mare.subagent.spawn, {prompt="descendant", no_session=true,
                 config={probe_depth=depth+1, agents={max_active=999,max_depth=999}}})
               if not ok then
@@ -442,8 +442,10 @@ async fn model_subagent_wait_returns_only_the_childs_last_answer() {
         expose(&h);
         exec(
             &h,
-            r#"SUB = {} C.cordis:on("agent/tool-result", function(ev)
-                 if ev.message.tool_name == "subagent" then SUB[#SUB + 1] = mare.json.encode(ev.message.content) end
+            r#"SUB = {} C.cordis:on("item/completed", function(ev)
+                 local it = ev.item
+                 local m = it and it.message
+                 if m and m.tool_name == "subagent" then SUB[#SUB + 1] = mare.json.encode(m.content) end
                end)"#,
         )
         .await;

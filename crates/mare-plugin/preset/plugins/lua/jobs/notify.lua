@@ -105,7 +105,7 @@ return function(D)
 
 	-- a user prompt (local, primary RPC, or ACP) resets the wake-up counter; a prompt from
 	-- elsewhere (e.g. a peer session's message or untrusted source) is not the user and doesn't
-	ctx:on("agent/start", function(ev)
+	ctx:on("turn/started", function(ev)
 		if ev and ev.text and is_user_source(ev.source) then
 			wakeups = 0
 		end

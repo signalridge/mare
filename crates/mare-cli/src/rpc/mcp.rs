@@ -92,8 +92,7 @@ pub(super) fn set_elicitation(conn: &Rc<Conn>, on: bool) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::serve::serve_peer;
-    use super::serve::tests::{HOST_LOCK, rpc_read, rpc_send};
+    use super::super::rpc_harness::{HOST_LOCK, TestRpc, test_host};
     use super::*;
 
     #[tokio::test]
@@ -102,29 +101,10 @@ mod tests {
             .run_until(async {
                 let _host_guard = HOST_LOCK.lock().await;
                 let dir = tempfile::tempdir().unwrap();
-                let host = Host::new(mare_host::HostOptions {
-                    cwd: dir.path().to_owned(),
-                    mode: mare_plugin::Mode::Print,
-                    config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
-                    load_init: false,
-                    project_trusted: false,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: true,
-                })
-                .await
-                .unwrap();
-                let (client, server) = tokio::io::duplex(65536);
-                let (sr, sw) = tokio::io::split(server);
-                let server_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
-                let (cr, mut cw) = tokio::io::split(client);
-                let mut cr = BufReader::new(cr);
+                let host = test_host(dir.path()).await;
+                let mut rpc = TestRpc::connect_peer(host.clone(), None);
 
-                rpc_send(
-                    &mut cw,
-                    json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": { "elicitation": true } } }),
-                )
-                .await;
-                let init = rpc_read(&mut cr).await;
+                let init = rpc.call_id(1, "initialize", json!({ "capabilities": { "elicitation": true } })).await;
                 assert_eq!(init["result"]["capabilities"]["callbacks"]["elicitation"], false, "{init}");
 
                 for (id, method) in [
@@ -137,8 +117,7 @@ mod tests {
                     (8, "mcp.list_prompts"),
                     (9, "mcp.get_prompt"),
                 ] {
-                    rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": {} })).await;
-                    let resp = rpc_read(&mut cr).await;
+                    let resp = rpc.call_id(id, method, json!({})).await;
                     assert_eq!(resp["error"]["data"]["code"], "denied", "{method}: {resp}");
                 }
                 for (id, legacy) in [
@@ -149,13 +128,11 @@ mod tests {
                     (14, "mcp.prompts"),
                     (15, "mcp.get"),
                 ] {
-                    rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": id, "method": legacy, "params": {} })).await;
-                    let resp = rpc_read(&mut cr).await;
+                    let resp = rpc.call_id(id, legacy, json!({})).await;
                     assert_eq!(resp["error"]["code"], codes::METHOD_NOT_FOUND, "{legacy}: {resp}");
                 }
 
-                drop(cw);
-                drop(cr);
+                let server_task = rpc.disconnect();
                 server_task.abort();
                 let _ = server_task.await;
                 host.shutdown().await;

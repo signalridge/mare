@@ -22,7 +22,7 @@ async fn native_effect_client_sends_current_session_and_closes_on_unload() {
             &[("MARE_TEST_INBOUND", &record_path)],
             &[("capture.lua", CAPTURE)],
         );
-        let _watch = watchdog(receiver.child.id(), 60);
+        let _watch = watchdog(receiver.pid(), 60);
         let directory = mare_binding::peers::dir();
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::copy(&receiver.json_path, directory.join(receiver.json_path.file_name().unwrap())).unwrap();
@@ -99,7 +99,7 @@ async fn hosts_in_one_process_each_stamp_their_own_session() {
             &[("MARE_TEST_INBOUND", &record_path)],
             &[("capture.lua", CAPTURE)],
         );
-        let _watch = watchdog(receiver.child.id(), 90);
+        let _watch = watchdog(receiver.pid(), 90);
         let directory = mare_binding::peers::dir();
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::copy(&receiver.json_path, directory.join(receiver.json_path.file_name().unwrap())).unwrap();
@@ -165,7 +165,7 @@ async fn lua_client_capacity_is_process_wide_and_close_releases_a_slot() {
         let env = TestEnv::new().await;
         disable_peer_bytecode_cache(env.home.path());
         let receiver = session(json!([]), r#"name = "capacity-receiver""#);
-        let _watch = watchdog(receiver.child.id(), 90);
+        let _watch = watchdog(receiver.pid(), 90);
         let directory = mare_binding::peers::dir();
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::copy(&receiver.json_path, directory.join(receiver.json_path.file_name().unwrap())).unwrap();
@@ -236,7 +236,7 @@ async fn plugin_client_survives_switch_and_closes_with_owner_reload() {
         let env = TestEnv::new().await;
         disable_peer_bytecode_cache(env.home.path());
         let receiver = session(json!([]), r#"name = "rpc-lifetime-receiver""#);
-        let _receiver_watch = watchdog(receiver.child.id(), 90);
+        let _receiver_watch = watchdog(receiver.pid(), 90);
         let proxy_dir = tempfile::tempdir().unwrap();
         let proxy_path = proxy_dir.path().join("proxy.sock");
         let listener = UnixListener::bind(&proxy_path).unwrap();
@@ -311,7 +311,7 @@ async fn peer_registry_status_published_and_client_send_project_secrets() {
             &[("MARE_TEST_INBOUND", &record_path)],
             &[("capture.lua", CAPTURE)],
         );
-        let _watch = watchdog(receiver.child.id(), 60);
+        let _watch = watchdog(receiver.pid(), 60);
 
         // 1. Peer registry non-event fields (`current_status` + `mare.peers.publish`) are projected on disk.
         let publisher_plugin = format!(
@@ -344,7 +344,7 @@ async fn peer_registry_status_published_and_client_send_project_secrets() {
         );
         let publisher =
             session_env(json!([]), r#"name = "peer-proj-publisher""#, false, &[], &[("status.lua", &publisher_plugin)]);
-        let _pub_watch = watchdog(publisher.child.id(), 60);
+        let _pub_watch = watchdog(publisher.pid(), 60);
         let reg_text = std::fs::read_to_string(&publisher.json_path).unwrap();
         assert!(!reg_text.contains(STATUS_SEC), "peer registry status leaked plaintext: {reg_text}");
         assert!(!reg_text.contains(PUB_SEC), "peer registry plugins leaked plaintext: {reg_text}");

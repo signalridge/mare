@@ -30,5 +30,19 @@ return {
 				result = status_snapshot,
 			},
 		},
+		events = {
+			["exit"] = {
+				doc = "Process exit status snapshot published at clean shutdown.",
+				mode = "emit",
+				expose = "lua",
+				data = status_snapshot,
+			},
+			["session"] = {
+				doc = "Active session metadata inside status updated.",
+				mode = "emit",
+				expose = "lua",
+				data = status_snapshot,
+			},
+		},
 	},
 }

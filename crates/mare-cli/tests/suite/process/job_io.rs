@@ -479,11 +479,11 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
                local changed_tx, changed_rx = mare.task.channel()
                local wake_ctx_tool = "not-called"
                local woken_tx, woken_rx = mare.task.channel()
-               local off_start = C.cordis:on("agent/start", function()
+               local off_start = C.cordis:on("turn/started", function()
                    local cur = mare.exec.current()
                    wake_ctx_tool = cur and (cur.tool or "non-nil") or "host"
                end)
-               local off_end = C.cordis:on("agent/end", function(ev)
+               local off_end = C.cordis:on("turn/completed", function(ev)
                    if ev and ev.text == "woken-ok" then
                        woken_tx:send(true)
                    end
@@ -555,7 +555,7 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
                changed_rx:recv()
                notify_checked_rx:recv()
                assert(not job.notified, "notify fired while job_output was still inside with_reader")
-               assert(wake_ctx_tool == "not-called", "agent/start fired while still inside with_reader: " .. wake_ctx_tool)
+               assert(wake_ctx_tool == "not-called", "turn/started fired while still inside with_reader: " .. wake_ctx_tool)
                tool_tx:send(true)
                local out = reader_task:wait()
                woken_rx:recv()

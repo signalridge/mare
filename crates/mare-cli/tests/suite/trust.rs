@@ -12,10 +12,14 @@ fn write(path: &std::path::Path, text: &str) {
 }
 
 async fn host(env: &TestEnv, trust: &str, script: Value) -> std::sync::Arc<mare_host::Host> {
-    let mut b = env.host().faux(script).no_session().args(json!({ "no_session": true, "trust": trust }));
-    b.opts.project_trusted = trust == "trusted";
-    let h = b.build().await;
-    expose(&h);
+    let h = env
+        .host()
+        .faux(script)
+        .no_session()
+        .args(json!({ "no_session": true, "trust": trust }))
+        .project_trusted(trust == "trusted")
+        .build_exposed()
+        .await;
     global(&h, "X", h.service_table("context").unwrap());
     global(&h, "CMD", h.service_table("commands").unwrap());
     h
@@ -294,8 +298,7 @@ async fn headless_without_a_decision_skips_project_resources_and_says_so() {
             .env("MARE_HOME", env.home.path())
             .env("HOME", env.home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("were not loaded") && err.contains("--approve"), "{err}");
         assert_eq!(mare_config::trust::decision(&env.cwd), None, "headless saves nothing");
@@ -414,8 +417,7 @@ async fn cfg_root_trusted_repo_root_init_lua_sets_option_from_subdir() {
             .env("MARE_HOME", env.home.path())
             .env("HOME", env.home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "trusted root init.lua should set model without --approve: stderr={stderr}");
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -441,8 +443,7 @@ async fn cfg_root_session_workspace_identity_stays_at_start_cwd() {
             .env("MARE_HOME", env.home.path())
             .env("HOME", env.home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
 
         let sessions_dir = env.home.path().join("state/sessions");
@@ -541,8 +542,7 @@ async fn cfg_root_doctor_cli_trust_dir_and_headless_message() {
             .env("MARE_HOME", env.home.path())
             .env("HOME", env.home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let doc_out = String::from_utf8_lossy(&doc.stdout);
         let doc_val: Value = serde_json::from_str(&doc_out).unwrap_or_else(|e| panic!("bad json {e}: {doc_out}"));
         let checks = doc_val["checks"].as_array().expect("missing checks array");
@@ -572,8 +572,7 @@ async fn cfg_root_doctor_cli_trust_dir_and_headless_message() {
             .env("MARE_HOME", env.home.path())
             .env("HOME", env.home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(tr.status.success(), "stderr={}", String::from_utf8_lossy(&tr.stderr));
         // Still untrusted for `leaf` (whose resource root is `sub`, not `repo`):
         std::fs::create_dir_all(sub.join(".mare/prompts")).unwrap();
@@ -584,8 +583,7 @@ async fn cfg_root_doctor_cli_trust_dir_and_headless_message() {
             .env("MARE_HOME", env.home.path())
             .env("HOME", env.home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let err = String::from_utf8_lossy(&hd.stderr);
         assert!(err.contains(&sub.display().to_string()) && err.contains("were not loaded"), "{err}");
     })
@@ -671,8 +669,7 @@ async fn cfg_root_cli_trust_without_dir_resolves_to_resource_root() {
             .env("MARE_HOME", env.home.path())
             .env("HOME", env.home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(tr.status.success(), "stderr={}", String::from_utf8_lossy(&tr.stderr));
         let stdout = String::from_utf8_lossy(&tr.stdout);
         assert!(
@@ -688,8 +685,7 @@ async fn cfg_root_cli_trust_without_dir_resolves_to_resource_root() {
             .env("MARE_HOME", env.home.path())
             .env("HOME", env.home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
         let out_str = String::from_utf8_lossy(&out.stdout);
         assert!(out_str.contains("ping") && out_str.contains("echo"), "expected faux/echo output: {out_str}");
@@ -701,8 +697,7 @@ async fn cfg_root_cli_trust_without_dir_resolves_to_resource_root() {
             .env("MARE_HOME", env.home.path())
             .env("HOME", env.home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(!bad.status.success(), "non-existent dir must fail");
     })
     .await

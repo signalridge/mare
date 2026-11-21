@@ -53,8 +53,7 @@ fn mare_plugins_lists_a_same_name_refusal() {
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
         .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let dump: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let rows: Vec<&serde_json::Value> = dump.as_array().unwrap().iter().filter(|r| r["id"] == "usage").collect();

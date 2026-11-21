@@ -3,7 +3,7 @@
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
-use crate::common::ChildGroup;
+use crate::common::{ChildGroup, pid_alive};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -112,21 +112,17 @@ async fn child_group_drop_kills_descendants_after_direct_exit() {
         .unwrap();
     let mut group = ChildGroup(child);
     assert!(group.0.wait().unwrap().success());
-    let pid: i32 = std::fs::read_to_string(pid_path).unwrap().trim().parse().unwrap();
-    let running = || {
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .is_ok_and(|s| s.rsplit_once(") ").is_some_and(|(_, r)| !r.starts_with('Z')))
-    };
-    assert!(running(), "the descendant must outlive the direct child before cleanup");
+    let pid: u32 = std::fs::read_to_string(pid_path).unwrap().trim().parse().unwrap();
+    assert!(pid_alive(pid), "the descendant must outlive the direct child before cleanup");
     drop(group);
     let deadline = Instant::now() + Duration::from_secs(2);
-    while running() && Instant::now() < deadline {
+    while pid_alive(pid) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let survived = running();
+    let survived = pid_alive(pid);
     if survived {
         // Keep the failure reproducer from leaving its own sleeper behind.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     }
     assert!(!survived, "group cleanup must kill the surviving descendant");
 }

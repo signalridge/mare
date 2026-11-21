@@ -1,6 +1,5 @@
 //! Integration coverage for C7 session & event query (`mare.store.*` + `--rpc` `session.*`).
 
-use std::io::BufReader;
 use std::process::Stdio;
 
 use super::*;
@@ -247,23 +246,19 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     let faux_path = home.path().join("faux.json");
     std::fs::write(&faux_path, json!([{ "text": "live-rpc-reply-marker" }]).to_string()).unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)
         .current_dir(&work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
 
-    let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init["result"]["protocolVersion"].is_string(), "{init}");
 
     // 1. Title-only search + snake_case filters.
-    let titled = c.call(
+    let titled = c.call_raw(
         "session.search",
         json!({
             "title_query": "Beta Child",
@@ -280,17 +275,17 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
 
     // 2. Archived filter parity.
     let archived =
-        c.call("session.search", json!({ "query": "needle", "filters": { "archived": true } }), |_| json!(null));
+        c.call_raw("session.search", json!({ "query": "needle", "filters": { "archived": true } }), |_| json!(null));
     let arch_hits = archived["result"]["hits"].as_array().unwrap_or_else(|| panic!("{archived}"));
     assert_eq!(arch_hits.len(), 1, "{archived}");
     assert_eq!(arch_hits[0]["session_id"], "rpc-archived");
 
     // 3. Invalid params (-32602) when session.search_items omits session_id.
-    let missing_sid = c.call("session.search_items", json!({ "query": "needle" }), |_| json!(null));
+    let missing_sid = c.call_raw("session.search_items", json!({ "query": "needle" }), |_| json!(null));
     assert_eq!(missing_sid["error"]["code"], -32602, "{missing_sid}");
 
     // 4. Paginated event search with stable cursor and surface filter.
-    let page1 = c.call(
+    let page1 = c.call_raw(
         "session.search_items",
         json!({
             "session_id": "rpc-child",
@@ -303,7 +298,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert_eq!(p1_hits.len(), 20, "{page1}");
     let cursor = page1["result"]["cursor"].as_str().unwrap_or_else(|| panic!("{page1}")).to_string();
 
-    let page2 = c.call(
+    let page2 = c.call_raw(
         "session.search_items",
         json!({
             "session_id": "rpc-child",
@@ -319,7 +314,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert!(p1_hits[0]["position"]["text_offset"].is_u64(), "{page1}");
 
     // The query provider adapts the store's cursor to the public next_cursor in both directions.
-    let query_page1 = c.call(
+    let query_page1 = c.call_raw(
         "query.call",
         json!({ "operation": "session.events", "arguments": {
             "session_id": "rpc-child", "query": "paginated needle", "event_filters": { "surfaces": ["current"] }
@@ -329,7 +324,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert_eq!(query_page1["result"]["hits"].as_array().unwrap().len(), 20, "{query_page1}");
     assert!(query_page1["result"].get("cursor").is_none(), "{query_page1}");
     let query_cursor = query_page1["result"]["next_cursor"].as_str().unwrap().to_owned();
-    let query_page2 = c.call(
+    let query_page2 = c.call_raw(
         "query.call",
         json!({ "operation": "session.events", "arguments": {
             "session_id": "rpc-child", "query": "paginated needle",
@@ -342,14 +337,14 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
 
     // 5. Large event (>64 KiB) fails inline and succeeds chunked.
     let large_search =
-        c.call("session.search_items", json!({ "session_id": "rpc-child", "query": "oversize marker" }), |_| {
+        c.call_raw("session.search_items", json!({ "session_id": "rpc-child", "query": "oversize marker" }), |_| {
             json!(null)
         });
     let large_eid = large_search["result"]["hits"][0]["event_id"].as_str().unwrap().to_string();
-    let too_large = c.call("session.get_item", json!({ "item_id": large_eid }), |_| json!(null));
+    let too_large = c.call_raw("session.get_item", json!({ "item_id": large_eid }), |_| json!(null));
     assert!(too_large["error"]["message"].as_str().unwrap_or("").contains("QUERY_EVENT_TOO_LARGE"), "{too_large}");
 
-    let chunk1 = c.call(
+    let chunk1 = c.call_raw(
         "session.get_item",
         json!({ "item_id": large_eid, "offset": 0, "max_bytes": 4096, "before": 1 }),
         |_| json!(null),
@@ -360,11 +355,11 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert_eq!(chunk1["result"]["neighbors"].as_array().unwrap().len(), 1, "{chunk1}");
 
     // 6. Lineage & event trace RPCs.
-    let st = c.call("session.trace", json!({ "session_id": "rpc-root" }), |_| json!(null));
+    let st = c.call_raw("session.trace", json!({ "session_id": "rpc-root" }), |_| json!(null));
     assert_eq!(st["result"]["descendants"][0]["session"]["session_id"], "rpc-child", "{st}");
     assert_eq!(st["result"]["complete"], true, "{st}");
 
-    let et = c.call("session.trace_item", json!({ "session_id": "rpc-child", "seq": 2 }), |_| json!(null));
+    let et = c.call_raw("session.trace_item", json!({ "session_id": "rpc-child", "seq": 2 }), |_| json!(null));
     assert_eq!(et["result"]["surface"], "shadowed", "{et}");
     assert_eq!(et["result"]["replaced_by"], 3, "{et}");
 
@@ -377,7 +372,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
         json!({"type":"message","id":"appended","timestamp":3200,"message":{"role":"user","content":"extra"}})
     )
     .unwrap();
-    let stale = c.call(
+    let stale = c.call_raw(
         "session.search_items",
         json!({
             "session_id": "rpc-child",
@@ -391,17 +386,19 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
 
     // 8. Live session prompt opens tool journal; RPC history query must still succeed and see live session!
     let live_sid =
-        c.call("state.get", json!({}), |_| json!(null))["result"]["session_id"].as_str().unwrap().to_string();
+        c.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"].as_str().unwrap().to_string();
     let started =
-        c.call("agent.prompt", json!({ "session_id": live_sid, "input": "live-rpc-prompt-marker" }), |_| json!(null));
+        c.call_raw("agent.prompt", json!({ "session_id": live_sid, "input": "live-rpc-prompt-marker" }), |_| {
+            json!(null)
+        });
     assert!(started.get("error").is_none(), "{started}");
     let prompted =
-        c.call("agent.wait", json!({ "session_id": live_sid, "turn_id": started["result"]["turn_id"] }), |_| {
+        c.call_raw("agent.wait", json!({ "session_id": live_sid, "turn_id": started["result"]["turn_id"] }), |_| {
             json!(null)
         });
     assert!(prompted.get("error").is_none(), "{prompted}");
 
-    let live_res = c.call(
+    let live_res = c.call_raw(
         "session.search",
         json!({
             "query": "live-rpc-reply-marker",
@@ -413,8 +410,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert_eq!(live_hits.len(), 1, "live RPC session should be searchable while journal is active: {live_res}");
     assert_eq!(live_hits[0]["availability"], "live");
 
-    c.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
@@ -495,26 +491,22 @@ return {
         ],
     );
 
-    let mut child = mare_cmd()
-        .args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
         .env("MARE_HOME", &home)
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::inherit());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
 
-    c.call("initialize", json!({}), |_| json!(null));
+    c.call_raw("initialize", json!({}), |_| json!(null));
 
-    let providers = c.call("query.providers", json!({}), |_| json!(null));
+    let providers = c.call_raw("query.providers", json!({}), |_| json!(null));
     let names: Vec<&str> =
         providers["result"]["data"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
     assert!(names.contains(&"persisted-sessions"), "{providers}");
     assert!(names.contains(&"live-sessions"), "{providers}");
 
-    let search = c.call(
+    let search = c.call_raw(
         "query.call",
         json!({ "operation": "session.search", "arguments": { "query": "query_service_needle" } }),
         |_| json!(null),
@@ -523,7 +515,7 @@ return {
     assert_eq!(search["result"]["coverage"]["persisted"], true, "{search}");
     assert_eq!(search["result"]["hits"][0]["session_id"], "q-one", "{search}");
 
-    let step_bound_persisted = c.call(
+    let step_bound_persisted = c.call_raw(
         "query.call",
         json!({
             "operation": "session.search",
@@ -537,36 +529,35 @@ return {
         "{step_bound_persisted}"
     );
 
-    let mut_err = c.call("query.call", json!({ "operation": "probe.mutate", "arguments": {} }), |_| json!(null));
+    let mut_err = c.call_raw("query.call", json!({ "operation": "probe.mutate", "arguments": {} }), |_| json!(null));
     assert!(mut_err["error"]["message"].as_str().unwrap_or("").contains("ephemeral-read-only"), "{mut_err}");
 
     // a read-only query cannot release a provider registration (the release runs in the caller's
     // execution context, not the registrant's), a command can
-    let listed = |c: &mut LineRpc<_, _>, name: &str| {
-        let providers = c.call("query.providers", json!({}), |_| json!(null));
+    let listed = |c: &mut RpcClient, name: &str| {
+        let providers = c.call_raw("query.providers", json!({}), |_| json!(null));
         providers["result"]["data"].as_array().unwrap().iter().any(|p| p["name"] == name)
     };
-    let revoke = c.call("query.call", json!({ "operation": "probe.unregister", "arguments": {} }), |_| json!(null));
+    let revoke = c.call_raw("query.call", json!({ "operation": "probe.unregister", "arguments": {} }), |_| json!(null));
     assert!(revoke["error"]["message"].as_str().unwrap_or("").contains("ephemeral-read-only"), "{revoke}");
     assert!(listed(&mut c, "probe-mut"), "a refused release keeps the provider");
     // nor register one
-    let late = c.call("query.call", json!({ "operation": "probe.register", "arguments": {} }), |_| json!(null));
+    let late = c.call_raw("query.call", json!({ "operation": "probe.register", "arguments": {} }), |_| json!(null));
     assert!(late["error"]["message"].as_str().unwrap_or("").contains("ephemeral-read-only"), "{late}");
     assert!(!listed(&mut c, "probe-late"), "a refused registration adds no provider");
 
-    let act = c.call("query.call", json!({ "operation": "probe.activity", "arguments": {} }), |_| json!(null));
+    let act = c.call_raw("query.call", json!({ "operation": "probe.activity", "arguments": {} }), |_| json!(null));
     assert_eq!(act["result"]["version"], 1, "{act}");
     assert_eq!(act["result"]["busy"], false, "{act}");
     assert!(act["result"]["session_id"].as_str().is_some_and(|s| !s.is_empty()), "{act}");
     assert_eq!(act["result"]["extra"]["probe"]["ok"], true, "{act}");
 
-    c.call("commands.run", json!({ "line": "/probe-release" }), |_| json!(null));
+    c.call_raw("commands.run", json!({ "line": "/probe-release" }), |_| json!(null));
     assert!(!listed(&mut c, "probe-mut"), "a command releases the provider");
-    c.call("commands.run", json!({ "line": "/probe-register" }), |_| json!(null));
+    c.call_raw("commands.run", json!({ "line": "/probe-register" }), |_| json!(null));
     assert!(listed(&mut c, "probe-late"), "a command registers a provider");
 
-    c.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
@@ -606,49 +597,48 @@ return {
     let script = dir.path().join("faux.json");
     std::fs::write(&script, "[]").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
         .env("MARE_HOME", &home)
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
-    let providers = c.call("query.providers", json!({}), |_| json!(null));
+    let providers = c.call_raw("query.providers", json!({}), |_| json!(null));
     assert!(providers["result"]["data"].is_array(), "query.providers must return {{data}}: {providers}");
 
     let bad_args =
-        c.call("query.call", json!({ "operation": "session.search", "arguments": {}, "extra": true }), |_| json!(null));
+        c.call_raw("query.call", json!({ "operation": "session.search", "arguments": {}, "extra": true }), |_| {
+            json!(null)
+        });
     assert_eq!(bad_args["error"]["data"]["code"], json!("invalid_arguments"), "{bad_args}");
 
-    let missing_op = c.call("query.call", json!({ "operation": "no.such.op", "arguments": {} }), |_| json!(null));
+    let missing_op = c.call_raw("query.call", json!({ "operation": "no.such.op", "arguments": {} }), |_| json!(null));
     assert_eq!(missing_op["error"]["data"]["code"], json!("unavailable"), "{missing_op}");
 
-    let stale_cursor = c.call(
+    let stale_cursor = c.call_raw(
         "query.call",
         json!({ "operation": "session.search", "arguments": { "query": "x", "cursor": "not-json" } }),
         |_| json!(null),
     );
     assert_eq!(stale_cursor["error"]["data"]["code"], json!("query.stale_cursor"), "{stale_cursor}");
 
-    let p1 = c.call("query.call", json!({ "operation": "probe.page", "arguments": {} }), |_| json!(null));
+    let p1 = c.call_raw("query.call", json!({ "operation": "probe.page", "arguments": {} }), |_| json!(null));
     assert!(p1["result"].get("cursor").is_none(), "query.call must return next_cursor, not cursor: {p1}");
     let next_cursor = p1["result"]["next_cursor"].as_str().unwrap_or_else(|| panic!("{p1}")).to_string();
-    let p2 = c.call("query.call", json!({ "operation": "probe.page", "arguments": { "cursor": next_cursor } }), |_| {
-        json!(null)
-    });
+    let p2 =
+        c.call_raw("query.call", json!({ "operation": "probe.page", "arguments": { "cursor": next_cursor } }), |_| {
+            json!(null)
+        });
     assert_eq!(p2["result"]["data"], json!(["two"]), "{p2}");
     assert!(p2["result"].get("next_cursor").is_none(), "{p2}");
 
-    let retired = c.call("query.call", json!({ "operation": "probe.retired_page", "arguments": {} }), |_| json!(null));
+    let retired =
+        c.call_raw("query.call", json!({ "operation": "probe.retired_page", "arguments": {} }), |_| json!(null));
     assert_eq!(retired["error"]["data"]["code"], "invalid_result", "{retired}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[tokio::test]
@@ -721,10 +711,7 @@ async fn direct_lua_query_uses_ephemeral_read_only_context_at_mare_cwd() {
     .await;
 }
 
-fn spawn_query_probe_rpc(
-    dir: &std::path::Path,
-    plugin_source: &str,
-) -> (std::process::Child, LineRpc<BufReader<std::process::ChildStdout>, std::process::ChildStdin>) {
+fn spawn_query_probe_rpc(dir: &std::path::Path, plugin_source: &str) -> RpcClient {
     let home = dir.join("home");
     let work = dir.join("work");
     let plug = home.join("config/plugins/query-rpc-probe");
@@ -735,24 +722,20 @@ fn spawn_query_probe_rpc(
     std::fs::write(&script, "[]").unwrap();
     std::fs::write(home.join("config/init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
         .env("MARE_HOME", &home)
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    (child, c)
+        .stderr(Stdio::inherit());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    c
 }
 
 #[test]
 fn remote_query_call_cancel_cancels_provider_token_and_clears_active() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut child, mut c) = spawn_query_probe_rpc(
+    let mut c = spawn_query_probe_rpc(
         dir.path(),
         r#"
 return {
@@ -795,25 +778,24 @@ return {
     );
 
     let cancel_req = c.request("query.call", json!({ "operation": "probe.wait_cancel", "arguments": {} }));
-    let start_cmd = c.call("commands.run", json!({ "line": "/probe-await-cancel-start" }), |_| json!(null));
+    let start_cmd = c.call_raw("commands.run", json!({ "line": "/probe-await-cancel-start" }), |_| json!(null));
     assert!(start_cmd.get("error").is_none(), "{start_cmd}");
     c.notify("$/cancelRequest", json!({ "id": cancel_req }));
-    let cancelled_reply = c.wait(cancel_req, |_| json!(null));
+    let cancelled_reply = c.wait_raw(cancel_req, |_| json!(null));
     assert_eq!(cancelled_reply["error"]["data"]["code"], json!("cancelled"), "{cancelled_reply}");
 
     let inspect =
-        c.call("query.call", json!({ "operation": "probe.inspect_cancel", "arguments": {} }), |_| json!(null));
+        c.call_raw("query.call", json!({ "operation": "probe.inspect_cancel", "arguments": {} }), |_| json!(null));
     assert_eq!(inspect["result"]["was_cancelled"], json!(true), "{inspect}");
     assert_eq!(inspect["result"]["active_cleared"], json!(true), "{inspect}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
 fn remote_query_call_returns_provider_changed_when_unregistered_mid_call() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut child, mut c) = spawn_query_probe_rpc(
+    let mut c = spawn_query_probe_rpc(
         dir.path(),
         r#"
 return {
@@ -860,18 +842,18 @@ return {
     );
 
     let replace_req = c.request("query.call", json!({ "operation": "probe.block_replace", "arguments": {} }));
-    let block_started = c.call("commands.run", json!({ "line": "/probe-await-block-start" }), |_| json!(null));
+    let block_started = c.call_raw("commands.run", json!({ "line": "/probe-await-block-start" }), |_| json!(null));
     assert!(block_started.get("error").is_none(), "{block_started}");
-    let dropped = c.call("commands.run", json!({ "line": "/probe-drop-and-unblock" }), |_| json!(null));
+    let dropped = c.call_raw("commands.run", json!({ "line": "/probe-drop-and-unblock" }), |_| json!(null));
     assert!(dropped.get("error").is_none(), "{dropped}");
-    let changed_reply = c.wait(replace_req, |_| json!(null));
+    let changed_reply = c.wait_raw(replace_req, |_| json!(null));
     assert_eq!(changed_reply["error"]["data"]["code"], json!("query.provider_changed"), "{changed_reply}");
 
-    let inspect = c.call("query.call", json!({ "operation": "probe.inspect_drop", "arguments": {} }), |_| json!(null));
+    let inspect =
+        c.call_raw("query.call", json!({ "operation": "probe.inspect_drop", "arguments": {} }), |_| json!(null));
     assert_eq!(inspect["result"]["saw_drop_cancel"], json!(true), "{inspect}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 // Reproduces mare-plugins tests/session-search-rpc.py:152-161: filesystem writes and network
@@ -880,7 +862,7 @@ return {
 #[test]
 fn query_call_sandbox_denials_surface_as_coded_denied_errors() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut child, mut c) = spawn_query_probe_rpc(
+    let mut c = spawn_query_probe_rpc(
         dir.path(),
         r#"
 return {
@@ -910,15 +892,14 @@ return {
         ("probe.write", json!({ "path": forbidden })),
         ("probe.network", json!({ "url": "http://127.0.0.1:9/no-network" })),
     ] {
-        let resp = c.call("query.call", json!({ "operation": operation, "arguments": arguments }), |_| json!(null));
+        let resp = c.call_raw("query.call", json!({ "operation": operation, "arguments": arguments }), |_| json!(null));
         assert_eq!(resp["error"]["data"]["code"], json!("denied"), "{operation}: {resp}");
         let msg = resp["error"]["message"].as_str().unwrap_or("");
         assert!(msg.contains("denied") && msg.contains("ephemeral-read-only"), "{operation}: {resp}");
     }
     assert!(!forbidden.exists(), "forbidden write must not create file");
 
-    c.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
@@ -970,19 +951,15 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
     let faux_path = home.path().join("faux.json");
     std::fs::write(&faux_path, "[]").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)
         .current_dir(&work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
 
-    let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let advertised: Vec<&str> =
         init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     for m in ["session.search", "session.search_items", "session.get_item", "session.trace", "session.trace_item"] {
@@ -996,11 +973,11 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
         "session.trace_event",
     ] {
         assert!(!advertised.contains(&legacy), "legacy {legacy} still advertised");
-        let missing = c.call(legacy, json!({}), |_| json!(null));
+        let missing = c.call_raw(legacy, json!({}), |_| json!(null));
         assert_eq!(missing["error"]["code"], -32601, "legacy {legacy} must be method_not_found: {missing}");
     }
 
-    let searched = c.call(
+    let searched = c.call_raw(
         "session.search",
         json!({ "title_query": "B18b Child", "sort_key": "updated_at", "sort_direction": "desc" }),
         |_| json!(null),
@@ -1010,10 +987,10 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
     assert_eq!(hits[0]["session_id"], "b18b-child", "{searched}");
     assert!(!searched.to_string().contains("b18b-denied"), "deny_read leaked: {searched}");
 
-    let missing_sid = c.call("session.search_items", json!({ "query": "marker" }), |_| json!(null));
+    let missing_sid = c.call_raw("session.search_items", json!({ "query": "marker" }), |_| json!(null));
     assert_eq!(missing_sid["error"]["code"], -32602, "{missing_sid}");
 
-    let items = c.call(
+    let items = c.call_raw(
         "session.search_items",
         json!({ "session_id": "b18b-child", "query": "child b18b marker", "event_filters": { "surfaces": ["current"] } }),
         |_| json!(null),
@@ -1022,56 +999,55 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
     assert_eq!(item_hits.len(), 1, "{items}");
     let item_id = item_hits[0]["event_id"].as_str().unwrap().to_string();
 
-    let got = c.call("session.get_item", json!({ "item_id": item_id, "before": 1 }), |_| json!(null));
+    let got = c.call_raw("session.get_item", json!({ "item_id": item_id, "before": 1 }), |_| json!(null));
     assert!(got["result"]["event"].is_object(), "{got}");
     assert_eq!(got["result"]["session_id"], "b18b-child", "{got}");
     assert_eq!(got["result"]["neighbors"].as_array().unwrap().len(), 1, "{got}");
 
-    let via_services = c.call(
-        "services.call",
-        json!({ "service": "session", "method": "search_items", "arguments": { "session_id": "b18b-child", "query": "b18b oversize" } }),
-        |_| json!(null),
-    );
-    let large_id = via_services["result"]["hits"][0]["event_id"].as_str().unwrap().to_string();
+    let via_direct =
+        c.call_raw("session.search_items", json!({ "session_id": "b18b-child", "query": "b18b oversize" }), |_| {
+            json!(null)
+        });
+    let large_id = via_direct["result"]["hits"][0]["event_id"].as_str().unwrap().to_string();
     let chunked =
-        c.call("session.get_item", json!({ "item_id": large_id, "offset": 0, "max_bytes": 1024 }), |_| json!(null));
+        c.call_raw("session.get_item", json!({ "item_id": large_id, "offset": 0, "max_bytes": 1024 }), |_| json!(null));
     assert!(chunked["result"]["chunk"].is_string(), "{chunked}");
     assert!(chunked["result"]["next_offset"].is_u64(), "{chunked}");
 
-    let st = c.call("session.trace", json!({ "session_id": "b18b-root" }), |_| json!(null));
+    let st = c.call_raw("session.trace", json!({ "session_id": "b18b-root" }), |_| json!(null));
     assert_eq!(st["result"]["descendants"][0]["session"]["session_id"], "b18b-child", "{st}");
 
-    let et = c.call("session.trace_item", json!({ "session_id": "b18b-child", "seq": 2 }), |_| json!(null));
+    let et = c.call_raw("session.trace_item", json!({ "session_id": "b18b-child", "seq": 2 }), |_| json!(null));
     assert_eq!(et["result"]["surface"], "shadowed", "{et}");
     assert_eq!(et["result"]["replaced_by"], 3, "{et}");
 
     // Contract error coding over RPC (never masked as -32603 `internal`):
     let missing_items =
-        c.call("session.search_items", json!({ "session_id": "b18b-missing", "query": "b18b" }), |_| json!(null));
+        c.call_raw("session.search_items", json!({ "session_id": "b18b-missing", "query": "b18b" }), |_| json!(null));
     assert_ne!(missing_items["error"]["code"], -32603, "{missing_items}");
     assert_eq!(missing_items["error"]["data"]["code"], "unavailable", "{missing_items}");
 
-    let empty_q = c.call("session.search", json!({ "query": "   " }), |_| json!(null));
+    let empty_q = c.call_raw("session.search", json!({ "query": "   " }), |_| json!(null));
     assert_ne!(empty_q["error"]["code"], -32603, "{empty_q}");
     assert_eq!(empty_q["error"]["data"]["code"], "invalid_arguments", "{empty_q}");
 
-    let bad_cursor = c.call("session.search", json!({ "query": "b18b", "cursor": "not-base64!" }), |_| json!(null));
+    let bad_cursor = c.call_raw("session.search", json!({ "query": "b18b", "cursor": "not-base64!" }), |_| json!(null));
     assert_ne!(bad_cursor["error"]["code"], -32603, "{bad_cursor}");
     assert_eq!(bad_cursor["error"]["data"]["code"], "invalid_arguments", "{bad_cursor}");
 
-    let bad_item = c.call("session.get_item", json!({ "item_id": "bad-token" }), |_| json!(null));
+    let bad_item = c.call_raw("session.get_item", json!({ "item_id": "bad-token" }), |_| json!(null));
     assert_ne!(bad_item["error"]["code"], -32603, "{bad_item}");
     assert_eq!(bad_item["error"]["data"]["code"], "invalid_arguments", "{bad_item}");
 
-    let missing_trace = c.call("session.trace", json!({ "session_id": "b18b-missing" }), |_| json!(null));
+    let missing_trace = c.call_raw("session.trace", json!({ "session_id": "b18b-missing" }), |_| json!(null));
     assert_ne!(missing_trace["error"]["code"], -32603, "{missing_trace}");
     assert_eq!(missing_trace["error"]["data"]["code"], "unavailable", "{missing_trace}");
 
-    let bad_seq = c.call("session.trace_item", json!({ "session_id": "b18b-child", "seq": 0 }), |_| json!(null));
+    let bad_seq = c.call_raw("session.trace_item", json!({ "session_id": "b18b-child", "seq": 0 }), |_| json!(null));
     assert_ne!(bad_seq["error"]["code"], -32603, "{bad_seq}");
     assert_eq!(bad_seq["error"]["data"]["code"], "invalid_arguments", "{bad_seq}");
 
-    let oob_seq = c.call("session.trace_item", json!({ "session_id": "b18b-child", "seq": 9999 }), |_| json!(null));
+    let oob_seq = c.call_raw("session.trace_item", json!({ "session_id": "b18b-child", "seq": 9999 }), |_| json!(null));
     assert_ne!(oob_seq["error"]["code"], -32603, "{oob_seq}");
     assert_eq!(oob_seq["error"]["data"]["code"], "unavailable", "{oob_seq}");
 
@@ -1087,16 +1063,15 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
         )
         .unwrap();
     }
-    let stale_item = c.call("session.get_item", json!({ "item_id": item_id }), |_| json!(null));
+    let stale_item = c.call_raw("session.get_item", json!({ "item_id": item_id }), |_| json!(null));
     assert_ne!(stale_item["error"]["code"], -32603, "{stale_item}");
     assert_eq!(stale_item["error"]["data"]["code"], "stale_session", "{stale_item}");
 
-    let stale_trace = c.call("session.trace_item", json!({ "event_id": item_id }), |_| json!(null));
+    let stale_trace = c.call_raw("session.trace_item", json!({ "event_id": item_id }), |_| json!(null));
     assert_ne!(stale_trace["error"]["code"], -32603, "{stale_trace}");
     assert_eq!(stale_trace["error"]["data"]["code"], "stale_session", "{stale_trace}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[tokio::test]

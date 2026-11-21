@@ -1,12 +1,11 @@
 //! CLI session management through the real binary (Kimi Code `session.test.ts`).
 
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use serde_json::{Value, json};
 
-use crate::common::{LineRpc, mare_cmd};
+use crate::common::{ChildCommandExt, RpcClient, mare_cmd};
 
 struct Sessions {
     _root: tempfile::TempDir,
@@ -28,7 +27,7 @@ impl Sessions {
     }
 
     fn run(&self, cwd: &Path, args: &[&str]) -> Output {
-        mare_cmd().args(args).env("MARE_HOME", &self.home).current_dir(cwd).stdin(Stdio::null()).output().unwrap()
+        mare_cmd().args(args).env("MARE_HOME", &self.home).current_dir(cwd).stdin(Stdio::null()).run_output()
     }
 
     fn ok(&self, cwd: &Path, args: &[&str]) -> String {
@@ -99,34 +98,25 @@ fn cli_session_list_json_matches_rpc_session_list() {
     let cli = s.list(&s.work, &[]);
     assert_eq!(ids(&cli), vec![second.as_str(), id.as_str()]);
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
-        .env("MARE_HOME", &s.home)
-        .current_dir(&s.work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({"capabilities": {}}), |_| Value::Null);
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"]).env("MARE_HOME", &s.home).current_dir(&s.work).stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({"capabilities": {}}), |_| Value::Null);
     assert!(init["result"]["protocolVersion"].is_string(), "{init}");
-    let result = rpc.call("session.list", json!({}), |_| Value::Null);
+    let result = rpc.call_raw("session.list", json!({}), |_| Value::Null);
     assert_eq!(Value::Array(cli), result["result"]["data"], "{result}");
 
-    let limited = rpc.call("session.list", json!({"limit": 1}), |_| Value::Null);
+    let limited = rpc.call_raw("session.list", json!({"limit": 1}), |_| Value::Null);
     assert_eq!(limited["result"]["data"].as_array().unwrap().len(), 1, "{limited}");
 
     s.ok(&s.work, &["session", "archive", &id]);
-    let active_after = rpc.call("session.list", json!({}), |_| Value::Null);
+    let active_after = rpc.call_raw("session.list", json!({}), |_| Value::Null);
     assert!(!active_after["result"]["data"].to_string().contains(&id), "{active_after}");
-    let archived = rpc.call("session.list", json!({"archived": true}), |_| Value::Null);
+    let archived = rpc.call_raw("session.list", json!({"archived": true}), |_| Value::Null);
     assert!(archived["result"]["data"].to_string().contains(&id), "{archived}");
     assert_eq!(Value::Array(s.list(&s.work, &["--archived"])), archived["result"]["data"], "{archived}");
 
-    drop(rpc);
-    let _ = child.kill();
-    child.wait().unwrap();
+    rpc.kill_and_wait();
 }
 
 #[test]

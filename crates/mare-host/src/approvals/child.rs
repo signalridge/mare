@@ -101,7 +101,7 @@ impl Host {
                         let (session, generation) = parent_session.unzip();
                         h.kernel
                             .emit_json(
-                                "agent/child-start",
+                                "subagent/started",
                                 serde_json::json!({
                                     "id": id,
                                     "agent_id": agent_id,
@@ -110,6 +110,7 @@ impl Host {
                                     "run_id": run_id,
                                     "seq": seq,
                                     "task": task,
+                                    "parent_session_id": session,
                                     "parent_session": session,
                                     "parent_generation": generation,
                                     "child_session_id": child_session_id,
@@ -133,18 +134,23 @@ impl Host {
                         usage,
                     } => {
                         let (session, generation) = parent_session.unzip();
+                        let status = if status.is_empty() {
+                            if ok { "completed".to_string() } else { "failed".to_string() }
+                        } else {
+                            status
+                        };
                         h.kernel
                             .emit_json(
-                                "agent/child-end",
+                                "subagent/completed",
                                 serde_json::json!({
                                     "id": id,
                                     "agent_id": agent_id,
                                     "name": name,
                                     "label": label,
-                                    "ok": ok,
                                     "status": status,
                                     "run_id": run_id,
                                     "seq": seq,
+                                    "parent_session_id": session,
                                     "parent_session": session,
                                     "parent_generation": generation,
                                     "child_session_id": child_session_id,

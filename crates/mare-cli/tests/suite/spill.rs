@@ -176,14 +176,15 @@ async fn result_waterfall_observes_full_text_before_truncation() {
             r#"
             local body = string.rep("line\n", 20000)
             local saw, recovery, budget_owner = false
-            C.cordis:on("tool/result", function(result, call, budget, next)
-                if call.name ~= "spill-contract" then return next(result) end
+            C.cordis:on("tool/result", function(data, ev)
+                local result, call, budget = data.result, data.call, data.operation
+                if call.name ~= "spill-contract" then return ev.next(data) end
                 saw = result.content == body and budget.max_bytes > 0
                 budget_owner = budget.session_id or "test"
                 recovery = mare.spill.save(budget_owner, result.content)
                 result.content = "preview"
                 result.output_notice = "[recovery: " .. recovery.path .. "]"
-                return next(result)
+                return ev.next(data)
             end)
             C.cordis:get("tools"):register("spill-contract", { description = "test", parameters = {type="object",properties={}},
                 side_effect="read", idempotent=true, execute=function() return {content=body} end })
@@ -211,11 +212,11 @@ async fn result_waterfall_checked_fails_closed_when_listener_throws() {
             r#"
             local secret_marker = "SECRET_OVERSIZED_TOKEN"
             local body = secret_marker .. "\n" .. string.rep("line\n", 20000)
-            C.cordis:on("tool/result", function(result, call, budget, next)
-                if call.name == "spill-fail-closed" then
+            C.cordis:on("tool/result", function(data, ev)
+                if data.call.name == "spill-fail-closed" then
                     error("spill budget exhausted")
                 end
-                return next(result)
+                return ev.next(data)
             end)
             C.cordis:get("tools"):register("spill-fail-closed", {
                 description = "test",
@@ -268,11 +269,11 @@ async fn result_waterfall_receives_resolved_route_without_route_snapshot() {
             local current = assert(llm:current())
             local resolved_gw, _, resolved_wire = llm:route_of(current)
             local observed
-            C.cordis:on("tool/result", function(result, call, budget, next)
-                if call.name == "route-probe-tool" then
-                    observed = budget.route
+            C.cordis:on("tool/result", function(data, ev)
+                if data.call.name == "route-probe-tool" then
+                    observed = data.operation.route
                 end
-                return next(result)
+                return ev.next(data)
             end)
             C.cordis:get("tools"):register("route-probe-tool", {
                 description = "test",
@@ -468,7 +469,7 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
         ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
     ]);
     let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, &work);
-    let init = client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    let init = client.call("initialize", json!({ "protocolVersion": "3.0" }));
     let sid = init["session_id"].as_str().expect("session_id").to_string();
     let started = client.call("agent.prompt", json!({ "session_id": sid, "input": "create persistent session" }));
     client.call("agent.wait", json!({ "session_id": sid, "turn_id": started["turn_id"] }));
@@ -686,7 +687,7 @@ fn spawn_spill_rpc(
     let mut args = vec!["--rpc", "--yolo", "--model", "faux/echo"];
     args.extend_from_slice(extra_args);
     let mut client = crate::common::rpc::RpcClient::spawn(&args, &env, &work);
-    let init = client.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "services": true } }));
+    let init = client.call("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }));
     let sid = init["session_id"].as_str().expect("session_id").to_string();
     let started = client.call("agent.prompt", json!({ "session_id": sid, "input": "create persistent session" }));
     client.call("agent.wait", json!({ "session_id": sid, "turn_id": started["turn_id"] }));
@@ -723,10 +724,7 @@ end}
         .as_str()
         .expect("session_id")
         .to_owned();
-    let handle = client.call(
-        "services.call",
-        json!({ "service": "raw-producer", "method": "save", "arguments": { "data": "raw text" } }),
-    );
+    let handle = client.call("raw-producer.save", json!({ "data": "raw text" }));
     let handle = handle.as_str().expect("handle").to_owned();
     let page = client.call("spill.read", json!({ "session_id": session_id, "spill_id": handle, "encoding": "base64" }));
     let bytes = base64::engine::general_purpose::STANDARD.decode(page["data_base64"].as_str().unwrap()).unwrap();

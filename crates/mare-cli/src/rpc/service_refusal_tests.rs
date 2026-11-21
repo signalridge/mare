@@ -1,5 +1,5 @@
-use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
+use crate::rpc::rpc_harness::{HOST_LOCK, TestRpc, test_host};
 
 /// The connection's holdings: every disposable of every connection fiber the rpc host plugin keeps.
 /// Read from Rust through the host VM (a host test may look inside; plugins and fixtures may not).
@@ -19,48 +19,15 @@ async fn a_refused_service_registration_leaves_nothing_on_the_connection() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
             let lua = host.lua();
             lua.globals().set("refusal_test_ctx", host.kernel.host_ctx().unwrap()).unwrap();
             // two connections: `a` provides `forward-probe`, `b` then asks to replace it — another
             // owner's provision, refused when b's service starts (already_provided)
-            let mut tasks = vec![];
-            let mut connect = || {
-                let (client, server) = tokio::io::duplex(65536);
-                let (sr, sw) = tokio::io::split(server);
-                tasks.push(tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending())));
-                let (cr, cw) = tokio::io::split(client);
-                (BufReader::new(cr), cw)
-            };
-            let (mut ar, mut aw) = connect();
-            let (mut br, mut bw) = connect();
-            async fn ask(
-                r: &mut (impl tokio::io::AsyncBufReadExt + Unpin),
-                w: &mut (impl tokio::io::AsyncWrite + Unpin),
-                id: u64,
-                method: &str,
-                params: J,
-            ) -> J {
-                rpc_send(w, json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await;
-                loop {
-                    let msg = rpc_read(r).await;
-                    if msg["id"] == id {
-                        return msg;
-                    }
-                }
-            }
-            for (r, w) in [(&mut ar, &mut aw), (&mut br, &mut bw)] {
-                let init = ask(r, w, 1, "initialize", json!({"capabilities":{"services":true}})).await;
+            let mut a = TestRpc::connect(host.clone());
+            let mut b = TestRpc::connect(host.clone());
+            for conn in [&mut a, &mut b] {
+                let init = conn.call_id(1, "initialize", json!({"capabilities":{"callbacks":true}})).await;
                 assert!(init.get("error").is_none(), "{init}");
             }
             let forward = json!({
@@ -68,32 +35,26 @@ async fn a_refused_service_registration_leaves_nothing_on_the_connection() {
                 "result": {"type":"object"},
                 "param_order": [],
             });
-            let provided = ask(
-                &mut ar,
-                &mut aw,
-                2,
-                "services.register",
-                json!({"name":"forward-probe","methods":{"forward":forward}}),
-            )
-            .await;
+            let provided =
+                a.call_id(2, "services.register", json!({"name":"forward-probe","methods":{"forward":forward}})).await;
             assert!(provided.get("error").is_none(), "a provides forward-probe: {provided}");
 
             let held = || async { lua.load(HELD).eval_async::<i64>().await.unwrap() };
             let before = held().await;
             for id in 2..5 {
-                let reply = ask(
-                    &mut br,
-                    &mut bw,
-                    id,
-                    "services.register",
-                    json!({"name":"forward-probe","methods":{"forward":{}},"replace":true}),
-                )
-                .await;
+                let reply = b
+                    .call_id(
+                        id,
+                        "services.register",
+                        json!({"name":"forward-probe","methods":{"forward":{}},"replace":true}),
+                    )
+                    .await;
                 assert!(reply.to_string().contains("already_provided"), "attempt {id}: {reply}");
             }
             assert_eq!(held().await, before, "a refused registration left its failed service on the connection");
 
-            for task in tasks {
+            for conn in [a, b] {
+                let task = conn.disconnect();
                 task.abort();
                 let _ = task.await;
             }

@@ -49,8 +49,7 @@ fn time_query_runs_in_a_headless_faux_model_tool() {
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script_path)
         .current_dir(home.path())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("TIME_QUERY_OK"),

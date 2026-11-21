@@ -58,5 +58,38 @@ return {
 			},
 			invalidate = { doc = "Drop the cached prompt; the next request assembles it again." },
 		},
+		events = {
+			["report"] = {
+				doc = "Context breakdown report built for inspection.",
+				mode = "emit",
+				expose = "lua",
+				data = { type = "object", additionalProperties = true },
+			},
+			["system"] = {
+				doc = "Post-process the assembled system prompt text.",
+				mode = "waterfall",
+				expose = "spi",
+				data = object(
+					{ text = string, model = { type = "object", additionalProperties = true } },
+					{ "text" },
+					true
+				),
+				result = object({ text = string }, nil, true),
+			},
+			["transform"] = {
+				doc = "Transform outbound message history before each LLM request.",
+				mode = "waterfall",
+				expose = "spi",
+				emitters = { "agent" },
+				data = object({
+					messages = { type = "array", items = { type = "object", additionalProperties = true } },
+					model = { type = "object", additionalProperties = true },
+				}, { "messages" }, true),
+				result = object({
+					messages = { type = "array", items = { type = "object", additionalProperties = true } },
+					model = { type = "object", additionalProperties = true },
+				}, nil, true),
+			},
+		},
 	},
 }

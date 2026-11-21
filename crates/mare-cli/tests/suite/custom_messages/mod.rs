@@ -90,12 +90,7 @@ fn collect_pushed_text(cmds: &[UiCmd]) -> Vec<(u64, String, String)> {
     collect_pushed_blocks(cmds).into_iter().map(|(id, kind, txt, _)| (id, kind, txt)).collect()
 }
 
-fn rpc_call_collecting(
-    rpc: &mut LineRpc<std::io::BufReader<std::process::ChildStdout>, std::process::ChildStdin>,
-    method: &str,
-    params: Value,
-    events: &mut Vec<Value>,
-) -> Value {
+fn rpc_call_collecting(rpc: &mut RpcClient, method: &str, params: Value, events: &mut Vec<Value>) -> Value {
     let id = rpc.request(method, params);
     loop {
         let m = rpc.read();

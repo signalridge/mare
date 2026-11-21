@@ -1,10 +1,10 @@
 //! `mare --json` (headless) event stream: one `{type, data}` object per line (pi json mode,
-//! Codex `exec --json`). Only the public events below are written — internal plugin events
-//! never leak, so the stream is a stable contract:
+//! Codex `exec --json`). Only declared public events (core protocol events + `expose = "both"`
+//! contract events) are written — internal plugin events never leak:
 //!
 //! 1. first line: [`SessionRecord`] (`type = "session"`) — the id/path a caller resumes with;
-//! 2. the public agent events of the run, in order ([`PUBLIC_EVENTS`]), with a `lagged` record
-//!    when selected best-effort events were dropped;
+//! 2. the external events of the run, in order, with `lagged`/`dropped` records if selected
+//!    events were omitted under pressure;
 //! 3. on failure: [`TurnFailed`] (`type = "turn.failed"`);
 //! 4. last line: [`Settled`] (`type = "settled"`) — the run's final text, usage and error.
 
@@ -12,33 +12,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Kernel events forwarded to the headless stream (everything else stays internal).
-pub use crate::event_registry::PUBLIC_EVENTS;
-
-/// Events a remote participant may attach to via `hooks.subscribe`, each with the dispatch mode its
-/// emitter uses (SPEC 5.8.3 parts four and seven; fidelity A3: remote participants attach to
-/// asynchronous dispatch only). `emit` / `parallel` / `serial` / `waterfall` / `policy` all dispatch
-/// through the `hooks` contract's `handle` callback (`callback.call`). Security decisions are not
-/// events: they are the `policy` service's voters. One source for the RPC and Lua faces.
-pub const REMOTE_HOOKS: &[(&str, &str)] = &[
-    ("agent/queue", "emit"),
-    ("status/changed", "emit"),
-    ("request/prepare", "serial"),
-    ("request/build", "waterfall"),
-    ("tool/rewrite", "waterfall"),
-    ("tool/result", "waterfall"),
-];
-
-/// The mode a remote participant attaches to `event` with, if it may at all.
-pub fn remote_hook_mode(event: &str) -> Option<&'static str> {
-    REMOTE_HOOKS.iter().find(|(name, _)| *name == event).map(|(_, mode)| *mode)
-}
-
-/// Events that never leave the process, whatever `public_events` says: the events of the former
-/// process-local channel (`emit_local` / `on_local`, removed with ck2-interface §14.12 ②; their
-/// values may carry secrets, handles or functions), and the `pipeline/` namespace (the in-process
-/// full values of events that also have a public projection). It keeps that channel's guarantee
-/// and nothing else: a new in-process event stays in the process by not being on [`PUBLIC_EVENTS`].
+/// Events that never leave the process, regardless of declarations or filters: values may carry
+/// secrets, handles, or functions (`emit_local` successor and `pipeline/` internals).
 pub const PROCESS_ONLY: &[&str] = &[
     "agent/approval-dialog",
     "agent/child-approval",
@@ -67,29 +42,10 @@ pub fn is_process_only(name: &str) -> bool {
     name.starts_with(PROCESS_ONLY_PREFIX) || PROCESS_ONLY.contains(&name)
 }
 
-/// Whether a kernel event belongs to the public headless stream.
-pub fn is_public(name: &str) -> bool {
-    PUBLIC_EVENTS.contains(&name)
-}
-
-/// [`is_public`] plus extra names configured by plugins / init.lua (`public_events`, exact names
-/// or `prefix*`): the whitelist is extendable (SPEC §1).
-pub fn is_public_with(name: &str, extra: &[String]) -> bool {
-    // an owner's `public_events` widens the stream, never past the process-only events
-    if is_process_only(name) {
-        return false;
-    }
-    is_public(name)
-        || extra.iter().any(|p| match p.strip_suffix('*') {
-            Some(prefix) => name.starts_with(prefix),
-            None => p == name,
-        })
-}
-
 /// One line of the stream.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Line {
-    /// `"session"`, a name from [`PUBLIC_EVENTS`], `"turn.failed"` or `"settled"`
+    /// `"session"`, a declared public event name, `"turn.failed"` or `"settled"`
     #[serde(rename = "type")]
     pub kind: String,
     pub data: Value,
@@ -145,14 +101,6 @@ pub struct Dropped {
     pub count: u64,
 }
 
-/// Extract additional public event names/globs from config `public_events`.
-pub fn extract_public_extra(cfg: &Value) -> Vec<String> {
-    cfg.get("public_events")
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect())
-        .unwrap_or_default()
-}
-
 /// Last line (`type = "settled"`): nothing else follows.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Settled {
@@ -183,19 +131,12 @@ pub struct Settled {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn public_events_are_extendable() {
-        let extra = vec!["myplugin/done".to_string(), "workflow/*".to_string()];
-        assert!(super::is_public_with("agent/end", &extra));
-        assert!(super::is_public("compact/stalled"));
-        assert!(super::is_public_with("myplugin/done", &extra));
-        assert!(super::is_public_with("workflow/phase", &extra));
-        assert!(!super::is_public_with("kernel/reloaded", &extra));
-        assert!(super::extract_public_extra(&serde_json::json!({})).is_empty());
-        assert_eq!(
-            super::extract_public_extra(&serde_json::json!({ "public_events": ["workflow/*", 123, "custom/ev"] })),
-            vec!["workflow/*".to_string(), "custom/ev".to_string()]
-        );
+    fn process_only_and_protocol_events_classification() {
+        assert!(crate::event_registry::is_protocol_event("turn/completed"));
+        assert!(!crate::event_registry::is_protocol_event("compact/stalled"));
+        assert!(!crate::event_registry::is_protocol_event("kernel/reloaded"));
         assert!(super::is_process_only("ui/markdown-changed"));
-        assert!(!super::is_public_with("ui/markdown-changed", &["ui/*".to_string()]));
+        assert!(super::is_process_only("pipeline/tool-dispatching"));
+        assert!(!super::is_process_only("turn/completed"));
     }
 }

@@ -3,6 +3,7 @@
 return {
 	name = "fs",
 	tags = { "minimal" },
+	inject = { "bus" },
 	provide = { "fs" },
 	apply = function(ctx)
 		local lib = require("mare_lib")
@@ -13,6 +14,8 @@ return {
 		local base64_encode = mare.crypto.base64_encode
 		local base64_decode = mare.crypto.base64_decode
 		local json_array = mare.json.array
+		local watches_by_owner = {}
+		local next_lua_watch = 0
 
 		local Fs = require("cordis").class("FsService", mare.Service)
 		function Fs:constructor(owner)
@@ -106,6 +109,56 @@ return {
 				mode = st.mode,
 				nlink = st.nlink,
 			}
+		end
+
+		function Fs:watch(path)
+			local caller_id = lib.caller_id(self.ctx) or lib.caller_id(ctx) or 0
+			local count = watches_by_owner[caller_id] or 0
+			if count >= 32 then
+				lib.fail("busy", "too many active filesystem watches (32 max per connection); release one first")
+			end
+			watches_by_owner[caller_id] = count + 1
+			next_lua_watch = next_lua_watch + 1
+			local watch_id = "lua-watch-" .. tostring(next_lua_watch)
+			local disposed = false
+			local function dec_count()
+				local cur = watches_by_owner[caller_id] or 0
+				if cur <= 1 then
+					watches_by_owner[caller_id] = nil
+				else
+					watches_by_owner[caller_id] = cur - 1
+				end
+			end
+			local ok, handle = pcall(mare.fs.watch, path, function(ev)
+				if disposed then
+					return
+				end
+				ctx.bus:emit("fs/watch-event", {
+					owner = caller_id,
+					watch_id = watch_id,
+					changed_paths = json_array(ev.changed_paths or {}),
+					truncated = ev.truncated == true,
+				})
+			end)
+			if not ok or not handle then
+				dec_count()
+				lib.fail("invalid_arguments", tostring(handle))
+			end
+			local function dispose()
+				if disposed then
+					return
+				end
+				disposed = true
+				dec_count()
+				handle.stop()
+			end
+			return setmetatable({
+				_bind_id = function(reg_id)
+					watch_id = reg_id
+				end,
+			}, {
+				__call = dispose,
+			})
 		end
 
 		ctx:plugin(Fs)

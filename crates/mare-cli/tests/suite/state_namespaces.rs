@@ -1,7 +1,6 @@
 //! Isolated durable namespaces: public Lua/RPC plus real child/headless model tools.
 use crate::common::*;
 use serde_json::{Value, json};
-use std::io::BufReader;
 use std::process::Stdio;
 
 const PROBE: &str = r#"
@@ -134,52 +133,45 @@ fn namespace_rpc_headless_and_restart_preserve_exact_json() {
     let script_path = home.path().join("faux.json");
     std::fs::write(&script_path, script().to_string()).unwrap();
     let launch = || {
-        let mut child = mare_cmd()
-            .args(["--rpc", "--yolo", "--no-session", "--model", "faux/echo"])
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--yolo", "--no-session", "--model", "faux/echo"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script_path)
             .current_dir(home.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        rpc.call("initialize", json!({}), |_| json!(null));
-        (child, rpc)
+            .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+        rpc.call_raw("initialize", json!({}), |_| json!(null));
+        rpc
     };
-    let (mut child, mut rpc) = launch();
+    let mut rpc = launch();
     let value = json!({"n":null,"o":{},"a":[],"nested":[null,{},[]]});
-    let result = rpc.call(
+    let result = rpc.call_raw(
         "state.compare_exchange",
         json!({"namespace":"rpc.probe","expected_revision":0,"value":value}),
         |_| json!(null),
     );
     assert_eq!(result["result"]["status"], "ok", "{result}");
     assert_eq!(result["result"]["snapshot"]["value"], value);
-    let conflict = rpc.call(
+    let conflict = rpc.call_raw(
         "state.compare_exchange",
         json!({"namespace":"rpc.probe","expected_revision":0,"value":"wrong"}),
         |_| json!(null),
     );
     assert_eq!(conflict["result"]["status"], "conflict");
-    let invalid = rpc.call("state.snapshot", json!({"namespace":"../escape"}), |_| json!(null));
+    let invalid = rpc.call_raw("state.snapshot", json!({"namespace":"../escape"}), |_| json!(null));
     assert_eq!(invalid["result"]["error"]["code"], "invalid_namespace");
-    rpc.call("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
-    let (mut child, mut rpc) = launch();
-    let restored = rpc.call("state.snapshot", json!({"namespace":"rpc.probe"}), |_| json!(null));
+    rpc.shutdown_and_wait();
+    let mut rpc = launch();
+    let restored = rpc.call_raw("state.snapshot", json!({"namespace":"rpc.probe"}), |_| json!(null));
     assert_eq!(restored["result"]["snapshot"]["value"], value);
     assert_eq!(restored["result"]["snapshot"]["revision"], 1);
-    rpc.call("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.shutdown_and_wait();
     let output = mare_cmd()
         .args(["-p", "--json", "--no-session", "--model", "faux/echo", "--yolo", "Use namespace_probe then finish"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script_path)
         .current_dir(home.path())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("NAMESPACE_MODEL_OK"),

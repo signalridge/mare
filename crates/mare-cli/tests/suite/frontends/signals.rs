@@ -14,16 +14,15 @@ fn headless_sigint_cancels_the_turn_instead_of_hanging() {
             .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["-p", "--model", "faux/echo", "--no-session", "--yolo", "run it"])
+    let mut cmd = mare_cmd();
+    cmd.args(["-p", "--model", "faux/echo", "--no-session", "--yolo", "run it"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    let child = ChildGroup::spawn(&mut cmd).unwrap();
     // signal only once the tool is running (startup of a debug build can be slow)
     let t0 = std::time::Instant::now();
     while !home.path().join("started").exists() {
@@ -31,14 +30,7 @@ fn headless_sigint_cancels_the_turn_instead_of_hanging() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    let t0 = std::time::Instant::now();
-    let out = loop {
-        if child.try_wait().unwrap().is_some() {
-            break child.wait_with_output().unwrap();
-        }
-        assert!(t0.elapsed() < std::time::Duration::from_secs(15), "SIGINT didn't end the turn");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
+    let out = wait_output_timeout(child, Duration::from_secs(15));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("cancelling the turn"), "status {:?}: {err}", out.status);
     assert_eq!(out.status.code(), Some(130), "SIGINT exits 130: {err}");
@@ -76,21 +68,20 @@ end)
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["-p", "--model", "faux/echo", "--no-session", "--yolo", "run it"])
+    let mut cmd = mare_cmd();
+    cmd.args(["-p", "--model", "faux/echo", "--no-session", "--yolo", "run it"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
 
     let startup_deadline = Instant::now() + Duration::from_secs(30);
     while !started.exists() {
         if Instant::now() >= startup_deadline {
-            let _ = child.kill();
+            drop(child);
             panic!("the scripted command never started");
         }
         std::thread::sleep(Duration::from_millis(25));
@@ -99,12 +90,11 @@ end)
 
     let exit_deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
-        match child.try_wait().unwrap() {
+        match child.0.try_wait().unwrap() {
             Some(status) => break status,
             None if Instant::now() < exit_deadline => std::thread::sleep(Duration::from_millis(20)),
             None => {
-                let _ = child.kill();
-                let _ = child.wait();
+                drop(child);
                 panic!("first SIGTERM did not finish the regular shutdown path");
             }
         }
@@ -148,21 +138,20 @@ end)
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["-p", "--model", "faux/echo", "--no-session", "--yolo", "run it"])
+    let mut cmd = mare_cmd();
+    cmd.args(["-p", "--model", "faux/echo", "--no-session", "--yolo", "run it"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped()) // Keep the pipe unread; app/shutdown fills it and blocks.
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
 
     let startup_deadline = Instant::now() + Duration::from_secs(30);
     while !started.exists() {
         if Instant::now() >= startup_deadline {
-            let _ = child.kill();
+            drop(child);
             panic!("the scripted command never started");
         }
         std::thread::sleep(Duration::from_millis(25));
@@ -174,7 +163,7 @@ end)
     let drain_deadline = Instant::now() + Duration::from_secs(30);
     while !shutdown_started.exists() {
         if Instant::now() >= drain_deadline {
-            let _ = child.kill();
+            drop(child);
             panic!("SIGTERM did not enter app/shutdown");
         }
         std::thread::sleep(Duration::from_millis(25));
@@ -184,12 +173,11 @@ end)
 
     let force_deadline = Instant::now() + Duration::from_secs(2);
     let status = loop {
-        match child.try_wait().unwrap() {
+        match child.0.try_wait().unwrap() {
             Some(status) => break status,
             None if Instant::now() < force_deadline => std::thread::sleep(Duration::from_millis(20)),
             None => {
-                let _ = child.kill();
-                let _ = child.wait();
+                drop(child);
                 panic!("second signal did not bypass blocked shutdown output");
             }
         }
@@ -331,7 +319,7 @@ fn signal_after_stdout_is_already_blocked(second: bool) {
         plugins.join("fill-output.lua"),
         r#"return {
         name = "fill-output", apply = function(ctx)
-            ctx:on("agent/start", function()
+            ctx:on("turn/started", function()
                 -- Native fallback remains independent of the public-event async writer.
                 io.write(string.rep("blocked-output", 32768))
                 io.flush()
@@ -345,16 +333,15 @@ fn signal_after_stdout_is_already_blocked(second: bool) {
     // Retain a writer solely to inspect kernel POLLOUT readiness; no bytes are written by it.
     let reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
     let writer = unsafe { std::fs::File::from_raw_fd(fds[1]) };
-    let mut child = mare_cmd()
-        .args(["-p", "--json", "--model", "faux/echo", "--no-session", "--yolo", "go"])
+    let mut cmd = mare_cmd();
+    cmd.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--yolo", "go"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
         .current_dir(home.path())
         .stdin(Stdio::null())
         .stdout(writer.try_clone().unwrap())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let mut output = BufReader::new(reader);
     let mut line = String::new();
     output.read_line(&mut line).unwrap();
@@ -376,9 +363,8 @@ fn signal_after_stdout_is_already_blocked(second: bool) {
         if buffered > 0 && writable.revents & libc::POLLOUT == 0 {
             break;
         }
-        if Instant::now() >= ready || child.try_wait().unwrap().is_some() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if Instant::now() >= ready || child.0.try_wait().unwrap().is_some() {
+            drop(child);
             panic!("headless did not fill the stdout pipe: {buffered}/{capacity}");
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -397,12 +383,11 @@ fn signal_after_stdout_is_already_blocked(second: bool) {
     }
     let limit = if second { Duration::from_secs(2) } else { Duration::from_secs(7) };
     let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
+        if let Some(status) = child.0.try_wait().unwrap() {
             break status;
         }
         if sent.elapsed() >= limit {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child);
             panic!("signal did not terminate a headless process whose stdout was already blocked");
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -454,27 +439,26 @@ fn rpc_forced_shutdown_deadline_cannot_report_success() {
         ),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session", "--yolo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session", "--yolo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let ready = rpc.call("initialize", json!({"protocolVersion": mare_protocol::PROTOCOL_VERSION}), |_| json!(null));
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut rpc = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
+    let ready =
+        rpc.call_raw("initialize", json!({"protocolVersion": mare_protocol::PROTOCOL_VERSION}), |_| json!(null));
     assert_eq!(ready["result"]["protocolVersion"], mare_protocol::PROTOCOL_VERSION, "{ready}");
     let signaled = Instant::now();
-    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGTERM) }, 0);
     let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
+        if let Some(status) = child.0.try_wait().unwrap() {
             break status;
         }
         if signaled.elapsed() >= Duration::from_secs(7) {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child);
             panic!("RPC shutdown exceeded the native five-second deadline");
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -507,7 +491,7 @@ fn plain_turn_interrupt_does_not_leave_a_process_exit_deadline() {
     let entered_lit = serde_json::to_string(&entered.to_string_lossy().as_ref()).unwrap();
     let plugin = format!(
         "return {{ name='mark-first-stream', apply=function(ctx) local marked=false; \
-         ctx:on('agent/stream', function() if not marked then marked=true; \
+         ctx:on('item/delta', function() if not marked then marked=true; \
          local f=assert(io.open({entered_lit},'w')); f:write('entered'); f:close() \
          end end) end }}"
     );

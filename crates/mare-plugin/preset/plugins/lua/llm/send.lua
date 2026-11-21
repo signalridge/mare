@@ -160,7 +160,8 @@ return function(D)
 					if not ev then
 						break
 					end
-					ev = waterfall(bus, "provider/event", ev, { provider = endpoint.provider }) or ev
+					local wf = waterfall(bus, "provider/event", { event = ev, provider = endpoint.provider })
+					ev = (type(wf) == "table" and wf.event ~= nil and wf.event) or ev
 					if decoder.event(ev) then
 						break
 					end

@@ -74,8 +74,7 @@ async fn herdr_example_reports_and_releases_the_correct_pane() {
             .env("HERDR_ENV", "1")
             .env("HERDR_PANE_ID", "w9:p3")
             .env("HERDR_BIN_PATH", "herdr-owner")
-            .output()
-            .unwrap();
+            .run_output();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("test result: ok. 1 passed;"),
@@ -162,8 +161,8 @@ async fn state_transitions_drive_coalesced_hooks_and_exit_always_fires() {
             &h,
             r#"local n0 = #mare._seen
                for i = 1, 10 do
-                 C.cordis:get("bus"):emit("ui/wait-start", { kind = "input", title = "burst " .. i })
-                 C.cordis:get("bus"):emit("ui/wait-end", {})
+                 C.cordis:get("bus"):emit("ui/wait-started", { kind = "input", title = "burst " .. i })
+                 C.cordis:get("bus"):emit("ui/wait-ended", {})
                end
                return #mare._seen - n0"#,
         )
@@ -209,7 +208,7 @@ async fn waiting_for_an_approval_is_blocked_with_what_is_awaited() {
         let (kinds, seen): (Vec<String>, Vec<String>) = eval(
             &h,
             r#"local kinds, seen = {}, {}
-               mare.on("ui/wait-start", function(w) table.insert(kinds, w.kind) end)
+               mare.on("ui/wait-started", function(w) table.insert(kinds, w.kind) end)
                mare.on("status/changed", function(s) table.insert(seen, s.state .. "|" .. (s.message or "")) end)
                mare.ui.select = function() mare.task.sleep(200) return 1 end
                mare.ui.select({ wait_kind = "approval", title = "Allow bash: rm -rf build?", items = { "Allow once", "Deny" } })
@@ -236,7 +235,7 @@ async fn overlapping_waits_end_their_own_entry() {
             &h,
             r#"local last = ""
                local ids = {}
-               mare.on("ui/wait-start", function(w) ids[w.id] = true end)
+               mare.on("ui/wait-started", function(w) ids[w.id] = true end)
                mare.on("status/changed", function(s) last = s.state .. "|" .. (s.message or "") end)
                mare.ui.select = function(t) mare.task.sleep(t.ms) return 1 end
                mare.task.spawn(function() mare.ui.select({ title = "first", ms = 200 }) end)
@@ -297,43 +296,33 @@ fn rpc_frontends_receive_status_changes_in_order() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "hi", "delay_ms": 50 }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .current_dir(home.path())
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    // a stuck session fails the test (closed stdout) instead of hanging it
-    let pid = child.id();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(30));
-        let (kill, force) = if cfg!(windows) { ("taskkill", ["/F", "/PID"]) } else { ("kill", ["-9", "--"]) };
-        let _ = std::process::Command::new(kill).args(force).arg(pid.to_string()).status();
-    });
-    let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(std::process::Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init =
-        rpc.call("initialize", json!({ "protocolVersion": "2.0", "client": { "name": "test" } }), |_| json!(null));
+        rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "client": { "name": "test" } }), |_| json!(null));
     assert!(init["error"].is_null(), "{init}");
     let sid = init["result"]["session_id"].as_str().unwrap().to_string();
     let id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": "go" }));
     let (mut states, mut seqs, mut done) = (vec![], vec![], false);
     while !(done && states.last().is_some_and(|s: &String| s == "idle")) {
         let m = rpc.read();
-        if m["method"] == "status/changed" {
-            states.push(m["params"]["state"].as_str().unwrap_or("").to_string());
-            seqs.push(m["params"]["seq"].as_u64().unwrap_or(0));
+        assert_ne!(m["method"], "status/changed", "standalone status/changed notification was removed in M4-R5: {m}");
+        if m["method"] == "event" && m["params"]["type"] == "status/changed" {
+            let data = &m["params"]["data"];
+            states.push(data["state"].as_str().unwrap_or("").to_string());
+            seqs.push(data["seq"].as_u64().unwrap_or(0));
         } else if m["id"] == id {
             assert!(m["error"].is_null(), "{m}");
             done = true;
         }
         assert!(states.len() < 100, "no final idle: {states:?}");
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
     let w = states.iter().position(|s| s == "working").unwrap_or_else(|| panic!("{states:?}"));
     assert!(states[w..].iter().any(|s| s == "idle"), "{states:?}");
     assert!(seqs.windows(2).all(|p| p[1] > p[0]), "seq strictly increases: {seqs:?}");

@@ -228,7 +228,7 @@ return function(D)
 			A.quarantine_paths = nil
 			A.quarantine_error = nil
 			A.quarantine = nil
-			ctx.bus:emit("agent/notice", { level = "info", text = "session writes recovered" })
+			ctx.bus:emit("notice", { level = "info", text = "session writes recovered" })
 		end
 		return true, nil, nil, nil, type(r) == "string" and r ~= "" and r or nil
 	end
@@ -268,7 +268,7 @@ return function(D)
 					A.quarantine_paths or A.quarantine_path,
 					A.quarantine_error
 				)
-				ctx.bus:emit("agent/notice", { level = "warning", text = notice })
+				ctx.bus:emit("notice", { level = "warning", text = notice })
 				if mare.ui.connected() then
 					mare.ui.notify(notice, "warning")
 				end
@@ -293,6 +293,15 @@ return function(D)
 		return nil, A.persist_error
 	end
 
+	local function message_item_type(msg)
+		if type(msg) == "table" and msg.role == "user" then
+			return "user_message"
+		elseif type(msg) == "table" and msg.role == "assistant" then
+			return "assistant_message"
+		end
+		return "custom"
+	end
+
 	local function append_with_status(msg, opts)
 		if mare.projection.active() then
 			local out, lossy = mare.projection.project(msg, { lossy = true })
@@ -311,26 +320,44 @@ return function(D)
 			return nil, "session changed while a message was being persisted", false
 		end
 		local entry_id = saved and (persisted_id or id) or nil
-		local event_id = entry_id or id
+		local event_id = (opts and opts.id) or entry_id or id
 		table.insert(A.messages, msg)
 		if A.run_msgs then
 			-- messages of the current run, tracked by identity (robust to mid-run compaction)
 			table.insert(A.run_msgs, msg)
 		end
-		if not (opts and opts.message_started) then
-			ctx.bus:emit("agent/message-start", { message = msg, id = event_id })
+		if msg.role ~= "tool_result" then
+			local turn_id = A.busy and A.turn_id or nil
+			local item_status = (msg.stop_reason == "aborted" and "cancelled")
+				or (msg.stop_reason == "error" and "failed")
+				or "completed"
+			local item = {
+				id = event_id,
+				type = message_item_type(msg),
+				entry_id = entry_id,
+				kind = type(msg.custom_type) == "string" and msg.custom_type or nil,
+				message = msg,
+			}
+			if not (opts and opts.message_started) then
+				ctx.bus:emit("item/started", {
+					turn_id = turn_id,
+					item_id = event_id,
+					item = { id = event_id, type = item.type, entry_id = entry_id, message = msg },
+				})
+			end
+			ctx.bus:emit("item/completed", {
+				turn_id = turn_id,
+				item_id = event_id,
+				status = item_status,
+				item = item,
+			})
 		end
-		ctx.bus:emit("agent/message", { message = msg, entry_id = entry_id })
-		ctx.bus:emit("agent/message-end", {
-			message = msg,
-			id = (opts and opts.message_started) and id or event_id,
-		})
-		return true, nil, saved == true
+		return true, nil, saved == true, entry_id
 	end
 
 	local function append(msg, opts)
-		local ok, err = append_with_status(msg, opts)
-		return ok, err
+		local ok, err, _, entry_id = append_with_status(msg, opts)
+		return ok, err, entry_id
 	end
 
 	-- calls left without a result (crash, kill, dispose mid-run): plugins/lua/agent/orphans.lua

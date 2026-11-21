@@ -52,7 +52,10 @@ return {
 			short_id = function(_, id)
 				return id
 			end,
-			open_transcript = function() end,
+			load_transcript = function() end,
+			new = function()
+				return cur
+			end,
 			create = function()
 				return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
 			end,

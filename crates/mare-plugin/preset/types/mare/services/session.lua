@@ -88,7 +88,7 @@ function SessionService:short_id(id) end
 ---@param path string
 ---@param title? string
 ---@param opts? {keys?: {action: string|string[], label: string}[]} the header's own keys (`ui.transcript`)
-function SessionService:open_transcript(path, title, opts) end
+function SessionService:load_transcript(path, title, opts) end
 ---@param opts? {expand?: boolean}
 ---@return table[]
 function SessionService:entries(opts) end
@@ -253,7 +253,7 @@ function UiService:style(name, spec) end
 ---@param name "select"|"input"|"confirm"|"notify"
 ---@param fn fun(opts: table, next: fun(opts?: table, ...): ...): ...
 ---@return fun() release
-function UiService:override(name, fn) end
+function UiService:register_override(name, fn) end
 ---@param text string
 ---@param level? "info"|"success"|"warning"|"error"
 function UiService:notify(text, level) end

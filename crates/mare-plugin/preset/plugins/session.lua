@@ -217,7 +217,13 @@ return {
 			local function publish()
 				mare.peers.publish("session", { id = S.id, name = S.name })
 			end
-			for _, ev in ipairs({ "session/start", "session/changed", "session/new", "session/loaded", "session/named" }) do
+			for _, ev in ipairs({
+				"session/started",
+				"session/changed",
+				"session/new",
+				"session/loaded",
+				"session/named",
+			}) do
 				ctx:on(ev, publish)
 			end
 			ctx:effect(function()

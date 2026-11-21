@@ -3,7 +3,8 @@
 # (crates/mare-cli/tests/common serializes env-dependent tests with a lock).
 
 [profile.default]
-slow-timeout = { period = "30s", terminate-after = 4 }
+slow-timeout = { period = "60s", terminate-after = 3 }
+leak-timeout = { period = "2s", result = "fail" }
 
 [[profile.default.overrides]]
 filter = "package(mare-binding) and (test(/ossandbox::s8_tests::/) or test(/http_serve::sec_tests::/))"

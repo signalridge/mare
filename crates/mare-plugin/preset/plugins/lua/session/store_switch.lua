@@ -543,7 +543,7 @@ return function(opts)
 		switch_lease = nil,
 		disposed = false,
 	}
-	st.ctx:on("agent/start", function()
+	st.ctx:on("turn/started", function()
 		st.turns_in_flight = st.turns_in_flight + 1
 	end, { prepend = true })
 	-- a run is over once every agent/end listener returned: the agent's agent/settled (listener

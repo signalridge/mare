@@ -137,8 +137,10 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
             &h,
             r#"
             ENTRY_EVENTS = {}
-            C.cordis:on("session/entry", function(ev)
-                table.insert(ENTRY_EVENTS, ev.entry)
+            C.cordis:on("item/completed", function(ev)
+                if ev.item and ev.item.type == "custom" then
+                    table.insert(ENTRY_EVENTS, ev.item.entry)
+                end
             end)
             U:register_entry_renderer("milestone/v1", {
                 compact = function(entry)
@@ -179,7 +181,7 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
             &h,
             r#"
             assert(#A:list_messages().data == 0, "custom entries must never enter model context")
-            assert(#ENTRY_EVENTS == 3, "expected 3 session/entry events")
+            assert(#ENTRY_EVENTS == 3, "expected 3 item/completed custom entry events")
             local r = A:wait(A:prompt("only-user-prompt").turn_id)
             assert(not r.error, tostring(r.error))
             return S:info().path, r.text
@@ -380,34 +382,32 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
             .to_string(),
         )
         .unwrap();
-        let mut child = mare_cmd()
-            .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
             .env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &rpc_script)
             .current_dir(&env.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        let init = rpc.call("initialize", json!({ "protocolVersion": "2.1", "capabilities": { "tools": true } }), |_| {
+            .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+        let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }), |_| {
             json!(null)
         });
         assert!(init["error"].is_null(), "{init}");
         let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
-        let reg = rpc.call(
+        let reg = rpc.call_raw(
             "tools.register",
             json!({ "tools": [{ "name": "host_gate", "description": "gate", "parameters": { "type": "object", "properties": {} }, "readonly": true }] }),
             |_| json!(null),
         );
         assert!(reg["error"].is_null(), "{reg}");
 
-        let prompt_resp = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "go" }), |_| json!(null));
+        let prompt_resp = rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "go" }), |_| json!(null));
         assert!(prompt_resp["error"].is_null(), "{prompt_resp}");
         let tool_cb = loop {
             let m = rpc.read();
-            if m.get("method").and_then(Value::as_str) == Some("tool.call") {
+            if m.get("method").and_then(Value::as_str) == Some("callback.call")
+                && m["params"].get("callback").and_then(Value::as_str) == Some("execute")
+            {
                 break m;
             }
         };
@@ -430,15 +430,14 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
         assert_eq!(steer_resp["result"]["status"], "queued", "{steer_resp}");
         assert!(steer_resp["result"].get("ok").is_none(), "{steer_resp}");
         rpc.send(json!({ "jsonrpc": "2.0", "id": tool_cb["id"], "result": { "content": "gate-done" } }));
-        let wait_resp = rpc.call(
+        let wait_resp = rpc.call_raw(
             "agent.wait",
             json!({ "session_id": sid, "turn_id": prompt_resp["result"]["turn_id"] }),
             |_| json!(null),
         );
         assert_eq!(wait_resp["result"]["text"], "echo: rpc-steer-note", "{wait_resp}");
 
-        let _ = rpc.call("shutdown", json!({}), |_| json!(null));
-        let _ = child.wait();
+        rpc.shutdown_and_wait();
     })
     .await;
 }

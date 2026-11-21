@@ -30,7 +30,6 @@ return function(D)
 		end
 		if not lease then
 			S.run_error = lease_error or "request readiness was not approved"
-			ctx.bus:emit("agent/error", { error = S.run_error })
 			return nil
 		end
 		return lease
@@ -54,7 +53,6 @@ return function(D)
 		if A.halt then
 			S.run_error = A.halt
 			S.termination_reason = "error"
-			ctx.bus:emit("agent/error", { error = S.run_error })
 			return false
 		end
 		if S.token:is_cancelled() then
@@ -158,27 +156,77 @@ return function(D)
 					D.steps.release(reservation)
 				end,
 			})
-			-- Establish the turn boundary before context and request hooks can yield. Subscribers
+			-- Establish the step boundary before context and request hooks can yield. Subscribers
 			-- such as MCP must not replace tools while this request is being assembled.
 			S.requested = true
-			ctx.bus:emit("agent/turn-start", { turn = S.turns, step_id = reservation.id, turn_id = A.turn_id })
+			ctx.bus:emit("step/started", {
+				turn_id = A.turn_id,
+				step_id = reservation.id,
+				turn = S.turns,
+				model = ctx.llm:current(),
+				attempt = 0,
+			})
 			local req, decl_holder = request.build_request(S, opts, tool_cache, reservation)
 			if not req then
+				ctx.bus:emit("step/completed", {
+					turn_id = A.turn_id,
+					step_id = reservation.id,
+					status = S.termination_reason == "interrupted" and "cancelled" or "failed",
+					error = S.run_error,
+					will_retry = false,
+				})
 				break
 			end
-			local sink, flush, is_message_started, get_id, reset_id = request.create_stream_sink(req.model)
+			local sink, flush, is_message_started, get_id, reset_id =
+				request.create_stream_sink(req.model, reservation.id)
 			local msg, rid = request.execute_request(S, req, request_lease, sink, flush, reset_id)
-			if request.try_recover_response(S, msg, is_message_started(), get_id()) == "retry" then
+			if request.try_recover_response(S, msg, is_message_started(), get_id(), reset_id) == "retry" then
+				ctx.bus:emit("step/completed", {
+					turn_id = A.turn_id,
+					step_id = reservation.id,
+					status = "failed",
+					stop_reason = msg.stop_reason,
+					error = msg.error,
+					kind = msg.error_kind,
+					will_retry = true,
+				})
 				goto continue
 			end
-			local action, truncated = request.handle_response_outcome(S, msg, rid, is_message_started(), get_id())
+			local action, truncated =
+				request.handle_response_outcome(S, msg, rid, is_message_started(), get_id(), reset_id)
 			if action == "break" then
+				ctx.bus:emit("step/completed", {
+					turn_id = A.turn_id,
+					step_id = reservation.id,
+					status = S.termination_reason == "interrupted" and "cancelled" or "failed",
+					stop_reason = msg.stop_reason,
+					usage = msg.usage,
+					error = S.run_error,
+					kind = S.error_kind,
+					will_retry = false,
+				})
 				break
 			elseif action == "continue" then
+				ctx.bus:emit("step/completed", {
+					turn_id = A.turn_id,
+					step_id = reservation.id,
+					status = "completed",
+					stop_reason = msg.stop_reason,
+					usage = msg.usage,
+					will_retry = false,
+				})
 				goto continue
 			end
-			local calls, results, terminate = tools_dispatch.dispatch_calls(msg, truncated, S.token, decl_holder)
-			ctx.bus:emit("agent/turn-end", { message = msg, results = results, usage = msg.usage })
+			local calls, results, terminate =
+				tools_dispatch.dispatch_calls(msg, truncated, S.token, decl_holder, reservation.id)
+			ctx.bus:emit("step/completed", {
+				turn_id = A.turn_id,
+				step_id = reservation.id,
+				status = "completed",
+				stop_reason = msg.stop_reason,
+				usage = msg.usage,
+				will_retry = false,
+			})
 			local cont, pending = handle_turn_end(S, msg, calls, terminate)
 			if not cont then
 				break

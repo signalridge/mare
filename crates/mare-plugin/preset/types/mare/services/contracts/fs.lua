@@ -2,6 +2,7 @@
 -- The `fs` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
 local object, string, integer, boolean, list_of = S.object, S.string, S.integer, S.boolean, S.list_of
+local open_object = { type = "object", additionalProperties = true }
 local list_entry = object({
 	file_name = string,
 	is_file = boolean,
@@ -19,6 +20,48 @@ local stat_result = object({
 return {
 	["fs"] = {
 		doc = "Policy-constrained filesystem read, write, directory list and stat.",
+		events = {
+			["watch-event"] = {
+				doc = "Internal watch delta emitted to the owning RPC connection (forwarded as `fs/changed`).",
+				mode = "emit",
+				expose = "spi",
+				data = object({
+					owner = integer,
+					watch_id = string,
+					changed_paths = { type = "array", items = string },
+					truncated = boolean,
+				}, { "owner", "watch_id", "changed_paths" }, true),
+			},
+			["changes-inexact"] = {
+				doc = "A file edit tool could not establish exact diff line bounds.",
+				mode = "emit",
+				expose = "lua",
+				emitters = { "tools", "tools-apply-patch" },
+				data = object({ tool = string, paths = { type = "array", items = string } }, { "tool", "paths" }),
+			},
+			["edit-intent"] = {
+				doc = "Policy gate evaluated before editing an existing workspace file.",
+				mode = "policy",
+				expose = "lua",
+				emitters = { "tools", "tools-apply-patch" },
+			},
+			["observed"] = {
+				doc = "A file path was observed (read or stat recorded).",
+				mode = "emit",
+				expose = "lua",
+				emitters = { "tools", "tools-apply-patch" },
+				data = object({ path = string, observation = { type = "object", additionalProperties = true } }, {
+					"path",
+					"observation",
+				}),
+			},
+			["write-intent"] = {
+				doc = "Policy gate evaluated before writing a workspace file.",
+				mode = "policy",
+				expose = "lua",
+				emitters = { "tools", "tools-apply-patch" },
+			},
+		},
 		errors = {
 			not_found = { doc = "the target file or directory does not exist" },
 			already_exists = { doc = "the target path already exists when create_new is set" },
@@ -75,6 +118,15 @@ return {
 				order = { "path" },
 				result = stat_result,
 				errors = { "not_found", "io_failed" },
+			},
+			watch = {
+				doc = "Watch a workspace path for policy-filtered filesystem changes (emits `fs/changed`; release via `registrations.release`).",
+				expose = "both",
+				confined = true,
+				access = "primary",
+				registration = true,
+				params = object({ path = string }, { "path" }),
+				order = { "path" },
 			},
 		},
 	},

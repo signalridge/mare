@@ -8,7 +8,7 @@ return function(D)
 	local policy = ctx.policy --[[@as mare.PolicyService]]
 	local participants = {}
 	local reserved
-	ctx:on("agent/end", function()
+	ctx:on("turn/completed", function()
 		reserved = nil
 	end)
 	local function copy(value)
@@ -312,7 +312,24 @@ return function(D)
 					on_commit(disclosures)
 				end
 				for _, message in ipairs(disclosures) do
-					ctx.bus:emit("agent/message", { message = copy(message), entry_id = session:entry_id(message) })
+					local entry_id = session:entry_id(message)
+					local item_id = entry_id or mare.crypto.random_hex(8)
+					local item_type = (message.role == "user" and "user_message")
+						or (message.role == "assistant" and "assistant_message")
+						or "custom"
+					local item = {
+						id = item_id,
+						type = item_type,
+						entry_id = entry_id,
+						message = copy(message),
+					}
+					ctx.bus:emit("item/started", { turn_id = turn_id, item_id = item_id, item = item })
+					ctx.bus:emit("item/completed", {
+						turn_id = turn_id,
+						item_id = item_id,
+						status = "completed",
+						item = item,
+					})
 				end
 				-- This is an observation after the durable linearization point. Subscribers
 				-- must query step_state; their errors cannot undo a committed transaction.

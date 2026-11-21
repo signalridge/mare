@@ -18,7 +18,7 @@ mare --rpc --no-session
 mare rpc schema > mare-rpc.schema.json
 ```
 
-输出是一个目录，而不是一整条消息的 schema。它的顶层键是 `envelope`、`methods`、`callbacks`、`notifications`、`errors` 和 `headless`，另外还有 `protocolVersion`。条目之间用 `$ref` 相互指向，所以请针对完整目录来解析。RPC 参数和结果中的字段名使用 camelCase。
+输出是一个目录，而不是一整条消息的 schema。它的顶层键是 `envelope`、`methods`、`callbacks`、`notifications`、`clientNotifications`、`errors` 和 `headless`，另外还有 `protocolVersion`。条目之间用 `$ref` 相互指向，所以请针对完整目录来解析。字段名以各条目 schema 为准：顶层 JSON-RPC、握手与 prompt 字段（`protocolVersion`、`callbackTimeoutMs`、`turnId`）使用 camelCase，`session_id`、`registration_id`、事件和契约服务方法使用 snake_case。
 
 ## 最小客户端
 
@@ -69,7 +69,7 @@ def call(method, params=None):
 
 
 call("initialize", {
-    "protocolVersion": "2.3",
+    "protocolVersion": "3.0",
     "client": {"name": "demo", "version": "0.1"},
     "capabilities": {"approvals": True},
 })
@@ -87,9 +87,9 @@ proc.wait()
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-  "protocolVersion":"2.3",
+  "protocolVersion":"3.0",
   "client":{"name":"my-host","version":"1.0"},
-  "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"services":false},
+  "capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":false},
   "callbackTimeoutMs":30000,
   "approvalTimeoutMs":120000}}
 ```
@@ -98,43 +98,44 @@ proc.wait()
 |---|---|
 | `protocolVersion` | `major.minor`。格式错误的值或不同的主版本会以 `unsupported_version` 失败。省略则选用服务器当前的版本（见 [RPC 参考](../reference/rpc.md)）。 |
 | `client` | `{name, version?}`，仅供参考。 |
-| `capabilities` | 你会回答的回调：`tools`、`hooks`、`ui`、`approvals`、`services`。默认全部为 `false`。mare 绝不会发送你没有声明的回调。 |
+| `capabilities` | 你会回答的回调：`callbacks`（工具、钩子、服务、provider、web 与渲染器的统一 `callback.call`）、`ui`、`approvals`、`elicitation`。默认全部为 `false`。mare 绝不会发送你没有声明的回调。 |
 | `callbackTimeoutMs` | 普通回调的期限（毫秒）。默认 30000，钳制到 `1..=3600000`。 |
 | `approvalTimeoutMs` | 人工审批的期限。没有它时，审批会无期限地等待。 |
 
-结果包含版本、`server`（`{name, version}`）和 `capabilities`：
+结果包含版本、`server`（`{name, version}`）、`capabilities`，以及进程启动时打开的 `session_id`（若有）：
 
 | 字段 | 含义 |
 |---|---|
 | `methods` | 此连接可以调用的宿主到 mare 的方法。 |
-| `callbacks` | 你声明的能力中处于活动状态的子集。在对等连接上，`ui` 和 `approvals` 为 `false`。 |
+| `callbacks` | 你声明的能力中处于活动状态的子集。在对等连接上，`ui`、`approvals` 和 `elicitation` 为 `false`。 |
+| `session_id` | 可选的启动会话 id。调用会话作用域方法时请将该值作为 `session_id` 传入。 |
 
-次版本会添加可选的字段、方法和事件。删除或重命名内容会提升主版本。
+次版本会添加可选的字段、方法和事件。删除或重命名内容会提升主版本。`3.0` 不保留 `2.x` 兼容层（见 [2.x → 3.0 迁移说明](#2x--30-迁移说明)）。
 
 ## 宿主到 mare 的方法
 
 | 分组 | 方法 |
 |---|---|
-| 会话 | `session.new`、`session.resume` `{session}`、`session.fork` `{beforeEntry?}`、`session.list` `{all?}`、`session.messages`、`session.entries` |
-| 提示 | `prompt`、`steer` `{text}`、`follow_up` `{text}`、`abort`、`compact.run` `{session_id, instructions?}` |
-| 状态 | `state.get`、`status.get`、`models.list`、`commands.run` `{line}` |
+| 会话 | `session.create`、`session.load` `{session_id}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_entry?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
+| 提示 | `agent.prompt` `{session_id, input}`、`agent.wait` `{session_id, turn_id?}`、`agent.steer` `{session_id, input}`、`agent.cancel` `{session_id}`、`agent.continue` `{session_id}`、`agent.get` `{session_id}`、`agent.list_messages` `{session_id}`、`agent.list_queue` / `agent.update_queued` / `agent.delete_queued`、`compact.run` `{session_id, instructions?}` |
+| 状态 | `state.get`、`state.snapshot`、`state.compare_exchange`、`status.get`、`models.list`、`flags.list`、`flags.get`、`workspace.get` `{cwd}`、`workspace.set_trust` `{cwd, trusted, save?}`、`commands.run` `{line}` |
 | 选项 | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
-| 扩展 | `events.list`、`events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |
-| 服务 | `services.list`、`services.call`、`services.register`、`services.unregister`、`registrations.release`；契约中每个远程方法都以 `service.method` 提供（`theme.*`、`llm.*`、`usage.get`，见 `mare rpc schema`） |
-| 输出恢复 | `spill.list_backends`、`spill.save`、`spill.read`、`spill.remove` |
+| 扩展 | `events.list`、`events.subscribe` `{session_id?, session_epoch?, last_seq?, include?, exclude?}`、`baseline.read`、`tools.register` `{tools, scope?, session_id?}`、`hooks.subscribe` `{event, callbacks: ["handle"], ...}`、`providers.register` |
+| 服务 | `services.list`、`services.register`、`registrations.release` `{registration_id}`；契约中每个远程方法直接以 `service.method` 调用（`theme.*`、`llm.*`、`usage.get`、`web.*`、`ui.*`，见 `mare rpc schema`） |
+| 输出恢复 | `spill.list_backends`、`spill.save`、`spill.read`、`spill.delete` |
 | 生命周期 | `initialize`、`shutdown` |
 | 对等 | `peer.info`、`peer.message`（见[对等套接字](#对等套接字)） |
 
 ### 提示
 
-`prompt` 接受 `{text, attachments?, content?, wait?, requestId?}`，返回 `{started, queued, turnId?, result?}`。
+`prompt` 接受 `{session_id?, text, attachments?, content?, wait?, requestId?, outputSchema?}`，返回 `{started, queued, turnId?, result?}`。
 
-- 不带 `wait` 时，响应立即到达，你通过 `event` 通知跟踪进度。带 `wait: true` 时，响应在这一轮结束后到达，`result` 包含 `{text, messages, usage, error?}`。
+- 不带 `wait` 时，响应立即到达，你通过 `event` 通知跟踪进度。带 `wait: true` 时，响应在这一轮结束后到达，`result` 包含 `{text, messages, usage, structured?, error?}`。
 - 如果智能体正忙，提示词会作为后续消息排队：`queued: true`，没有 `turnId`。
 - `attachments` 的条目是 `{kind?, path?, data?, mime?, url?, name?}`，`kind` 为 `file`、`image`、`video`、`audio` 之一。视频或音频输入会以 `unsupported` 失败。
 - `requestId` 使调用在每个会话内幂等。用相同内容重复使用它，会返回第一次的 `turnId` 并带有 `duplicate: true`，且不启动新的一轮。同一个 id 搭配不同内容会以 `request_id_conflict` 失败。空 id 或超过 1024 个 UTF-8 字节的 id 会在执行任何操作前以 `-32602` 拒绝。
 
-`steer` 把文本注入正在运行的这一轮。`follow_up` 把它排队，在这一轮之后处理。`abort` 中断这一轮并取消任何待处理的 `tool.call`。
+`steer` 把文本注入正在运行的这一轮。`follow_up` 把它排队，在这一轮之后处理。`abort` 中断这一轮并取消任何待处理的 `callback.call`。
 
 ### 选项
 
@@ -148,11 +149,11 @@ proc.wait()
    "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}]}}
 ```
 
-注册的工具与内置工具并列。你需要 `capabilities.tools: true`；mare 通过调用 `tool.call`（见下文）来回应。连接注册的工具和钩子会在它断开时被移除。
+注册的工具与内置工具并列，返回 `{ids}`。你需要声明 `capabilities.callbacks: true`；mare 通过 `callback.call`（`callback: "execute"`，`arguments: {name, callId, arguments, idempotencyKey?, cwd?}`）调用工具，期望返回 `{content, isError?, terminate?}`。耗时工具可通过客户端到 mare 的 `callback.update {id, partial}` 通知（使用待处理 `callback.call` 的 JSON-RPC 请求 `id`）发送增量进度。通过 `registrations.release {registration_id}`（返回 `{}`）释放登记；连接断开时，该连接持有的所有登记也会自动移除。
 
 ### 钩子
 
-`hooks.subscribe {event, priority?, prepend?, timeout_ms?, callbacks: ["handle"]}` 需要 `capabilities.callbacks: true`，并返回 `{registration_id}`（通过 `registrations.release` 释放）。`prepend: true`（或 `priority > 0`）让监听器排在先前注册的监听器之前。`agent/queue` 和 `status/changed` 使用 `emit`；`request/prepare` 使用 `serial`；`request/build`、`tool/result` 和 `tool/rewrite` 使用 `waterfall`。`request/ready`、`tool/before`、`tool/approval` 和 `net/approval` 等决策点使用 `policy`。所有模式均通过 `callback.call`（`callback: "handle"`，`arguments: {event, mode, args}`）投递。
+`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` 需要 `capabilities.callbacks: true`，并返回 `{registration_id}`（通过 `registrations.release` 释放）。`prepend: true` 让监听器排在先前注册的监听器之前。`agent/queue` 和 `status/changed` 使用 `emit`；`request/prepare` 使用 `serial`；`request/build`、`tool/result` 和 `tool/rewrite` 使用 `waterfall`。`request/ready`、`tool/before`、`tool/approval` 和 `net/approval` 等决策点使用 `policy`。所有模式均通过 `callback.call`（`callback: "handle"`，`arguments: {event, mode, args}`）投递。
 
 ## 来自 mare 的回调
 
@@ -160,15 +161,16 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 | 回调 | 参数 | 结果 |
 |---|---|---|
-| `tool.call` | `{name, callId, arguments}` | `{content, isError?, terminate?}`。`content` 是字符串，或 `{type:"text", text}` 与 `{type:"image", data, mime}` 块的列表。缺失或无效的 `content` 会变成工具错误，绝不会变成空的成功。当工具批次的每个结果都设置 `terminate: true` 时，运行会停止而不再询问模型（仍由 `agent/turn-stopping` 决定）。 |
-| `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision, amendment?, reason?}` |
-| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, arguments}` | 声明的回调返回值（`null`、`{"next":true}`、`{"value":...}`） |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | 该登记声明的返回值：宿主工具为 `{content, isError?, terminate?}`（工具批次全部设置 `terminate: true` 时，除非 `agent/turn-stopping` 继续，否则停止运行）；钩子为 `null`、`{"next":true}` 或 `{"value":...}`；服务/provider/web/渲染器为其声明的 JSON 结果 |
+| `approval.request` | `{kind: "tool"\|"network", approvalId?, callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?, requestedPermissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
+| `mcp.elicitation` | `{server, requestId?, mode?, message, requestedSchema?, url?, elicitationId?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}`（`null` = 已取消） |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}`（`null` = 已取消） |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
-| `service.call` | `{registrationId, service, method, arguments, callerId?}` | 声明的 JSON 结果 |
+| `ui.editor` | `{title, prefill}` | `{text}`（`null` = 已取消） |
+| `ui.questions` | `{questions}` | `{answers}` |
 
-对于耗时较长的 `tool.call`，发送 `tool.update` 通知 `{callId, partial}`，其中 `partial` 是像 `{"output": "..."}` 这样的对象。
+对于耗时较长的 `callback.call`（例如宿主工具或已注册 provider 流），可发送客户端到 mare 的 `callback.update` 通知 `{id, partial}`，其中 `id` 为正在执行的 `callback.call` 请求 `id`，`partial` 为 JSON 值（工具增量使用如 `{"output": "..."}` 的对象）。
 
 ### 审批
 
@@ -206,6 +208,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` 与 `prompt` 的结果匹配。`seq` 在每个 `(session_id, session_epoch)` 内严格连续递增。 |
 | `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | 在 `events.subscribe` 返回 `mode = "baseline"` 后立即发送，或在慢游标被淘汰发出 `lagged` 后立即发送。 |
 | `lagged` | `{from_seq, to_seq}` | 游标落后的序号范围，随后紧跟新的 `snapshot`。 |
+| `dropped` | `{count}` | 流中被省略的未保留 `lossy` 或拒收事件计数。 |
 | `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` 为 `idle`、`working` 或 `blocked`。无论 `events.subscribe` 如何都会发送给每个连接，也可通过 `events.subscribe` 显式订阅。忽略比你见过的最后一个更小的 `seq`。 |
 | `ui.notify` | `{text, ...}` | 给用户的消息。 |
 | `stream.failed` | `{error}` | 事件流不完整，连接将关闭。 |
@@ -286,3 +289,18 @@ printf 'see the diff in /tmp/x.patch' | mare peer send --to main
 ```
 
 `--to` 接受套接字路径或已注册的会话名称。不带它时，mare 使用 `$MARE_PEER_SOCKET`，由 mare 会话启动的工具和钩子会继承它。该命令打印结果状态（`held`、`delivered` 或 `handled`），接收方接受消息时以 0 退出。文本来自参数，没有参数时来自标准输入。
+
+## 2.x → 3.0 迁移说明
+
+协议 `3.0` 是破坏性升级，不保留 `2.x` 兼容层：
+
+| 领域 | 3.0 已移除 | 3.0 新形态 |
+|---|---|---|
+| 握手与能力 | `"protocolVersion": "2.x"`、`capabilities.{tools, hooks, services}` | `"protocolVersion": "3.0"`、`capabilities.callbacks: true`（统一覆盖所有注册回调）。`initialize` 在 `session` 字段返回启动会话描述。 |
+| 反向回调 | `tool.call`、`hook.call`、`hook.notify`、`hooks.next`、`service.call`、`provider.stream`、`web.call`、`message.validate`、`message.render`、`entry.render`、`markdown.transform_call` | 统一使用 `callback.call {registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` |
+| 流式增量 | `tool.update`、`provider.stream_delta` | 客户端通知 `callback.update {id, partial}`，用正在执行的 `callback.call` 请求 `id` 关联 |
+| 释放登记 | `tools.unregister`、`hooks.unregister`、`services.unregister`、`events.unsubscribe`、`fs.unwatch` 等，及 `{removed}` 结果 | 统一 `registrations.release {registration_id}`，返回 `{}`（`EmptyResult`） |
+| 服务调用 | `services.call {service, method, arguments}` | 直接以 `service.method` 调用远程契约方法 |
+| 会话与寻址 | `session.new`、`session.resume`、`session.entries`、`session.messages`、`session.record`、`session.records`、`generation` | `session.create`、`session.load`、`session.list_items`、`agent.list_messages`、`session.add_record`、`session.list_records`；显式传入 `session_id`，并使用 `session_epoch` + `seq` 做断线重放/基线同步 |
+| 事件词表 | `agent/start`、`agent/end`、`agent/turn-*`、`agent/message*`、`agent/tool-*`、`agent/stream`、`agent/error`、`llm/retry`、`session/entry`、`session/start`、`pkg/done` | `turn/started`、`turn/completed`、`step/*`、`item/{started,delta,completed}`、`queue/changed`、`subagent/*`、`session/started`、`pkg/completed`；Lua 监听器统一接收 `(data, ev)`，waterfall 使用 `ev.next(...)` |
+| 对等连接 | `peer.client_*`、`peer.idle_*`、`peer.notify_when_idle` | 通过 `events.subscribe` 订阅 `status/changed`，或调用 `status.get` 查询 |

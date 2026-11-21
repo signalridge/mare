@@ -87,7 +87,18 @@ return function(D)
 			return add(e, persist, sync, valid)
 		end, owner)
 		if ok and not S.preview then
-			ctx.bus:emit("session/entry", { entry = committed_entry })
+			local item_id = (type(committed_entry.id) == "string" and committed_entry.id ~= "" and committed_entry.id)
+				or mare.crypto.random_hex(8)
+			local item = {
+				id = item_id,
+				type = "custom",
+				kind = committed_entry.kind,
+				entry_id = committed_entry.id,
+				data = committed_entry.data,
+				entry = committed_entry,
+			}
+			ctx.bus:emit("item/started", { item_id = item_id, item = item })
+			ctx.bus:emit("item/completed", { item_id = item_id, status = "completed", item = item })
 		end
 		return ok, err
 	end
@@ -462,10 +473,10 @@ return function(D)
 	function session.record_request_aborted(_, _, ev)
 		return write_request_marker("agent/request-aborted", ev)
 	end
-	ctx:on("agent/turn-start", function()
+	ctx:on("step/started", function()
 		S.step_boundary = #S.list
 	end)
-	ctx:on("agent/end", function()
+	ctx:on("turn/completed", function()
 		S.step_boundary = nil
 		index_update()
 	end)
@@ -591,7 +602,12 @@ return function(D)
 			if not ok then
 				return nil, "input commit failed: " .. tostring(err)
 			end
-			return { messages = messages, inbox = batch.inbox, operation = operation and operation.receipt or nil }
+			return {
+				messages = messages,
+				ids = ids,
+				inbox = batch.inbox,
+				operation = operation and operation.receipt or nil,
+			}
 		end, { id = owner, generation = generation })
 	end
 end

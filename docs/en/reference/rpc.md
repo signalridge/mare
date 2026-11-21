@@ -1,10 +1,10 @@
 # RPC reference
 
-Every method, notification and callback of `mare --rpc`, taken from `mare rpc schema`. Field names are camelCase. How a session runs over RPC, with examples, is in [JSON-RPC](../integrate/rpc.md).
+Every method, notification and callback of `mare --rpc`, taken from `mare rpc schema`. Field names follow each schema (envelope/handshake fields use camelCase; `session_id`, `registration_id`, and contract service methods use snake_case). How a session runs over RPC, with examples, is in [JSON-RPC](../integrate/rpc.md).
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
-Protocol version: **2.3**
+Protocol version: **3.0**
 
 ## Methods (client → mare)
 
@@ -398,6 +398,7 @@ Result: `EventsListResult`
 | `session_id` | `string \| null` |  | session id to subscribe to (when omitted, updates the filter on the connection's current session) |
 | `session_epoch` | `string \| null` |  | last observed `session_epoch`; mismatches fall back to `mode = "baseline"` |
 | `last_seq` | `integer \| null` |  | last delivered `seq` within `session_epoch` for resumptive replay |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
 | `include` | `string[] \| null` |  |  |
 | `exclude` | `string[] \| null` |  |  |
 
@@ -466,24 +467,17 @@ Result:
 | `nlink` | `integer` |  |  |
 | `size` | `integer` | yes |  |
 
-#### `fs.unwatch`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `watchId` | `string` | yes |  |
-
-Result: `FsUnwatchResult`
-
 #### `fs.watch`
-
-Connection-scoped policy-filtered file/tree watch (emits `fs/changed` notifications; cleaned up on disconnect).
-Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `path` | `string` | yes |  |
 
-Result: `FsWatchResult`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
 
 #### `fs.write`
 
@@ -504,7 +498,8 @@ Result: `object`
 |---|---|---|---|
 | `event` | `string` | yes |  |
 | `prepend` | `boolean` |  |  |
-| `priority` | `integer` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"handle"[]` | yes |  |
 
@@ -520,7 +515,7 @@ Result:
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"callbacks": false, "ui": false, "approvals": false, "elicitation": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -869,6 +864,7 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
 | `describe` | `boolean` |  | return per-key metadata (`effective`, `default`, `source`, `description`, `redacted`, …) instead of bare values (default `false`) |
 
@@ -878,9 +874,10 @@ Result: `object`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `values` | `object` | yes | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### peer
 
@@ -975,16 +972,10 @@ Result:
 | `defaultModel` | `string \| null` |  |  |
 | `models` | `ProviderModelSpec[]` | yes |  |
 | `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 Result: `ProviderRegistration`
-
-#### `providers.unregister`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-
-Result: `ProviderUnregisterResult`
 
 ### query
 
@@ -1027,16 +1018,6 @@ Result: `ReleaseResult`
 
 ### services
 
-#### `services.call`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `service` | `string` | yes |  |
-| `method` | `string` | yes |  |
-| `arguments` | `any` |  | (default `{}`) |
-
-Result: `any`
-
 #### `services.list`
 
 No parameters.
@@ -1050,16 +1031,10 @@ Result: `Array_of_ServiceInfo`
 | `name` | `string` | yes |  |
 | `methods` | `map&lt;string, MethodSpec&gt;` | yes |  |
 | `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 Result: `Registration`
-
-#### `services.unregister`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-
-Result: `UnregisterResult`
 
 ### session
 
@@ -1376,7 +1351,7 @@ Result: `mare.Session`
 
 No parameters.
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### spill
 
@@ -1452,7 +1427,11 @@ Result: `StateCompareExchangeResult`
 
 #### `state.get`
 
-No parameters.
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 Result: `object`
 
@@ -1805,18 +1784,10 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `tools` | `ToolSpec[]` | yes |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 Result: `ToolsRegisterResult`
-
-#### `tools.unregister`
-
-`tools.unregister` (host → mare)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `ids` | `string[]` | yes |  |
-
-Result: `ToolsUnregisterResult`
 
 ### ui
 
@@ -1900,6 +1871,7 @@ Result: `mare.MarkdownSnapshot`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `selectId` | `string` | yes |  |
 | `index` | `integer ≥ 0` | yes | 0-based item index |
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
@@ -2000,6 +1972,30 @@ Result:
 
 Result: `mare.WebSearchResult`
 
+### workspace
+
+#### `workspace.get`
+
+`workspace.get` params (`SPEC §5.8.1`).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cwd` | `string` | yes |  |
+
+Result: `WorkspaceGetResult`
+
+#### `workspace.set_trust`
+
+`workspace.set_trust` params (`SPEC §5.8.1`).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cwd` | `string` | yes |  |
+| `trusted` | `boolean` | yes |  |
+| `save` | `boolean \| null` |  |  |
+
+Result: `object`
+
 ## Notifications (mare → client)
 
 ### `$/cancelRequest`
@@ -2024,7 +2020,7 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `type` | `string` | yes | kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end` |
+| `type` | `string` | yes | kernel event name, e.g. `turn/started`, `item/delta`, `item/completed`, `turn/completed` |
 | `session_id` | `string \| null` |  | session the event belongs to |
 | `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
 | `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |
@@ -2074,20 +2070,6 @@ with `mode = "baseline"`, and immediately after `lagged` when a live cursor is e
 | `retained` | `object` |  | Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions). (default `{}`) |
 | `parts` | `string[]` |  | Baseline parts available to page via `baseline.read` (e.g. `["entries", "active_items"]`). (default `[]`) |
 
-### `status/changed`
-
-`status/changed` (mare → host): the unified agent state of SPEC §5.10.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `state` | `string` | yes | idle \| working \| blocked |
-| `message` | `string` |  | what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?") (default `""`) |
-| `session` | `StatusSession` |  | (default `{"session_id": null, "path": null, "resume": null}`) |
-| `cwd` | `string \| null` |  |  |
-| `model` | `string \| null` |  |  |
-| `pid` | `integer \| null` |  |  |
-| `seq` | `integer ≥ 0` | yes | strictly increasing; drop updates with a lower seq than the last one seen |
-
 ### `stream.failed`
 
 `event` notification params — exactly one `mare -p --json` line.
@@ -2116,18 +2098,18 @@ An event stream is incomplete and this connection will close.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `document_id` | `string` | yes |  |
+| `documentId` | `string` | yes |  |
 | `source` | `string` | yes |  |
 | `revision` | `integer ≥ 0` | yes |  |
 | `generation` | `integer ≥ 0` | yes |  |
-| `session_id` | `string \| null` |  |  |
-| `session_generation` | `string \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
+| `session_epoch` | `string \| null` |  |  |
 | `pending` | `integer ≥ 0` | yes |  |
 | `enhanced` | `boolean` | yes |  |
-| `supports_artifact_images` | `boolean` | yes |  |
+| `supportsArtifactImages` | `boolean` | yes |  |
 | `diagnostic` | `string \| null` |  |  |
 | `node` | `any` | yes | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
-| `expanded_node` | `any` | yes | Same Markdown document with each enhanced fence followed by its complete source. |
+| `expandedNode` | `any` | yes | Same Markdown document with each enhanced fence followed by its complete source. |
 
 ### `ui.notify`
 
@@ -2179,21 +2161,15 @@ An event stream is incomplete and this connection will close.
 
 ## Notifications (client → mare)
 
-### `provider.stream_delta`
+### `callback.update`
+
+`callback.update`: client → server notification streaming a partial update for an in-flight
+`callback.call` request identified by `id` (A7-1a, SPEC §5.8.1).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `streamId` | `string` | yes |  |
-| `event` | `any` | yes |  |
-
-### `tool.update`
-
-`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `callId` | `string` | yes | Active `tool.call` identifier from [`ToolCallParams::call_id`]. |
-| `partial` | `ToolUpdatePartial` | yes | Incremental update payload matching `tctx.update(partial)` / `agent/tool-update` (for example `{"output": "..."}`). |
+| `id` | `RequestId` | yes |  |
+| `partial` | `any` | yes |  |
 
 ## Callbacks (mare → client requests)
 
@@ -2235,6 +2211,7 @@ checked against its result schema.
 | `session_id` | `string \| null` |  |  |
 | `turn_id` | `string \| null` |  |  |
 | `call_id` | `string \| null` |  |  |
+| `caller_id` | `string \| null` |  |  |
 | `arguments` | `any` | yes |  |
 
 Result: `any`
@@ -2255,44 +2232,6 @@ Result: `any`
 | `_meta` | `any` |  |  |
 
 Result: `McpElicitationResult`
-
-### `provider.stream`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `registrationId` | `string` | yes |  |
-| `provider` | `string` | yes |  |
-| `streamId` | `string` | yes |  |
-| `request` | `any` | yes |  |
-
-Result: `object`
-
-### `service.call`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `registration_id` | `string` | yes |  |
-| `service` | `string` | yes |  |
-| `method` | `string` | yes |  |
-| `arguments` | `any` | yes |  |
-| `caller_id` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
-| `session_id` | `string \| null` |  | The session a session-scoped call is bound to. |
-
-Result: `any`
-
-### `tool.call`
-
-`tool.call` (mare → host)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `name` | `string` | yes |  |
-| `callId` | `string` | yes |  |
-| `arguments` | `any` |  |  |
-| `idempotencyKey` | `string \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-
-Result: `ToolCallResult`
 
 ### `ui.confirm`
 

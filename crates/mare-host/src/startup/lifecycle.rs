@@ -119,9 +119,12 @@ impl Host {
         let mut config_errors = vec![];
         // the decision points init.lua's `mare.policy.voter` may vote on, checked as it is called
         // (an error is the evaluation's, rolled back like any other) before the kernel exists
+        let contracts_table: mlua::Table =
+            lua.load(mare_plugin::service_contracts_lua().as_ref()).set_name("@builtin/service-contracts").eval()?;
         let points = lua.create_table()?;
-        for point in mare_kernel::policy_points() {
-            points.set(*point, true)?;
+        for point in mare_kernel::contracts::policy_points_from_lua(&lua, mlua::Value::Table(contracts_table.clone()))?
+        {
+            points.set(point, true)?;
         }
         mare.set("_policy_points", points)?;
         let config = if opts.load_init {
@@ -181,12 +184,7 @@ impl Host {
             mare_binding::peers::session_cell(kernel.lua()).set(id.clone());
             kernel.set_session_identity(id);
         }
-        let contracts: mlua::Table = kernel
-            .lua()
-            .load(mare_plugin::service_contracts_lua().as_ref())
-            .set_name("@builtin/service-contracts")
-            .eval()?;
-        kernel.install_service_contracts(contracts)?;
+        kernel.install_service_contracts(contracts_table)?;
         // SPEC §3.3: a failed plugin blocks requests only when it is essential, required or
         // from a package ([`PluginFailure::new`]); the others are warnings
         let mut failures: Vec<PluginFailure> = vec![];

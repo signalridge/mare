@@ -496,12 +496,12 @@ async fn child_approval_completes_after_questions_and_editor_timeouts() {
         ) = eval(
             &h,
             r#"local wait_log, wait_ids = {}, {}
-               mare.on("ui/wait-start", function(ev)
+               mare.on("ui/wait-started", function(ev)
                    mare.task.sleep(20)
                    table.insert(wait_log, "start:" .. tostring(ev.id))
                    table.insert(wait_ids, ev.id)
                end)
-               mare.on("ui/wait-end", function(ev)
+               mare.on("ui/wait-ended", function(ev)
                    mare.task.sleep(20)
                    table.insert(wait_log, "end:" .. tostring(ev.id))
                end)
