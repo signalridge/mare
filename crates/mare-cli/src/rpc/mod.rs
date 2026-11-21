@@ -652,6 +652,14 @@ impl Conn {
         self.principal.is_remote_admin()
     }
 
+    /// A local owner is always administrative; a remote owner uses the target host's live policy.
+    pub(super) fn is_remote_admin_on(&self, host: &Host) -> bool {
+        self.is_owner()
+            && (self.principal.is_remote_admin()
+                || host.kernel.config().get("webserver").and_then(|v| v.get("remote_admin")).and_then(J::as_bool)
+                    == Some(true))
+    }
+
     pub(super) fn is_remote_transport(&self) -> bool {
         self.remote_transport
     }
@@ -682,6 +690,10 @@ impl Conn {
             out.push((h, *c));
         }
         out
+    }
+
+    fn baseline_host(&self, baseline_id: &str) -> Option<(Arc<Host>, u64)> {
+        self.all_host_ctxs().into_iter().find(|(host, ctx_id)| host.kernel.owns_baseline(*ctx_id, baseline_id))
     }
 
     pub(super) fn drain_all_ctxs(&self) -> Vec<(SyncWeak<Host>, u64)> {
@@ -826,6 +838,7 @@ impl Conn {
             )
         } else {
             let retain_filter = |name: &str| event_selected_for_rpc(host, self.is_owner(), &filter, name);
+            let include_state = access::events_stream_allowed(self, host);
             host.kernel
                 .subscribe_with_baseline(
                     ctx_id,
@@ -836,7 +849,9 @@ impl Conn {
                     wants,
                     Some(self.sub_wake.clone()),
                     &retain_filter,
-                    self.baseline_extra_retained(),
+                    if include_state { self.baseline_extra_retained() } else { Default::default() },
+                    include_state,
+                    access::baseline_page_access(self, host),
                 )
                 .map_err(|e| failure(anyhow::anyhow!("failed to cut baseline snapshot: {e}")))?
         };
@@ -916,12 +931,12 @@ impl Conn {
                             });
                         }
                         if let Some(h) = slot.host.upgrade() {
+                            if let Some(snap) = snapshot {
+                                snapshots.push((h.clone(), slot.ctx_id, snap));
+                            }
                             touched_hosts.push(h);
                         }
                         subs.insert(session_id, *slot);
-                        if let Some(snap) = snapshot {
-                            snapshots.push(snap);
-                        }
                     }
                     PendingActivation::Filter { session_ids, filter, default_subscribe_all, narrow_to_session } => {
                         *self.default_filter.borrow_mut() = filter.clone();
@@ -959,10 +974,25 @@ impl Conn {
         for h in touched_hosts {
             h.kernel.taps_changed();
         }
-        for snap in snapshots {
-            self.notify(methods::SNAPSHOT, json!(snap));
+        for (host, ctx_id, snap) in snapshots {
+            self.send_snapshot_on(&host, ctx_id, snap);
         }
         self.sub_wake.notify_one();
+    }
+
+    fn send_snapshot_on(&self, host: &Host, ctx_id: u64, mut snap: proto::BaselineSnapshotParams) {
+        if !access::events_stream_allowed(self, host) {
+            snap.retained.retain(|name, _| name == "events");
+            if let Some(events) = snap.retained.get_mut("events").and_then(J::as_object_mut) {
+                events.retain(|name, _| access::PEER_DEFAULT_EVENTS.contains(&name.as_str()));
+            }
+            snap.baseline_id = None;
+            snap.parts.clear();
+        } else if snap.baseline_id.as_deref().is_some_and(|id| !host.kernel.owns_baseline(ctx_id, id)) {
+            snap.baseline_id = None;
+            snap.parts.clear();
+        }
+        self.notify(methods::SNAPSHOT, json!(snap));
     }
 
     fn baseline_extra_retained(&self) -> std::collections::BTreeMap<String, J> {
@@ -1341,6 +1371,94 @@ pub(super) fn session_error_to_rpc(err: SessionError) -> proto::RpcError {
     }
 }
 
+fn protocol_method_uses_session_id(method: &str) -> bool {
+    matches!(
+        method,
+        methods::OPTIONS_GET
+            | methods::OPTIONS_SET
+            | methods::STATE_GET
+            | methods::EVENTS_SUBSCRIBE
+            | methods::TOOLS_REGISTER
+            | methods::SERVICES_REGISTER
+            | methods::PROVIDERS_REGISTER
+            | methods::UI_SELECT_HIGHLIGHT
+            | methods::UI_ATTACH
+            | methods::UI_DETACH
+    )
+}
+
+fn protocol_method_uses_workspace(method: &str) -> bool {
+    matches!(method, methods::WORKSPACE_GET | methods::WORKSPACE_SET_TRUST)
+}
+
+pub(super) fn spec_accepts_session_id(spec: &mare_kernel::contracts::MethodSpec) -> bool {
+    spec.scope == mare_kernel::contracts::Scope::Session
+        || (spec.scope == mare_kernel::contracts::Scope::Host
+            && spec
+                .params
+                .get("properties")
+                .and_then(J::as_object)
+                .is_some_and(|props| props.contains_key("session_id")))
+}
+
+fn request_target_host(conn: &Conn, method: &str, params: &Option<J>) -> Arc<Host> {
+    let anchor = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
+    let Some(obj) = params.as_ref().and_then(J::as_object) else { return anchor };
+    if method == "baseline.read" {
+        return obj
+            .get("baseline_id")
+            .and_then(J::as_str)
+            .and_then(|id| conn.baseline_host(id))
+            .map(|(h, _)| h)
+            .unwrap_or(anchor);
+    }
+    if access::has_method(method) {
+        if protocol_method_uses_session_id(method)
+            && let Some(rt) = obj
+                .get("session_id")
+                .and_then(J::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .and_then(|sid| conn.rpc.manager.session(sid).ok())
+        {
+            return rt.host.clone();
+        }
+        if protocol_method_uses_workspace(method)
+            && let Some(cwd) = obj.get("cwd").and_then(J::as_str)
+            && let Ok(rt) = resolve_workspace_host(conn, cwd)
+        {
+            return rt.host.clone();
+        }
+        return anchor;
+    }
+    let Some((service, operation)) = method.split_once('.') else { return anchor };
+    let named_rt = obj
+        .get("session_id")
+        .and_then(J::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|sid| conn.rpc.manager.session(sid).ok());
+    let spec = named_rt
+        .as_ref()
+        .and_then(|rt| rt.host.kernel.service_method(service, operation))
+        .filter(spec_accepts_session_id)
+        .or_else(|| anchor.kernel.service_method(service, operation));
+    if let Some(spec) = spec {
+        if spec.scope == mare_kernel::contracts::Scope::Workspace {
+            if let Some(cwd) = obj.get("cwd").and_then(J::as_str)
+                && let Ok(rt) = resolve_workspace_host(conn, cwd)
+            {
+                return rt.host.clone();
+            }
+            return anchor;
+        }
+        if spec_accepts_session_id(&spec)
+            && let Some(rt) = named_rt
+        {
+            return rt.host.clone();
+        }
+    }
+    anchor
+}
+
 async fn find_session_runtime(conn: &Conn, sid: &str) -> Result<Rc<SessionRuntime>, proto::RpcError> {
     match conn.rpc.manager.session(sid) {
         Ok(rt) => Ok(rt),
@@ -1510,6 +1628,9 @@ async fn apply_initialize_on_session(
 }
 
 async fn inject_global_registrations_on(conn: &Rc<Conn>, rt: &Rc<SessionRuntime>) {
+    if conn.is_owner() && !conn.is_remote_admin_on(&rt.host) {
+        return;
+    }
     host_tools::inject_globals_for_session(conn, rt).await;
     providers::inject_globals_for_session(conn, rt).await;
     services::inject_globals_for_session(conn, rt).await;

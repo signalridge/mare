@@ -501,7 +501,6 @@ function mare.config_describe(keys, opts)
 			source = src,
 			description = (def and def.desc) or pdesc,
 			type = ty,
-			deprecated = (def and def.deprecated) and true or nil,
 			sensitive = (def and def.sensitive == true) or mare.config_is_sensitive(k),
 			redacted = eff_redacted or def_redacted,
 		}

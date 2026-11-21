@@ -33,6 +33,226 @@ async fn open_test_conn(
     (cr, cw, server_task, sid)
 }
 
+fn set_peer_allow(host: &Host, allow: &[&str]) {
+    let mut config = host.kernel.config();
+    config["peer"]["allow"] = json!(allow);
+    host.kernel.set_config(config);
+}
+
+fn seed_private_baseline(host: &Host) {
+    let lua = host.kernel.lua();
+    let setup: mlua::Function = lua
+        .load(
+            r#"
+            local session, agent = ...
+            agent:set_queued({ steer = { { id = "q-private", text = "PRIVATE_QUEUE_TEXT" } } })
+            session:persist_message({ message = { role = "user", content = { { type = "text", text = "PRIVATE_ENTRY_TEXT" } } } })
+            "#,
+        )
+        .into_function()
+        .unwrap();
+    setup.call::<()>((host.kernel.service("session").unwrap(), host.kernel.service("agent").unwrap())).unwrap();
+}
+
+// dsh packages/api/gateway/src/index.ts:599-612 checks delivery for each connection and resource.
+#[tokio::test]
+async fn p0_status_only_peer_recovery_excludes_private_cut_and_paging_handle() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model":"faux/echo", "plugins":{"permissions":{"enabled":false}}, "peer":{"allow":["baseline.read"]}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session":true}),
+                no_user_plugins: true,
+            }).await.unwrap();
+            seed_private_baseline(&host);
+            let (mut cr, mut cw, task, sid) = open_test_conn(&host, false, 1 << 20).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{
+                "session_id":sid,"session_epoch":"old-epoch","last_seq":0,"include":["status/changed"]
+            }})).await;
+            let (reply, _) = read_reply_and_pre(&mut cr, 2).await;
+            assert_eq!(reply["result"]["mode"], "baseline", "{reply}");
+            let snapshot = rpc_read(&mut cr).await;
+            assert_eq!(snapshot["method"], "snapshot", "{snapshot}");
+            let raw = snapshot.to_string();
+            assert!(!raw.contains("PRIVATE_QUEUE_TEXT") && !raw.contains("PRIVATE_ENTRY_TEXT"), "status-only snapshot leaked private content: {raw}");
+            assert!(snapshot["params"].get("baseline_id").is_none(), "status-only peer must not receive a paging handle: {snapshot}");
+            assert!(snapshot["params"]["parts"].as_array().is_some_and(Vec::is_empty), "{snapshot}");
+            drop((cw, cr));
+            task.await.unwrap();
+        }).await;
+}
+
+#[tokio::test]
+async fn p0_events_grant_allows_subscribe_and_revocation_invalidates_baseline() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model":"faux/echo", "plugins":{"permissions":{"enabled":false}}, "peer":{"allow":["events","baseline.read"]}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session":true}),
+                no_user_plugins: true,
+            }).await.unwrap();
+            seed_private_baseline(&host);
+            let (mut cr, mut cw, task, sid) = open_test_conn(&host, false, 1 << 20).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{
+                "session_id":sid,"session_epoch":"old-epoch","last_seq":0
+            }})).await;
+            let (reply, _) = read_reply_and_pre(&mut cr, 2).await;
+            assert_eq!(reply["result"]["mode"], "baseline", "events grant must authorize explicit subscribe: {reply}");
+            let snapshot = rpc_read(&mut cr).await;
+            assert!(snapshot.to_string().contains("PRIVATE_QUEUE_TEXT"), "full grant must retain queue: {snapshot}");
+            let baseline_id = snapshot["params"]["baseline_id"].as_str().unwrap().to_owned();
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{
+                "baseline_id":baseline_id,"part":"entries"
+            }})).await;
+            let (page, _) = read_reply_and_pre(&mut cr, 3).await;
+            assert!(page.to_string().contains("PRIVATE_ENTRY_TEXT"), "authorized page missing entry: {page}");
+
+            set_peer_allow(&host, &["baseline.read"]);
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"baseline.read","params":{
+                "baseline_id":baseline_id,"part":"active_items"
+            }})).await;
+            let (revoked, _) = read_reply_and_pre(&mut cr, 4).await;
+            assert!(revoked.get("error").is_some() || revoked["result"]["status"] == "stale", "{revoked}");
+
+            set_peer_allow(&host, &["events", "baseline.read"]);
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"baseline.read","params":{
+                "baseline_id":baseline_id,"part":"active_items"
+            }})).await;
+            let (restored, _) = read_reply_and_pre(&mut cr, 5).await;
+            assert_eq!(restored["result"]["status"], "stale", "old handle revived after regrant: {restored}");
+            drop((cw, cr));
+            task.await.unwrap();
+        }).await;
+}
+
+#[tokio::test]
+async fn p0_revoking_events_invalidates_existing_baseline_even_when_read_is_granted() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model":"faux/echo", "plugins":{"permissions":{"enabled":false}}, "peer":{"allow":["events.subscribe","baseline.read"]}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session":true}),
+                no_user_plugins: true,
+            }).await.unwrap();
+            seed_private_baseline(&host);
+            let (mut cr, mut cw, task, sid) = open_test_conn(&host, false, 1 << 20).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{
+                "session_id":sid,"session_epoch":"old-epoch","last_seq":0
+            }})).await;
+            let (reply, _) = read_reply_and_pre(&mut cr, 2).await;
+            assert_eq!(reply["result"]["mode"], "baseline", "{reply}");
+            let snapshot = rpc_read(&mut cr).await;
+            let baseline_id = snapshot["params"]["baseline_id"].as_str().unwrap().to_owned();
+
+            set_peer_allow(&host, &["baseline.read"]);
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{
+                "baseline_id":baseline_id,"part":"entries"
+            }})).await;
+            let (revoked, _) = read_reply_and_pre(&mut cr, 3).await;
+            assert!(!revoked.to_string().contains("PRIVATE_ENTRY_TEXT"), "revoked baseline leaked a page: {revoked}");
+            assert!(revoked.get("error").is_some() || revoked["result"]["status"] == "stale", "{revoked}");
+            set_peer_allow(&host, &["events.subscribe", "baseline.read"]);
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"baseline.read","params":{
+                "baseline_id":baseline_id,"part":"entries"
+            }})).await;
+            let (restored, _) = read_reply_and_pre(&mut cr, 4).await;
+            assert_eq!(restored["result"]["status"], "stale", "old handle revived after regrant: {restored}");
+            drop((cw, cr));
+            task.await.unwrap();
+        }).await;
+}
+
+#[tokio::test]
+async fn p0_revoking_events_blocks_already_queued_private_events_and_lag_snapshot() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "peer": { "allow": ["events", "baseline.read"] }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            seed_private_baseline(&host);
+
+            let (mut cr, mut cw, task, _sid) = open_test_conn(&host, false, 4 * 1024 * 1024).await;
+            // Emit a non-status event (caches `Some(true)` in ConsumerSlot.decisions) then immediately revoke `events`
+            // before the event pump runs.
+            host.kernel
+                .event_log()
+                .admit_json("notice", json!({ "level": "info", "text": "QUEUED_BEFORE_REVOKE" }))
+                .await
+                .unwrap();
+            set_peer_allow(&host, &[]);
+
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 2, "method": "status.get", "params": {} })).await;
+            let (status_reply, pre) = read_reply_and_pre(&mut cr, 2).await;
+            assert!(status_reply.get("error").is_none(), "{status_reply}");
+            let leaked = pre.iter().any(|m| m.to_string().contains("QUEUED_BEFORE_REVOKE"));
+            assert!(!leaked, "revoked peer received pre-revoke queued event: {pre:?}");
+
+            // Overflow the ring after revocation to force a `Lagged` re-anchor snapshot; it must exclude
+            // private queue/entry state and withhold any `baseline_id`.
+            for i in 0..=(mare_kernel::SESSION_LOG_CAPACITY + 64) {
+                host.kernel
+                    .event_log()
+                    .admit_json("notice", json!({ "level": "info", "text": format!("lag-{i}") }))
+                    .await
+                    .unwrap();
+            }
+            tokio::task::yield_now().await;
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 3, "method": "status.get", "params": {} })).await;
+            let (status2, pre2) = read_reply_and_pre(&mut cr, 3).await;
+            assert!(status2.get("error").is_none(), "{status2}");
+            let snap = pre2
+                .iter()
+                .find(|m| m["method"] == "snapshot")
+                .unwrap_or_else(|| panic!("expected re-anchor snapshot after lag: {pre2:?}"));
+            let raw_snap = snap.to_string();
+            assert!(
+                !raw_snap.contains("PRIVATE_QUEUE_TEXT") && !raw_snap.contains("PRIVATE_ENTRY_TEXT"),
+                "lag re-anchor snapshot after revocation leaked private content: {raw_snap}"
+            );
+            assert!(
+                snap["params"].get("baseline_id").is_none(),
+                "revoked peer must not receive a paging handle on lag re-anchor: {snap}"
+            );
+            assert!(snap["params"]["parts"].as_array().is_some_and(Vec::is_empty), "{snap}");
+
+            drop((cw, cr));
+            task.await.unwrap();
+        })
+        .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn baseline_is_stale_after_idle_expiry_with_injected_clock() {
     tokio::task::LocalSet::new()

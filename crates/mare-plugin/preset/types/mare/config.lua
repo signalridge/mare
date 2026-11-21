@@ -334,7 +334,6 @@ function mare.config_origin() end
 ---@field source? mare.OptionSource
 ---@field description? string
 ---@field type? string
----@field deprecated? boolean
 ---@field sensitive boolean
 ---@field redacted boolean
 

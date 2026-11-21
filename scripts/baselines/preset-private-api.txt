@@ -38,7 +38,7 @@ crates/mare-config/preset/config_api_validate.lua:mare._plugin_failed:4
 crates/mare-config/preset/config_api_validate.lua:mare._plugin_schemas:1
 crates/mare-config/preset/config_api_validate.lua:mare._validate_options:1
 crates/mare-config/preset/config_api_validate.lua:mare._warn:1
-crates/mare-config/preset/config_api_validate.lua:mare._warnings:2
+crates/mare-config/preset/config_api_validate.lua:mare._warnings:1
 crates/mare-config/preset/config_introspect.lua:mare._plugin_defaults:4
 crates/mare-config/preset/config_introspect.lua:mare._plugin_schemas:6
 crates/mare-config/preset/config_introspect.lua:mare._resolve_config_key:1

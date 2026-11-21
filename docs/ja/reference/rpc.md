@@ -2288,7 +2288,7 @@ with `mode = "baseline"`, and immediately after `lagged` when a live cursor is e
 | `session_id` | `string \| null` |  |  |
 | `session_epoch` | `string` | はい |  |
 | `seq` | `integer ≥ 0` | はい | Ring tail sequence number `S` at the moment of the non-yielding cut; following events start at `S + 1`. |
-| `baseline_id` | `string` | はい | Opaque handle for paging `parts` via `baseline.read`. |
+| `baseline_id` | `string \| null` |  | Opaque handle for paging `parts` via `baseline.read`. |
 | `retained` | `object` |  | Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions). (default `{}`) |
 | `parts` | `string[]` |  | Baseline parts available to page via `baseline.read` (e.g. `["entries", "active_items"]`). (default `[]`) |
 

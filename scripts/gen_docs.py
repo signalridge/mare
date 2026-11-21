@@ -75,7 +75,6 @@ STRINGS = {
         "zh": ("选项", "类型", "默认值", "说明"),
         "ja": ("オプション", "型", "既定値", "説明"),
     },
-    "options.deprecated": {"en": "Deprecated", "zh": "已废弃", "ja": "非推奨"},
     "options.invocation": {
         "en": "Invocation only",
         "zh": "仅限单次调用",
@@ -354,7 +353,7 @@ table.sort(names)
 for _, name in ipairs(names) do
   local o = mare.options[name]
   local ty = type(o.type) == "table" and table.concat(o.type, " or ") or tostring(o.type)
-  local flag = o.deprecated and "deprecated" or (o.invocation_only and "invocation" or "")
+  local flag = o.invocation_only and "invocation" or ""
   io.write(table.concat({ name, ty, o.default ~= nil and show(o.default) or "", flag, ((o.desc or ""):gsub("[\t\n]", " ")) }, "\t"), "\n")
 end
 """
@@ -377,9 +376,7 @@ def gen_options(lua: str, lang: str) -> str:
     ]
     for line in dump.splitlines():
         name, ty, default, flag, desc = line.split("\t")
-        if flag == "deprecated":
-            desc = f"**{STRINGS['options.deprecated'][lang]}.** {desc}"
-        elif flag == "invocation":
+        if flag == "invocation":
             desc = f"**{STRINGS['options.invocation'][lang]}.** {desc}"
         out.append(
             f"| `{name}` | {cell(ty)} | {('`' + cell(default) + '`') if default else ''} | {cell(desc)} |"

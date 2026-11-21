@@ -19,11 +19,8 @@ pub async fn scope<F: Future>(grant: Grant, f: F) -> F::Output {
 }
 
 /// Run `f` acting for exactly `grant`: a peer's (`Some`) or the host's (`None`), even inside a
-/// peer's scope. Unlike [`inherit`], `None` here sheds the surrounding scope. Only the kernel's
-/// cordis host uses it (`mare-kernel` `lua_env/cordis_host.rs`): a callback runs with the rights
-/// of whoever registered it, not of whoever triggers it (batch-10 §2.7.1); and `mare-kernel`
-/// `plugins/hooks.lua` registers a remote policy hook under host authority after the connection
-/// contract guard checks admission. Not reachable from plugins.
+/// peer's scope. Unlike [`inherit`], `None` here sheds the surrounding scope. Callbacks run with
+/// the rights of whoever registered them, not of whoever triggers them (batch-10 §2.7.1).
 pub async fn act_for<F: Future>(grant: Option<Grant>, f: F) -> F::Output {
     GRANT.scope(grant, f).await
 }

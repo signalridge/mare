@@ -24,7 +24,7 @@ mod resources;
 mod source;
 
 pub use bytecode::{compile_cached, loader_prune, loader_prune_if_due, loader_prune_if_due_at, loader_reset};
-pub use dispatch::baseline::{BASELINE_IDLE_TIMEOUT, BASELINE_PAGE_MAX_BYTES};
+pub use dispatch::baseline::{BASELINE_IDLE_TIMEOUT, BASELINE_PAGE_MAX_BYTES, BaselineAccess};
 pub use dispatch::bus::{HostOn, HostVoter};
 pub use dispatch::contracts;
 pub use dispatch::events::recent_events;
@@ -200,7 +200,9 @@ impl Kernel {
     }
 
     pub fn set_config(&self, t: serde_json::Value) {
-        *self.0.config.lock().unwrap() = t;
+        *self.0.config.lock().unwrap() = t.clone();
+        self.release_unauthorized_baselines(&t);
+        self.0.event_log.clear_all_cursor_decisions();
         self.taps_changed();
     }
 

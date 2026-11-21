@@ -24,18 +24,13 @@ fn failure(kind: &str, message: impl Into<String>) -> proto::RpcError {
 /// session grants the exact operation name; `primary` methods are never grantable to peers.
 fn allowed_on(conn: &Conn, host: &Host, service: &str, method: &str, access: &str) -> bool {
     if conn.is_owner() {
-        return conn.is_remote_admin() || !super::access::withheld_for_non_admin_contract(service, method);
+        return conn.is_remote_admin_on(host) || !super::access::withheld_for_non_admin_contract(service, method);
     }
     match access {
         "peer_default" => true,
         "peer" => conn.granted_on(host, &format!("{service}.{method}")),
         _ => false,
     }
-}
-
-fn allowed(conn: &Conn, service: &str, method: &str, access: &str) -> bool {
-    let host = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
-    allowed_on(conn, &host, service, method, access)
 }
 
 /// May this connection perform contract operation `service.method` on `host`?
@@ -49,9 +44,12 @@ pub(super) fn permits_on(conn: &Conn, host: &Host, service: &str, method: &str) 
 }
 
 /// This connection's grant, for work it starts indirectly.
-pub(super) fn grant(conn: &Rc<Conn>) -> mare_shared::authority::Grant {
+pub(super) fn grant(conn: &Rc<Conn>, host: &Arc<Host>) -> mare_shared::authority::Grant {
     let conn = Rc::downgrade(conn);
-    Rc::new(move |service, method, access| conn.upgrade().is_some_and(|conn| allowed(&conn, service, method, access)))
+    let host = Arc::downgrade(host);
+    Rc::new(move |service, method, access| {
+        conn.upgrade().zip(host.upgrade()).is_some_and(|(conn, host)| allowed_on(&conn, &host, service, method, access))
+    })
 }
 
 /// The remote operations this connection may call, as `service.method` names.
@@ -467,23 +465,42 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         .and_then(J::as_str)
         .filter(|s| !s.trim().is_empty())
         .and_then(|sid| conn.rpc.manager.session(sid).ok());
-    let spec = named_rt
+    let baseline_target = (service == "baseline" && method == "read")
+        .then(|| obj.and_then(|o| o.get("baseline_id")).and_then(J::as_str).and_then(|id| conn.baseline_host(id)))
+        .flatten();
+    let spec = baseline_target
         .as_ref()
-        .and_then(|rt| rt.host.kernel.service_method(service, method))
+        .and_then(|(host, _)| host.kernel.service_method(service, method))
+        .or_else(|| {
+            named_rt
+                .as_ref()
+                .and_then(|rt| rt.host.kernel.service_method(service, method))
+                .filter(spec_accepts_session_id)
+        })
         .or_else(|| anchor.kernel.service_method(service, method))
         .ok_or_else(|| failure("method_not_found", format!("unknown method `{service}.{method}`")))?;
-    let perm_host = named_rt.as_ref().map_or(&anchor, |r| &r.host);
+    let session_rt = spec_accepts_session_id(&spec).then_some(named_rt).flatten();
+    let workspace_rt = if spec.scope == mare_kernel::contracts::Scope::Workspace {
+        obj.and_then(|o| o.get("cwd")).and_then(J::as_str).and_then(|cwd| resolve_workspace_host(conn, cwd).ok())
+    } else {
+        None
+    };
+    let perm_host = baseline_target
+        .as_ref()
+        .map(|(host, _)| host)
+        .or_else(|| workspace_rt.as_ref().or(session_rt.as_ref()).map(|r| &r.host))
+        .unwrap_or(&anchor);
     if !allowed_on(conn, perm_host, service, method, spec.access_name()) {
         if conn.is_remote_transport() {
             tracing::warn!(
                 target: "mare::web_audit",
                 conn_id = conn.id.0,
                 operation = %format!("{service}.{method}"),
-                remote_admin = conn.is_remote_admin(),
+                remote_admin = conn.is_remote_admin_on(perm_host),
                 "remote service call denied"
             );
         }
-        let msg = if conn.is_owner() && !conn.is_remote_admin() {
+        let msg = if conn.is_owner() && !conn.is_remote_admin_on(perm_host) {
             format!("`{service}.{method}` requires remote_admin")
         } else {
             format!("`{service}.{method}` is not allowed on this connection")
@@ -495,7 +512,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             target: "mare::web_audit",
             conn_id = conn.id.0,
             operation = %format!("{service}.{method}"),
-            remote_admin = conn.is_remote_admin(),
+            remote_admin = conn.is_remote_admin_on(perm_host),
             "remote primary service call"
         );
     }
@@ -516,7 +533,14 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         }
         let parsed: HookSubscribeScope =
             serde_json::from_value(arguments.clone()).map_err(|err| invalid(&err.to_string()))?;
-        validate_registration_scope(conn, parsed.scope, parsed.session_id.as_deref()).await?;
+        let scope = validate_registration_scope(conn, parsed.scope, parsed.session_id.as_deref()).await?;
+        if matches!(scope, ResolvedRegistrationScope::All) {
+            for rt in resolve_registration_targets(conn, &scope)? {
+                if !allowed_on(conn, &rt.host, service, method, spec.access_name()) {
+                    return Err(failure("denied", "`hooks.subscribe` requires remote_admin"));
+                }
+            }
+        }
     }
     let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
     match spec.scope {
@@ -531,12 +555,12 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             } else {
                 request_cancel()
             };
-            let target_host = if service == "session" && method == "get" {
-                named_rt.as_ref().map(|rt| &rt.host).unwrap_or(&anchor)
-            } else {
-                &anchor
-            };
-            let sid = named_rt
+            let target_host = baseline_target
+                .as_ref()
+                .map(|(host, _)| host)
+                .or_else(|| session_rt.as_ref().map(|rt| &rt.host))
+                .unwrap_or(&anchor);
+            let sid = session_rt
                 .as_ref()
                 .map(|rt| rt.session_id.clone())
                 .or_else(|| conn.rpc.default_session_id.borrow().clone())
@@ -553,7 +577,10 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             } else {
                 None
             };
-            let ctx_id = conn.ensure_session_ctx(&sid, target_host).await?;
+            let ctx_id = match baseline_target.as_ref() {
+                Some((_, ctx_id)) => *ctx_id,
+                None => conn.ensure_session_ctx(&sid, target_host).await?,
+            };
             let mut out = CALL_CONN
                 .scope(
                     Rc::downgrade(conn),
@@ -771,7 +798,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
                 let name = service["name"].as_str().unwrap_or_default().to_owned();
                 if let Some(methods) = service["methods"].as_object_mut() {
                     methods.retain(|method, spec| {
-                        allowed(conn, &name, method, spec["access"].as_str().unwrap_or_default())
+                        allowed_on(conn, &host, &name, method, spec["access"].as_str().unwrap_or_default())
                     });
                     if !methods.is_empty() {
                         list.push(service);
@@ -783,6 +810,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
         methods::SERVICES_REGISTER => {
             let definition: proto::services::RegisterParams = params_req(params).map_err(invalid)?;
             let scope = validate_registration_scope(conn, definition.scope, definition.session_id.as_deref()).await?;
+            if matches!(scope, ResolvedRegistrationScope::All) {
+                for rt in resolve_registration_targets(conn, &scope)? {
+                    if !conn.allowed_on(&rt.host, methods::SERVICES_REGISTER) {
+                        return Err(failure("denied", "`services.register` requires remote_admin"));
+                    }
+                }
+            }
             register(conn, &scope, definition).await.map_err(|error| invalid(error.to_string()))
         }
         methods::REGISTRATIONS_RELEASE => {

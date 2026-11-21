@@ -73,6 +73,8 @@ async fn retained_baselines_hide_values_registered_after_the_event_was_queued() 
                     None,
                     &|name| name == "status/changed",
                     Default::default(),
+                    true,
+                    Some(std::sync::Arc::new(|_| true)),
                 )
                 .unwrap();
             let snapshot = snapshot.expect("new subscription requires a baseline");
@@ -89,6 +91,8 @@ async fn retained_baselines_hide_values_registered_after_the_event_was_queued() 
                     sub.cursor.id(),
                     &|name| name == "status/changed",
                     Default::default(),
+                    true,
+                    Some(std::sync::Arc::new(|_| true)),
                 )
                 .unwrap()
                 .expect("active cursor can be reanchored");

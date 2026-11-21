@@ -1,6 +1,7 @@
 //! Non-yielding baseline snapshot cut, registry, and paged `baseline.read` lifecycle (`SPEC §5.8.3`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Duration;
 
 use mare_protocol::{BaselineReadStale, BaselineSnapshotParams, SubscribeMode};
@@ -19,6 +20,9 @@ pub const BASELINE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// well within single-message frame limits (`PEER_MAX_LINE`).
 pub const BASELINE_PAGE_MAX_BYTES: usize = 512 * 1024;
 
+/// A connection's live permission to page a baseline from this kernel's effective config.
+pub type BaselineAccess = Arc<dyn Fn(&Json) -> bool + Send + Sync>;
+
 struct BaselinePart {
     page: Function,
     release: Option<Function>,
@@ -32,6 +36,7 @@ pub(crate) struct BaselineEntry {
     session_epoch: String,
     parts: BTreeMap<String, BaselinePart>,
     last_touched: Instant,
+    access: BaselineAccess,
 }
 
 fn release_parts(parts: impl IntoIterator<Item = BaselinePart>) {
@@ -56,9 +61,9 @@ pub(crate) struct BaselineRegistry {
 }
 
 impl BaselineRegistry {
-    fn next_baseline_id(&mut self) -> String {
+    fn next_baseline_id(&mut self, session_epoch: &str) -> String {
         self.next_id += 1;
-        format!("bl-{}", self.next_id)
+        format!("bl-{session_epoch}-{}", self.next_id)
     }
 
     fn remove_by_id(&mut self, baseline_id: &str) -> Option<BaselineEntry> {
@@ -107,12 +112,19 @@ impl BaselineRegistry {
         ids.into_iter().filter_map(|id| self.remove_by_id(&id)).collect()
     }
 
+    fn remove_unauthorized(&mut self, config: &Json) -> Vec<BaselineEntry> {
+        let ids: Vec<String> =
+            self.by_id.iter().filter(|(_, e)| !(e.access)(config)).map(|(id, _)| id.clone()).collect();
+        ids.into_iter().filter_map(|id| self.remove_by_id(&id)).collect()
+    }
+
     fn drain_all(&mut self) -> Vec<BaselineEntry> {
         self.active_by_conn_session.clear();
         self.by_id.drain().map(|(_, e)| e).collect()
     }
 }
 
+#[derive(Default)]
 struct CutParts {
     part_names: Vec<String>,
     parts: BTreeMap<String, BaselinePart>,
@@ -204,6 +216,7 @@ impl Kernel {
         anchor: BaselineAnchor,
         cut: CutParts,
         extra_retained: BTreeMap<String, Json>,
+        page_access: Option<BaselineAccess>,
     ) -> BaselineSnapshotParams {
         let mut retained = BTreeMap::new();
         retained.insert("events".to_string(), Json::Object(anchor.retained.into_iter().collect()));
@@ -214,11 +227,11 @@ impl Kernel {
             retained.insert(k, v);
         }
 
-        let part_names = cut.part_names;
-        let baseline_id = {
+        let mut part_names = cut.part_names;
+        let baseline_id = if let Some(access) = page_access.filter(|access| access(&self.config())) {
             let now = Instant::now();
             let mut reg = self.0.baselines.lock().unwrap_or_else(|e| e.into_inner());
-            let baseline_id = reg.next_baseline_id();
+            let baseline_id = reg.next_baseline_id(&anchor.session_epoch);
             let entry = BaselineEntry {
                 baseline_id: baseline_id.clone(),
                 owner_ctx,
@@ -226,13 +239,26 @@ impl Kernel {
                 session_epoch: anchor.session_epoch.clone(),
                 parts: cut.parts,
                 last_touched: now,
+                access,
             };
             let released = reg.install(entry, now, |t| self.0.event_log.current_epoch_for_target(t));
             drop(reg);
             for old in released {
                 old.release_hooks();
             }
-            baseline_id
+            Some(baseline_id)
+        } else {
+            let old = {
+                let mut reg = self.0.baselines.lock().unwrap_or_else(|e| e.into_inner());
+                let id = reg.active_by_conn_session.get(&(owner_ctx, target)).cloned();
+                id.and_then(|id| reg.remove_by_id(&id))
+            };
+            if let Some(old) = old {
+                old.release_hooks();
+            }
+            release_parts(cut.parts.into_values());
+            part_names.clear();
+            None
         };
 
         BaselineSnapshotParams {
@@ -259,6 +285,8 @@ impl Kernel {
         wake: Option<std::sync::Arc<Notify>>,
         retain_filter: &dyn Fn(&str) -> bool,
         extra_retained: BTreeMap<String, Json>,
+        include_state: bool,
+        page_access: Option<BaselineAccess>,
     ) -> mlua::Result<(SubscribeCursorOutcome, Option<BaselineSnapshotParams>)> {
         let needs_baseline = self.0.event_log.will_need_baseline(&target, requested_epoch, last_seq, live_only);
         if !needs_baseline {
@@ -267,7 +295,7 @@ impl Kernel {
             return Ok((outcome, None));
         }
 
-        let cut = self.run_baseline_spi_cuts()?;
+        let cut = if include_state { self.run_baseline_spi_cuts()? } else { CutParts::default() };
         let (outcome, session_id, events_retained) = self.0.event_log.subscribe_cursor_with_retained(
             target.clone(),
             requested_epoch,
@@ -288,11 +316,12 @@ impl Kernel {
             seq: outcome.seq.saturating_sub(1),
             retained: events_retained,
         };
-        let snapshot = self.build_snapshot(owner_ctx, target, anchor, cut, extra_retained);
+        let snapshot = self.build_snapshot(owner_ctx, target, anchor, cut, extra_retained, page_access);
         Ok((outcome, Some(snapshot)))
     }
 
     /// Re-cut a new baseline and atomically re-anchor an evicted live cursor to `S' + 1`.
+    #[allow(clippy::too_many_arguments)]
     pub fn reanchor_with_baseline(
         &self,
         owner_ctx: u64,
@@ -300,17 +329,19 @@ impl Kernel {
         cursor_id: u64,
         retain_filter: &dyn Fn(&str) -> bool,
         extra_retained: BTreeMap<String, Json>,
+        include_state: bool,
+        page_access: Option<BaselineAccess>,
     ) -> mlua::Result<Option<BaselineSnapshotParams>> {
         if self.0.event_log.current_epoch_for_target(&target).is_none() {
             self.0.event_log.advance_cursor_to_tail(cursor_id);
             return Ok(None);
         }
-        let cut = self.run_baseline_spi_cuts()?;
+        let cut = if include_state { self.run_baseline_spi_cuts()? } else { CutParts::default() };
         let Some(anchor) = self.0.event_log.reanchor_cursor_at_tail(cursor_id, retain_filter) else {
             release_parts(cut.parts.into_values());
             return Ok(None);
         };
-        Ok(Some(self.build_snapshot(owner_ctx, target, anchor, cut, extra_retained)))
+        Ok(Some(self.build_snapshot(owner_ctx, target, anchor, cut, extra_retained, page_access)))
     }
 
     /// Core read path shared by JSON and Lua exports: returns `Ok(None)` when stale, or
@@ -328,6 +359,7 @@ impl Kernel {
                 message: "baseline_id and part must be non-empty strings".to_string(),
             }));
         }
+        let config = self.config();
         let now = Instant::now();
         let page_fn = {
             let mut reg = self.0.baselines.lock().unwrap_or_else(|e| e.into_inner());
@@ -340,7 +372,8 @@ impl Kernel {
             let expired = now.saturating_duration_since(entry.last_touched) >= BASELINE_IDLE_TIMEOUT;
             let current_epoch = self.0.event_log.current_epoch_for_target(&entry.target);
             let epoch_changed = current_epoch.as_deref() != Some(entry.session_epoch.as_str());
-            if expired || epoch_changed {
+            let unauthorized = !(entry.access)(&config);
+            if expired || epoch_changed || unauthorized {
                 let removed = reg.remove_by_id(baseline_id);
                 drop(reg);
                 if let Some(removed) = removed {
@@ -401,6 +434,23 @@ impl Kernel {
 
     pub fn release_baselines_for_owner(&self, owner_ctx: u64) {
         let removed = self.0.baselines.lock().unwrap_or_else(|e| e.into_inner()).remove_owner(owner_ctx);
+        for entry in removed {
+            entry.release_hooks();
+        }
+    }
+
+    pub fn owns_baseline(&self, owner_ctx: u64, baseline_id: &str) -> bool {
+        self.0
+            .baselines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_id
+            .get(baseline_id)
+            .is_some_and(|entry| entry.owner_ctx == owner_ctx)
+    }
+
+    pub(crate) fn release_unauthorized_baselines(&self, config: &Json) {
+        let removed = self.0.baselines.lock().unwrap_or_else(|e| e.into_inner()).remove_unauthorized(config);
         for entry in removed {
             entry.release_hooks();
         }

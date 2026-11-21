@@ -917,9 +917,6 @@
                   "null"
                 ]
               },
-              "deprecated": {
-                "type": "boolean"
-              },
               "sensitive": {
                 "type": "boolean",
                 "default": false
@@ -4036,7 +4033,10 @@
         },
         "baseline_id": {
           "description": "Opaque handle for paging `parts` via `baseline.read`.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "retained": {
           "description": "Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions).",
@@ -4055,8 +4055,7 @@
       },
       "required": [
         "session_epoch",
-        "seq",
-        "baseline_id"
+        "seq"
       ]
     },
     "dropped": {

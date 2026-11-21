@@ -272,8 +272,8 @@ pub(crate) async fn serve_with_io<R>(
         }
     }
     if !is_owner
-        && super::access::events_stream_allowed(&conn)
         && let Ok(rt) = rpc.default_session()
+        && super::access::events_stream_allowed(&conn, &rt.host)
         && let Ok(ctx_id) = conn.ensure_session_ctx(&rt.session_id, &rt.host).await
     {
         let filter = conn.default_filter.borrow().clone();
@@ -433,8 +433,8 @@ pub(crate) async fn serve_with_io<R>(
                     // a request that reaches the plugin tree waits out a reload in progress, so it
                     // never runs against a tree half reloaded (the kernel's reload barrier; the
                     // whole Host::reload_all holds it); cancelling the request ends the wait
-                    let agent_work = super::access::AGENT_WORK.contains(&method.as_str())
-                        || envelope::is_agent_service_work(&method, &params);
+                    let agent_work = super::access::AGENT_WORK.contains(&method.as_str());
+                    let target = super::request_target_host(&c, &method, &params);
                     let settled = envelope::reload_settled(&c, &method, &params, cancel.clone());
                     let request = REQUEST_CANCEL.scope(cancel, async {
                         settled.await?;
@@ -446,7 +446,7 @@ pub(crate) async fn serve_with_io<R>(
                             Err(e) => (Err(e), Vec::new()),
                         }
                     } else {
-                        match mare_shared::authority::scope(super::services::grant(&c), request).await {
+                        match mare_shared::authority::scope(super::services::grant(&c, &target), request).await {
                             Ok((res, acts)) => (res, acts),
                             Err(e) => (Err(e), Vec::new()),
                         }

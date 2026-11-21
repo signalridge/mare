@@ -382,6 +382,13 @@ impl EventLog {
         }
     }
 
+    pub(crate) fn clear_all_cursor_decisions(&self) {
+        let mut st = self.lock();
+        for c in &mut st.consumers {
+            c.decisions.clear();
+        }
+    }
+
     fn close_cursor(&self, consumer_id: u64) {
         let mut st = self.lock();
         if let Some(pos) = st.consumers.iter().position(|c| c.id == consumer_id) {

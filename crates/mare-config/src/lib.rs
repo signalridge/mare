@@ -11,7 +11,7 @@ pub mod state;
 pub mod trust;
 pub mod versioned_json;
 
-pub use options_gen::{CORE_OPTIONS, DEPRECATED_OPTIONS};
+pub use options_gen::CORE_OPTIONS;
 
 /// `mare-config`-owned persistence artifacts (SPEC §3.6.1, M5 R6).
 pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[mare_shared::artifact::Artifact {
@@ -98,7 +98,7 @@ pub fn env_overrides() -> Vec<(String, Value)> {
 }
 
 /// Syntax problems in the `MARE_<OPTION>` layer (values that look like JSON but do not parse).
-/// Option names, types and deprecations use the shared Lua registry checker during evaluation.
+/// Option names and types use the shared Lua registry checker during evaluation.
 pub fn env_warnings() -> Vec<String> {
     CORE_OPTIONS
         .iter()
@@ -248,31 +248,6 @@ mod tests {
         let mut listed = CORE_OPTIONS.to_vec();
         listed.sort_unstable();
         assert_eq!(listed, registered);
-    }
-
-    /// The deprecated list matches the registry's `deprecated = true` entries.
-    #[test]
-    fn deprecated_options_match_the_registry() {
-        let start = CONFIG_API.find("mare.options = mare.options").expect("registry");
-        let open = start + CONFIG_API[start..].find('{').expect("registry open");
-        let body = &CONFIG_API[open..];
-        let body = &body[..body.find("\n}\n").expect("registry end")];
-        let mut marked: Vec<&str> = Vec::new();
-        let mut current: Option<&str> = None;
-        for l in body.lines().skip(1) {
-            if let Some((k, _)) = l.strip_prefix("\t\t").and_then(|s| s.split_once(" = {"))
-                && k.chars().all(|c| c.is_ascii_lowercase() || c == '_')
-            {
-                current = Some(k);
-            }
-            if l.contains("deprecated = true")
-                && let Some(k) = current
-            {
-                marked.push(k);
-            }
-        }
-        marked.sort_unstable();
-        assert_eq!(marked, DEPRECATED_OPTIONS);
     }
 
     /// `MARE_SESSION_*` is what the host injects into child processes (SPEC §3.6 part two.6):

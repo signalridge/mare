@@ -236,13 +236,32 @@ async fn handle(
     if !has_method(method)
         && let Some((service, operation)) = method.split_once('.')
         && {
-            let target_host = p
+            let baseline_host = (service == "baseline" && operation == "read")
+                .then(|| {
+                    p.as_ref()
+                        .and_then(|v| v.get("baseline_id"))
+                        .and_then(J::as_str)
+                        .and_then(|id| conn.baseline_host(id).map(|(h, _)| h))
+                })
+                .flatten();
+            let named_host = p
                 .as_ref()
                 .and_then(|v| v.get("session_id"))
                 .and_then(J::as_str)
+                .filter(|s| !s.trim().is_empty())
                 .and_then(|sid| conn.rpc.manager.session(sid).ok())
                 .map(|rt| rt.host.clone());
-            target_host.as_deref().unwrap_or(anchor.as_ref()).kernel.service_method(service, operation).is_some()
+            baseline_host
+                .as_deref()
+                .and_then(|h| h.kernel.service_method(service, operation))
+                .or_else(|| {
+                    named_host
+                        .as_deref()
+                        .and_then(|h| h.kernel.service_method(service, operation))
+                        .filter(spec_accepts_session_id)
+                })
+                .or_else(|| anchor.kernel.service_method(service, operation))
+                .is_some()
         }
     {
         if !conn.initialized.get() {
@@ -257,8 +276,9 @@ async fn handle(
         return Ok(value);
     }
     // peer socket (SPEC §5.11) or restricted remote_admin=false owner (SPEC §5.13)
-    if !conn.allowed(method) {
-        if conn.is_owner() && !conn.is_remote_admin() {
+    let target_host = request_target_host(conn, method, p);
+    if !conn.allowed_on(&target_host, method) {
+        if conn.is_owner() && !conn.is_remote_admin_on(&target_host) {
             if conn.is_remote_transport() {
                 tracing::warn!(
                     target: "mare::web_audit",
@@ -281,7 +301,7 @@ async fn handle(
             target: "mare::web_audit",
             conn_id = conn.id.0,
             method = %method,
-            remote_admin = conn.is_remote_admin(),
+            remote_admin = conn.is_remote_admin_on(&target_host),
             "remote protocol call"
         );
     }
@@ -484,6 +504,13 @@ async fn handle(
         methods::TOOLS_REGISTER => {
             let tp: proto::ToolsRegisterParams = params_req(p).map_err(invalid)?;
             let scope = validate_registration_scope(conn, tp.scope, tp.session_id.as_deref()).await?;
+            if matches!(scope, ResolvedRegistrationScope::All) {
+                for rt in resolve_registration_targets(conn, &scope)? {
+                    if !conn.allowed_on(&rt.host, methods::TOOLS_REGISTER) {
+                        return Err(proto::RpcError::coded("denied", "`tools.register` requires remote_admin"));
+                    }
+                }
+            }
             let ids = register_tools_batch(conn, &scope, tp.tools).await?;
             Ok(serde_json::to_value(proto::ToolsRegisterResult { ids }).unwrap_or_else(|_| ok()))
         }
