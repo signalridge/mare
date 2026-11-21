@@ -188,7 +188,6 @@ async fn ordinary_auth_writers_serialize_after_an_inflight_refresh_owner() {
     }).await
 }
 
-#[cfg(debug_assertions)]
 #[tokio::test]
 async fn cancelled_oauth_lock_waiter_never_dispatches_a_refresh() {
     local(async {
@@ -204,7 +203,7 @@ async fn cancelled_oauth_lock_waiter_never_dispatches_a_refresh() {
         let h = codex_host(&mut env, &server).await;
         exec(&h, WRITE_LOGIN).await;
         let lock_path = eval::<String>(&h, "return mare.paths.auth..'.lock'").await;
-        let contended = mare_binding::filelock::testing::watch_contended(std::path::Path::new(&lock_path));
+        let contended = mare_shared::private::testing::watch_contended(std::path::Path::new(&lock_path));
         exec(
             &h,
             r#"

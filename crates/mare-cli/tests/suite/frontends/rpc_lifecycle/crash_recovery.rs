@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(unix)]
 #[test]
 fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     let home = tempfile::tempdir().unwrap();
@@ -135,7 +134,6 @@ fn hold_turn_at_request_ready(rpc: &mut RpcClient, sid: &str, text: &str, allow:
     held.unwrap()
 }
 
-#[cfg(unix)]
 #[test]
 fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and_preserves_newer_queue() {
     let home = tempfile::tempdir().unwrap();
@@ -249,7 +247,6 @@ return {{
     rpc.wait_exit();
 }
 
-#[cfg(unix)]
 #[test]
 fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
     let home = tempfile::tempdir().unwrap();
@@ -329,7 +326,6 @@ return {{
     rpc.wait_exit();
 }
 
-#[cfg(unix)]
 #[test]
 fn rpc_sigkill_during_final_publish_callback_preserves_committed_queue_state() {
     let home = tempfile::tempdir().unwrap();
@@ -415,7 +411,6 @@ return {{
     rpc.wait_exit();
 }
 
-#[cfg(unix)]
 #[test]
 fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_retry() {
     let home = tempfile::tempdir().unwrap();

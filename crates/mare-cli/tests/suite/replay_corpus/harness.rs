@@ -387,14 +387,11 @@ pub(super) fn verify_resume_request_history(
 }
 
 /// Child stderr may contain encoded or otherwise unrecognizable credentials.
-pub(super) fn redact_key(_s: &str, _key: &str) -> String {
-    "[child stderr suppressed]".to_string()
-}
+pub(super) const SUPPRESSED_CHILD_STDERR: &str = "[child stderr suppressed]";
 
 #[cfg(test)]
 mod record_guard_tests {
     use super::*;
-    use base64::Engine as _;
 
     fn valid_cassette() -> Value {
         let interaction = serde_json::json!({
@@ -469,18 +466,6 @@ mod record_guard_tests {
     }
 
     #[test]
-    fn recording_diagnostics_do_not_expose_encoded_fake_key() {
-        // Codex oauth/error_tests.rs:57 checks plain and JSON-escaped credentials.
-        let key = "fake key+/=record-123";
-        let form = "fake%20key%2B%2F%3Drecord-123";
-        let encoded = base64::engine::general_purpose::STANDARD.encode(key);
-        let diagnostic = redact_key(&format!("raw={key}; form={form}; base64={encoded}"), key);
-        for secret in [key, form, encoded.as_str()] {
-            assert!(!diagnostic.contains(secret), "record diagnostic exposed a fake credential");
-        }
-    }
-
-    #[test]
     fn replay_history_diagnostic_does_not_echo_untrusted_call_id() {
         let secret = "fake-call-id-secret-123";
         let body = serde_json::json!({ "messages": [
@@ -502,9 +487,10 @@ mod record_guard_tests {
         const STAGE: &str = "MARE_TEST_RECORD_DIAGNOSTIC_STAGE";
         const SECRET: &str = "fake-record-child-secret-123";
         const ENCODED: &str = "ZmFrZS1yZWNvcmQtY2hpbGQtc2VjcmV0LTEyMw==";
+        const FORM: &str = "fake%2Drecord%2Dchild%2Dsecret%2D123";
         match std::env::var(STAGE).ok().as_deref() {
             Some("emit") => {
-                println!("{SECRET}");
+                println!("{SECRET} {FORM}");
                 eprintln!("{ENCODED}");
                 std::process::exit(42);
             }
@@ -523,9 +509,11 @@ mod record_guard_tests {
                     .await
                     .unwrap();
                 assert!(output.status.success(), "diagnostic wrapper failed");
+                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "diagnostic wrapper ran no test");
                 let diagnostic =
                     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-                for secret in [SECRET, ENCODED] {
+                assert!(diagnostic.contains("recording child failed"), "missing failure diagnostic");
+                for secret in [SECRET, ENCODED, FORM] {
                     assert!(!diagnostic.contains(secret), "child output exposed a fake credential");
                 }
             }

@@ -52,11 +52,6 @@ symbol = "testing"
 condition = '#[cfg(any(debug_assertions, test, feature = "test-support"))]'
 test_feature = "test-support"
 
-[[seam]]
-file = "crates/mare-binding/src/filelock.rs"
-symbol = "testing"
-condition = "#[cfg(any(debug_assertions, test))]"
-
 [faux]
 file = "crates/mare-plugin/src/loader.rs"
 symbol = "FAUX"

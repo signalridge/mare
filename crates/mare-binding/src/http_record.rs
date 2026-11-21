@@ -223,25 +223,17 @@ fn redact_url(url: &str) -> String {
 /// and token shapes in strings or other text.
 /// Keeps unredacted formatting, escaping raw invalid UTF-8 bytes for JSON, and reports redactions.
 fn redact_body(body: &[u8], content_type: Option<&str>) -> (String, bool) {
-    use mare_shared::redact::{redact_json, redact_str, sensitive_form_key};
+    use mare_shared::redact::{is_form_content_type, redact_form_field, redact_json, redact_str};
     let text = String::from_utf8_lossy(body).into_owned();
-    if content_type.is_some_and(|ct| {
-        ct.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/x-www-form-urlencoded")
-    }) {
+    if is_form_content_type(content_type) {
         let mut changed = false;
         let mut form = String::with_capacity(body.len());
         for (index, field) in body.split(|byte| *byte == b'&').enumerate() {
             if index > 0 {
                 form.push('&');
             }
-            let Some((key, value)) = url::form_urlencoded::parse(field).next() else { continue };
-            let redacted_key = redact_str(&key);
-            let redacted_value = if sensitive_form_key(&key) || redacted_key != key.as_ref() {
-                REDACTED.to_string()
-            } else {
-                redact_str(&value)
-            };
-            if redacted_key != key.as_ref() || redacted_value != value.as_ref() {
+            let Some((redacted_key, redacted_value, field_changed)) = redact_form_field(field) else { continue };
+            if field_changed {
                 changed = true;
                 let mut field = url::form_urlencoded::Serializer::new(String::new());
                 field.append_pair(&redacted_key, &redacted_value);

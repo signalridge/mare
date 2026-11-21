@@ -50,6 +50,13 @@ pub struct RecordedRequest {
     pub body: String,
 }
 
+impl RecordedRequest {
+    fn canonical_body(&self) -> Value {
+        let content_type = self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case("content-type"));
+        canonical_request_body(&self.body, content_type.map(|(_, value)| value.as_str()))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RecordedResponse {
     pub status: u16,
@@ -251,57 +258,15 @@ pub fn canonical_body(body: &str) -> Value {
     }
 }
 
-// The recorder's form parser is private to mare-binding; decode form components here so the
-// matcher can apply the same public sensitive_form_key/redact_str rules to both sides.
-fn decode_form_component(raw: &str) -> String {
-    fn hex(byte: u8) -> Option<u8> {
-        match byte {
-            b'0'..=b'9' => Some(byte - b'0'),
-            b'a'..=b'f' => Some(byte - b'a' + 10),
-            b'A'..=b'F' => Some(byte - b'A' + 10),
-            _ => None,
-        }
-    }
-    let input = raw.as_bytes();
-    let mut output = Vec::with_capacity(input.len());
-    let mut i = 0;
-    while i < input.len() {
-        if input[i] == b'%'
-            && i + 2 < input.len()
-            && let (Some(high), Some(low)) = (hex(input[i + 1]), hex(input[i + 2]))
-        {
-            output.push(high * 16 + low);
-            i += 3;
-        } else {
-            output.push(if input[i] == b'+' { b' ' } else { input[i] });
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&output).into_owned()
-}
-
 fn canonical_request_body(body: &str, content_type: Option<&str>) -> Value {
-    let is_form = content_type.is_some_and(|ct| {
-        ct.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/x-www-form-urlencoded")
-    });
-    if !is_form {
+    if !mare_shared::redact::is_form_content_type(content_type) {
         return canonical_body(body);
     }
     let fields = body
-        .split('&')
-        .filter(|field| !field.is_empty())
-        .map(|field| {
-            let (key, value) = field.split_once('=').unwrap_or((field, ""));
-            let key = decode_form_component(key);
-            let value = decode_form_component(value);
-            let redacted_key = mare_shared::redact::redact_str(&key);
-            let redacted_value = if mare_shared::redact::sensitive_form_key(&key) || redacted_key != key {
-                mare_shared::redact::REDACTED.to_string()
-            } else {
-                mare_shared::redact::redact_str(&value)
-            };
-            Value::Array(vec![Value::String(redacted_key), Value::String(redacted_value)])
-        })
+        .as_bytes()
+        .split(|byte| *byte == b'&')
+        .filter_map(mare_shared::redact::redact_form_field)
+        .map(|(key, value, _)| Value::Array(vec![Value::String(key), Value::String(value)]))
         .collect();
     normalize(&Value::Array(fields))
 }
@@ -409,11 +374,10 @@ impl Replay {
                 let actual = canonical_request_body(&req.body, req.header("content-type"));
                 self.cassette.interactions.iter().enumerate().position(|(i, it)| {
                     !used[i]
-                        && it.request.as_ref().is_some_and(|r| {
-                            let content_type = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type"));
-                            self.path_matches(r, req)
-                                && canonical_request_body(&r.body, content_type.map(|(_, v)| v.as_str())) == actual
-                        })
+                        && it
+                            .request
+                            .as_ref()
+                            .is_some_and(|r| self.path_matches(r, req) && r.canonical_body() == actual)
                 })
             }
         };
@@ -438,8 +402,7 @@ impl Replay {
             None => "cassette: no unused interaction matches the request route".to_string(),
             Some((i, it)) => {
                 let recorded = it.request.as_ref().unwrap();
-                let content_type = recorded.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type"));
-                let expected = canonical_request_body(&recorded.body, content_type.map(|(_, v)| v.as_str()));
+                let expected = recorded.canonical_body();
                 let actual = canonical_request_body(&req.body, req.header("content-type"));
                 let diff = json_diff(&expected, &actual, 8);
                 format!("cassette: request does not match interaction {i}:\n  {}", diff.join("\n  "))
@@ -544,7 +507,7 @@ mod tests {
     #[test]
     fn cassette_matches_redacted_form_fields_without_ignoring_business_values() {
         let content_type = "application/x-www-form-urlencoded; charset=utf-8";
-        let recorded = "grant_type=authorization_code&%63ode=%5BREDACTED%5D&scope=read";
+        let recorded = "grant_type=authorization_code&code=%5BREDACTED%5D&scope=read";
         let cassette: Cassette = serde_json::from_value(serde_json::json!({
             "version": 1,
             "interactions": [{

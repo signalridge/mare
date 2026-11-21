@@ -226,14 +226,11 @@ def _scan_rust_scopes_to_target(
     stmt_cfgs: list[str] = []
     paren_depth = 0
     bracket_depth = 0
-    last_non_ws = ""
 
     def at_target() -> bool:
         if line > target_line:
             return True
-        if line == target_line and target_col is not None and col >= target_col:
-            return True
-        return False
+        return line == target_line and target_col is not None and col >= target_col
 
     def advance(count: int = 1) -> None:
         nonlocal i, line, col
@@ -319,7 +316,6 @@ def _scan_rust_scopes_to_target(
                     advance(len(closing))
                     break
                 advance()
-            last_non_ws = '"'
             continue
 
         # Normal string literal "..."
@@ -337,7 +333,6 @@ def _scan_rust_scopes_to_target(
                     escape = True
                 elif c == '"':
                     break
-            last_non_ws = '"'
             continue
 
         # Char literal '...' (avoid lifetimes like 'a)
@@ -349,7 +344,6 @@ def _scan_rust_scopes_to_target(
                 advance()
             if i < n and text[i] == "'":
                 advance()
-            last_non_ws = "'"
             continue
 
         # Attribute #[...] or #![...]
@@ -363,7 +357,6 @@ def _scan_rust_scopes_to_target(
                     scope_stack[-1].append(pred)
                 else:
                     pending_attrs.append(pred)
-            last_non_ws = "]"
             continue
 
         # cfg!(...) macro
@@ -379,14 +372,12 @@ def _scan_rust_scopes_to_target(
             if not preceded_by_op and not followed_by_cmp:
                 stmt_cfgs.append(pred)
                 header_cfgs.append(pred)
-            last_non_ws = ")"
             continue
 
         if ch == "|" and i + 1 < n and text[i + 1] == "|":
             stmt_cfgs.clear()
             header_cfgs.clear()
             advance(2)
-            last_non_ws = "|"
             continue
 
         if ch == "(":
@@ -413,8 +404,6 @@ def _scan_rust_scopes_to_target(
             header_cfgs = []
             stmt_cfgs = []
 
-        if not ch.isspace():
-            last_non_ws = ch
         advance()
 
     return scope_stack, pending_attrs, stmt_cfgs
@@ -436,9 +425,7 @@ def has_debug_assertions_guard(
             return True
     if any(_cfg_excludes_release(p, test_feature) for p in pending_attrs):
         return True
-    if any(_cfg_excludes_release(p, test_feature) for p in stmt_cfgs):
-        return True
-    return False
+    return any(_cfg_excludes_release(p, test_feature) for p in stmt_cfgs)
 
 
 def _test_feature_is_dev_only(root: pathlib.Path, rel: str, feature: str) -> bool:
@@ -1294,10 +1281,10 @@ class SeamSelfTests(unittest.TestCase):
 
     def test_adjacent_unrelated_fn_and_stmt_cfg_fail(self):
         for body in (
-            "#[cfg(debug_assertions)]\nfn helper() {}\n\n"
-            'fn f() {\n    let _ = std::env::var("MARE_TEST_OK");\n}\n',
-            "fn f() {\n    #[cfg(debug_assertions)]\n    let _x = 1;\n"
-            '    let _ = std::env::var("MARE_TEST_OK");\n}\n',
+            ("#[cfg(debug_assertions)]\nfn helper() {}\n\n"
+             'fn f() {\n    let _ = std::env::var("MARE_TEST_OK");\n}\n'),
+            ("fn f() {\n    #[cfg(debug_assertions)]\n    let _x = 1;\n"
+             '    let _ = std::env::var("MARE_TEST_OK");\n}\n'),
             'fn f() {\n    let _ = cfg!(debug_assertions);\n    let _ = std::env::var("MARE_TEST_OK");\n}\n',
             'fn f() {\n    let _ = !cfg!(debug_assertions) && std::env::var("MARE_TEST_OK").is_ok();\n}\n',
             'fn f() {\n    if cfg!(debug_assertions) == false {\n        let _ = std::env::var("MARE_TEST_OK");\n    }\n}\n',
@@ -1379,6 +1366,26 @@ class SeamSelfTests(unittest.TestCase):
                 '[package]\nname = "b"\n[features]\nexpose = ["a/test-support"]\n', encoding="utf-8"
             )
             self.assertTrue(check_inventory(root), "production features must not forward test support")
+            owner = root / "crates" / "a" / "Cargo.toml"
+            consumer = root / "crates" / "b" / "Cargo.toml"
+            workspace = root / "Cargo.toml"
+            valid_owner = '[package]\nname = "a"\n[features]\ntest-support = []\n'
+            valid_consumer = '[package]\nname = "b"\n[dev-dependencies]\na = { path = "../a", features = ["test-support"] }\n'
+            cases = [
+                ("workspace dependency", workspace, '[workspace.dependencies]\na = { path = "crates/a", features = ["test-support"] }\n'),
+                ("build dependency", consumer, '[package]\nname = "b"\n[build-dependencies]\na = { path = "../a", features = ["test-support"] }\n'),
+                ("target dependency", consumer, '[package]\nname = "b"\n[target.\'cfg(windows)\'.dependencies]\na = { path = "../a", features = ["test-support"] }\n'),
+                ("default feature", owner, valid_owner + 'default = ["test-support"]\n'),
+                ("forwarded default feature", consumer, '[package]\nname = "b"\n[features]\ndefault = ["a?/test-support"]\n'),
+            ]
+            for label, manifest, content in cases:
+                with self.subTest(activation=label):
+                    owner.write_text(valid_owner, encoding="utf-8")
+                    consumer.write_text(valid_consumer, encoding="utf-8")
+                    workspace.write_text("", encoding="utf-8")
+                    manifest.write_text(content, encoding="utf-8")
+                    errors = check_inventory(root)
+                    self.assertTrue(any("test feature test-support is not restricted" in error for error in errors), errors)
 
     def test_symbol_seam_cfg_any_debug_assertions_test(self):
         with tempfile.TemporaryDirectory() as tmp:
