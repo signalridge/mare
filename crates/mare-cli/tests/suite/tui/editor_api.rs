@@ -403,6 +403,39 @@ async fn init_reload_removes_swallow_context_before_the_next_key() {
 }
 
 #[tokio::test]
+async fn slash_reload_removes_init_swallow_context_and_restores_typing() {
+    local(async {
+        let env = TestEnv::new().await;
+        let init_path = env.config_dir().join("init.lua");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            &init_path,
+            r#"mare.keymap.context("editor.init_swallow", {
+                parent = "editor", swallow_printable = true, active = true
+            })"#,
+        )
+        .unwrap();
+        let mut t = Term::in_env(env, json!([]), json!({}), json!({}), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str("blocked");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "", "the init context must swallow printable keys");
+
+        std::fs::write(&init_path, "").unwrap();
+        // Paste is a terminal event and remains available even when printable keys are swallowed.
+        t.vt.paste("/reload");
+        assert_eq!(t.vt.editor_text(), "/reload");
+        // A cursor key ends the terminal's post-paste Enter guard without a timed wait.
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("reload completion", |s| s.contains("Reloaded ") && s.contains("plugin(s)")).await;
+        t.vt.type_str("restored");
+        assert_eq!(t.vt.editor_text(), "restored", "the first keys after /reload must reach the editor");
+    })
+    .await
+}
+
+#[tokio::test]
 async fn completion_service_method_withdraws_source_on_reload() {
     local(async {
         let env = TestEnv::new().await;

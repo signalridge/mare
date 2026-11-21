@@ -31,6 +31,12 @@ async fn agents_lists_a_sub_agent_and_enter_opens_its_live_view() {
         t.until("its conversation", |s| s.contains("mapping the crate")).await;
         // the header names the view's own keys from the keymap (`ui.transcript(…, { keys })`)
         t.until("the view's keys", |s| s.contains("Esc list · Alt+←/Alt+→ agent · Ctrl+T close")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Escape returns to the agents list", |s| s.contains("sessions (/resume)") && s.contains("explorer"))
+            .await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return mare.ui.transcript_title()").await, None);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the agent view reopens", |s| s.contains("mapping the crate") && s.contains("Esc list")).await;
         exec(&t.vt.host, r#"mare.keymap.set("transcript", "<Esc>", false); mare.keymap.set("transcript", "<C-b>", "agents.back")"#).await;
         t.until("a rebind follows", |s| s.contains("Ctrl+B list")).await;
         exec(&t.vt.host, r#"SAY("found the hint row")"#).await;

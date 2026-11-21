@@ -2,6 +2,108 @@
 
 use super::*;
 
+/// Codex textarea.rs:3560-3573: shifted delete keys retain normal character deletion.
+#[tokio::test]
+async fn shifted_delete_keys_reach_the_editor() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str("abc");
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::SHIFT);
+        assert_eq!(t.vt.editor_text(), "ac", "Shift+Backspace deletes before the cursor");
+        t.vt.type_str("b");
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.key(KeyCode::Delete, Modifiers::SHIFT);
+        assert_eq!(t.vt.editor_text(), "ac", "Shift+Delete deletes after the cursor");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn double_bang_backspace_leaves_each_shell_level() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str("!!");
+        assert_eq!(t.vt.editor_text(), "!!");
+        t.until("private shell prompt", |s| s.contains("Shell command, output kept out of the context")).await;
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "!");
+        t.until("single-bang shell prompt", |s| s.contains("! Shell command")).await;
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "");
+        t.until("normal input prompt", |s| s.contains("Ask mare")).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn backslash_enter_continues_the_input_without_submitting() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str("first line\\");
+        let ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "first line\n");
+        t.vt.type_str("second line");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "first line\nsecond line");
+        assert!(!t.vt.busy());
+        assert_eq!(t.vt.turns_ended(), ended);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn select_vim_count_is_consumed_after_movement_and_paging() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function()
+                local items = {}
+                for i = 1, 20 do items[i] = ("item%02d"):format(i) end
+                COUNT_RESULT = { mare.ui.select({ title = "CountSelect", items = items, vim = true }) }
+            end)"#,
+        )
+        .await;
+        t.until("counted select", |s| s.contains("CountSelect")).await;
+        t.key(KeyCode::Char('2'), Modifiers::NONE);
+        t.key(KeyCode::Char('j'), Modifiers::NONE);
+        t.key(KeyCode::Char('j'), Modifiers::NONE);
+        t.key(KeyCode::Char('3'), Modifiers::NONE);
+        t.key(KeyCode::PageDown, Modifiers::NONE);
+        t.key(KeyCode::Char('j'), Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("counted select closes", |s| !s.contains("CountSelect")).await;
+        assert_eq!(eval::<Option<i64>>(&t.vt.host, "return COUNT_RESULT and COUNT_RESULT[1]").await, Some(15));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn configured_freeform_description_is_isolated_from_returned_tool_definitions() {
+    local(async {
+        let config = json!({ "tool_descriptions": { "apply_patch": "user patch description" } });
+        let t = Term::with(json!([]), config, 80, 24).await;
+        expose(&t.vt.host);
+        let (first, again): (String, String) = eval(
+            &t.vt.host,
+            r#"local definition = assert(T:get("apply_patch"))
+               local first = definition.freeform.description
+               definition.freeform.description = "changed by caller"
+               return first, T:get("apply_patch").freeform.description"#,
+        )
+        .await;
+        assert_eq!(first, "user patch description");
+        assert_eq!(again, first, "mutating a returned freeform table must not alter the registered tool");
+    })
+    .await
+}
+
 #[tokio::test]
 async fn typing_shows_in_the_input_box_and_submit_streams_the_answer() {
     local(async {

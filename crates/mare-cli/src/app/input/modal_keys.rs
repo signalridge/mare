@@ -417,11 +417,8 @@ impl App {
             self.pending_prefix = None;
             self.modal = self.modal_stack.pop();
         } else {
-            let vis = filter_items(items, filter);
-            *selected = skip_unselectable(items, &vis, (*selected).min(vis.len().saturating_sub(1)), true);
-            if *selected != prev_selected || *tab != prev_tab {
-                *preview_scroll = 0;
-            }
+            // The key handler clears a consumed count after the action returns.
+            self.finish_select_key(prev_selected, prev_tab, true);
         }
         Some(true)
     }
