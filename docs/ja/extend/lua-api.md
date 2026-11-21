@@ -442,24 +442,25 @@
 | `ctx.session:delete(session_id)` | Permanently delete a saved inactive session (and its child agent sessions) by id, unique prefix, or path. |
 | `ctx.session:fork(opts)` | Create a new session forked from an active or saved session (optionally before an item). |
 | `ctx.session:get(session_id)` | Fetch one session snapshot by id, unique prefix, or path. |
-| `ctx.session:get_item(opts)` | Read one session entry by opaque item_id (inline or UTF-8 chunked) with optional neighbors. |
+| `ctx.session:get_item(opts)` | Read one semantic item by session_id and item_id, inline or UTF-8 chunked, with optional neighbors. |
 | `ctx.session:label_item(label, opts)` | Set or clear a label on a session entry (defaults to the current leaf). |
 | `ctx.session:list(opts)` | List saved sessions in the index, newest first. |
-| `ctx.session:list_items(opts)` | List journal items of the open session, optionally filtered by branch, entry types, order, or limit. |
+| `ctx.session:list_items(opts)` | List semantic items of the open session, optionally filtered by branch, item type, or order. |
 | `ctx.session:list_records(kind, opts)` | List custom plugin records of the given kind in the open session. |
 | `ctx.session:load(opts)` | Load an existing session by session_id, unique prefix, name, or (for primary) path. |
 | `ctx.session:rewind(opts)` | Move the active session leaf back before an item (optionally summarizing or restoring files). |
 | `ctx.session:search(opts)` | Full-text and metadata search across persisted and live sessions in the active workspace. |
-| `ctx.session:search_items(opts)` | Search matching entries inside one session under workspace policy. |
+| `ctx.session:search_items(opts)` | Search matching semantic items inside one session under workspace policy. |
 | `ctx.session:snapshot(opts)` | Create a persisted fork snapshot of an active or saved session without changing the active session target or cancelling running turns. |
 | `ctx.session:trace(session_id)` | Trace ancestor and descendant session lineage under workspace policy. |
-| `ctx.session:trace_item(opts)` | Trace compaction surface and replacement links for one session entry. |
+| `ctx.session:trace_item(opts)` | Trace the containing entry and compaction surface for one semantic item. |
 | `ctx.session:unarchive(session_id)` | Restore an archived session (and its child agent sessions) by id, unique prefix, or path. |
 | `ctx.session:update(name, opts)` | Rename the open session (optionally guarded by expected_revision) and return its Session snapshot. |
 | `ctx.session:record(kind, data, opts)` | A plugin's own record ({type="custom", kind, data}); outside the message tree. When `opts.sync` is true, creates the session file if needed, flushes and fsyncs before returning, and refuses disabled, read-only or unstable sessions. |
 | `ctx.session:records(kind, opts)` |  |
 | `ctx.session:commit_step(record, messages, opts)` | Commit one model step's `agent/step-state` record and its validated context disclosure messages atomically (used by the agent's step participants). |
 | `ctx.session:set_sandbox_mode(spec)` | Switch this session's sandbox policy: logged in the session, effective from the next call, restored on resume (emits `sandbox/changed {policy}`). |
+| `ctx.session:add_workspace_dirs(dirs)` | Atomically validate, persist, and publish additional workspace directories (and extend `workspace-write` sandbox writable roots when active). |
 | `ctx.session:set_default_sandbox_mode(spec)` | Optional permissions integration: retain the configured default policy used by a new session or by a resumed session with no sandbox/mode record. This does not change the current policy. |
 | `ctx.session:info()` | `ephemeral`: `--no-session` — nothing is persisted, no resume, no crash recovery (SPEC §5.1) `readonly`: a read-only view; `unstable`: its end still moved on the re-read (SPEC §3.6) `planned`: where the file is or will be (fixed per session, before the first message); `generation`: a new opaque value whenever a session is loaded or replaced; `session_epoch`: the current event stream epoch (rotates on create/load/fork/switch); `children_dir`: directory containing this session service's agents/ tree; `resume_error`: why -c / --resume found nothing at startup (headless exits 1 on it) `crashed`: the run that last wrote this resumed session never closed it cleanly (no `{type="state", state="closed"}` after its last "running" marker, SPEC §3.6 part four) |
 | `ctx.session:available()` | Whether the session store can be used now (the commands' "session" availability): false under `--no-session`, in a child agent and during a persistence fault, with the reason ("without a saved session (--no-session)", "in a child agent", ...). |
@@ -548,7 +549,7 @@
 | `ctx.theme:cancel_preview()` | End the current preview. |
 | `ctx.theme:get()` | The active theme snapshot. |
 | `ctx.theme:list()` | Installed and registered themes, sorted by name. |
-| `ctx.theme:preview(name)` | Preview a theme. Affects rendering only, never the preference; ends with its caller. |
+| `ctx.theme:preview(theme)` | Preview a theme. Affects rendering only, never the preference; ends with its caller. |
 | `ctx.theme:register(definition)` | Register a theme owned by the caller. Duplicate or invalid definitions fail without changing state; releasing the registration removes only it, and releasing the selected theme restores auto. |
 | `ctx.theme:register_override(layer_id, styles)` | An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement. |
 | `ctx.theme:select(theme, opts)` | Validate, optionally save atomically, then publish the selection. save defaults to false (process only); init.lua still wins on the next start. |
@@ -1196,9 +1197,13 @@
 | `mare.store.index_rebuild()` | Re-derive every row from the session files in one transaction (order and resume checkpoints kept). Returns the row count. |
 | `mare.store.index_notice()` | Why the index had to be rebuilt in this process (a damaged file or a schema version change), once; nil when it wasn't or the reason was handed out. |
 | `mare.store.file_contains(path, query)` |  |
-| `mare.store.search_sessions(opts, execution)` | Cwd-scoped policy-bound history, ONLY in tool execution context. Cwd comes from the call. Directory and each candidate must satisfy frozen read policy; denied metadata is omitted. No host index. Native session/agents-run containers only, never attachments or links. At most 10000 readable files/directories, nesting 32; headers &lt;=64 KiB. Selected raw snapshots &lt;=32 MiB total / 8 MiB each. Exceeding a budget is QUERY_BUDGET_EXCEEDED, never silent omission. Session/time filters run on authorized headers first, so a narrowed retry can fit the budget. Message text literal FTS5 phrase (unicode61), 1..512 chars (or title_query); query syntax remains inert data. Match-count descending, text-length ascending, time descending, stable id/seq tiebreaks; each session returns its strongest event. Each page has &lt;=20 hits. Opaque cursor binds corpus generation, query and filters; any observed corpus change rejects old cursors as stale. incomplete marks skipped sources. |
+| `mare.store.project_items(entries)` | Project session journal entries to message and tool-call items; control records are omitted. |
+| `mare.store.search_sessions(opts, execution)` | Cwd-scoped policy-bound history, ONLY in tool execution context. Cwd comes from the call. Directory and each candidate must satisfy frozen read policy; denied metadata is omitted. No host index. Native session/agents-run containers only, never attachments or links. At most 10000 readable files/directories, nesting 32; headers &lt;=64 KiB. Selected raw snapshots &lt;=32 MiB total / 8 MiB each. Exceeding a budget is QUERY_BUDGET_EXCEEDED, never silent omission. Session/time filters run on authorized headers first, so a narrowed retry can fit the budget. Message text literal FTS5 phrase (unicode61), 1..512 chars (or title_query); query syntax remains inert data. Match-count descending, text-length ascending, time descending, stable id/seq tiebreaks; each session returns its strongest event. Pages default to 20 results. Opaque cursor binds corpus generation, query and filters; any observed corpus change rejects old cursors as stale. incomplete marks skipped sources. |
 | `mare.store.search_events(opts, execution)` | Same authority/bounds/generation as search_sessions; all matching events in one session. seq is the zero-based position in the strict complete-entry snapshot (header is zero). text_offset is a Unicode character offset in the original flattened message text. |
+| `mare.store.search_items(opts, execution)` | Search semantic message and tool-call items in one session under the same history policy. |
 | `mare.store.read_event(opts, execution)` | Exact raw event at an opaque event_id from a hit, plus bounded neighbor summaries. before/after each 0..10. Single event &gt;64 KiB is refused inline (QUERY_EVENT_TOO_LARGE); pass offset/max_bytes for UTF-8 bounded chunked reads. Generation changes reject old event ids; missing/other-cwd/unreadable targets share errors. Does not load or switch sessions. No child-agent traversal. No persistent query cache. |
+| `mare.store.read_item(opts, execution)` | Read a semantic item in one authorized session; event tokens are not item IDs. |
+| `mare.store.trace_item(opts, execution)` | Trace the journal surface of a semantic item using its session-scoped ID. |
 | `mare.store.trace_session(opts, execution)` | Genuine persisted/live lineage from authorized V2 header.parent_session, never directory inference. Only visible headers enter the projection. An unavailable parent is an anonymous boundary, no hidden parent id/title/path. complete describes the known parent chain, not a global corpus. Max 1000 nodes / descendant depth 32; over-budget/cycles/source changes fail explicitly. |
 | `mare.store.trace_event(opts, execution)` | Event surface projection and lineage trace (compaction replacement chains, branch summaries, tool call/result links) for one event by event_id or (session_id, seq). |
 

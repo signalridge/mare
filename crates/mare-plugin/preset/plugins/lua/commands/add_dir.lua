@@ -18,6 +18,12 @@ return function(ctx, args)
 		return
 	end
 	local p = mare.fs.resolve(args)
+	local sess = ctx:get("session")
+	if sess and sess.add_workspace_dirs then
+		sess:add_workspace_dirs({ p })
+		ui.notify("Added to workspace: " .. p, "success")
+		return
+	end
 	local st = mare.fs.stat(p)
 	if not st or st.kind ~= "dir" then
 		error("not a directory: " .. args)

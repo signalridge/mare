@@ -3893,12 +3893,12 @@
         "durable": {
           "type": "boolean"
         },
-        "item_id": {
+        "record_id": {
           "type": "string"
         }
       },
       "required": [
-        "item_id",
+        "record_id",
         "durable"
       ],
       "type": "object"
@@ -4247,7 +4247,7 @@
     }
   },
   "session.get_item": {
-    "description": "Read one session entry by opaque item_id (inline or UTF-8 chunked) with optional neighbors.",
+    "description": "Read one semantic item by session_id and item_id, inline or UTF-8 chunked, with optional neighbors.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -4265,9 +4265,13 @@
         },
         "offset": {
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
+        "session_id",
         "item_id"
       ],
       "type": "object"
@@ -4281,21 +4285,117 @@
         "chunk_offset": {
           "type": "integer"
         },
-        "event": {},
         "generation": {
+          "type": "string"
+        },
+        "item": {
+          "additionalProperties": false,
+          "properties": {
+            "archived": {
+              "type": "boolean"
+            },
+            "availability": {
+              "type": "string"
+            },
+            "call": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "call_id": {
+              "type": "string"
+            },
+            "created_at": {
+              "type": "integer"
+            },
+            "entry_id": {
+              "type": "string"
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "message": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "parent_entry_id": {
+              "type": "string"
+            },
+            "position": {
+              "additionalProperties": false,
+              "properties": {
+                "seq": {
+                  "type": "integer"
+                },
+                "text_offset": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "seq",
+                "text_offset"
+              ],
+              "type": "object"
+            },
+            "rank": {
+              "additionalProperties": false,
+              "properties": {
+                "document_length": {
+                  "type": "integer"
+                },
+                "match_count": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "match_count",
+                "document_length"
+              ],
+              "type": "object"
+            },
+            "result_entry_id": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "snippet": {
+              "type": "string"
+            },
+            "surface": {
+              "type": "string"
+            },
+            "timestamp": {},
+            "title": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "user_message",
+                "assistant_message",
+                "tool_call",
+                "custom"
+              ],
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "item_id",
+            "entry_id",
+            "type"
+          ],
+          "type": "object"
+        },
+        "item_id": {
           "type": "string"
         },
         "neighbors": {
           "items": {
             "additionalProperties": false,
             "properties": {
-              "event_id": {
-                "type": "string"
-              },
-              "seq": {
-                "type": "integer"
-              },
-              "summary": {
+              "item_id": {
                 "type": "string"
               },
               "type": {
@@ -4303,10 +4403,8 @@
               }
             },
             "required": [
-              "event_id",
-              "seq",
-              "type",
-              "summary"
+              "item_id",
+              "type"
             ],
             "type": "object"
           },
@@ -4323,13 +4421,11 @@
         },
         "total_bytes": {
           "type": "integer"
-        },
-        "truncated": {
-          "type": "boolean"
         }
       },
       "required": [
         "session_id",
+        "item_id",
         "generation",
         "seq",
         "neighbors"
@@ -4385,10 +4481,14 @@
         "archived": {
           "type": "boolean"
         },
+        "cursor": {
+          "type": "string"
+        },
         "cwd": {
           "type": "string"
         },
         "limit": {
+          "minimum": 1,
           "type": "integer"
         },
         "loaded": {
@@ -4475,6 +4575,9 @@
             "type": "object"
           },
           "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
         }
       },
       "required": [
@@ -4484,7 +4587,7 @@
     }
   },
   "session.list_items": {
-    "description": "List journal items of the open session, optionally filtered by branch, entry types, order, or limit.",
+    "description": "List semantic items of the open session, optionally filtered by branch, item type, or order.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -4495,6 +4598,9 @@
           ],
           "type": "string"
         },
+        "cursor": {
+          "type": "string"
+        },
         "direction": {
           "enum": [
             "asc",
@@ -4503,6 +4609,7 @@
           "type": "string"
         },
         "limit": {
+          "minimum": 1,
           "type": "integer"
         },
         "types": {
@@ -4525,12 +4632,111 @@
       "properties": {
         "data": {
           "items": {
-            "additionalProperties": true,
+            "additionalProperties": false,
+            "properties": {
+              "archived": {
+                "type": "boolean"
+              },
+              "availability": {
+                "type": "string"
+              },
+              "call": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "call_id": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "integer"
+              },
+              "entry_id": {
+                "type": "string"
+              },
+              "item_id": {
+                "type": "string"
+              },
+              "message": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "parent_entry_id": {
+                "type": "string"
+              },
+              "position": {
+                "additionalProperties": false,
+                "properties": {
+                  "seq": {
+                    "type": "integer"
+                  },
+                  "text_offset": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "seq",
+                  "text_offset"
+                ],
+                "type": "object"
+              },
+              "rank": {
+                "additionalProperties": false,
+                "properties": {
+                  "document_length": {
+                    "type": "integer"
+                  },
+                  "match_count": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "match_count",
+                  "document_length"
+                ],
+                "type": "object"
+              },
+              "result_entry_id": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "snippet": {
+                "type": "string"
+              },
+              "surface": {
+                "type": "string"
+              },
+              "timestamp": {},
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "user_message",
+                  "assistant_message",
+                  "tool_call",
+                  "custom"
+                ],
+                "type": "string"
+              },
+              "updated_at": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "item_id",
+              "entry_id",
+              "type"
+            ],
             "type": "object"
           },
           "type": "array"
         },
         "leaf_id": {
+          "type": "string"
+        },
+        "next_cursor": {
           "type": "string"
         }
       },
@@ -4552,8 +4758,15 @@
           ],
           "type": "string"
         },
+        "cursor": {
+          "type": "string"
+        },
         "kind": {
           "type": "string"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
         },
         "session_id": {
           "type": "string"
@@ -4571,6 +4784,9 @@
         "data": {
           "items": {},
           "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
         }
       },
       "required": [
@@ -4850,6 +5066,10 @@
           },
           "type": "object"
         },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
         "query": {
           "type": "string"
         },
@@ -4880,13 +5100,7 @@
     "result": {
       "additionalProperties": false,
       "properties": {
-        "cursor": {
-          "type": "string"
-        },
-        "generation": {
-          "type": "string"
-        },
-        "hits": {
+        "data": {
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -4965,12 +5179,18 @@
           },
           "type": "array"
         },
+        "generation": {
+          "type": "string"
+        },
         "incomplete": {
           "type": "boolean"
+        },
+        "next_cursor": {
+          "type": "string"
         }
       },
       "required": [
-        "hits",
+        "data",
         "generation",
         "incomplete"
       ],
@@ -4978,7 +5198,7 @@
     }
   },
   "session.search_items": {
-    "description": "Search matching entries inside one session under workspace policy.",
+    "description": "Search matching semantic items inside one session under workspace policy.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -5069,6 +5289,10 @@
           },
           "type": "object"
         },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
         "query": {
           "type": "string"
         },
@@ -5105,13 +5329,7 @@
     "result": {
       "additionalProperties": false,
       "properties": {
-        "cursor": {
-          "type": "string"
-        },
-        "generation": {
-          "type": "string"
-        },
-        "hits": {
+        "data": {
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -5121,10 +5339,27 @@
               "availability": {
                 "type": "string"
               },
+              "call": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "call_id": {
+                "type": "string"
+              },
               "created_at": {
                 "type": "integer"
               },
-              "event_id": {
+              "entry_id": {
+                "type": "string"
+              },
+              "item_id": {
+                "type": "string"
+              },
+              "message": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "parent_entry_id": {
                 "type": "string"
               },
               "position": {
@@ -5159,6 +5394,9 @@
                 ],
                 "type": "object"
               },
+              "result_entry_id": {
+                "type": "string"
+              },
               "session_id": {
                 "type": "string"
               },
@@ -5173,6 +5411,12 @@
                 "type": "string"
               },
               "type": {
+                "enum": [
+                  "user_message",
+                  "assistant_message",
+                  "tool_call",
+                  "custom"
+                ],
                 "type": "string"
               },
               "updated_at": {
@@ -5180,22 +5424,26 @@
               }
             },
             "required": [
-              "session_id",
-              "event_id",
-              "title",
-              "snippet",
-              "position"
+              "item_id",
+              "entry_id",
+              "type"
             ],
             "type": "object"
           },
           "type": "array"
         },
+        "generation": {
+          "type": "string"
+        },
         "incomplete": {
           "type": "boolean"
+        },
+        "next_cursor": {
+          "type": "string"
         }
       },
       "required": [
-        "hits",
+        "data",
         "generation",
         "incomplete"
       ],
@@ -5410,20 +5658,21 @@
     }
   },
   "session.trace_item": {
-    "description": "Trace compaction surface and replacement links for one session entry.",
+    "description": "Trace the containing entry and compaction surface for one semantic item.",
     "params": {
       "additionalProperties": false,
       "properties": {
-        "event_id": {
+        "item_id": {
           "type": "string"
-        },
-        "seq": {
-          "type": "integer"
         },
         "session_id": {
           "type": "string"
         }
       },
+      "required": [
+        "session_id",
+        "item_id"
+      ],
       "type": "object"
     },
     "result": {
@@ -5441,11 +5690,11 @@
         "entry_id": {
           "type": "string"
         },
-        "event_id": {
-          "type": "string"
-        },
         "incomplete": {
           "type": "boolean"
+        },
+        "item_id": {
+          "type": "string"
         },
         "replaced_by": {
           "type": "integer"
@@ -5461,6 +5710,9 @@
             "type": "integer"
           },
           "type": "array"
+        },
+        "result_entry_id": {
+          "type": "string"
         },
         "role": {
           "type": "string"
@@ -5490,7 +5742,7 @@
       },
       "required": [
         "session_id",
-        "event_id",
+        "item_id",
         "seq",
         "type",
         "surface",
@@ -7067,12 +7319,12 @@
     "params": {
       "additionalProperties": false,
       "properties": {
-        "name": {
+        "theme": {
           "type": "string"
         }
       },
       "required": [
-        "name"
+        "theme"
       ],
       "type": "object"
     },

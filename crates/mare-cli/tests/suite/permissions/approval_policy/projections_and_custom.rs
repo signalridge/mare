@@ -173,9 +173,9 @@ async fn session_query_projects_registered_values_before_chunking() {
                 parameters = { type = "object" },
                 execute = function()
                     local hits = mare.store.search_events({ session_id = "proj-test", query = "remember" })
-                    assert(#hits.hits >= 1, "expected search hit")
-                    local event_id = hits.hits[1].event_id
-                    local snippet = hits.hits[1].snippet or ""
+                    assert(#hits.data >= 1, "expected search hit")
+                    local event_id = hits.data[1].event_id
+                    local snippet = hits.data[1].snippet or ""
                     assert(not snippet:find(secret, 1, true), "secret leaked in search_events snippet: " .. snippet)
                     local chunked = mare.store.read_event({ event_id = event_id, offset = 0, max_bytes = 256 })
                     assert(not chunked.chunk:find(secret, 1, true), "secret leaked in read_event chunk: " .. chunked.chunk)

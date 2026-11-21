@@ -50,6 +50,7 @@ fn acp_with_args(script: Value, extra_args: &[&str], envs: &[(&str, &str)]) -> (
     (rpc, home)
 }
 
+mod additional_dirs;
 mod cancel_and_validation;
 mod concurrent_sessions;
 mod core_and_media;

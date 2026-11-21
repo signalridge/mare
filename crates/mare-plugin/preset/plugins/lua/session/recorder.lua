@@ -87,18 +87,7 @@ return function(D)
 			return add(e, persist, sync, valid)
 		end, owner)
 		if ok and not S.preview then
-			local item_id = (type(committed_entry.id) == "string" and committed_entry.id ~= "" and committed_entry.id)
-				or mare.crypto.random_hex(8)
-			local item = {
-				id = item_id,
-				type = "custom",
-				kind = committed_entry.kind,
-				entry_id = committed_entry.id,
-				data = committed_entry.data,
-				entry = committed_entry,
-			}
-			ctx.bus:emit("item/started", { item_id = item_id, item = item })
-			ctx.bus:emit("item/completed", { item_id = item_id, status = "completed", item = item })
+			ctx.bus:emit("session/recorded", { entry = committed_entry })
 		end
 		return ok, err
 	end
@@ -116,9 +105,9 @@ return function(D)
 		opts = opts or {}
 		local sync = opts.sync == true
 		local persist = opts.persist == true
-		local item_id = D.store.new_id()
+		local record_id = D.store.new_id()
 		local ok, err = session.record(session, ctx, kind, data, {
-			id = item_id,
+			id = record_id,
 			sync = sync,
 			persist = persist,
 			session_id = S.id,
@@ -127,7 +116,7 @@ return function(D)
 		if not ok then
 			lib.fail("persist_failed", tostring(err or "session record write failed"))
 		end
-		return { item_id = item_id, durable = sync }
+		return { record_id = record_id, durable = sync }
 	end
 	--- Commit model-step state and already validated disclosure messages atomically.
 	function session.commit_step(_, _, record, messages, opts)
@@ -312,12 +301,15 @@ return function(D)
 		if branch ~= nil and branch ~= "current" and branch ~= "all" then
 			lib.fail("invalid_arguments", "branch must be `current` or `all`")
 		end
+		if branch ~= "current" then
+			D.history.ensure_full()
+		end
 		local rows, err = session.records(session, ctx, kind, { current = branch == "current" })
 		if not rows then
 			lib.fail("invalid_arguments", tostring(err))
 		end
 		local projected = mare.projection.project(rows, { preserve_invalid = true })
-		return { data = mare.json.array(projected) }
+		return D.page("session.list_records", opts or {}, projected, { kind = kind, branch = branch or "all" })
 	end
 	-- persist every agent message on the current branch
 	-- persistence barrier (SPEC §5.1): the agent asks before acting on a message (model

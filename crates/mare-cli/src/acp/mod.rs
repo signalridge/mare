@@ -534,6 +534,30 @@ async fn start_host(
     Ok(host)
 }
 
+async fn apply_additional_directories(host: &Host, dirs: &[PathBuf]) -> Result<(), AcpErr> {
+    if dirs.is_empty() {
+        return Ok(());
+    }
+    let dir_strings: Vec<String> = dirs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    if let Err(err) = call_service(host, "session", "add_workspace_dirs", vec![json!(dir_strings)]).await {
+        let msg = err.to_string();
+        let lower = msg.to_ascii_lowercase();
+        let acp_err = if lower.contains("sandbox_invalid_root")
+            || lower.contains("invalid")
+            || lower.contains("denied")
+            || lower.contains("symlink")
+            || lower.contains("protected")
+            || lower.contains("ceiling")
+        {
+            AcpErr::InvalidParams(msg)
+        } else {
+            AcpErr::Internal(msg)
+        };
+        return Err(acp_err.with_projector(host));
+    }
+    Ok(())
+}
+
 async fn finish_acp_session(
     manager: &std::rc::Rc<HostManager>,
     rt: &mare_host::SessionRuntime,
@@ -571,10 +595,6 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
     while let Some(req) = rx.recv().await {
         match req {
             Req::NewSession { cwd, additional_directories, mcp_servers, conn, reply } => {
-                if !additional_directories.is_empty() {
-                    let _ = reply.send(Err(AcpErr::InvalidParams("additionalDirectories is not supported".into())));
-                    continue;
-                }
                 let cwd = match resolve_cwd(&cwd, &opts.cwd) {
                     Ok(c) => c,
                     Err(e) => {
@@ -582,6 +602,14 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         continue;
                     }
                 };
+                let validated_dirs =
+                    match mare_binding::workspace::validate_additional_dirs(&cwd, &additional_directories) {
+                        Ok(dirs) => dirs,
+                        Err(e) => {
+                            let _ = reply.send(Err(AcpErr::InvalidParams(e)));
+                            continue;
+                        }
+                    };
                 let mcp = match translate_mcp_servers(&mcp_servers, &cwd) {
                     Ok(m) => m,
                     Err(e) => {
@@ -591,6 +619,15 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 };
                 match start_host(&opts, cwd, mcp, None, strict_config).await {
                     Ok(host) => {
+                        if reply.is_closed() {
+                            host.shutdown().await;
+                            continue;
+                        }
+                        if let Err(err) = apply_additional_directories(&host, &validated_dirs).await {
+                            host.shutdown().await;
+                            let _ = reply.send(Err(err));
+                            continue;
+                        }
                         let projector = mare_shared::wire_projection::hook(host.lua());
                         let rt = match manager.register_host(host, None, false).await {
                             Ok(rt) => rt,

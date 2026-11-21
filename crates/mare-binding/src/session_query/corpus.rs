@@ -19,6 +19,7 @@ pub(super) struct LiveRecord {
     pub id: String,
     pub header: Value,
     pub entries: Vec<Value>,
+    pub session_epoch: String,
 }
 
 #[derive(Clone)]
@@ -193,6 +194,9 @@ pub(super) fn validate_live(
 ) -> Vec<LiveRecord> {
     let mut out = Vec::new();
     for item in live_inputs {
+        if item.session_epoch.is_empty() {
+            continue;
+        }
         let p = Path::new(&item.path);
         if scope.policy.as_ref().is_some_and(|pol| !pol.can_read(p)) {
             continue;
@@ -211,7 +215,7 @@ pub(super) fn validate_live(
         if apply_step_boundary && let Some(bound) = item.step_boundary {
             entries.truncate(bound.max(1).min(entries.len()));
         }
-        out.push(LiveRecord { id, header, entries });
+        out.push(LiveRecord { id, header, entries, session_epoch: item.session_epoch.clone() });
     }
     out
 }

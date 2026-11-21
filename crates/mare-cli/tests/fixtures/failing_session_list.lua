@@ -103,7 +103,7 @@ return {
 				return { data = {} }
 			end,
 			add_record = function()
-				return { item_id = "r1", durable = false }
+				return { record_id = "r1", durable = false }
 			end,
 			list_records = function()
 				return { data = {} }
@@ -178,10 +178,10 @@ return {
 				return { entries = {}, message_count = 0 }
 			end,
 			search = function()
-				return { hits = {}, generation = "g0", incomplete = false }
+				return { data = {}, generation = "g0", incomplete = false }
 			end,
 			search_items = function()
-				return { hits = {}, generation = "g0", incomplete = false }
+				return { data = {}, generation = "g0", incomplete = false }
 			end,
 			get_item = function()
 				return {}

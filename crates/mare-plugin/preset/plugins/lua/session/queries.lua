@@ -5,6 +5,85 @@ return function(D)
 	local ctx, S, disabled, dir, session = D.ctx, D.S, D.disabled, D.dir, D.session
 	local path_to, ensure_full = D.history.path_to, D.history.ensure_full
 
+	-- A page token identifies one authorized view, not an authorization grant. Callers must
+	-- assemble and filter the current view before invoking this helper on every request.
+	function D.page(method, opts, rows, identity, extra_generation)
+		local lib = require("mare_lib")
+		local limit = opts.limit
+		if limit == nil then
+			limit = 20
+		end
+		if type(limit) ~= "number" or limit < 1 or limit % 1 ~= 0 then
+			lib.fail("invalid_arguments", "limit must be a positive integer")
+		end
+		local caller_owner = (ctx.host_internal and ctx.host_internal.caller_owner and ctx.host_internal:caller_owner())
+			or "host"
+		local binding = mare.crypto.sha256(mare.json.encode_strict({
+			method = method,
+			owner = caller_owner,
+			identity = identity,
+		}))
+		local row_hashes = {}
+		for _, row in ipairs(rows) do
+			row_hashes[#row_hashes + 1] = mare.crypto.sha256(mare.json.encode_strict(row))
+		end
+		local generation = mare.crypto.sha256(mare.json.encode_strict({
+			session_id = S.id or false,
+			generation = S.generation or false,
+			epoch = ctx.kernel:session_epoch(),
+			leaf_id = S.leaf or false,
+			rows = mare.crypto.sha256(table.concat(row_hashes)),
+			extra = extra_generation or false,
+		}))
+		local offset = 0
+		if opts.cursor ~= nil then
+			if type(opts.cursor) ~= "string" or #opts.cursor > 4096 then
+				lib.fail("invalid_arguments", "invalid session cursor")
+			end
+			local ok, raw = pcall(mare.crypto.base64url_decode, opts.cursor)
+			local decoded, token = false, nil
+			if ok and type(raw) == "string" then
+				decoded, token = pcall(mare.json.decode_lossless, raw)
+			end
+			if
+				not decoded
+				or type(token) ~= "table"
+				or token.version ~= 1
+				or type(token.method) ~= "string"
+				or type(token.binding) ~= "string"
+				or type(token.generation) ~= "string"
+				or type(token.offset) ~= "number"
+				or token.offset < 1
+				or token.offset % 1 ~= 0
+			then
+				lib.fail("invalid_arguments", "invalid session cursor")
+			end
+			if token.method ~= method or token.binding ~= binding or token.generation ~= generation then
+				lib.fail("stale_session", "session view changed; restart pagination")
+			end
+			if token.offset >= #rows then
+				lib.fail("invalid_arguments", "invalid session cursor position")
+			end
+			offset = token.offset
+		end
+		local data = mare.json.array({})
+		local last = offset + math.min(limit, #rows - offset)
+		for i = offset + 1, last do
+			data[#data + 1] = rows[i]
+		end
+		local result = { data = data }
+		if last < #rows then
+			result.next_cursor = mare.crypto.base64url_encode(mare.json.encode_strict({
+				version = 1,
+				method = method,
+				binding = binding,
+				generation = generation,
+				offset = last,
+			}))
+		end
+		return result
+	end
+
 	function session.info(_, _)
 		-- ephemeral (--no-session, SPEC §5.1): nothing is persisted, no crash recovery
 		return {
@@ -80,32 +159,31 @@ return function(D)
 				types_set[t] = true
 			end
 		end
-		local limit
-		if opts.limit ~= nil then
-			if type(opts.limit) ~= "number" or opts.limit < 1 or opts.limit % 1 ~= 0 then
-				lib.fail("invalid_arguments", "limit must be a positive integer")
-			end
-			limit = opts.limit
-		end
 		ensure_full()
-		local source = branch == "current" and (S.leaf and D.history.events_for(S.leaf) or {}) or S.list
+		local source = branch == "current" and (S.leaf and path_to(S.leaf) or {}) or S.list
+		local entries = mare.projection.project(source, { preserve_invalid = true })
+		local items = mare.store.project_items(mare.json.array(entries))
 		local out = {}
-		local n = #source
+		local n = #items
 		local start_i, stop_i, step_i = 1, n, 1
 		if direction == "desc" then
 			start_i, stop_i, step_i = n, 1, -1
 		end
 		for i = start_i, stop_i, step_i do
-			local e = source[i]
-			if not types_set or types_set[e.type] then
-				out[#out + 1] = e
-				if limit and #out >= limit then
-					break
-				end
+			local item = items[i]
+			if not types_set or types_set[item.type] then
+				out[#out + 1] = item
 			end
 		end
-		local projected = mare.projection.project(out, { preserve_invalid = true })
-		local res = { data = mare.json.array(projected) }
+		local types = false
+		if types_set then
+			types = mare.json.array({})
+			for kind in pairs(types_set) do
+				types[#types + 1] = kind
+			end
+			table.sort(types)
+		end
+		local res = D.page("session.list_items", opts, out, { branch = branch, types = types, direction = direction })
 		if type(S.leaf) == "string" and S.leaf ~= "" then
 			res.leaf_id = S.leaf
 		end
@@ -341,13 +419,6 @@ return function(D)
 				lib.fail("denied", "restricted callers cannot list sessions outside the current project")
 			end
 		end
-		local limit
-		if opts.limit ~= nil then
-			if type(opts.limit) ~= "number" or opts.limit < 1 or opts.limit % 1 ~= 0 then
-				lib.fail("invalid_arguments", "limit must be a positive integer")
-			end
-			limit = opts.limit
-		end
 		local warnings = {}
 		local function listed(path)
 			local rows, unsupported = mare.store.list(path)
@@ -391,13 +462,36 @@ return function(D)
 				end
 			end
 		end
+		local host_loaded = ctx.host_internal
+				and ctx.host_internal.loaded_sessions
+				and ctx.host_internal:loaded_sessions()
+			or nil
+		local loaded_map, loaded_snapshot = {}, {}
+		if type(host_loaded) == "table" then
+			for _, item in ipairs(host_loaded) do
+				if type(item) == "table" and type(item.session_id) == "string" and item.session_id ~= "" then
+					loaded_map[item.session_id] = true
+					loaded_snapshot[#loaded_snapshot + 1] = {
+						session_id = item.session_id,
+						session_epoch = item.session_epoch or false,
+					}
+				end
+			end
+			table.sort(loaded_snapshot, function(a, b)
+				return a.session_id < b.session_id
+			end)
+		elseif type(S.id) == "string" and S.id ~= "" then
+			loaded_map[S.id] = true
+			loaded_snapshot[1] = { session_id = S.id, session_epoch = ctx.kernel:session_epoch() }
+		end
 		local filtered = {}
 		for _, row in ipairs(out) do
 			local hdr = type(row.header) == "table" and row.header or {}
 			local idx = (type(hdr.id) == "string" and idx_by_id[hdr.id])
 				or (type(row.path) == "string" and idx_by_path[row.path])
 			local sid = (type(hdr.id) == "string" and hdr.id ~= "" and hdr.id) or (idx and idx.id) or ""
-			local is_loaded = S.id ~= nil and sid ~= "" and sid == S.id
+			local is_local = S.id ~= nil and sid ~= "" and sid == S.id
+			local is_loaded = sid ~= "" and loaded_map[sid] == true
 			local is_arch = (idx and idx.archived == true) or false
 			local parent_id = (type(hdr.parent_session) == "string" and hdr.parent_session ~= "" and hdr.parent_session)
 				or (idx and type(idx.parent_session) == "string" and idx.parent_session ~= "" and idx.parent_session)
@@ -413,7 +507,7 @@ return function(D)
 				and (unrestricted or (row_cwd ~= nil and normalize_cwd(row_cwd) == resolved_host_cwd))
 				and (not resolved_cwd_filter or (row_cwd ~= nil and normalize_cwd(row_cwd) == resolved_cwd_filter))
 			then
-				local name = (is_loaded and S.name)
+				local name = (is_local and S.name)
 					or (idx and type(idx.title) == "string" and idx.title ~= "" and idx.title)
 					or (type(hdr.name) == "string" and hdr.name ~= "" and hdr.name)
 					or nil
@@ -422,25 +516,38 @@ return function(D)
 				filtered[#filtered + 1] = D.session_snapshot({
 					session_id = sid,
 					name = name,
-					name_revision = is_loaded and (S.name_revision or 0) or nil,
+					name_revision = is_local and (S.name_revision or 0) or nil,
 					cwd = row_cwd,
 					path = row.path,
 					parent_session_id = parent_id,
-					leaf_id = is_loaded and S.leaf or nil,
+					leaf_id = is_local and S.leaf or nil,
 					loaded = is_loaded,
-					status = is_loaded and ((ctx.agent and ctx.agent:activity().busy) and "busy" or "idle") or nil,
-					ephemeral = is_loaded and (disabled == true) or nil,
+					status = is_local and ((ctx.agent and ctx.agent:activity().busy) and "busy" or "idle") or nil,
+					ephemeral = is_local and (disabled == true) or nil,
 					archived = is_arch,
 					created_at = created,
 					updated_at = updated,
 				})
-				if limit and #filtered >= limit then
-					break
-				end
 			end
 		end
 		announce()
-		return { data = mare.json.array(filtered) }
+		table.sort(filtered, function(a, b)
+			if a.updated_at ~= b.updated_at then
+				return a.updated_at > b.updated_at
+			end
+			if a.session_id ~= b.session_id then
+				return a.session_id < b.session_id
+			end
+			return (a.path or "") < (b.path or "")
+		end)
+		return D.page("session.list", opts, filtered, {
+			cwd = resolved_cwd_filter or false,
+			archived = archived,
+			parent_session_id = parent_filter or false,
+			loaded = loaded_filter == nil and "any" or (loaded_filter and "loaded" or "unloaded"),
+			all = all,
+			unrestricted = unrestricted,
+		}, loaded_snapshot)
 	end
 	--- id_of(msg) -> the session entry id of a message in the current context (nil when unknown)
 	function session.id_of(_, _, msg)
@@ -467,6 +574,7 @@ return function(D)
 		return {
 			path = path,
 			entries = entries,
+			session_epoch = ctx.kernel:session_epoch(),
 			step_boundary = S.step_boundary and (1 + S.step_boundary) or nil,
 		}
 	end
@@ -508,18 +616,11 @@ return function(D)
 	end
 
 	function session.search_items(_, _, opts)
-		return run_history(mare.store.search_events, opts or {})
+		return run_history(mare.store.search_items, opts or {})
 	end
 
 	function session.get_item(_, _, opts)
-		local args = {
-			event_id = opts.item_id,
-			before = opts.before,
-			after = opts.after,
-			offset = opts.offset,
-			max_bytes = opts.max_bytes,
-		}
-		return run_history(mare.store.read_event, args)
+		return run_history(mare.store.read_item, opts or {})
 	end
 
 	function session.trace(_, _, session_id)
@@ -527,6 +628,6 @@ return function(D)
 	end
 
 	function session.trace_item(_, _, opts)
-		return run_history(mare.store.trace_event, opts or {})
+		return run_history(mare.store.trace_item, opts or {})
 	end
 end

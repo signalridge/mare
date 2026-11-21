@@ -118,6 +118,52 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
             Ok(())
         })?,
     )?;
+    host.kernel.register_host_internal(
+        "caller_owner",
+        lua.create_function(|_, ()| {
+            Ok(mare_shared::authority::current_caller_owner().unwrap_or_else(|| "host".to_string()))
+        })?,
+    )?;
+    host.kernel.register_host_internal(
+        "loaded_sessions",
+        lua.create_function(|lua, ()| {
+            let Some(mut entries) = crate::current_loaded_sessions() else {
+                return Ok(Value::Nil);
+            };
+            entries.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+            let tbl = lua.create_table_with_capacity(entries.len(), 0)?;
+            for (i, entry) in entries.into_iter().enumerate() {
+                let row = lua.create_table()?;
+                row.set("session_id", entry.session_id)?;
+                if let Some(epoch) = entry.session_epoch {
+                    row.set("session_epoch", epoch)?;
+                }
+                tbl.set(i + 1, row)?;
+            }
+            Ok(Value::Table(tbl))
+        })?,
+    )?;
+    let weak: Weak<Host> = Arc::downgrade(host);
+    host.kernel.register_host_internal(
+        "validate_workspace_root",
+        lua.create_function(move |lua, path: String| {
+            let Some(host) = weak.upgrade() else {
+                return Ok((None, Some("host is shutting down".to_string())));
+            };
+            match mare_binding::workspace::validate_workspace_root_in_lua(lua, &host.cwd, &path) {
+                Ok(canon) => Ok((Some(canon.to_string_lossy().into_owned()), None)),
+                Err(e) => Ok((None, Some(e))),
+            }
+        })?,
+    )?;
+    host.kernel.register_host_internal(
+        "replace_workspace_dirs",
+        lua.create_function(|lua, dirs: Vec<String>| {
+            let updated =
+                mare_binding::workspace::replace(lua, dirs.into_iter().map(std::path::PathBuf::from).collect());
+            Ok(updated.into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>())
+        })?,
+    )?;
     let weak: Weak<Host> = Arc::downgrade(host);
     host.kernel.register_host_internal(
         "run_query",

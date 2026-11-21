@@ -239,7 +239,8 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             };
             let (rec, ()) = tokio::join!(primary_rec_fut, peer_cb_fut);
             assert_eq!(rec["result"]["durable"], true, "{rec}");
-            assert!(rec["result"]["item_id"].is_string(), "{rec}");
+            assert!(rec["result"]["record_id"].is_string(), "{rec}");
+            assert!(rec["result"].get("item_id").is_none(), "{rec}");
 
             let xform = rpc_call_handling_callbacks(
                 &mut rpc,

@@ -286,6 +286,7 @@ mare.g = {}
 ---@class mare.store.LiveSessionInput
 ---@field path string
 ---@field entries table[]
+---@field session_epoch string
 ---@field step_boundary? integer
 
 ---@class mare.store.QueryExecOpts
@@ -308,10 +309,15 @@ mare.g = {}
 ---@field rank {match_count: integer, document_length: integer}
 
 ---@class mare.store.SearchPage
----@field hits mare.store.SearchHit[]
----@field cursor? string
+---@field data mare.store.SearchHit[]
+---@field next_cursor? string
 ---@field generation string
 ---@field incomplete boolean
+
+--- Project session journal entries to message and tool-call items; control records are omitted.
+---@param entries table[]
+---@return table[]
+function mare.store.project_items(entries) end
 
 ---@class mare.store.EventNeighbor
 ---@field event_id string
@@ -377,10 +383,10 @@ mare.g = {}
 --- Session/time filters run on authorized headers first, so a narrowed retry can fit the budget.
 --- Message text literal FTS5 phrase (unicode61), 1..512 chars (or title_query); query syntax remains inert data.
 --- Match-count descending, text-length ascending, time descending, stable id/seq tiebreaks;
---- each session returns its strongest event. Each page has <=20 hits. Opaque cursor binds corpus generation, query and filters;
+--- each session returns its strongest event. Pages default to 20 results. Opaque cursor binds corpus generation, query and filters;
 --- any observed corpus change rejects old cursors as stale. incomplete marks skipped sources.
 ---@async
----@param opts {query?: string, title_query?: string, sort_key?: "relevance"|"created_at"|"updated_at", sort_direction?: "asc"|"desc", filters?: mare.store.SessionFilters, event_filters?: mare.store.EventFilters, cursor?: string, step_bound?: boolean}
+---@param opts {query?: string, title_query?: string, sort_key?: "relevance"|"created_at"|"updated_at", sort_direction?: "asc"|"desc", filters?: mare.store.SessionFilters, event_filters?: mare.store.EventFilters, cursor?: string, limit?: integer, step_bound?: boolean}
 ---@param execution? mare.store.QueryExecOpts cancellation is checked between read chunks/records
 ---@return mare.store.SearchPage
 function mare.store.search_sessions(opts, execution) end
@@ -389,10 +395,17 @@ function mare.store.search_sessions(opts, execution) end
 --- seq is the zero-based position in the strict complete-entry snapshot (header is zero).
 --- text_offset is a Unicode character offset in the original flattened message text.
 ---@async
----@param opts {session_id: string, query?: string, title_query?: string, sort_key?: "relevance"|"created_at"|"updated_at", sort_direction?: "asc"|"desc", filters?: mare.store.SessionFilters, event_filters?: mare.store.EventFilters, cursor?: string, step_bound?: boolean}
+---@param opts {session_id: string, query?: string, title_query?: string, sort_key?: "relevance"|"created_at"|"updated_at", sort_direction?: "asc"|"desc", filters?: mare.store.SessionFilters, event_filters?: mare.store.EventFilters, cursor?: string, limit?: integer, step_bound?: boolean}
 ---@param execution? mare.store.QueryExecOpts
 ---@return mare.store.SearchPage
 function mare.store.search_events(opts, execution) end
+
+--- Search semantic message and tool-call items in one session under the same history policy.
+---@async
+---@param opts {session_id: string, query?: string, title_query?: string, sort_key?: "relevance"|"created_at"|"updated_at", sort_direction?: "asc"|"desc", filters?: mare.store.SessionFilters, event_filters?: mare.store.EventFilters, cursor?: string, limit?: integer, step_bound?: boolean}
+---@param execution? mare.store.QueryExecOpts
+---@return {data: table[], next_cursor?: string, generation: string, incomplete: boolean}
+function mare.store.search_items(opts, execution) end
 
 --- Exact raw event at an opaque event_id from a hit, plus bounded neighbor summaries.
 --- before/after each 0..10. Single event >64 KiB is refused inline (QUERY_EVENT_TOO_LARGE);
@@ -404,6 +417,20 @@ function mare.store.search_events(opts, execution) end
 ---@param execution? mare.store.QueryExecOpts
 ---@return mare.store.ReadEventResult
 function mare.store.read_event(opts, execution) end
+
+--- Read a semantic item in one authorized session; event tokens are not item IDs.
+---@async
+---@param opts {session_id: string, item_id: string, before?: integer, after?: integer, offset?: integer, max_bytes?: integer}
+---@param execution? mare.store.QueryExecOpts
+---@return {session_id: string, item_id: string, generation: string, seq: integer, item?: table, chunk?: string, chunk_offset?: integer, next_offset?: integer, total_bytes?: integer, neighbors: table[]}
+function mare.store.read_item(opts, execution) end
+
+--- Trace the journal surface of a semantic item using its session-scoped ID.
+---@async
+---@param opts {session_id: string, item_id: string}
+---@param execution? mare.store.QueryExecOpts
+---@return table
+function mare.store.trace_item(opts, execution) end
 
 --- Genuine persisted/live lineage from authorized V2 header.parent_session, never directory inference.
 --- Only visible headers enter the projection. An unavailable parent is an anonymous boundary,

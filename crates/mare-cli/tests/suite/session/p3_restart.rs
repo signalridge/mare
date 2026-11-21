@@ -184,15 +184,24 @@ return {{
     let state2 = rpc2.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state2["result"]["session_id"], old_id, "{state2}");
 
-    let entries = rpc2.call_raw("session.list_items", json!({ "session_id": old_id }), |_| json!(null));
-    let latest_queue = entries["result"]["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .rev()
-        .find(|e| e["type"] == "custom" && e["kind"] == "agent/queue")
-        .expect("persisted agent/queue entry after restart");
-    let queued_item = &latest_queue["data"]["follow"][0];
+    let mut cursor = None;
+    let mut latest_queue = None;
+    loop {
+        let mut args = json!({ "session_id": old_id, "kind": "agent/queue" });
+        if let Some(token) = cursor.take() {
+            args["cursor"] = json!(token);
+        }
+        let entries = rpc2.call_raw("session.list_records", args, |_| json!(null));
+        if let Some(last) = entries["result"]["data"].as_array().unwrap().last() {
+            latest_queue = Some(last.clone());
+        }
+        cursor = entries["result"].get("next_cursor").and_then(Value::as_str).map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let latest_queue = latest_queue.expect("persisted agent/queue entry after restart");
+    let queued_item = &latest_queue["follow"][0];
     assert_eq!(queued_item["text"], "EDITED-DURING-SWITCH-PREP [Image #1]", "{latest_queue}");
     assert_eq!(
         queued_item["images"],

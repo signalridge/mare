@@ -1,5 +1,5 @@
 //! Batched session and event search over authorized persisted and live sources.
-use mare_shared::lua::{json_to_lua, rt_err};
+use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua_lossless_bounded, rt_err};
 use mare_store::search::SortOrder;
 use mlua::{Lua, Table};
 use serde_json::{Value, json};
@@ -29,6 +29,7 @@ struct HitMeta {
     event_type: String,
     timestamp: Value,
     seq: usize,
+    item: Option<Value>,
 }
 
 pub(super) type EligibleBundle = (Vec<EligibleSource>, Vec<Value>, Vec<SourceObservation>, bool);
@@ -102,6 +103,8 @@ pub(super) fn build_eligible_sources(
 ) -> mlua::Result<EligibleBundle> {
     let Catalog { headers: disk_headers, sources, incomplete } = catalog(scope, cancel)?;
     let (wants_live, wants_persisted) = availability_flags(predicate);
+    let read_scope = scope.policy.as_ref().map(|policy| (policy.read_roots(), format!("{:?}", policy.deny_read)));
+    let scope_key = digest(&(scope.cwd.as_str(), scope.owner.as_str(), read_scope));
     let apply_step_boundary = args.step_bound != Some(false);
     let live_records = if wants_live { validate_live(scope, live_inputs, apply_step_boundary) } else { Vec::new() };
     let headers = overlay_headers(&disk_headers, &live_records);
@@ -113,7 +116,7 @@ pub(super) fn build_eligible_sources(
             && predicate.accepts_with_availability(std::slice::from_ref(&rec.header), &headers, true)?
         {
             seen_live.insert(rec.id.clone());
-            let stamp_key = digest(&rec.entries);
+            let stamp_key = digest(&(scope_key.as_str(), &rec.session_epoch, &rec.entries));
             eligible.push(EligibleSource {
                 id: rec.id,
                 header: rec.header,
@@ -132,7 +135,7 @@ pub(super) fn build_eligible_sources(
             if (!events || args.session_id.as_deref() == Some(id.as_str()))
                 && predicate.accepts_with_availability(std::slice::from_ref(h), &headers, false)?
             {
-                let stamp_key = format!("{}:{}:{}", id, stamp.len, stamp.mtime_ns);
+                let stamp_key = digest(&(scope_key.as_str(), path.to_string_lossy(), &id, stamp.len, stamp.mtime_ns));
                 eligible.push(EligibleSource {
                     id,
                     header: h.clone(),
@@ -158,6 +161,9 @@ struct ValidatedSearch {
 }
 
 fn validate_search_args(args: &Search) -> mlua::Result<ValidatedSearch> {
+    if args.limit == Some(0) {
+        return Err(super::coded_err("invalid_arguments", "limit must be a positive integer"));
+    }
     let has_query = !args.query.trim().is_empty();
     let has_title = args.title_query.as_deref().is_some_and(|t| !t.trim().is_empty());
     if !has_query && !has_title {
@@ -210,13 +216,24 @@ fn resolve_cursor(
         return Ok((0, 0));
     };
     let cursor: Cursor = decode(&token)?;
-    if cursor.generation != generation || cursor.identity != identity || cursor.batch_start > eligible_len {
+    if cursor.generation != generation || cursor.identity != identity {
         return Err(mlua::Error::external(mare_shared::errors::Coded {
             code: "stale_session",
             message: "stale history cursor; restart search".into(),
         }));
     }
+    if cursor.batch_start > 0 && cursor.batch_start >= eligible_len {
+        return Err(super::coded_err("invalid_arguments", "invalid history cursor"));
+    }
     Ok((cursor.batch_start, cursor.offset))
+}
+
+fn search_page(data: Vec<Value>, next_cursor: Option<String>, generation: String, incomplete: bool) -> Value {
+    let mut result = json!({"data": data, "generation": generation, "incomplete": incomplete});
+    if let Some(cursor) = next_cursor {
+        result["next_cursor"] = json!(cursor);
+    }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -229,6 +246,7 @@ fn search_title_only(
     generation: String,
     identity: String,
     offset: usize,
+    limit: usize,
     cancel: &CancellationToken,
     projector: &crate::projection::JsonProjector,
 ) -> mlua::Result<Value> {
@@ -310,12 +328,12 @@ fn search_title_only(
     if offset > sessions_out.len() || (offset > 0 && offset == sessions_out.len()) {
         return Err(super::coded_err("invalid_arguments", "invalid history cursor"));
     }
-    let end = (offset + PAGE).min(sessions_out.len());
+    let end = offset.saturating_add(limit).min(sessions_out.len());
     let more = end < sessions_out.len();
     let hits: Vec<Value> = sessions_out[offset..end].iter().map(|x| x.2.clone()).collect();
     let cursor =
         more.then(|| encode(&Cursor { generation: generation.clone(), identity, batch_start: 0, offset: end }));
-    Ok(json!({"hits": hits, "cursor": cursor, "generation": generation, "incomplete": incomplete}))
+    Ok(search_page(hits, cursor, generation, incomplete))
 }
 
 struct CollectedBatch {
@@ -325,12 +343,17 @@ struct CollectedBatch {
     incomplete: bool,
 }
 
+struct BatchRequest {
+    start: usize,
+    semantic_items: bool,
+}
+
 fn collect_search_batch(
     eligible: &[EligibleSource],
     headers: &[Value],
     mut incomplete: bool,
     validated: &ValidatedSearch,
-    batch_start: usize,
+    request: BatchRequest,
     cancel: &CancellationToken,
     projector: &crate::projection::JsonProjector,
 ) -> mlua::Result<CollectedBatch> {
@@ -340,7 +363,7 @@ fn collect_search_batch(
     let mut metas = Vec::new();
     let mut seen_logical: HashMap<String, String> = HashMap::new();
 
-    for (idx, src) in eligible.iter().enumerate().skip(batch_start) {
+    for (idx, src) in eligible.iter().enumerate().skip(request.start) {
         if cancel.is_cancelled() {
             return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
         }
@@ -391,7 +414,25 @@ fn collect_search_batch(
         let session_archived = crate::session_filters::archived(&entries);
         let (created_at, updated_at) = session_timestamps(&entries);
         let proj = crate::session_surface::project(&entries)?;
-        for (seq, entry) in entries.iter().enumerate().skip(1) {
+        let mut candidates: Vec<(usize, Option<Value>)> = if request.semantic_items {
+            crate::session_surface::semantic_items(&entries)
+                .into_iter()
+                .map(|item| (item.seq, Some(item.value)))
+                .collect()
+        } else {
+            (1..entries.len()).map(|seq| (seq, None)).collect()
+        };
+        if request.semantic_items {
+            candidates.sort_by(|a, b| {
+                a.0.cmp(&b.0).then_with(|| {
+                    a.1.as_ref()
+                        .and_then(|item| item["item_id"].as_str())
+                        .cmp(&b.1.as_ref().and_then(|item| item["item_id"].as_str()))
+                })
+            });
+        }
+        for (seq, item) in candidates {
+            let entry = &entries[seq];
             if cancel.is_cancelled() {
                 return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
             }
@@ -399,8 +440,13 @@ fn collect_search_batch(
             if !validated.event_filters.accepts_with_surface(entry, seq, Some(surface))? {
                 continue;
             }
-            let content = text(entry);
-            if content.trim().is_empty() {
+            let content = if item.as_ref().is_some_and(|value| value["type"] == "tool_call") {
+                let item = item.as_ref().unwrap();
+                format!("{} {}", item["call"], text(&json!({ "type": "message", "message": item["message"] })))
+            } else {
+                text(entry)
+            };
+            if content.trim().is_empty() && validated.has_query {
                 continue;
             }
             documents.push(mare_store::search::Document {
@@ -420,9 +466,15 @@ fn collect_search_batch(
                 created_at,
                 updated_at,
                 surface,
-                event_type: entries[seq]["type"].as_str().unwrap_or("unknown").to_owned(),
+                event_type: item
+                    .as_ref()
+                    .and_then(|value| value["type"].as_str())
+                    .or_else(|| entries[seq]["type"].as_str())
+                    .unwrap_or("unknown")
+                    .to_owned(),
                 timestamp: entries[seq].get("timestamp").cloned().unwrap_or(Value::Null),
                 seq,
+                item,
             });
         }
     }
@@ -440,10 +492,9 @@ fn format_ranked_hits(
         let meta = &metas[hit.document];
         let p =
             Position { generation: meta.session_digest.clone(), session_id: meta.session_id.clone(), seq: meta.seq };
-        hits.push(json!({
+        let mut value = json!({
             "session_id": p.session_id,
             "title": meta.title,
-            "event_id": encode(&p),
             "position": { "seq": meta.seq, "text_offset": hit.text_offset },
             "snippet": hit.snippet,
             "surface": meta.surface,
@@ -454,7 +505,15 @@ fn format_ranked_hits(
             "archived": meta.archived,
             "availability": if meta.is_live { "live" } else { "persisted" },
             "rank": { "match_count": hit.match_count, "document_length": documents[hit.document].text.chars().count() },
-        }));
+        });
+        if let Some(item) = &meta.item {
+            for (key, field) in item.as_object().expect("semantic item is an object") {
+                value[key] = field.clone();
+            }
+        } else {
+            value["event_id"] = json!(encode(&p));
+        }
+        hits.push(value);
     }
     hits
 }
@@ -467,6 +526,8 @@ pub(super) fn search_sources(
     incomplete: bool,
     args: Search,
     events: bool,
+    items: bool,
+    owner: &str,
     cancel: &CancellationToken,
     projector: &crate::projection::JsonProjector,
 ) -> mlua::Result<Value> {
@@ -483,6 +544,8 @@ pub(super) fn search_sources(
     let generation = digest(&stamp_keys);
     let identity = digest(&(
         events,
+        items,
+        owner,
         &validated.q,
         &validated.title_filter,
         validated.sort_key_name,
@@ -490,12 +553,17 @@ pub(super) fn search_sources(
         &args.session_id,
         &validated.filters,
         &validated.event_filters,
+        args.step_bound != Some(false),
     ));
 
+    let limit = args.limit.unwrap_or(PAGE);
     let (batch_start, offset) = resolve_cursor(args.cursor, &generation, &identity, eligible.len())?;
 
     // Title-only session list mode: filter and sort matching sessions directly.
-    if !validated.has_query {
+    if !validated.has_query && !items {
+        if batch_start != 0 {
+            return Err(super::coded_err("invalid_arguments", "invalid history cursor"));
+        }
         return search_title_only(
             &eligible,
             headers,
@@ -505,50 +573,99 @@ pub(super) fn search_sources(
             generation,
             identity,
             offset,
+            limit,
             cancel,
             projector,
         );
     }
 
     // Stream eligible sessions in <= TOTAL_BYTES batches, dropping raw JSON ASTs after extraction.
-    let batch = collect_search_batch(&eligible, headers, incomplete, &validated, batch_start, cancel, projector)?;
+    let batch = collect_search_batch(
+        &eligible,
+        headers,
+        incomplete,
+        &validated,
+        BatchRequest { start: batch_start, semantic_items: items },
+        cancel,
+        projector,
+    )?;
     ensure_stamps_unchanged(disk_sources)?;
+    if offset > batch.documents.len() {
+        return Err(super::coded_err("invalid_arguments", "invalid history cursor"));
+    }
 
     let token = cancel.clone();
-    let ranked = mare_store::search::page_sorted(
-        &batch.documents,
-        &validated.q,
-        !events,
-        validated.order,
-        offset,
-        PAGE,
-        std::sync::Arc::new(move || token.is_cancelled()),
-    )
-    .map_err(|_| {
-        super::query_err(if cancel.is_cancelled() {
-            "QUERY_CANCELLED: query cancelled"
-        } else {
-            "QUERY_INDEX_FAILED: session search index failed"
-        })
-    })?;
+    let ranked = if !validated.has_query {
+        let mut positions: Vec<usize> = (0..batch.documents.len()).collect();
+        positions.sort_by(|&a, &b| {
+            let (a, b) = (&batch.metas[a], &batch.metas[b]);
+            let cmp = match validated.order {
+                SortOrder::CreatedAsc => a.created_at.cmp(&b.created_at),
+                SortOrder::CreatedDesc => b.created_at.cmp(&a.created_at),
+                SortOrder::UpdatedAsc => a.updated_at.cmp(&b.updated_at),
+                SortOrder::UpdatedDesc | SortOrder::Relevance => b.updated_at.cmp(&a.updated_at),
+            };
+            cmp.then_with(|| a.session_id.cmp(&b.session_id)).then_with(|| b.seq.cmp(&a.seq)).then_with(|| {
+                a.item
+                    .as_ref()
+                    .and_then(|item| item["item_id"].as_str())
+                    .cmp(&b.item.as_ref().and_then(|item| item["item_id"].as_str()))
+            })
+        });
+        let end = offset.saturating_add(limit).min(positions.len());
+        let hits = positions[offset..end]
+            .iter()
+            .map(|&document| mare_store::search::Hit {
+                document,
+                snippet: super::clip(&batch.documents[document].text, 160),
+                text_offset: 0,
+                match_count: 0,
+            })
+            .collect();
+        mare_store::search::Page { hits, more: end < positions.len() }
+    } else {
+        mare_store::search::page_sorted(
+            &batch.documents,
+            &validated.q,
+            !events,
+            validated.order,
+            offset,
+            limit.min(batch.documents.len().max(1)),
+            std::sync::Arc::new(move || token.is_cancelled()),
+        )
+        .map_err(|_| {
+            super::query_err(if cancel.is_cancelled() {
+                "QUERY_CANCELLED: query cancelled"
+            } else {
+                "QUERY_INDEX_FAILED: session search index failed"
+            })
+        })?
+    };
 
     if ranked.hits.is_empty() && offset > 0 {
         return Err(super::coded_err("invalid_arguments", "invalid history cursor"));
     }
 
+    let count = ranked.hits.len();
     let hits = format_ranked_hits(ranked.hits, &batch.documents, &batch.metas);
     let cursor = if ranked.more {
-        Some(encode(&Cursor { generation: generation.clone(), identity, batch_start, offset: offset + PAGE }))
+        Some(encode(&Cursor { generation: generation.clone(), identity, batch_start, offset: offset + count }))
     } else if batch.next_batch < eligible.len() {
         Some(encode(&Cursor { generation: generation.clone(), identity, batch_start: batch.next_batch, offset: 0 }))
     } else {
         None
     };
-    Ok(json!({"hits": hits, "cursor": cursor, "generation": generation, "incomplete": batch.incomplete}))
+    Ok(search_page(hits, cursor, generation, batch.incomplete))
 }
 
 #[cfg(test)]
-pub(super) fn search(c: super::Corpus, args: Search, events: bool, cancel: &CancellationToken) -> mlua::Result<Value> {
+pub(super) fn search(
+    c: super::Corpus,
+    args: Search,
+    events: bool,
+    items: bool,
+    cancel: &CancellationToken,
+) -> mlua::Result<Value> {
     let eligible: Vec<EligibleSource> = c
         .sessions
         .into_iter()
@@ -579,13 +696,17 @@ pub(super) fn search(c: super::Corpus, args: Search, events: bool, cancel: &Canc
         c.incomplete,
         args,
         events,
+        items,
+        "host",
         cancel,
         &crate::projection::JsonProjector::default(),
     )
 }
 
 pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
-    for (name, events) in [("search_sessions", false), ("search_events", true)] {
+    for (name, events, items) in
+        [("search_sessions", false, false), ("search_events", true, false), ("search_items", true, true)]
+    {
         store.set(
             name,
             lua.create_async_function(move |lua, (args, opts): (Table, Option<Table>)| {
@@ -641,6 +762,8 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                             incomplete,
                             args,
                             events,
+                            items,
+                            &source.owner,
                             &cancel,
                             &projector,
                         )?;
@@ -649,7 +772,7 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                     })
                     .await
                     .map_err(rt_err)??;
-                    json_to_lua(&lua, &result)
+                    json_to_lua_lossless_bounded(&lua, &result, HISTORY_LOSSLESS_MAX_NODES)
                 }
             })?,
         )?;

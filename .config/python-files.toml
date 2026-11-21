@@ -105,7 +105,7 @@ max_lines = 307
 [[file]]
 path = "scripts/test_accept.py"
 category = "check"
-max_lines = 3027
+max_lines = 3151
 
 [[file]]
 path = "scripts/test_gen_docs.py"

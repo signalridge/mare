@@ -276,10 +276,10 @@ fn acp_rejects_additional_dirs_sse_mcp_binary_blob_and_bad_list_cursor_and_repor
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
 
-    // 1. Non-empty `additionalDirectories` is refused (-32602).
+    // 1. Invalid `additionalDirectories` entry on `session/new` is refused (-32602).
     let bad_dirs = rpc.call_raw(
         "session/new",
-        json!({ "cwd": cwd, "mcpServers": [], "additionalDirectories": ["/tmp/other"] }),
+        json!({ "cwd": cwd, "mcpServers": [], "additionalDirectories": [cwd.join("missing-additional-dir")] }),
         |_| json!(null),
     );
     assert_eq!(bad_dirs["error"]["code"], -32602, "{bad_dirs}");

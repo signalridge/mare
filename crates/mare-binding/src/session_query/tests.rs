@@ -17,6 +17,7 @@ impl Search {
             event_filters: self.event_filters.clone(),
             session_id: self.session_id.clone(),
             cursor,
+            limit: self.limit,
             step_bound: self.step_bound,
         }
     }
@@ -27,7 +28,7 @@ fn search_args(query: &str, session_id: Option<&str>, cursor: Option<String>) ->
 }
 
 fn search(c: Corpus, args: Search, events: bool) -> mlua::Result<Value> {
-    run_search(c, args, events, &CancellationToken::new())
+    run_search(c, args, events, false, &CancellationToken::new())
 }
 
 fn fixture() -> Corpus {
@@ -42,13 +43,242 @@ fn request(cursor: Option<String>) -> Search {
     search_args("needle", Some("one"), cursor)
 }
 
+fn semantic_fixture() -> Corpus {
+    let entries = vec![
+        json!({"type":"session","version":mare_store::CURRENT_VERSION,"cwd":"/mine","id":"one"}),
+        json!({"type":"message","id":"assistant","message":{"role":"assistant","content":[
+            {"type":"text","text":"needle"},
+            {"type":"tool_call","id":"call-a","name":"read","arguments":{"path":"needle"}},
+            {"type":"tool_call","id":"call-b","name":"read","arguments":{"path":"needle"}}
+        ]}}),
+        json!({"type":"message","id":"result-a","message":{"role":"tool_result","tool_call_id":"call-a","content":[]}}),
+        json!({"type":"message","id":"result-b","message":{"role":"tool_result","tool_call_id":"call-b","content":[]}}),
+        json!({"type":"custom","id":"record","kind":"needle","data":{}}),
+    ];
+    Corpus { sessions: vec![entries], live_ids: HashSet::new(), incomplete: false }
+}
+
+#[test]
+fn semantic_item_search_pages_do_not_expose_event_tokens() {
+    let mut ids = HashSet::new();
+    let mut count = 0;
+    let mut cursor = None;
+    loop {
+        let args = Search {
+            query: "needle".into(),
+            session_id: Some("one".into()),
+            limit: Some(2),
+            cursor,
+            ..Default::default()
+        };
+        let page = run_search(semantic_fixture(), args, true, true, &CancellationToken::new()).unwrap();
+        for item in page["data"].as_array().unwrap() {
+            count += 1;
+            assert!(item.get("event_id").is_none(), "{item}");
+            assert_eq!(item["entry_id"], "assistant", "{item}");
+            ids.insert(item["item_id"].as_str().unwrap().to_owned());
+        }
+        cursor = page.get("next_cursor").and_then(Value::as_str).map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(ids, HashSet::from(["assistant".to_owned(), "call-a".to_owned(), "call-b".to_owned()]));
+    assert_eq!(count, 3, "item pages must not repeat any item");
+}
+
+#[test]
+fn title_only_item_search_uses_the_same_pagination_shape() {
+    let mut fixture = semantic_fixture();
+    fixture.sessions[0].insert(1, json!({"type":"name","name":"Needle Session"}));
+    let args = Search {
+        session_id: Some("one".into()),
+        title_query: Some("needle".into()),
+        limit: Some(2),
+        ..Default::default()
+    };
+    let first = run_search(
+        Corpus { sessions: fixture.sessions.clone(), live_ids: HashSet::new(), incomplete: false },
+        args,
+        true,
+        true,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(first["data"].as_array().unwrap().len(), 2, "{first}");
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let next = Search {
+        session_id: Some("one".into()),
+        title_query: Some("needle".into()),
+        limit: Some(2),
+        cursor: Some(cursor),
+        ..Default::default()
+    };
+    let second = run_search(fixture, next, true, true, &CancellationToken::new()).unwrap();
+    assert_eq!(second["data"].as_array().unwrap().len(), 1, "{second}");
+    assert!(second.get("next_cursor").is_none(), "{second}");
+}
+
+#[test]
+fn semantic_item_reads_are_session_bound_and_reject_event_tokens() {
+    let projector = crate::projection::JsonProjector::default();
+    let args = |sid: &str, item: &str| ReadItem {
+        session_id: sid.into(),
+        item_id: item.into(),
+        before: Some(1),
+        after: None,
+        offset: None,
+        max_bytes: None,
+    };
+    let item = reader::read_item_projected(&mut semantic_fixture(), args("one", "call-a"), &projector).unwrap();
+    assert_eq!(item["item"]["entry_id"], "assistant");
+    assert_eq!(item["item"]["result_entry_id"], "result-a");
+    assert_eq!(item["neighbors"][0]["item_id"], "assistant");
+    let trace = trace::trace_item_in_corpus_projected(&mut semantic_fixture(), "one", "call-a", &projector).unwrap();
+    assert_eq!(trace["item_id"], "call-a");
+    assert_eq!(trace["result_entry_id"], "result-a");
+    assert!(trace.get("event_id").is_none(), "{trace}");
+    let mut other = semantic_fixture();
+    other.sessions.push(vec![json!({"type":"session","id":"two","cwd":"/mine"})]);
+    let missing = reader::read_item_projected(&mut other, args("two", "call-a"), &projector).unwrap_err();
+    assert_eq!(
+        missing.chain().find_map(|cause| cause.downcast_ref::<mare_shared::errors::Coded>()).unwrap().code,
+        "session.unknown_item"
+    );
+    let event_token =
+        encode(&Position { generation: digest(&semantic_fixture().sessions[0]), session_id: "one".into(), seq: 1 });
+    let error =
+        reader::read_item_projected(&mut semantic_fixture(), args("one", &event_token), &projector).unwrap_err();
+    assert_eq!(
+        error.chain().find_map(|cause| cause.downcast_ref::<mare_shared::errors::Coded>()).unwrap().code,
+        "session.unknown_item"
+    );
+}
+
+#[test]
+fn search_pages_use_requested_limit_and_bind_cursor_to_query() {
+    // dsh packages/api/session-controller/tests/session-search.host.spec.ts:258 covers search pages.
+    let mut cursor = None;
+    let mut seqs = Vec::new();
+    loop {
+        let args: Search = serde_json::from_value(json!({
+            "query": "needle", "session_id": "one", "cursor": cursor, "limit": 7, "step_bound": true,
+        }))
+        .unwrap();
+        let page = search(fixture(), args, true).unwrap();
+        assert!(page.get("hits").is_none() && page.get("cursor").is_none(), "{page}");
+        let data = page["data"].as_array().unwrap();
+        assert!(data.len() <= 7);
+        seqs.extend(data.iter().map(|item| item["position"]["seq"].as_u64().unwrap()));
+        cursor = page.get("next_cursor").map(|value| value.as_str().unwrap().to_owned());
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seqs.len(), 25);
+    assert_eq!(seqs.iter().copied().collect::<HashSet<_>>().len(), 25);
+
+    let first: Search = serde_json::from_value(json!({
+        "query": "needle", "session_id": "one", "limit": 2, "step_bound": true,
+    }))
+    .unwrap();
+    let first = search(fixture(), first, true).unwrap();
+    let token = first["next_cursor"].as_str().unwrap();
+    let resized: Search = serde_json::from_value(json!({
+        "query": "needle", "session_id": "one", "limit": 3, "step_bound": true, "cursor": token,
+    }))
+    .unwrap();
+    assert_eq!(search(fixture(), resized, true).unwrap()["data"].as_array().unwrap().len(), 3);
+    let changed: Search = serde_json::from_value(json!({
+        "query": "needle", "session_id": "one", "limit": 3, "step_bound": false, "cursor": token,
+    }))
+    .unwrap();
+    assert!(search(fixture(), changed, true).unwrap_err().to_string().contains("stale"));
+    let zero: Search = serde_json::from_value(json!({ "query": "needle", "session_id": "one", "limit": 0 })).unwrap();
+    let error = search(fixture(), zero, true).unwrap_err();
+    assert_eq!(
+        error.chain().find_map(|cause| cause.downcast_ref::<mare_shared::errors::Coded>()).unwrap().code,
+        "invalid_arguments"
+    );
+}
+
+#[test]
+fn history_cursor_cannot_cross_workspace_or_live_session_epoch() {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = CancellationToken::new();
+    let mut scopes = Vec::new();
+    for cwd in ["/aaa", "/bbb"] {
+        let dir = root.path().join(&cwd[1..]);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("same.jsonl");
+        let mut lines =
+            vec![json!({"type":"session","version":mare_store::CURRENT_VERSION,"id":"same","cwd":cwd}).to_string()];
+        lines.extend((0..5).map(|i| {
+            json!({"type":"message","id":format!("m{i}"),"message":{"role":"user","content":"needle"}}).to_string()
+        }));
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)),
+            )
+            .unwrap();
+        scopes.push(SourceScope { cwd: cwd.into(), owner: "host".into(), dir, policy: None });
+    }
+    let run = |scope: &SourceScope, args: Search, live: &[LiveSessionInput]| {
+        let predicate = args.filters.clone().unwrap_or_default();
+        let (eligible, headers, disk, incomplete) =
+            build_eligible_sources(scope, &cancel, &args, true, live, &predicate).unwrap();
+        search_sources(
+            eligible,
+            &headers,
+            &disk,
+            incomplete,
+            args,
+            true,
+            false,
+            &scope.owner,
+            &cancel,
+            &crate::projection::JsonProjector::default(),
+        )
+    };
+    let args = Search { query: "needle".into(), session_id: Some("same".into()), limit: Some(2), ..Default::default() };
+    let first = run(&scopes[0], args.clone_with_cursor(None), &[]).unwrap();
+    let token = first["next_cursor"].as_str().unwrap().to_owned();
+    assert!(run(&scopes[1], args.clone_with_cursor(Some(token)), &[]).unwrap_err().to_string().contains("stale"));
+
+    let entries = fixture().sessions.remove(0);
+    let live_scope =
+        SourceScope { cwd: "/mine".into(), owner: "host".into(), dir: root.path().join("empty"), policy: None };
+    std::fs::create_dir(&live_scope.dir).unwrap();
+    let live = |epoch| {
+        serde_json::from_value::<LiveSessionInput>(json!({
+            "path": live_scope.dir.join("live.jsonl"), "entries": entries, "session_epoch": epoch,
+        }))
+        .unwrap()
+    };
+    let live_args =
+        Search { query: "needle".into(), session_id: Some("one".into()), limit: Some(2), ..Default::default() };
+    let first = run(&live_scope, live_args.clone_with_cursor(None), &[live("epoch-a")]).unwrap();
+    let token = first["next_cursor"].as_str().unwrap().to_owned();
+    assert!(
+        run(&live_scope, live_args.clone_with_cursor(Some(token)), &[live("epoch-b")])
+            .unwrap_err()
+            .to_string()
+            .contains("stale")
+    );
+}
+
 #[test]
 fn positions_cursors_neighbors_and_stale_rejection() {
     let first = search(fixture(), request(None), true).unwrap();
-    assert_eq!(first["hits"].as_array().unwrap().len(), 20);
-    let next = first["cursor"].as_str().unwrap().to_owned();
-    assert_eq!(search(fixture(), request(Some(next.clone())), true).unwrap()["hits"].as_array().unwrap().len(), 5);
-    let event_id = first["hits"][1]["event_id"].as_str().unwrap().to_owned();
+    assert_eq!(first["data"].as_array().unwrap().len(), 20);
+    let next = first["next_cursor"].as_str().unwrap().to_owned();
+    assert_eq!(search(fixture(), request(Some(next.clone())), true).unwrap()["data"].as_array().unwrap().len(), 5);
+    let event_id = first["data"][1]["event_id"].as_str().unwrap().to_owned();
     let event = read(
         fixture(),
         Read { event_id: event_id.clone(), before: Some(1), after: Some(1), offset: None, max_bytes: None },
@@ -86,7 +316,7 @@ fn excluded_live_session_does_not_invalidate_history_positions() {
     ]);
     let new = search(changed, args(), false).unwrap();
     assert_eq!(old["generation"], new["generation"]);
-    assert_eq!(old["hits"][0]["event_id"], new["hits"][0]["event_id"]);
+    assert_eq!(old["data"][0]["event_id"], new["data"][0]["event_id"]);
 }
 
 #[test]
@@ -99,7 +329,16 @@ fn store_install_exposes_query_api_without_duplicate_spill() {
     let lua = Lua::new();
     let store = lua.create_table().unwrap();
     install(&lua, &store).unwrap();
-    for key in ["search_sessions", "search_events", "trace_session", "trace_event", "read_event"] {
+    for key in [
+        "search_sessions",
+        "search_events",
+        "search_items",
+        "trace_session",
+        "trace_event",
+        "trace_item",
+        "read_event",
+        "read_item",
+    ] {
         assert!(!store.get::<mlua::Value>(key).unwrap().is_nil(), "missing {key}");
     }
     assert!(store.get::<mlua::Value>("spill").unwrap().is_nil(), "mare.store.spill must not exist");
@@ -139,14 +378,14 @@ fn complete_catalogue_beyond_200_and_actionable_budget_errors() {
     let attachments = dir.path().join("s0.attachments");
     std::fs::create_dir_all(&attachments).unwrap();
     std::fs::write(attachments.join("pretend.jsonl"), &child).unwrap();
-    let scope = SourceScope { cwd: "/work".into(), dir: dir.path().into(), policy: None };
+    let scope = SourceScope { cwd: "/work".into(), owner: "host".into(), dir: dir.path().into(), policy: None };
     let cancel = CancellationToken::new();
     let view = corpus(&scope, &cancel, None, None).unwrap();
     assert_eq!(view.sessions.len(), 222);
     assert!(view.sessions.iter().any(|s| s[0]["id"] == "nested-child"));
     assert!(!view.incomplete);
     let hit = search(view, search_args("needle", None, None), false).unwrap();
-    assert_eq!(hit["hits"][0]["session_id"], "s220");
+    assert_eq!(hit["data"][0]["session_id"], "s220");
     let large = dir.path().join("large.jsonl");
     std::fs::write(
         &large,
@@ -186,9 +425,9 @@ fn surface_filter_event_trace_and_chunked_oversize_read() {
         true,
     )
     .unwrap();
-    assert_eq!(shadowed["hits"].as_array().unwrap().len(), 1);
-    assert_eq!(shadowed["hits"][0]["position"]["seq"], 1);
-    assert_eq!(shadowed["hits"][0]["surface"], "shadowed");
+    assert_eq!(shadowed["data"].as_array().unwrap().len(), 1);
+    assert_eq!(shadowed["data"][0]["position"]["seq"], 1);
+    assert_eq!(shadowed["data"][0]["surface"], "shadowed");
 
     let traced = trace_event_in_corpus(
         Corpus { sessions: c.sessions.clone(), live_ids: HashSet::new(), incomplete: false },
@@ -214,7 +453,7 @@ fn surface_filter_event_trace_and_chunked_oversize_read() {
         true,
     )
     .unwrap();
-    let big_eid = cur["hits"].as_array().unwrap().iter().find(|h| h["position"]["seq"] == 3).unwrap()["event_id"]
+    let big_eid = cur["data"].as_array().unwrap().iter().find(|h| h["position"]["seq"] == 3).unwrap()["event_id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -291,7 +530,7 @@ fn title_search_updated_at_sort_gz_and_over_32mib_corpus() {
     .unwrap();
     std::fs::write(&gz_path, enc.finish().unwrap()).unwrap();
 
-    let scope = SourceScope { cwd: "/work".into(), dir: dir.path().into(), policy: None };
+    let scope = SourceScope { cwd: "/work".into(), owner: "host".into(), dir: dir.path().into(), policy: None };
     let cancel = CancellationToken::new();
 
     // Streamed batched search crosses 32 MiB and reaches z-tail.jsonl.gz via cursor
@@ -310,12 +549,14 @@ fn title_search_updated_at_sort_gz_and_over_32mib_corpus() {
             incomplete,
             req,
             false,
+            false,
+            &scope.owner,
             &cancel,
             &crate::projection::JsonProjector::default(),
         )
         .unwrap();
-        found.extend(page["hits"].as_array().unwrap().iter().cloned());
-        if let Some(c) = page["cursor"].as_str() {
+        found.extend(page["data"].as_array().unwrap().iter().cloned());
+        if let Some(c) = page["next_cursor"].as_str() {
             cursor = Some(c.to_owned());
         } else {
             break;
@@ -341,13 +582,15 @@ fn title_search_updated_at_sort_gz_and_over_32mib_corpus() {
         incomplete,
         title_req,
         false,
+        false,
+        &scope.owner,
         &cancel,
         &crate::projection::JsonProjector::default(),
     )
     .unwrap();
-    assert_eq!(page["hits"].as_array().unwrap().len(), 1);
-    assert_eq!(page["hits"][0]["title"], "Alpha Roadmap");
-    assert_eq!(page["hits"][0]["updated_at"], 999);
+    assert_eq!(page["data"].as_array().unwrap().len(), 1);
+    assert_eq!(page["data"][0]["title"], "Alpha Roadmap");
+    assert_eq!(page["data"][0]["updated_at"], 999);
 }
 
 #[test]
@@ -361,9 +604,10 @@ fn live_step_boundary_and_deny_read_guard() {
     spec.set("deny_read", vec![p.to_string_lossy().into_owned()]).unwrap();
     spec.set("accept_partial", vec!["fs_deny_read"]).unwrap();
     let policy = crate::ossandbox::Policy::from_lua(&lua, &mlua::Value::Table(spec), dir.path()).unwrap();
-    let scope = SourceScope { cwd: "/work".into(), dir: dir.path().into(), policy };
+    let scope = SourceScope { cwd: "/work".into(), owner: "host".into(), dir: dir.path().into(), policy };
     let live = vec![LiveSessionInput {
         path: p.to_string_lossy().into_owned(),
+        session_epoch: "epoch-1".into(),
         entries: vec![
             json!({"type":"session","version":mare_store::CURRENT_VERSION,"id":"live-1","cwd":"/work"}),
             json!({"type":"message","id":"m1","message":{"role":"user","content":"old_step_needle"}}),
@@ -374,7 +618,7 @@ fn live_step_boundary_and_deny_read_guard() {
     // Denied path hides live session completely!
     assert!(validate_live(&scope, &live, true).is_empty());
 
-    let open_scope = SourceScope { cwd: "/work".into(), dir: dir.path().into(), policy: None };
+    let open_scope = SourceScope { cwd: "/work".into(), owner: "host".into(), dir: dir.path().into(), policy: None };
     let cancel = CancellationToken::new();
     let c = corpus_with_live(&open_scope, &cancel, Some("live-1"), None, &live).unwrap();
     assert_eq!(c.sessions[0].len(), 2); // clamped to step_boundary=2 (header + m1)
@@ -384,7 +628,7 @@ fn live_step_boundary_and_deny_read_guard() {
         true,
     )
     .unwrap();
-    assert!(res["hits"].as_array().unwrap().is_empty());
+    assert!(res["data"].as_array().unwrap().is_empty());
     let c2 = corpus_with_live(&open_scope, &cancel, Some("live-1"), None, &live).unwrap();
     let res2 = search(
         c2,
@@ -392,6 +636,55 @@ fn live_step_boundary_and_deny_read_guard() {
         true,
     )
     .unwrap();
-    assert_eq!(res2["hits"].as_array().unwrap().len(), 1);
-    assert_eq!(res2["hits"][0]["availability"], "live");
+    assert_eq!(res2["data"].as_array().unwrap().len(), 1);
+    assert_eq!(res2["data"][0]["availability"], "live");
+}
+
+#[tokio::test]
+async fn search_cursor_binds_caller_owner_under_identical_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 1..=3 {
+        let p = dir.path().join(format!("2026-01-0{i}T00-00-00Z_s{i}.jsonl"));
+        std::fs::write(
+            &p,
+            format!(
+                "{}\n{}\n",
+                json!({"type":"session","version":mare_store::CURRENT_VERSION,"id":format!("s{i}"),"cwd":"/work","created":1000 + i}),
+                json!({"type":"message","id":format!("m{i}"),"timestamp":1010 + i,"message":{"role":"user","content":format!("owner_needle {i}")}}),
+            ),
+        )
+        .unwrap();
+    }
+    let cancel = CancellationToken::new();
+    let run_as = |owner: &str, cursor: Option<String>| {
+        let scope = SourceScope { cwd: "/work".into(), owner: owner.into(), dir: dir.path().into(), policy: None };
+        let args = Search { query: "owner_needle".into(), limit: Some(2), cursor, ..Default::default() };
+        let predicate = args.filters.clone().unwrap_or_default();
+        let (eligible, headers, disk, incomplete) =
+            build_eligible_sources(&scope, &cancel, &args, false, &[], &predicate).unwrap();
+        search_sources(
+            eligible,
+            &headers,
+            &disk,
+            incomplete,
+            args,
+            false,
+            false,
+            &scope.owner,
+            &cancel,
+            &crate::projection::JsonProjector::default(),
+        )
+    };
+    let page1 = run_as("rpc:peer:1", None).unwrap();
+    let token = page1["next_cursor"].as_str().unwrap().to_owned();
+    let stolen = run_as("rpc:peer:2", Some(token.clone())).unwrap_err();
+    assert!(stolen.to_string().contains("stale"), "{stolen}");
+    let own = run_as("rpc:peer:1", Some(token.clone())).unwrap();
+    assert_eq!(own["data"].as_array().unwrap().len(), 1);
+
+    let scoped = mare_shared::authority::scope_caller_owner(Some("rpc:peer:7".into()), async {
+        mare_shared::authority::current_caller_owner()
+    })
+    .await;
+    assert_eq!(scoped.as_deref(), Some("rpc:peer:7"));
 }

@@ -44,6 +44,11 @@ function SessionService:commit_step(record, messages, opts) end
 ---@param spec mare.SandboxSpec|nil
 ---@return mare.SandboxPolicy|nil
 function SessionService:set_sandbox_mode(spec) end
+--- Atomically validate, persist, and publish additional workspace directories (and extend
+--- `workspace-write` sandbox writable roots when active).
+---@param dirs string[]
+---@return { dirs: string[], sandbox?: mare.SandboxPolicy|nil }
+function SessionService:add_workspace_dirs(dirs) end
 --- Optional permissions integration: retain the configured default policy used by a new session
 --- or by a resumed session with no sandbox/mode record. This does not change the current policy.
 ---@param spec mare.SandboxSpec|false

@@ -175,7 +175,6 @@ return {
 					generation = p.generation,
 					cursor = next_cursor,
 				})
-				result.cursor = nil
 			end
 			result.provider = p.name
 			return result

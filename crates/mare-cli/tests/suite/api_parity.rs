@@ -36,6 +36,55 @@ fn contracts() -> BTreeMap<String, mare_kernel::ServiceContract> {
     mare_kernel::contracts::parse_contracts(&lua, value).unwrap()
 }
 
+#[test]
+fn theme_preview_contract_accepts_theme_and_rejects_name() {
+    let contracts = contracts();
+    let preview = &contracts["theme"].methods["preview"];
+    let schema = mare_shared::schema::Schema::compile_contract(preview.wire_params()).unwrap();
+    assert!(schema.validate(&json!({ "theme": "dark" })).is_ok());
+    assert!(schema.validate(&json!({ "name": "dark" })).is_err());
+    assert!(schema.validate(&json!({ "theme": "dark", "name": "dark" })).is_err());
+}
+
+#[test]
+fn session_pages_and_items_use_the_single_contract_shape() {
+    let contracts = contracts();
+    let methods = &contracts["session"].methods;
+    for name in ["list", "list_items", "list_records", "search", "search_items"] {
+        let params = mare_shared::schema::Schema::compile_contract(methods[name].params.clone()).unwrap();
+        let result = mare_shared::schema::Schema::compile_contract_value(methods[name].result.clone()).unwrap();
+        let mut args = json!({ "cursor": "opaque", "limit": 1 });
+        if name == "list_records" {
+            args["kind"] = json!("note");
+        }
+        if name == "search_items" {
+            args["session_id"] = json!("s1");
+        }
+        assert!(params.validate(&args).is_ok(), "{name}");
+        args["limit"] = json!(0);
+        assert!(params.validate(&args).is_err(), "{name} accepts limit 0");
+        let page = if name.starts_with("search") {
+            json!({ "data": [], "generation": "g", "incomplete": false })
+        } else {
+            json!({ "data": [] })
+        };
+        assert!(result.validate(&page).is_ok(), "{name}");
+        let mut old = page.clone();
+        old["hits"] = json!([]);
+        assert!(result.validate(&old).is_err(), "{name} accepts old hits");
+        old = page;
+        old["cursor"] = json!("old");
+        assert!(result.validate(&old).is_err(), "{name} accepts old output cursor");
+    }
+    let get = mare_shared::schema::Schema::compile_contract(methods["get_item"].params.clone()).unwrap();
+    assert!(get.validate(&json!({ "session_id": "s1", "item_id": "i1" })).is_ok());
+    assert!(get.validate(&json!({ "item_id": "i1" })).is_err());
+    assert!(get.validate(&json!({ "session_id": "s1", "event_id": "e1" })).is_err());
+    let record = mare_shared::schema::Schema::compile_contract_value(methods["add_record"].result.clone()).unwrap();
+    assert!(record.validate(&json!({ "record_id": "r1", "durable": true })).is_ok());
+    assert!(record.validate(&json!({ "item_id": "r1", "durable": true })).is_err());
+}
+
 fn rpc_schema() -> Value {
     let out = mare_cmd().args(["rpc", "schema"]).run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -1718,7 +1767,7 @@ fn contract_vocabulary_and_shape_invariants() {
     // --- Shrink-only exemption lists (cleared per migrated domain) ---
     const EXEMPT_BOOL_RESULT: &[&str] = &[];
     const EXEMPT_NEXT_CURSOR: &[&str] = &[];
-    const EXEMPT_LIST_DATA: &[&str] = &["session.search", "session.search_items"];
+    const EXEMPT_LIST_DATA: &[&str] = &[];
     const EXEMPT_ID_OR_HANDLE: &[&str] = &[];
     const EXEMPT_NON_STRING_CURSOR: &[&str] = &[];
     const EXEMPT_METHOD_VERB: &[&str] = &[
@@ -1958,9 +2007,7 @@ fn agent_contract_is_full_and_derived() {
     ] {
         let method = agent.methods.get(name).unwrap_or_else(|| panic!("agent.{name} missing from contract"));
         assert_eq!(method.expose, Expose::Both, "agent.{name} must be expose=both");
-        let expected_access =
-            if matches!(name, "update_queued" | "delete_queued") { Access::Primary } else { Access::Peer };
-        assert_eq!(method.access, expected_access, "agent.{name} access mismatch");
+        assert_eq!(method.access, Access::Peer, "agent.{name} access mismatch");
         assert_eq!(method.scope, Scope::Session, "agent.{name} must be scope=session");
     }
 

@@ -7,6 +7,27 @@ local function array_of(items)
 	return { type = "array", items = items }
 end
 local any_object = { type = "object", additionalProperties = true }
+local session_item = object({
+	item_id = string,
+	entry_id = string,
+	parent_entry_id = string,
+	type = { type = "string", enum = { "user_message", "assistant_message", "tool_call", "custom" } },
+	message = any_object,
+	call_id = string,
+	call = any_object,
+	result_entry_id = string,
+	session_id = string,
+	title = string,
+	position = object({ seq = integer, text_offset = integer }, { "seq", "text_offset" }),
+	snippet = string,
+	surface = string,
+	timestamp = {},
+	created_at = integer,
+	updated_at = integer,
+	archived = boolean,
+	availability = string,
+	rank = object({ match_count = integer, document_length = integer }, { "match_count", "document_length" }),
+}, { "item_id", "entry_id", "type" })
 local session_snapshot = object({
 	session_id = { type = "string", description = "Unique session id." },
 	name = { type = "string", description = "Optional user-assigned or generated session name." },
@@ -48,16 +69,15 @@ local history_event_filters = object({
 	surfaces = array_of({ type = "string", enum = { "current", "shadowed", "log-only" } }),
 })
 local function search_params(require_session_id)
-	local props = {
+	local props = S.merged(S.page_params_props, {
 		query = string,
 		title_query = string,
 		sort_key = { type = "string", enum = { "relevance", "created_at", "updated_at" } },
 		sort_direction = { type = "string", enum = { "asc", "desc" } },
 		filters = history_filters,
 		event_filters = history_event_filters,
-		cursor = string,
 		step_bound = boolean,
-	}
+	})
 	if require_session_id then
 		props.session_id = string
 		return object(props, { "session_id" })
@@ -79,30 +99,25 @@ local history_hit = object({
 	availability = string,
 	rank = object({ match_count = integer, document_length = integer }, { "match_count", "document_length" }),
 }, { "session_id", "event_id", "title", "snippet", "position" })
-local history_page = object({
-	hits = array_of(history_hit),
-	cursor = string,
+local history_page = S.page_of(history_hit, {
 	generation = string,
 	incomplete = boolean,
-}, { "hits", "generation", "incomplete" })
-local history_neighbor = object({
-	event_id = string,
-	seq = integer,
-	type = string,
-	summary = string,
-}, { "event_id", "seq", "type", "summary" })
-local read_event_result = object({
+})
+history_page.required = { "data", "generation", "incomplete" }
+local history_item_page = S.page_of(session_item, { generation = string, incomplete = boolean })
+history_item_page.required = { "data", "generation", "incomplete" }
+local read_item_result = object({
 	session_id = string,
+	item_id = string,
 	generation = string,
 	seq = integer,
-	event = {},
+	item = session_item,
 	chunk = string,
 	chunk_offset = integer,
 	next_offset = integer,
 	total_bytes = integer,
-	truncated = boolean,
-	neighbors = array_of(history_neighbor),
-}, { "session_id", "generation", "seq", "neighbors" })
+	neighbors = array_of(object({ item_id = string, type = string }, { "item_id", "type" })),
+}, { "session_id", "item_id", "generation", "seq", "neighbors" })
 local lineage_header = object({
 	session_id = string,
 	created = {},
@@ -128,11 +143,12 @@ local trace_session_result = object({
 	"scope",
 	"incomplete",
 })
-local trace_event_result = object({
+local trace_item_result = object({
 	session_id = string,
-	event_id = string,
+	item_id = string,
 	seq = integer,
 	entry_id = string,
+	result_entry_id = string,
 	type = string,
 	role = string,
 	timestamp = {},
@@ -147,7 +163,7 @@ local trace_event_result = object({
 	incomplete = boolean,
 }, {
 	"session_id",
-	"event_id",
+	"item_id",
 	"seq",
 	"type",
 	"surface",
@@ -235,6 +251,12 @@ return {
 				expose = "lua",
 				data = object({ name = string }, { "name" }),
 			},
+			["recorded"] = {
+				doc = "A custom session record was committed.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ entry = open_object }, { "entry" }),
+			},
 			["new"] = {
 				doc = "A fresh empty session was initialized.",
 				mode = "emit",
@@ -305,6 +327,7 @@ return {
 		errors = {
 			revision_conflict = { doc = "the session name revision did not match expected_revision" },
 			unknown_entry = { doc = "no session entry with that id in the active session" },
+			unknown_item = { doc = "no semantic item with that id in the requested session" },
 			no_history = { doc = "the source session has no persisted history to snapshot" },
 			active_session = { doc = "the target session is currently active; switch away or close it first" },
 			partial_failure = {
@@ -318,16 +341,15 @@ return {
 				expose = "both",
 				access = "peer",
 				poisoned = "allow",
-				params = object({
+				params = object(S.merged(S.page_params_props, {
 					cwd = string,
 					archived = boolean,
 					parent_session_id = string,
 					loaded = boolean,
 					all = boolean,
-					limit = integer,
-				}),
+				})),
 				order = { "..." },
-				result = list_of(session_snapshot),
+				result = S.page_of(session_snapshot),
 				errors = {},
 			},
 			get = {
@@ -417,19 +439,18 @@ return {
 				errors = { "unknown_entry" },
 			},
 			list_items = {
-				doc = "List journal items of the open session, optionally filtered by branch, entry types, order, or limit.",
+				doc = "List semantic items of the open session, optionally filtered by branch, item type, or order.",
 				expose = "both",
 				access = "peer",
 				scope = "session",
 				poisoned = "allow",
-				params = object({
+				params = object(S.merged(S.page_params_props, {
 					branch = { type = "string", enum = { "current", "all" } },
 					types = array_of(string),
 					direction = { type = "string", enum = { "asc", "desc" } },
-					limit = integer,
-				}),
+				})),
 				order = { "..." },
-				result = object({ data = array_of(any_object), leaf_id = string }, { "data" }),
+				result = S.page_of(session_item, { leaf_id = string }),
 			},
 			add_record = {
 				doc = "Append a custom plugin record outside the model message tree.",
@@ -442,7 +463,7 @@ return {
 					persist = boolean,
 				}, { "kind" }),
 				order = { "kind", "data", "..." },
-				result = object({ item_id = string, durable = boolean }, { "item_id", "durable" }),
+				result = object({ record_id = string, durable = boolean }, { "record_id", "durable" }),
 			},
 			list_records = {
 				doc = "List custom plugin records of the given kind in the open session.",
@@ -450,12 +471,15 @@ return {
 				access = "peer",
 				scope = "session",
 				poisoned = "allow",
-				params = object({
-					kind = string,
-					branch = { type = "string", enum = { "current", "all" } },
-				}, { "kind" }),
+				params = object(
+					S.merged(S.page_params_props, {
+						kind = string,
+						branch = { type = "string", enum = { "current", "all" } },
+					}),
+					{ "kind" }
+				),
 				order = { "kind", "..." },
-				result = object({ data = { type = "array", items = {} } }, { "data" }),
+				result = S.page_of({}),
 			},
 			update = {
 				doc = "Rename the open session (optionally guarded by expected_revision) and return its Session snapshot.",
@@ -516,24 +540,26 @@ return {
 				result = history_page,
 			},
 			search_items = {
-				doc = "Search matching entries inside one session under workspace policy.",
+				doc = "Search matching semantic items inside one session under workspace policy.",
 				expose = "both",
 				params = search_params(true),
 				order = { "..." },
-				result = history_page,
+				result = history_item_page,
 			},
 			get_item = {
-				doc = "Read one session entry by opaque item_id (inline or UTF-8 chunked) with optional neighbors.",
+				doc = "Read one semantic item by session_id and item_id, inline or UTF-8 chunked, with optional neighbors.",
 				expose = "both",
 				params = object({
+					session_id = string,
 					item_id = string,
 					before = integer,
 					after = integer,
 					offset = integer,
 					max_bytes = integer,
-				}, { "item_id" }),
+				}, { "session_id", "item_id" }),
 				order = { "..." },
-				result = read_event_result,
+				result = read_item_result,
+				errors = { "unknown_item" },
 			},
 			trace = {
 				doc = "Trace ancestor and descendant session lineage under workspace policy.",
@@ -543,15 +569,12 @@ return {
 				result = trace_session_result,
 			},
 			trace_item = {
-				doc = "Trace compaction surface and replacement links for one session entry.",
+				doc = "Trace the containing entry and compaction surface for one semantic item.",
 				expose = "both",
-				params = object({
-					session_id = string,
-					event_id = string,
-					seq = integer,
-				}),
+				params = object({ session_id = string, item_id = string }, { "session_id", "item_id" }),
 				order = { "..." },
-				result = trace_event_result,
+				result = trace_item_result,
+				errors = { "unknown_item" },
 			},
 			-- M5-R3 persistence SPI (internal provider plumbing, expose = "spi")
 			persist_message = {
@@ -595,6 +618,7 @@ return {
 			record = {},
 			records = { poisoned = "allow" },
 			set_sandbox_mode = {},
+			add_workspace_dirs = { optional = true },
 			set_default_sandbox_mode = { optional = true },
 			info = { poisoned = "allow" },
 			available = { poisoned = "allow" },

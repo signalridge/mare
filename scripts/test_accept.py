@@ -39,6 +39,122 @@ class AcceptanceTempTests(unittest.TestCase):
                     fh.write(f"{Path(path).resolve()}\n")
             yield path
 
+    def test_temporary_root_below_git_marker_is_rejected_before_steps(self):
+        with self._registered_tempdir(prefix="accept-git-root-") as tmp:
+            root = Path(tmp)
+            parent = root / "parent"
+            temp_root = parent / "tmp"
+            temp_root.mkdir(parents=True)
+            (parent / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+            env = dict(
+                os.environ,
+                HOME=shell_path(root / "home"),
+                CARGO_TARGET_DIR=shell_path(root / "target"),
+                MARE_ACCEPT_TMPDIR=shell_path(temp_root),
+                MARE_ACCEPT_MIN_FREE_GB="0",
+            )
+            result = subprocess.run(
+                ["sh", shell_path(Path(__file__).with_name("accept.sh")), "--no-git", "--steps", "temporary-file cleanup"],
+                cwd=root, env=env, capture_output=True, text=True, check=False, timeout=10,
+            )
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn(".git at or above temporary root", result.stderr)
+            self.assertFalse((root / "home" / ".cache" / "mare-dev" / "acceptance").exists())
+
+    def test_invalid_explicit_temporary_roots_are_rejected(self):
+        with self._registered_tempdir(prefix="accept-invalid-root-") as tmp:
+            root = Path(tmp)
+            for value, message in (("", "empty"), ("relative", "absolute"),
+                                   (shell_path(root / "missing"), "writable directory"),
+                                   ("/dev", "temporary root")):
+                with self.subTest(value=value):
+                    env = dict(
+                        os.environ, HOME=shell_path(root / "home"),
+                        CARGO_TARGET_DIR=shell_path(root / "target"), MARE_ACCEPT_TMPDIR=value,
+                        MARE_ACCEPT_MIN_FREE_GB="0",
+                    )
+                    result = subprocess.run(
+                        ["sh", shell_path(Path(__file__).with_name("accept.sh")), "--no-git", "--steps", "temporary-file cleanup"],
+                        cwd=root, env=env, capture_output=True, text=True, check=False, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(message, result.stderr)
+                    self.assertFalse((root / "home" / ".cache" / "mare-dev" / "acceptance").exists())
+
+    def test_git_directory_and_symlinked_ancestors_are_rejected(self):
+        with self._registered_tempdir(prefix="accept-git-variants-") as tmp:
+            root = Path(tmp)
+            variants = ("directory",) if WINDOWS else ("directory", "dangling", "physical")
+            for variant in variants:
+                with self.subTest(variant=variant):
+                    parent = root / variant
+                    target = parent / "tmp"
+                    target.mkdir(parents=True)
+                    marker = parent / ".git"
+                    if variant == "dangling":
+                        marker.symlink_to(parent / "missing")
+                    else:
+                        marker.mkdir()
+                    selected = target
+                    if variant == "physical":
+                        selected = root / "indirect"
+                        selected.symlink_to(target, target_is_directory=True)
+                    env = dict(
+                        os.environ, HOME=shell_path(root / "home"),
+                        CARGO_TARGET_DIR=shell_path(root / "target"), MARE_ACCEPT_TMPDIR=shell_path(selected),
+                        MARE_ACCEPT_MIN_FREE_GB="0",
+                    )
+                    result = subprocess.run(
+                        ["sh", shell_path(Path(__file__).with_name("accept.sh")), "--no-git", "--steps", "temporary-file cleanup"],
+                        cwd=root, env=env, capture_output=True, text=True, check=False, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(".git at or above temporary root", result.stderr)
+                    self.assertIn(shell_path(marker), result.stderr)
+
+    def test_explicit_temp_root_takes_precedence_and_inherited_root_is_used(self):
+        with self._registered_tempdir(prefix="accept-root-choice-") as tmp:
+            root = Path(tmp)
+            explicit, inherited, commands = (root / "explicit", root / "inherited", root / "bin")
+            for directory in (explicit, inherited, commands):
+                directory.mkdir()
+            (explicit / "sibling").mkdir()
+            (inherited / "sibling").mkdir()
+            cargo = commands / "cargo"
+            cargo.write_text('#!/bin/sh\nprintf "%s|%s|%s\\n" "$TMPDIR" "$TEMP" "$TMP" >> "$LOG"\n')
+            cargo.chmod(0o755)
+            cases = [("explicit", explicit), ("inherited", inherited)]
+            if sys.platform.startswith("linux"):
+                cases.append(("default", Path("/mnt/riku-tmp")))
+            for route, expected in cases:
+                with self.subTest(route=route):
+                    log = root / "log"
+                    log.unlink(missing_ok=True)
+                    env = dict(
+                        os.environ, HOME=shell_path(root / "home"),
+                        PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+                        CARGO_TARGET_DIR=shell_path(root / "target"), TMPDIR=shell_path(inherited),
+                        LOG=shell_path(log), MARE_ACCEPT_MIN_FREE_GB="0",
+                    )
+                    if route == "explicit":
+                        env["MARE_ACCEPT_TMPDIR"] = shell_path(explicit)
+                    else:
+                        env.pop("MARE_ACCEPT_TMPDIR", None)
+                    if route == "default":
+                        for key in ("TMPDIR", "TEMP", "TMP"):
+                            env.pop(key, None)
+                    result = subprocess.run(
+                        ["sh", shell_path(Path(__file__).with_name("accept.sh")), "--no-git", "--steps", "cargo fmt --check"],
+                        cwd=root, env=env, capture_output=True, text=True, check=False, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    test_tmp, temp, tmp_env = log.read_text().strip().split("|")
+                    self.assertEqual(native_path(test_tmp).parent.resolve(), expected.resolve())
+                    self.assertEqual((temp, tmp_env), (test_tmp, test_tmp))
+                    self.assertFalse(native_path(test_tmp).exists())
+                    if route != "default":
+                        self.assertEqual(sorted(path.name for path in expected.iterdir()), ["sibling"])
+
     def test_short_disk_tmp_and_only_new_residue_fail(self):
         with (
             self._registered_tempdir(prefix="mare-accept-legacy-") as legacy_tmp,
@@ -140,9 +256,10 @@ class AcceptanceTempTests(unittest.TestCase):
                         binary.write_text("#!/bin/sh\nexit 0\n")
                         binary.chmod(0o755)
                     expected_bin = shell_path(built[-1].resolve())
-                    temp_root = root / "home" / "mare-tmp"
+                    temp_root = root / "accept-tmp"
                     sibling = temp_root / "parallel-owned"
                     sibling.mkdir(parents=True)
+                    env["MARE_ACCEPT_TMPDIR"] = shell_path(temp_root)
                     (sibling / ".tmp-old").touch()
                     try:
                         result = subprocess.run(
@@ -251,7 +368,6 @@ class AcceptanceTempTests(unittest.TestCase):
                             self.assertEqual(windows_temp, tmp)
                             self.assertEqual(windows_tmp, tmp)
                             self.assertEqual(mbx_disable, "1")
-                        temp_root = root / "home" / "mare-tmp"
                         # Include a representative fixture suffix within Linux's sockaddr_un
                         # budget, even when Cargo's own target path is already over it.
                         socket_path = (
@@ -2370,12 +2486,20 @@ if "--rpc" in sys.argv:
                 results = self._run_concurrent_workers(
                     [cmd, cmd], repo_root, worker_envs, timeout=60.0
                 )
+                non_tmpfs = (
+                    sys.platform.startswith("linux") and mode in ("slash_tmp", "unset")
+                    and subprocess.check_output(["stat", "-f", "-c", "%T", str(system_tmp)], text=True).strip() != "tmpfs"
+                )
                 for idx, (rc, stdout, stderr) in enumerate(results):
-                    self.assertEqual(
-                        rc,
-                        0,
-                        f"concurrent worker {idx} ({mode}) failed (rc={rc}):\n{stdout}\n{stderr}",
-                    )
+                    if non_tmpfs:
+                        self.assertNotEqual(rc, 0, f"worker {idx} ({mode}) accepted a non-tmpfs root")
+                        self.assertIn("temporary root is not tmpfs", stdout + stderr)
+                    else:
+                        self.assertEqual(
+                            rc,
+                            0,
+                            f"concurrent worker {idx} ({mode}) failed (rc={rc}):\n{stdout}\n{stderr}",
+                        )
                 registered_by_worker: list[list[Path]] = []
                 for idx, reg_file in enumerate(reg_files):
                     self.assertTrue(

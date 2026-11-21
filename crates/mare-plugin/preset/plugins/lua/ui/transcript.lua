@@ -336,6 +336,12 @@ return function(D)
 		working(W.verb("thinking", "Thinking"))
 	end)
 
+	ctx:on("session/recorded", function(ev)
+		if type(ev) == "table" and type(ev.entry) == "table" then
+			render_custom_entry(ev.entry)
+		end
+	end)
+
 	ctx:on("item/completed", function(ev)
 		local item = type(ev) == "table" and ev.item
 		if not item then
@@ -364,10 +370,6 @@ return function(D)
 				U.finish(t.id)
 			end
 			working(W.verb("thinking", "Thinking"))
-			return
-		end
-		if item.type == "custom" and item.entry and not item.message then
-			render_custom_entry(item.entry)
 			return
 		end
 		local m = item.message

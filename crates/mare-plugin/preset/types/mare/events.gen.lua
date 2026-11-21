@@ -711,6 +711,11 @@
 ---@field id string
 ---@field path? string
 
+--- A custom session record was committed.
+--- `session/recorded` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.session__recorded
+---@field entry table<string, any>
+
 --- The last user message was re-submitted via /retry.
 --- `session/retry` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.session__retry
@@ -1238,6 +1243,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "session/loaded", listener: (fun(data: mare.event.session__loaded, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/named", listener: (fun(data: mare.event.session__named, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/new", listener: (fun(data: mare.event.session__new, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "session/recorded", listener: (fun(data: mare.event.session__recorded, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/retry", listener: (fun(data: mare.event.session__retry, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/started", listener: (fun(data: mare.event.session__started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/switch-complete", listener: (fun(data: mare.event.session__switch_complete, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

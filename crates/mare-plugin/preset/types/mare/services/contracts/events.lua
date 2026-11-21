@@ -549,7 +549,7 @@ return {
 				mode = "emit",
 				expose = "lua",
 				retain = "last",
-				emitters = { "commands" },
+				emitters = { "commands", "session" },
 				data = object({ dirs = { type = "array", items = string } }, { "dirs" }),
 			},
 		},

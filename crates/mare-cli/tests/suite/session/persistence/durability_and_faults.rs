@@ -68,7 +68,7 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
                  end
                  function S:get() return { session_id = cur.id, cwd = mare.cwd, loaded = true, created_at = 0, updated_at = 0 } end
                  function S:list_items() return { data = {} } end
-                 function S:add_record() return { item_id = 'probe-r', durable = false } end
+                 function S:add_record() return { record_id = 'probe-r', durable = false } end
                  function S:list_records() return { data = {} } end
                  function S:records() return {} end
                  function S:entries() return {} end

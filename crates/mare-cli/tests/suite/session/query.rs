@@ -4,6 +4,129 @@ use std::process::Stdio;
 
 use super::*;
 
+#[test]
+fn custom_records_return_record_id_without_forging_item_events() {
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    mare_binding::codec::install(&lua, &mare).unwrap();
+    mare_binding::store::install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    let factory: mlua::Function =
+        lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/session/recorder.lua")).eval().unwrap();
+    let query_factory: mlua::Function =
+        lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/session/queries.lua")).eval().unwrap();
+    let exercise: mlua::Function = lua
+        .load(
+            r#"
+            return function(factory, query_factory)
+              local events, written, fail_write = {}, nil, false
+              mare.task = { now = function() return 1 end }
+              mare.projection = { project = function(value) return value end }
+              package.loaded.mare_lib = { fail = function(code, msg) error(code .. ': ' .. msg) end }
+              local state = { id = 's1', generation = 'g1', list = {} }
+              local store = {
+                new_id = function() return 'record-1' end,
+                check_new_id = function() return true end,
+                check_owner = function() return true end,
+                is_reserved_record_kind = function() return false end,
+                copy_from_tool = function(value) return value end,
+                run_host = function(f) return f(function() return true end) end,
+                add = function(entry, persist, sync)
+                  if fail_write then return nil, 'fsync failed' end
+                  assert(persist and sync)
+                  written = entry
+                  return true
+                end,
+              }
+              local ctx = { bus = { emit = function(_, name, data) events[#events + 1] = { name, data } end },
+                            kernel = { session_epoch = function() return 'epoch-1' end },
+                            agent = { activity = function() return { busy = false } end }, on = function() end }
+              local full_reads = 0
+              local history = { index_update = function() end, ensure_full = function() full_reads = full_reads + 1 end,
+                                events_for = function() return state.list end, path_to = function() return state.list end }
+              local D = { ctx = ctx, S = state, session = {}, store = store, history = history,
+                          dir = 'test-dir', warn_unsupported = function() end }
+              query_factory(D)
+              factory(D)
+              local result = D.session.add_record(nil, nil, 'test/note', { value = 1 }, { sync = true })
+              assert(result.record_id == 'record-1' and result.item_id == nil and result.durable == true)
+              assert(written.id == result.record_id and written.type == 'custom')
+              assert(#events == 1 and events[1][1] == 'session/recorded' and events[1][2].entry == written,
+                'custom records must use the record notification, not item events')
+              fail_write = true
+              local ok, err = pcall(D.session.add_record, nil, nil, 'test/note', {}, { sync = true })
+              assert(not ok and tostring(err):find('persist_failed', 1, true))
+              assert(#events == 1, 'failed writes must not publish record or item events')
+              for i = 1, 5 do state.list[i] = { type = 'custom', kind = 'test/page', id = 'r' .. i, data = { n = i } } end
+              local first = D.session.list_records(nil, nil, 'test/page', { branch = 'all', limit = 2 })
+              assert(#first.data == 2 and first.data[1].n == 1 and first.data[2].n == 2)
+              assert(type(first.next_cursor) == 'string' and first.cursor == nil and full_reads > 0)
+              local second = D.session.list_records(nil, nil, 'test/page', { branch = 'all', limit = 2, cursor = first.next_cursor })
+              local third = D.session.list_records(nil, nil, 'test/page', { branch = 'all', limit = 2, cursor = second.next_cursor })
+              assert(second.data[1].n == 3 and second.data[2].n == 4 and third.data[1].n == 5 and third.next_cursor == nil)
+              state.list[6] = { type = 'custom', kind = 'test/page', id = 'r6', data = { n = 6 } }
+              local stale, why = pcall(D.session.list_records, nil, nil, 'test/page', { branch = 'all', limit = 2, cursor = first.next_cursor })
+              assert(not stale and tostring(why):find('stale_session', 1, true))
+              local invalid, reason = pcall(D.session.list_records, nil, nil, 'test/page', { limit = 0 })
+              assert(not invalid and tostring(reason):find('invalid_arguments', 1, true))
+              local sessions = {}
+              for i = 1, 5 do sessions[6-i] = { header = { id = 's' .. i, cwd = '/work', created = 1 }, mtime = 100 } end
+              mare.cwd = '/work'
+              mare.fs = { resolve = function(path) return path end }
+              mare.contracts = { permitted = function() return true end }
+              mare.store.list = function() return sessions, {} end
+              mare.store.index_read = function() return {} end
+              local page1 = D.session.list(nil, nil, { limit = 2 })
+              assert(#page1.data == 2 and page1.data[1].session_id == 's1' and page1.data[2].session_id == 's2')
+              assert(type(page1.next_cursor) == 'string' and page1.cursor == nil)
+              local page2 = D.session.list(nil, nil, { limit = 2, archived = false, cursor = page1.next_cursor })
+              local page3 = D.session.list(nil, nil, { limit = 2, cursor = page2.next_cursor })
+              assert(page2.data[1].session_id == 's3' and page2.data[2].session_id == 's4')
+              assert(page3.data[1].session_id == 's5' and page3.next_cursor == nil)
+              sessions[1].mtime = 101
+              local stale_list, list_error = pcall(D.session.list, nil, nil, { limit = 2, cursor = page1.next_cursor })
+              assert(not stale_list and tostring(list_error):find('stale_session', 1, true))
+              state.list = {
+                { type = 'custom', id = 'record', kind = 'note', data = {} },
+                { type = 'message', id = 'assistant', message = { role = 'assistant', content = {
+                  { type = 'text', text = 'two calls' },
+                  { type = 'tool_call', id = 'call-a', name = 'read', arguments = { path = 'a' } },
+                  { type = 'tool_call', id = 'call-b', name = 'read', arguments = { path = 'b' } },
+                } } },
+                { type = 'message', id = 'result-a', message = { role = 'tool_result', tool_call_id = 'call-a', content = {} } },
+                { type = 'message', id = 'result-b', message = { role = 'tool_result', tool_call_id = 'call-b', content = {} } },
+                { type = 'leaf', target = 'assistant' },
+              }
+              local items1 = D.session.list_items(nil, nil, { limit = 2 })
+              assert(#items1.data == 2 and items1.data[1].item_id == 'assistant' and items1.data[1].entry_id == 'assistant')
+              assert(items1.data[2].item_id == 'call-a' and items1.data[2].entry_id == 'assistant')
+              assert(items1.data[2].result_entry_id == 'result-a' and type(items1.next_cursor) == 'string')
+              local items2 = D.session.list_items(nil, nil, { limit = 2, cursor = items1.next_cursor })
+              assert(#items2.data == 1 and items2.data[1].item_id == 'call-b' and items2.data[1].result_entry_id == 'result-b')
+              assert(items2.next_cursor == nil)
+              local calls = D.session.list_items(nil, nil, { types = { 'tool_call' }, direction = 'desc' })
+              assert(#calls.data == 2 and calls.data[1].item_id == 'call-b' and calls.data[2].item_id == 'call-a')
+              local selected, forwarded
+              local search_items, read_item, trace_item = function() end, function() end, function() end
+              mare.store.search_items, mare.store.read_item, mare.store.trace_item = search_items, read_item, trace_item
+              ctx.host_internal = { run_query = function(_, fn, args)
+                selected, forwarded = fn, args
+                return { data = {} }
+              end }
+              D.session.search_items(nil, nil, { session_id = 's1', query = 'two' })
+              assert(selected == search_items, 'session.search_items must use item semantics')
+              D.session.get_item(nil, nil, { session_id = 's1', item_id = 'call-a' })
+              assert(selected == read_item and forwarded.session_id == 's1' and forwarded.item_id == 'call-a')
+              D.session.trace_item(nil, nil, { session_id = 's1', item_id = 'call-a' })
+              assert(selected == trace_item and forwarded.session_id == 's1' and forwarded.item_id == 'call-a')
+            end
+            "#,
+        )
+        .eval()
+        .unwrap();
+    exercise.call::<()>((factory, query_factory)).unwrap();
+}
+
 fn session_dir_for(cwd: &std::path::Path) -> std::path::PathBuf {
     let canonical = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     mare_shared::paths::sessions_dir().join(mare_store::cwd_slug(&canonical))
@@ -112,7 +235,7 @@ async fn lua_store_query_honors_exec_ctx_deny_read_live_snapshot_and_omits_spill
                         seq = 2,
                     }})
                     local read_res = mare.store.read_event({{
-                        event_id = current_only.hits[1].event_id,
+                        event_id = current_only.data[1].event_id,
                         before = 1,
                         after = 1,
                     }})
@@ -130,8 +253,8 @@ async fn lua_store_query_honors_exec_ctx_deny_read_live_snapshot_and_omits_spill
                         traced_session = traced_session,
                         traced_event = traced_event,
                         read_res = read_res,
-                        live_visible = #live_visible.hits,
-                        live_hidden = #live_hidden.hits,
+                        live_visible = #live_visible.data,
+                        live_hidden = #live_hidden.data,
                     }}
                     return {{ content = "ok" }}
                 end,
@@ -152,7 +275,7 @@ async fn lua_store_query_honors_exec_ctx_deny_read_live_snapshot_and_omits_spill
         assert!(!report_json.contains("Secret Denied Title"), "deny_read leaked title: {report_json}");
         assert!(!report_json.contains("secret-token-denied"), "deny_read leaked body: {report_json}");
 
-        let current_hits = report["current_only"]["hits"].as_array().unwrap();
+        let current_hits = report["current_only"]["data"].as_array().unwrap();
         assert_eq!(current_hits.len(), 1, "surface=current filter failed: {report}");
         assert_eq!(current_hits[0]["surface"], "current");
         assert_eq!(current_hits[0]["position"]["seq"], 4);
@@ -268,7 +391,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
         }),
         |_| json!(null),
     );
-    let titled_hits = titled["result"]["hits"].as_array().unwrap_or_else(|| panic!("{titled}"));
+    let titled_hits = titled["result"]["data"].as_array().unwrap_or_else(|| panic!("{titled}"));
     assert_eq!(titled_hits.len(), 1, "{titled}");
     assert_eq!(titled_hits[0]["session_id"], "rpc-child");
     assert!(!titled.to_string().contains("rpc-denied"), "deny_read leaked: {titled}");
@@ -276,7 +399,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     // 2. Archived filter parity.
     let archived =
         c.call_raw("session.search", json!({ "query": "needle", "filters": { "archived": true } }), |_| json!(null));
-    let arch_hits = archived["result"]["hits"].as_array().unwrap_or_else(|| panic!("{archived}"));
+    let arch_hits = archived["result"]["data"].as_array().unwrap_or_else(|| panic!("{archived}"));
     assert_eq!(arch_hits.len(), 1, "{archived}");
     assert_eq!(arch_hits[0]["session_id"], "rpc-archived");
 
@@ -294,9 +417,10 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
         }),
         |_| json!(null),
     );
-    let p1_hits = page1["result"]["hits"].as_array().unwrap_or_else(|| panic!("{page1}"));
+    let p1_hits = page1["result"]["data"].as_array().unwrap_or_else(|| panic!("{page1}"));
     assert_eq!(p1_hits.len(), 20, "{page1}");
-    let cursor = page1["result"]["cursor"].as_str().unwrap_or_else(|| panic!("{page1}")).to_string();
+    assert!(page1["result"].get("hits").is_none() && page1["result"].get("cursor").is_none(), "{page1}");
+    let cursor = page1["result"]["next_cursor"].as_str().unwrap_or_else(|| panic!("{page1}")).to_string();
 
     let page2 = c.call_raw(
         "session.search_items",
@@ -308,12 +432,12 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
         }),
         |_| json!(null),
     );
-    let p2_hits = page2["result"]["hits"].as_array().unwrap_or_else(|| panic!("{page2}"));
+    let p2_hits = page2["result"]["data"].as_array().unwrap_or_else(|| panic!("{page2}"));
     assert_eq!(p2_hits.len(), 5, "{page2}");
-    assert!(page2["result"]["cursor"].is_null(), "{page2}");
+    assert!(page2["result"].get("next_cursor").is_none(), "{page2}");
     assert!(p1_hits[0]["position"]["text_offset"].is_u64(), "{page1}");
 
-    // The query provider adapts the store's cursor to the public next_cursor in both directions.
+    // The query provider wraps the store's next_cursor without changing the page shape.
     let query_page1 = c.call_raw(
         "query.call",
         json!({ "operation": "session.events", "arguments": {
@@ -321,7 +445,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
         } }),
         |_| json!(null),
     );
-    assert_eq!(query_page1["result"]["hits"].as_array().unwrap().len(), 20, "{query_page1}");
+    assert_eq!(query_page1["result"]["data"].as_array().unwrap().len(), 20, "{query_page1}");
     assert!(query_page1["result"].get("cursor").is_none(), "{query_page1}");
     let query_cursor = query_page1["result"]["next_cursor"].as_str().unwrap().to_owned();
     let query_page2 = c.call_raw(
@@ -332,7 +456,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
         } }),
         |_| json!(null),
     );
-    assert_eq!(query_page2["result"]["hits"].as_array().unwrap().len(), 5, "{query_page2}");
+    assert_eq!(query_page2["result"]["data"].as_array().unwrap().len(), 5, "{query_page2}");
     assert!(query_page2["result"].get("next_cursor").is_none(), "{query_page2}");
 
     // 5. Large event (>64 KiB) fails inline and succeeds chunked.
@@ -340,13 +464,14 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
         c.call_raw("session.search_items", json!({ "session_id": "rpc-child", "query": "oversize marker" }), |_| {
             json!(null)
         });
-    let large_eid = large_search["result"]["hits"][0]["event_id"].as_str().unwrap().to_string();
-    let too_large = c.call_raw("session.get_item", json!({ "item_id": large_eid }), |_| json!(null));
+    let large_eid = large_search["result"]["data"][0]["item_id"].as_str().unwrap().to_string();
+    let too_large =
+        c.call_raw("session.get_item", json!({ "session_id": "rpc-child", "item_id": large_eid }), |_| json!(null));
     assert!(too_large["error"]["message"].as_str().unwrap_or("").contains("QUERY_EVENT_TOO_LARGE"), "{too_large}");
 
     let chunk1 = c.call_raw(
         "session.get_item",
-        json!({ "item_id": large_eid, "offset": 0, "max_bytes": 4096, "before": 1 }),
+        json!({ "session_id": "rpc-child", "item_id": large_eid, "offset": 0, "max_bytes": 4096, "before": 1 }),
         |_| json!(null),
     );
     assert!(chunk1["result"]["chunk"].is_string(), "{chunk1}");
@@ -359,7 +484,11 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert_eq!(st["result"]["descendants"][0]["session"]["session_id"], "rpc-child", "{st}");
     assert_eq!(st["result"]["complete"], true, "{st}");
 
-    let et = c.call_raw("session.trace_item", json!({ "session_id": "rpc-child", "seq": 2 }), |_| json!(null));
+    let et = c.call_raw(
+        "query.call",
+        json!({ "operation": "session.event_trace", "arguments": { "session_id": "rpc-child", "seq": 2 } }),
+        |_| json!(null),
+    );
     assert_eq!(et["result"]["surface"], "shadowed", "{et}");
     assert_eq!(et["result"]["replaced_by"], 3, "{et}");
 
@@ -378,7 +507,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
             "session_id": "rpc-child",
             "query": "paginated needle",
             "event_filters": { "surfaces": ["current"] },
-            "cursor": page1["result"]["cursor"]
+            "cursor": page1["result"]["next_cursor"]
         }),
         |_| json!(null),
     );
@@ -406,7 +535,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
         }),
         |_| json!(null),
     );
-    let live_hits = live_res["result"]["hits"].as_array().unwrap_or_else(|| panic!("{live_res}"));
+    let live_hits = live_res["result"]["data"].as_array().unwrap_or_else(|| panic!("{live_res}"));
     assert_eq!(live_hits.len(), 1, "live RPC session should be searchable while journal is active: {live_res}");
     assert_eq!(live_hits[0]["availability"], "live");
 
@@ -513,7 +642,7 @@ return {
     );
     assert_eq!(search["result"]["provider"], "live-sessions", "{search}");
     assert_eq!(search["result"]["coverage"]["persisted"], true, "{search}");
-    assert_eq!(search["result"]["hits"][0]["session_id"], "q-one", "{search}");
+    assert_eq!(search["result"]["data"][0]["session_id"], "q-one", "{search}");
 
     let step_bound_persisted = c.call_raw(
         "query.call",
@@ -982,7 +1111,7 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
         json!({ "title_query": "B18b Child", "sort_key": "updated_at", "sort_direction": "desc" }),
         |_| json!(null),
     );
-    let hits = searched["result"]["hits"].as_array().unwrap_or_else(|| panic!("{searched}"));
+    let hits = searched["result"]["data"].as_array().unwrap_or_else(|| panic!("{searched}"));
     assert_eq!(hits.len(), 1, "{searched}");
     assert_eq!(hits[0]["session_id"], "b18b-child", "{searched}");
     assert!(!searched.to_string().contains("b18b-denied"), "deny_read leaked: {searched}");
@@ -995,12 +1124,33 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
         json!({ "session_id": "b18b-child", "query": "child b18b marker", "event_filters": { "surfaces": ["current"] } }),
         |_| json!(null),
     );
-    let item_hits = items["result"]["hits"].as_array().unwrap_or_else(|| panic!("{items}"));
+    let item_hits = items["result"]["data"].as_array().unwrap_or_else(|| panic!("{items}"));
     assert_eq!(item_hits.len(), 1, "{items}");
-    let item_id = item_hits[0]["event_id"].as_str().unwrap().to_string();
+    let item_id = item_hits[0]["item_id"].as_str().unwrap().to_string();
+    assert!(item_hits[0].get("event_id").is_none(), "{items}");
+    let raw_event = c.call_raw(
+        "query.call",
+        json!({ "operation": "session.events", "arguments": {
+            "session_id": "b18b-child", "query": "child b18b marker", "event_filters": { "surfaces": ["current"] }
+        } }),
+        |_| json!(null),
+    );
+    let event_id = raw_event["result"]["data"][0]["event_id"].as_str().unwrap().to_owned();
+    for (sid, invalid_id) in [("b18b-root", item_id.as_str()), ("b18b-child", event_id.as_str())] {
+        let invalid =
+            c.call_raw("session.get_item", json!({ "session_id": sid, "item_id": invalid_id }), |_| json!(null));
+        assert_eq!(invalid["error"]["data"]["code"], "session.unknown_item", "{invalid}");
+    }
 
-    let got = c.call_raw("session.get_item", json!({ "item_id": item_id, "before": 1 }), |_| json!(null));
-    assert!(got["result"]["event"].is_object(), "{got}");
+    let got =
+        c.call_raw("session.get_item", json!({ "session_id": "b18b-child", "item_id": item_id, "before": 1 }), |_| {
+            json!(null)
+        });
+    assert_eq!(got["result"]["item"]["item_id"], item_id, "{got}");
+    let item_trace =
+        c.call_raw("session.trace_item", json!({ "session_id": "b18b-child", "item_id": item_id }), |_| json!(null));
+    assert_eq!(item_trace["result"]["item_id"], item_id, "{item_trace}");
+    assert!(item_trace["result"].get("event_id").is_none(), "{item_trace}");
     assert_eq!(got["result"]["session_id"], "b18b-child", "{got}");
     assert_eq!(got["result"]["neighbors"].as_array().unwrap().len(), 1, "{got}");
 
@@ -1008,16 +1158,23 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
         c.call_raw("session.search_items", json!({ "session_id": "b18b-child", "query": "b18b oversize" }), |_| {
             json!(null)
         });
-    let large_id = via_direct["result"]["hits"][0]["event_id"].as_str().unwrap().to_string();
-    let chunked =
-        c.call_raw("session.get_item", json!({ "item_id": large_id, "offset": 0, "max_bytes": 1024 }), |_| json!(null));
+    let large_id = via_direct["result"]["data"][0]["item_id"].as_str().unwrap().to_string();
+    let chunked = c.call_raw(
+        "session.get_item",
+        json!({ "session_id": "b18b-child", "item_id": large_id, "offset": 0, "max_bytes": 1024 }),
+        |_| json!(null),
+    );
     assert!(chunked["result"]["chunk"].is_string(), "{chunked}");
     assert!(chunked["result"]["next_offset"].is_u64(), "{chunked}");
 
     let st = c.call_raw("session.trace", json!({ "session_id": "b18b-root" }), |_| json!(null));
     assert_eq!(st["result"]["descendants"][0]["session"]["session_id"], "b18b-child", "{st}");
 
-    let et = c.call_raw("session.trace_item", json!({ "session_id": "b18b-child", "seq": 2 }), |_| json!(null));
+    let et = c.call_raw(
+        "query.call",
+        json!({ "operation": "session.event_trace", "arguments": { "session_id": "b18b-child", "seq": 2 } }),
+        |_| json!(null),
+    );
     assert_eq!(et["result"]["surface"], "shadowed", "{et}");
     assert_eq!(et["result"]["replaced_by"], 3, "{et}");
 
@@ -1035,23 +1192,32 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
     assert_ne!(bad_cursor["error"]["code"], -32603, "{bad_cursor}");
     assert_eq!(bad_cursor["error"]["data"]["code"], "invalid_arguments", "{bad_cursor}");
 
-    let bad_item = c.call_raw("session.get_item", json!({ "item_id": "bad-token" }), |_| json!(null));
+    let bad_item =
+        c.call_raw("session.get_item", json!({ "session_id": "b18b-child", "item_id": "bad-token" }), |_| json!(null));
     assert_ne!(bad_item["error"]["code"], -32603, "{bad_item}");
-    assert_eq!(bad_item["error"]["data"]["code"], "invalid_arguments", "{bad_item}");
+    assert_eq!(bad_item["error"]["data"]["code"], "session.unknown_item", "{bad_item}");
 
     let missing_trace = c.call_raw("session.trace", json!({ "session_id": "b18b-missing" }), |_| json!(null));
     assert_ne!(missing_trace["error"]["code"], -32603, "{missing_trace}");
     assert_eq!(missing_trace["error"]["data"]["code"], "unavailable", "{missing_trace}");
 
-    let bad_seq = c.call_raw("session.trace_item", json!({ "session_id": "b18b-child", "seq": 0 }), |_| json!(null));
+    let bad_seq = c.call_raw(
+        "query.call",
+        json!({ "operation": "session.event_trace", "arguments": { "session_id": "b18b-child", "seq": 0 } }),
+        |_| json!(null),
+    );
     assert_ne!(bad_seq["error"]["code"], -32603, "{bad_seq}");
     assert_eq!(bad_seq["error"]["data"]["code"], "invalid_arguments", "{bad_seq}");
 
-    let oob_seq = c.call_raw("session.trace_item", json!({ "session_id": "b18b-child", "seq": 9999 }), |_| json!(null));
+    let oob_seq = c.call_raw(
+        "query.call",
+        json!({ "operation": "session.event_trace", "arguments": { "session_id": "b18b-child", "seq": 9999 } }),
+        |_| json!(null),
+    );
     assert_ne!(oob_seq["error"]["code"], -32603, "{oob_seq}");
     assert_eq!(oob_seq["error"]["data"]["code"], "unavailable", "{oob_seq}");
 
-    // Mutate `b18b-child` on disk so previous item_id / event_id generation becomes stale (`stale_session`).
+    // A journal mutation invalidates raw event tokens, but stable item IDs still identify the item.
     let child_path = sdir.join("2026-01-03T00-00-00Z_b18b-child.jsonl");
     {
         use std::io::Write as _;
@@ -1063,11 +1229,15 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
         )
         .unwrap();
     }
-    let stale_item = c.call_raw("session.get_item", json!({ "item_id": item_id }), |_| json!(null));
-    assert_ne!(stale_item["error"]["code"], -32603, "{stale_item}");
-    assert_eq!(stale_item["error"]["data"]["code"], "stale_session", "{stale_item}");
+    let stable_item =
+        c.call_raw("session.get_item", json!({ "session_id": "b18b-child", "item_id": item_id }), |_| json!(null));
+    assert_eq!(stable_item["result"]["item"]["item_id"], item_id, "{stable_item}");
 
-    let stale_trace = c.call_raw("session.trace_item", json!({ "event_id": item_id }), |_| json!(null));
+    let stale_trace = c.call_raw(
+        "query.call",
+        json!({ "operation": "session.event_trace", "arguments": { "event_id": event_id } }),
+        |_| json!(null),
+    );
     assert_ne!(stale_trace["error"]["code"], -32603, "{stale_trace}");
     assert_eq!(stale_trace["error"]["data"]["code"], "stale_session", "{stale_trace}");
 
@@ -1132,14 +1302,14 @@ async fn b18b_session_history_lua_proxy_works_on_host_and_confines_tools() {
                     mare._b18b_host_check = function()
                         local s = ctx.session:search({{ query = "lua needle" }})
                         local items = ctx.session:search_items({{ session_id = "lua-allowed", query = "visible lua" }})
-                        local item = ctx.session:get_item({{ item_id = items.hits[1].event_id }})
+                        local item = ctx.session:get_item({{ session_id = "lua-allowed", item_id = items.data[1].item_id }})
                         local ts = ctx.session:trace("lua-allowed")
-                        local ti = ctx.session:trace_item({{ event_id = items.hits[1].event_id }})
+                        local ti = ctx.session:trace_item({{ session_id = "lua-allowed", item_id = items.data[1].item_id }})
                         return {{
-                            search_count = #s.hits,
+                            search_count = #s.data,
                             search_sids = (function()
                                 local ids = {{}}
-                                for _, h in ipairs(s.hits) do ids[#ids + 1] = h.session_id end
+                                for _, h in ipairs(s.data) do ids[#ids + 1] = h.session_id end
                                 return table.concat(ids, ",")
                             end)(),
                             item_sid = item.session_id,
@@ -1154,8 +1324,8 @@ async fn b18b_session_history_lua_proxy_works_on_host_and_confines_tools() {
                         execute = function()
                             local s = ctx.session:search({{ query = "lua needle" }})
                             mare._b18b_tool_report = {{
-                                count = #s.hits,
-                                sid = s.hits[1] and s.hits[1].session_id or "",
+                                count = #s.data,
+                                sid = s.data[1] and s.data[1].session_id or "",
                             }}
                             return {{ content = "ok" }}
                         end,
@@ -1214,4 +1384,262 @@ async fn b18b_session_history_lua_proxy_works_on_host_and_confines_tools() {
         h.shutdown().await;
     })
     .await;
+}
+
+#[test]
+fn multihost_session_list_loaded_pagination_and_stale_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let canon_work = dunce::canonicalize(&work).unwrap();
+    let sdir = home.join("state/sessions").join(mare_store::cwd_slug(&canon_work));
+    for (n, sid) in [(1, "unloaded-one"), (2, "unloaded-two")] {
+        write_persisted_session(
+            &sdir,
+            &format!("2026-01-0{n}T00-00-00Z_{sid}"),
+            &[
+                json!({"type":"session","version":mare_store::CURRENT_VERSION,"id":sid,"cwd":canon_work,"created":1000 + n}),
+                json!({"type":"message","id":format!("m{n}"),"timestamp":1010 + n,"message":{"role":"user","content":"unloaded"}}),
+            ],
+        );
+    }
+    let faux = dir.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "r1" }, { "text": "r2" }, { "text": "r3" }]).to_string()).unwrap();
+
+    let mut cmd = mare_cmd();
+    cmd.args(["-C", work.to_str().unwrap(), "--yolo", "--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", &home)
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let s0 = init["result"]["session_id"].as_str().unwrap().to_string();
+    let p0 = rpc.call_raw("agent.prompt", json!({ "session_id": s0, "input": "one" }), |_| json!(null));
+    assert!(
+        rpc.call_raw("agent.wait", json!({ "session_id": s0, "turn_id": p0["result"]["turn_id"] }), |_| json!(null))
+            .get("error")
+            .is_none()
+    );
+
+    let mut loaded_ids = std::collections::BTreeSet::from([s0.clone()]);
+    for label in ["two", "three"] {
+        let created = rpc.call_raw("session.create", json!({}), |_| json!(null));
+        let sid = created["result"]["session_id"].as_str().unwrap().to_string();
+        let p = rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": label }), |_| json!(null));
+        assert!(
+            rpc.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": p["result"]["turn_id"] }), |_| json!(
+                null
+            ))
+            .get("error")
+            .is_none()
+        );
+        loaded_ids.insert(sid);
+    }
+    assert_eq!(loaded_ids.len(), 3);
+
+    // Loaded=true across 3 multi-host sessions with limit=2 => 2 pages (2 + 1).
+    let lp1 = rpc.call_raw("session.list", json!({ "loaded": true, "limit": 2 }), |_| json!(null));
+    let lp1_rows = lp1["result"]["data"].as_array().unwrap_or_else(|| panic!("{lp1}"));
+    assert_eq!(lp1_rows.len(), 2, "expected 2 loaded sessions on page 1: {lp1}");
+    let lp1_cursor =
+        lp1["result"]["next_cursor"].as_str().unwrap_or_else(|| panic!("expected next_cursor: {lp1}")).to_string();
+    let lp2 =
+        rpc.call_raw("session.list", json!({ "loaded": true, "limit": 2, "cursor": lp1_cursor }), |_| json!(null));
+    let lp2_rows = lp2["result"]["data"].as_array().unwrap_or_else(|| panic!("{lp2}"));
+    assert_eq!(lp2_rows.len(), 1, "expected 1 loaded session on page 2: {lp2}");
+    assert!(lp2["result"].get("next_cursor").is_none(), "final page must omit next_cursor: {lp2}");
+    let got_loaded: std::collections::BTreeSet<String> = lp1_rows
+        .iter()
+        .chain(lp2_rows.iter())
+        .map(|r| {
+            assert_eq!(r["loaded"], true, "{r}");
+            r["session_id"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(got_loaded, loaded_ids, "loaded=true pagination missed or duplicated sessions");
+
+    // Loaded=false across 2 unloaded sessions with limit=1 => 2 pages (1 + 1).
+    let up1 = rpc.call_raw("session.list", json!({ "loaded": false, "limit": 1 }), |_| json!(null));
+    let up1_rows = up1["result"]["data"].as_array().unwrap_or_else(|| panic!("{up1}"));
+    assert_eq!(up1_rows.len(), 1, "{up1}");
+    let up1_cursor = up1["result"]["next_cursor"].as_str().unwrap_or_else(|| panic!("{up1}")).to_string();
+    let up2 =
+        rpc.call_raw("session.list", json!({ "loaded": false, "limit": 1, "cursor": up1_cursor }), |_| json!(null));
+    let up2_rows = up2["result"]["data"].as_array().unwrap_or_else(|| panic!("{up2}"));
+    assert_eq!(up2_rows.len(), 1, "{up2}");
+    assert!(up2["result"].get("next_cursor").is_none(), "{up2}");
+    let got_unloaded: std::collections::BTreeSet<String> = up1_rows
+        .iter()
+        .chain(up2_rows.iter())
+        .map(|r| {
+            assert_eq!(r["loaded"], false, "{r}");
+            r["session_id"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(
+        got_unloaded,
+        std::collections::BTreeSet::from(["unloaded-one".to_string(), "unloaded-two".to_string()])
+    );
+
+    // Closing a loaded session invalidates both loaded and unloaded cursors via multi-host snapshot.
+    let closed = rpc.call_raw("session.close", json!({ "session_id": s0 }), |_| json!(null));
+    assert!(closed.get("error").is_none(), "{closed}");
+    let stale_loaded =
+        rpc.call_raw("session.list", json!({ "loaded": true, "limit": 2, "cursor": lp1_cursor }), |_| json!(null));
+    assert_eq!(stale_loaded["error"]["data"]["code"], "stale_session", "{stale_loaded}");
+    let stale_unloaded =
+        rpc.call_raw("session.list", json!({ "loaded": false, "limit": 1, "cursor": up1_cursor }), |_| json!(null));
+    assert_eq!(stale_unloaded["error"]["data"]["code"], "stale_session", "{stale_unloaded}");
+
+    rpc.shutdown_and_wait();
+}
+
+#[cfg(unix)]
+#[test]
+fn rpc_pagination_cursors_bind_caller_owner_under_identical_policy() {
+    use futures_util::{SinkExt, StreamExt};
+    use std::collections::BTreeMap;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::write(
+        home.join("config/init.lua"),
+        r#"mare.setup {
+            peer = { allow = { "session.list", "session.list_items", "session.list_records" } },
+            webserver = { enabled = true, host = "127.0.0.1", port = 0, token = "test-owner-token-0123456789abcdef" }
+        }"#,
+    )
+    .unwrap();
+    let canon_work = dunce::canonicalize(&work).unwrap();
+    let sdir = home.join("state/sessions").join(mare_store::cwd_slug(&canon_work));
+    for (n, sid) in [(1, "owner-s1"), (2, "owner-s2"), (3, "owner-s3")] {
+        write_persisted_session(
+            &sdir,
+            &format!("2026-01-0{n}T00-00-00Z_{sid}"),
+            &[
+                json!({"type":"session","version":mare_store::CURRENT_VERSION,"id":sid,"cwd":canon_work,"created":1000 + n}),
+                json!({"type":"message","id":format!("m{n}"),"timestamp":1010 + n,"message":{"role":"user","content":format!("shared_owner_needle {n}")}}),
+            ],
+        );
+    }
+    let faux = dir.path().join("faux.json");
+    std::fs::write(
+        &faux,
+        json!([{ "text": "shared_owner_needle live1" }, { "text": "shared_owner_needle live2" }]).to_string(),
+    )
+    .unwrap();
+    let env = BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut owner = RpcClient::spawn(&["--rpc", "--peer", "--yolo", "--model", "faux/echo"], &env, &work);
+    let init = owner.call("initialize", json!({}));
+    let sid = init["session_id"].as_str().unwrap().to_string();
+    for prompt in ["shared_owner_needle p1", "shared_owner_needle p2"] {
+        let p = owner.call("agent.prompt", json!({ "session_id": sid, "input": prompt }));
+        owner.call("agent.wait", json!({ "session_id": sid, "turn_id": p["turn_id"] }));
+    }
+    for i in 1..=3 {
+        owner.call(
+            "session.add_record",
+            json!({ "session_id": sid, "kind": "owner/test", "data": { "idx": i }, "sync": true }),
+        );
+    }
+
+    let mut peer_a = crate::common::rpc::PeerClient::connect(&home, owner.pid());
+    peer_a.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    let mut peer_b = crate::common::rpc::PeerClient::connect(&home, owner.pid());
+    peer_b.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+
+    for (method, params) in [
+        ("session.list", json!({ "limit": 2 })),
+        ("session.list_items", json!({ "session_id": sid, "limit": 2 })),
+        ("session.list_records", json!({ "session_id": sid, "kind": "owner/test", "limit": 2 })),
+    ] {
+        let page1 = peer_a.call(method, params.clone());
+        let cursor = page1["result"]["next_cursor"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{method} missing next_cursor: {page1}"))
+            .to_string();
+        let mut next_params = params;
+        next_params["cursor"] = json!(cursor);
+
+        let stolen = peer_b.call(method, next_params.clone());
+        assert_eq!(
+            stolen["error"]["data"]["code"], "stale_session",
+            "{method}: different caller under identical policy must not reuse cursor: {stolen}"
+        );
+
+        let own_next = peer_a.call(method, next_params);
+        assert!(
+            own_next.get("error").is_none() && !own_next["result"]["data"].as_array().unwrap().is_empty(),
+            "{method}: original caller must advance with its own cursor: {own_next}"
+        );
+    }
+
+    // Two distinct owner connections under identical policy (stdio owner vs WS owner) must not reuse
+    // `session.search` / `session.search_items` cursors across caller identities.
+    let ws_info = owner.call("webserver.get", json!({}));
+    let ws_url = format!("{}?token=test-owner-token-0123456789abcdef", ws_info["ws_url"].as_str().unwrap());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let (mut ws_owner, _) = tokio_tungstenite::connect_async(&ws_url).await.expect("WS owner connect failed");
+        let mut next_id = 1u64;
+        let mut ws_call = async |method: &str, params: Value| -> Value {
+            let id = next_id;
+            next_id += 1;
+            ws_owner
+                .send(Message::Text(
+                    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string().into(),
+                ))
+                .await
+                .unwrap();
+            loop {
+                let frame = ws_owner.next().await.unwrap().unwrap();
+                if let Message::Text(text) = frame {
+                    let msg: Value = serde_json::from_str(&text).unwrap();
+                    if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
+                        return msg;
+                    }
+                }
+            }
+        };
+        let ws_init =
+            ws_call("initialize", json!({ "protocolVersion": init["protocolVersion"], "capabilities": {} })).await;
+        assert!(ws_init.get("error").is_none(), "WS owner initialize failed: {ws_init}");
+
+        for (method, params) in [
+            ("session.search", json!({ "query": "shared_owner_needle", "limit": 2 })),
+            ("session.search_items", json!({ "session_id": sid, "query": "shared_owner_needle", "limit": 2 })),
+        ] {
+            let p1 = owner.call_raw(method, params.clone(), |_| json!(null));
+            let cursor = p1["result"]["next_cursor"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{method} missing next_cursor: {p1}"))
+                .to_string();
+            let mut next_params = params;
+            next_params["cursor"] = json!(cursor);
+
+            let stolen = ws_call(method, next_params.clone()).await;
+            assert_eq!(
+                stolen["error"]["data"]["code"], "stale_session",
+                "{method}: different owner under identical policy must not reuse cursor: {stolen}"
+            );
+
+            let own_next = owner.call_raw(method, next_params, |_| json!(null));
+            assert!(
+                own_next.get("error").is_none() && !own_next["result"]["data"].as_array().unwrap().is_empty(),
+                "{method}: original owner must advance with its own cursor: {own_next}"
+            );
+        }
+    });
+
+    drop(peer_b);
+    drop(peer_a);
+    owner.shutdown_and_wait();
 }

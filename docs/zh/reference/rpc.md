@@ -1053,7 +1053,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `durable` | `boolean` | 是 |  |
-| `item_id` | `string` | 是 |  |
+| `record_id` | `string` | 是 |  |
 
 #### `session.archive`
 
@@ -1122,6 +1122,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `item_id` | `string` | 是 |  |
 | `max_bytes` | `integer` |  |  |
 | `offset` | `integer` |  |  |
+| `session_id` | `string` | 是 |  |
 
 结果:
 
@@ -1129,14 +1130,14 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `chunk` | `string` |  |  |
 | `chunk_offset` | `integer` |  |  |
-| `event` | `any` |  |  |
 | `generation` | `string` | 是 |  |
-| `neighbors` | `{ event_id: string, seq: integer, summary: string, type: string }[]` | 是 |  |
+| `item` | `object` |  |  |
+| `item_id` | `string` | 是 |  |
+| `neighbors` | `{ item_id: string, type: string }[]` | 是 |  |
 | `next_offset` | `integer` |  |  |
 | `seq` | `integer` | 是 |  |
 | `session_id` | `string` | 是 |  |
 | `total_bytes` | `integer` |  |  |
-| `truncated` | `boolean` |  |  |
 
 #### `session.label_item`
 
@@ -1159,6 +1160,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `all` | `boolean` |  |  |
 | `archived` | `boolean` |  |  |
+| `cursor` | `string` |  |  |
 | `cwd` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `loaded` | `boolean` |  |  |
@@ -1169,12 +1171,14 @@ Release one registration this connection holds; answered once it is withdrawn.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `mare.Session[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.list_items`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `branch` | `"current" \| "all"` |  |  |
+| `cursor` | `string` |  |  |
 | `direction` | `"asc" \| "desc"` |  |  |
 | `limit` | `integer` |  |  |
 | `types` | `string[]` |  |  |
@@ -1186,13 +1190,16 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `data` | `object[]` | 是 |  |
 | `leaf_id` | `string` |  |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.list_records`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `branch` | `"current" \| "all"` |  |  |
+| `cursor` | `string` |  |  |
 | `kind` | `string` | 是 |  |
+| `limit` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
 
 结果:
@@ -1200,6 +1207,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `any[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.load`
 
@@ -1229,6 +1237,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `cursor` | `string` |  |  |
 | `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
 | `filters` | `object` |  |  |
+| `limit` | `integer` |  |  |
 | `query` | `string` |  |  |
 | `sort_direction` | `"asc" \| "desc"` |  |  |
 | `sort_key` | `"relevance" \| "created_at" \| "updated_at"` |  |  |
@@ -1239,10 +1248,10 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `cursor` | `string` |  |  |
+| `data` | `object[]` | 是 |  |
 | `generation` | `string` | 是 |  |
-| `hits` | `object[]` | 是 |  |
 | `incomplete` | `boolean` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.search_items`
 
@@ -1251,6 +1260,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `cursor` | `string` |  |  |
 | `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
 | `filters` | `object` |  |  |
+| `limit` | `integer` |  |  |
 | `query` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
 | `sort_direction` | `"asc" \| "desc"` |  |  |
@@ -1262,10 +1272,10 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `cursor` | `string` |  |  |
+| `data` | `object[]` | 是 |  |
 | `generation` | `string` | 是 |  |
-| `hits` | `object[]` | 是 |  |
 | `incomplete` | `boolean` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.snapshot`
 
@@ -1304,9 +1314,8 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `event_id` | `string` |  |  |
-| `seq` | `integer` |  |  |
-| `session_id` | `string` |  |  |
+| `item_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
 
 结果:
 
@@ -1315,11 +1324,12 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `availability` | `string` | 是 |  |
 | `derived_event_seqs` | `integer[]` | 是 |  |
 | `entry_id` | `string` |  |  |
-| `event_id` | `string` | 是 |  |
 | `incomplete` | `boolean` | 是 |  |
+| `item_id` | `string` | 是 |  |
 | `replaced_by` | `integer` |  |  |
 | `replaced_event_seqs` | `integer[]` | 是 |  |
 | `replacement_chain` | `integer[]` | 是 |  |
+| `result_entry_id` | `string` |  |  |
 | `role` | `string` |  |  |
 | `seq` | `integer` | 是 |  |
 | `session_id` | `string` | 是 |  |
@@ -1737,7 +1747,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `name` | `string` | 是 |  |
+| `theme` | `string` | 是 |  |
 
 结果: `mare.ThemeSnapshot`
 

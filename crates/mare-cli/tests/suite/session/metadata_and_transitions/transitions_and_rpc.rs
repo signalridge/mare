@@ -891,8 +891,8 @@ fn b18d_session_lifecycle_create_get_load_fork_close_rewind_contract() {
     let items_arr = items_after["result"]["data"].as_array().unwrap();
     let second_user_id = items_arr
         .iter()
-        .find(|it| it["parent"] == first_leaf)
-        .and_then(|it| it["id"].as_str())
+        .find(|it| it["parent_entry_id"] == first_leaf)
+        .and_then(|it| it["item_id"].as_str())
         .expect("turn 2 root item must point to first_leaf")
         .to_string();
     let partial_fork = rpc.call_raw(

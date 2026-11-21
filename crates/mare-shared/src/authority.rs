@@ -11,6 +11,19 @@ pub type Grant = Rc<dyn Fn(&str, &str, &str) -> bool>;
 tokio::task_local! {
     /// `None` inside [`act_for`]`(None, ..)`: explicitly acting for the host again.
     static GRANT: Option<Grant>;
+    /// Identity of the connection/caller driving the current RPC or host work (never a security
+    /// grant; used to bind pagination cursors to their originating caller under identical policy).
+    static CALLER_OWNER: Option<String>;
+}
+
+/// Run `f` attributed to `owner` for caller-bound cursor/state checks.
+pub async fn scope_caller_owner<F: Future>(owner: Option<String>, f: F) -> F::Output {
+    CALLER_OWNER.scope(owner, f).await
+}
+
+/// The caller owner identity of the current scope, if any.
+pub fn current_caller_owner() -> Option<String> {
+    CALLER_OWNER.try_with(|o| o.clone()).ok().flatten()
 }
 
 /// Run `f` acting for the caller described by `grant`.
@@ -73,5 +86,9 @@ where
     F: Future + 'static,
     F::Output: 'static,
 {
-    tokio::task::spawn_local(crate::txn_scope::inherit(crate::txn_scope::current(), inherit(current(), future)))
+    let owner = current_caller_owner();
+    tokio::task::spawn_local(scope_caller_owner(
+        owner,
+        crate::txn_scope::inherit(crate::txn_scope::current(), inherit(current(), future)),
+    ))
 }

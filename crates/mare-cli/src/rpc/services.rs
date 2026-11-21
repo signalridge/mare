@@ -19,6 +19,14 @@ fn failure(kind: &str, message: impl Into<String>) -> proto::RpcError {
     proto::RpcError::coded(kind, message)
 }
 
+fn caller_owner(conn: &Conn) -> String {
+    if conn.is_owner() {
+        format!("rpc:owner:{}:{}", conn.id.0, conn.is_remote_admin())
+    } else {
+        format!("rpc:peer:{}", conn.id.0)
+    }
+}
+
 /// A contract method is callable by the primary connection. A peer may call it when the
 /// contract says `access = "peer_default"`, or when the contract says `access = "peer"` and the
 /// session grants the exact operation name; `primary` methods are never grantable to peers.
@@ -518,204 +526,200 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             serde_json::from_value(arguments.clone()).map_err(|err| invalid(&err.to_string()))?;
         validate_registration_scope(conn, parsed.scope, parsed.session_id.as_deref()).await?;
     }
-    let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
-    match spec.scope {
-        mare_kernel::contracts::Scope::Host => {
-            let cancel = if service == "session" && matches!(method, "create" | "load" | "fork" | "close" | "rewind") {
-                let req = request_cancel();
-                if req.is_cancelled() {
-                    return Err(error(mare_kernel::ServiceCallError::Cancelled));
+    let owner = caller_owner(conn);
+    mare_shared::authority::scope_caller_owner(Some(owner), async move {
+        let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
+        match spec.scope {
+            mare_kernel::contracts::Scope::Host => {
+                let cancel =
+                    if service == "session" && matches!(method, "create" | "load" | "fork" | "close" | "rewind") {
+                        let req = request_cancel();
+                        if req.is_cancelled() {
+                            return Err(error(mare_kernel::ServiceCallError::Cancelled));
+                        }
+                        // Committed session switches cannot roll back once started; report the committed outcome (M8-CG #1).
+                        tokio_util::sync::CancellationToken::new()
+                    } else {
+                        request_cancel()
+                    };
+                let target_host = if service == "session" && method == "get" {
+                    named_rt.as_ref().map(|rt| &rt.host).unwrap_or(&anchor)
+                } else {
+                    &anchor
+                };
+                let sid = named_rt
+                    .as_ref()
+                    .map(|rt| rt.session_id.clone())
+                    .or_else(|| conn.rpc.default_session_id.borrow().clone())
+                    .or_else(|| conn.rpc.active_sessions().into_iter().next().map(|rt| rt.session_id.clone()))
+                    .unwrap_or_default();
+                let ctx_id = conn.ensure_session_ctx(&sid, target_host).await?;
+                let call = invoke_export_on(target_host, ctx_id, service, method, arguments, spec.confined, cancel);
+                let out = CALL_CONN
+                    .scope(Rc::downgrade(conn), async {
+                        if service == "session" && method == "list" && !conn.rpc.single_host {
+                            let loaded_entries = conn
+                                .rpc
+                                .active_sessions()
+                                .into_iter()
+                                .map(|rt| mare_host::LoadedSessionEntry {
+                                    session_id: rt.session_id.clone(),
+                                    session_epoch: Some(rt.host.kernel.event_log().session_identity().1),
+                                })
+                                .collect();
+                            mare_host::scope_loaded_sessions(loaded_entries, call).await
+                        } else {
+                            call.await
+                        }
+                    })
+                    .await
+                    .map_err(error)?;
+                if conn.rpc.single_host
+                    && service == "session"
+                    && matches!(method, "create" | "load" | "fork")
+                    && let (Some(new_sid), _) = target_host.kernel.event_log().session_identity()
+                {
+                    *conn.rpc.default_session_id.borrow_mut() = Some(new_sid);
                 }
-                // Committed session switches cannot roll back once started; report the committed outcome (M8-CG #1).
-                tokio_util::sync::CancellationToken::new()
-            } else {
-                request_cancel()
-            };
-            let target_host = if service == "session" && method == "get" {
-                named_rt.as_ref().map(|rt| &rt.host).unwrap_or(&anchor)
-            } else {
-                &anchor
-            };
-            let sid = named_rt
-                .as_ref()
-                .map(|rt| rt.session_id.clone())
-                .or_else(|| conn.rpc.default_session_id.borrow().clone())
-                .or_else(|| conn.rpc.active_sessions().into_iter().next().map(|rt| rt.session_id.clone()))
-                .unwrap_or_default();
-            let loaded_filter = if service == "session" && method == "list" && !conn.rpc.single_host {
-                match object.get("loaded").and_then(J::as_bool) {
-                    Some(b) => {
-                        object.remove("loaded");
-                        Some(b)
-                    }
-                    None => None,
-                }
-            } else {
-                None
-            };
-            let ctx_id = conn.ensure_session_ctx(&sid, target_host).await?;
-            let mut out = CALL_CONN
-                .scope(
-                    Rc::downgrade(conn),
-                    invoke_export_on(target_host, ctx_id, service, method, arguments, spec.confined, cancel),
-                )
-                .await
-                .map_err(error)?;
-            if service == "session"
-                && method == "list"
-                && !conn.rpc.single_host
-                && let Some(rows) = out.get_mut("data").and_then(J::as_array_mut)
-            {
-                for row in rows.iter_mut() {
-                    if let Some(obj) = row.as_object_mut()
-                        && let Some(row_sid) = obj.get("session_id").and_then(J::as_str).map(str::to_owned)
-                    {
-                        obj.insert("loaded".into(), J::Bool(conn.rpc.manager.session(&row_sid).is_ok()));
-                    }
-                }
-                if let Some(want) = loaded_filter {
-                    rows.retain(|r| r.get("loaded").and_then(J::as_bool) == Some(want));
-                }
+                Ok(out)
             }
-            if conn.rpc.single_host
-                && service == "session"
-                && matches!(method, "create" | "load" | "fork")
-                && let (Some(new_sid), _) = target_host.kernel.event_log().session_identity()
-            {
-                *conn.rpc.default_session_id.borrow_mut() = Some(new_sid);
-            }
-            Ok(out)
-        }
-        mare_kernel::contracts::Scope::Workspace => {
-            let cwd =
-                object.remove("cwd").as_ref().and_then(J::as_str).ok_or_else(|| invalid("cwd is required"))?.to_owned();
-            let rt = resolve_workspace_host(conn, &cwd)?;
-            let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
-            CALL_CONN
-                .scope(
-                    Rc::downgrade(conn),
-                    invoke_export_on(&rt.host, ctx_id, service, method, arguments, spec.confined, request_cancel()),
-                )
-                .await
-                .map_err(error)
-        }
-        mare_kernel::contracts::Scope::Session => {
-            // There is no current session on the wire: the caller names it. The call is bound to
-            // that session instance `(id, session_epoch)` and holds it: no switch starts until
-            // the call ends, so it never acts on or reports another session.
-            let named = object
-                .remove("session_id")
-                .as_ref()
-                .and_then(J::as_str)
-                .ok_or_else(|| invalid("session_id is required"))?
-                .to_owned();
-            let (rt, instance) = {
-                let cancel_tok = conn.rpc.manager.session(&named).ok().map(|rt| rt.host.session_cancel_token());
-                mare_shared::cancel::or_cancel_both(
-                    require_session_target(conn, &named, None),
-                    &request_cancel(),
-                    cancel_tok.as_ref(),
-                )
-                .await
-                .map_err(|_| failure("cancelled", "connection closed"))??
-            };
-            if service == "agent" {
-                if matches!(method, "prompt" | "continue") {
-                    if conn.is_owner() && rt.host.kernel.service_method("agent", "cancel").is_none() {
-                        return Err(failure("unsupported", "agent does not support turn-scoped cancellation"));
-                    }
-                    if conn.output_lost.get() {
-                        return Err(proto::RpcError::core(proto::ErrorCode::Internal, "RPC output disconnected"));
-                    }
-                    if let Some(err) = mare_shared::cancel::or_cancel_both(
-                        crate::headless::resume_error(&rt.host),
-                        &request_cancel(),
-                        Some(&rt.host.session_cancel_token()),
+            mare_kernel::contracts::Scope::Workspace => {
+                let cwd = object
+                    .remove("cwd")
+                    .as_ref()
+                    .and_then(J::as_str)
+                    .ok_or_else(|| invalid("cwd is required"))?
+                    .to_owned();
+                let rt = resolve_workspace_host(conn, &cwd)?;
+                let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
+                CALL_CONN
+                    .scope(
+                        Rc::downgrade(conn),
+                        invoke_export_on(&rt.host, ctx_id, service, method, arguments, spec.confined, request_cancel()),
                     )
                     .await
-                    .map_err(|_| failure("cancelled", "connection closed"))?
-                    {
-                        return Err(failure(
-                            "unavailable",
-                            format!("startup blocked: {err} — session.create or session.load can fix it"),
-                        ));
-                    }
-                    if let Some(schema) = object.get("output_schema").filter(|s| !s.is_null()) {
-                        mare_shared::schema::OutputSchema::compile(schema.clone())
-                            .map_err(|e| anyhow::anyhow!("{e}"))
-                            .and_then(|_| {
-                                mare_shared::lua::json_to_lua_lossless(rt.host.lua(), schema)
-                                    .map_err(|e| anyhow::anyhow!("{e}"))
-                            })
-                            .map_err(|e| invalid(&format!("invalid output_schema: {e}")))?;
-                    }
-                }
-                if matches!(method, "prompt" | "steer" | "update_queued")
-                    && let Some(J::Array(parts)) = object.get_mut("input")
-                {
-                    for part in parts.iter_mut() {
-                        let Some(part_obj) = part.as_object_mut() else { continue };
-                        if part_obj.get("type").and_then(J::as_str) == Some("image")
-                            && part_obj.get("data").and_then(J::as_str).is_none_or(str::is_empty)
-                            && let Some(path) = part_obj.get("path").and_then(J::as_str).map(str::to_owned)
+                    .map_err(error)
+            }
+            mare_kernel::contracts::Scope::Session => {
+                // There is no current session on the wire: the caller names it. The call is bound to
+                // that session instance `(id, session_epoch)` and holds it: no switch starts until
+                // the call ends, so it never acts on or reports another session.
+                let named = object
+                    .remove("session_id")
+                    .as_ref()
+                    .and_then(J::as_str)
+                    .ok_or_else(|| invalid("session_id is required"))?
+                    .to_owned();
+                let (rt, instance) = {
+                    let cancel_tok = conn.rpc.manager.session(&named).ok().map(|rt| rt.host.session_cancel_token());
+                    mare_shared::cancel::or_cancel_both(
+                        require_session_target(conn, &named, None),
+                        &request_cancel(),
+                        cancel_tok.as_ref(),
+                    )
+                    .await
+                    .map_err(|_| failure("cancelled", "connection closed"))??
+                };
+                if service == "agent" {
+                    if matches!(method, "prompt" | "continue") {
+                        if conn.is_owner() && rt.host.kernel.service_method("agent", "cancel").is_none() {
+                            return Err(failure("unsupported", "agent does not support turn-scoped cancellation"));
+                        }
+                        if conn.output_lost.get() {
+                            return Err(proto::RpcError::core(proto::ErrorCode::Internal, "RPC output disconnected"));
+                        }
+                        if let Some(err) = mare_shared::cancel::or_cancel_both(
+                            crate::headless::resume_error(&rt.host),
+                            &request_cancel(),
+                            Some(&rt.host.session_cancel_token()),
+                        )
+                        .await
+                        .map_err(|_| failure("cancelled", "connection closed"))?
                         {
-                            if !conn.is_owner() {
-                                return Err(invalid(
-                                    "peer connections cannot attach image paths; pass inline base64 `data` instead",
-                                ));
+                            return Err(failure(
+                                "unavailable",
+                                format!("startup blocked: {err} — session.create or session.load can fix it"),
+                            ));
+                        }
+                        if let Some(schema) = object.get("output_schema").filter(|s| !s.is_null()) {
+                            mare_shared::schema::OutputSchema::compile(schema.clone())
+                                .map_err(|e| anyhow::anyhow!("{e}"))
+                                .and_then(|_| {
+                                    mare_shared::lua::json_to_lua_lossless(rt.host.lua(), schema)
+                                        .map_err(|e| anyhow::anyhow!("{e}"))
+                                })
+                                .map_err(|e| invalid(&format!("invalid output_schema: {e}")))?;
+                        }
+                    }
+                    if matches!(method, "prompt" | "steer" | "update_queued")
+                        && let Some(J::Array(parts)) = object.get_mut("input")
+                    {
+                        for part in parts.iter_mut() {
+                            let Some(part_obj) = part.as_object_mut() else { continue };
+                            if part_obj.get("type").and_then(J::as_str) == Some("image")
+                                && part_obj.get("data").and_then(J::as_str).is_none_or(str::is_empty)
+                                && let Some(path) = part_obj.get("path").and_then(J::as_str).map(str::to_owned)
+                            {
+                                if !conn.is_owner() {
+                                    return Err(invalid(
+                                        "peer connections cannot attach image paths; pass inline base64 `data` instead",
+                                    ));
+                                }
+                                let encoded = super::dispatch::read_policy_image(conn, &rt.host, &path).await?;
+                                part_obj.insert("mime".into(), J::String(encoded.mime.to_string()));
+                                part_obj.insert("data".into(), J::String(encoded.data));
+                                part_obj.remove("path");
                             }
-                            let encoded = super::dispatch::read_policy_image(conn, &rt.host, &path).await?;
-                            part_obj.insert("mime".into(), J::String(encoded.mime.to_string()));
-                            part_obj.insert("data".into(), J::String(encoded.data));
-                            part_obj.remove("path");
+                        }
+                    }
+                    if matches!(method, "prompt" | "steer") {
+                        if !conn.is_owner() {
+                            object.insert("source".into(), J::String("peer".into()));
+                        } else if object.get("source").is_none_or(J::is_null) {
+                            object.insert("source".into(), J::String("rpc".into()));
                         }
                     }
                 }
-                if matches!(method, "prompt" | "steer") {
-                    if !conn.is_owner() {
-                        object.insert("source".into(), J::String("peer".into()));
-                    } else if object.get("source").is_none_or(J::is_null) {
-                        object.insert("source".into(), J::String("rpc".into()));
-                    }
+                let allow_poisoned = rt.host.kernel.allows_when_poisoned(service, method);
+                let hold = SessionHold::take_on(&rt.host, allow_poisoned)?;
+                let before = (instance.id, instance.session_epoch);
+                let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
+                let session_cancel = rt.host.session_cancel_token();
+                let call =
+                    invoke_export_on(&rt.host, ctx_id, service, method, arguments, spec.confined, request_cancel());
+                let scoped = CALL_SESSION.scope(named.clone(), CALL_CONN.scope(Rc::downgrade(conn), call));
+                let value = match mare_shared::cancel::OrCancelExt::or_cancel(scoped, &session_cancel).await {
+                    Ok(res) => res.map_err(error),
+                    Err(_) => Err(failure("cancelled", format!("`{service}.{method}` cancelled"))),
+                };
+                let after = open_session(&rt.host).await;
+                drop(hold);
+                let value = value?;
+                if after.as_ref() != Some(&before) {
+                    return Err(failure(
+                        "stale_session",
+                        format!("session `{named}` changed while `{service}.{method}` ran"),
+                    ));
                 }
+                if service == "agent"
+                    && method == "cancel"
+                    && value.get("turn_id").and_then(J::as_str).is_some()
+                    && value.get("duplicate").and_then(J::as_bool) != Some(true)
+                {
+                    conn.cancel_pending_for_session(Some(methods::APPROVAL_REQUEST), &rt.session_id, "turn cancelled");
+                    conn.cancel_pending_for_session(Some(methods::MCP_ELICITATION), &rt.session_id, "turn cancelled");
+                }
+                if service == "ui"
+                    && method == "set_keymap"
+                    && let Some(reg_id) = value.get("registration_id").and_then(J::as_str)
+                {
+                    conn.ui_keymap_regs.borrow_mut().entry(rt.session_id.clone()).or_default().push(reg_id.to_owned());
+                }
+                Ok(value)
             }
-            let allow_poisoned = rt.host.kernel.allows_when_poisoned(service, method);
-            let hold = SessionHold::take_on(&rt.host, allow_poisoned)?;
-            let before = (instance.id, instance.session_epoch);
-            let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
-            let session_cancel = rt.host.session_cancel_token();
-            let call = invoke_export_on(&rt.host, ctx_id, service, method, arguments, spec.confined, request_cancel());
-            let scoped = CALL_SESSION.scope(named.clone(), CALL_CONN.scope(Rc::downgrade(conn), call));
-            let value = match mare_shared::cancel::OrCancelExt::or_cancel(scoped, &session_cancel).await {
-                Ok(res) => res.map_err(error),
-                Err(_) => Err(failure("cancelled", format!("`{service}.{method}` cancelled"))),
-            };
-            let after = open_session(&rt.host).await;
-            drop(hold);
-            let value = value?;
-            if after.as_ref() != Some(&before) {
-                return Err(failure(
-                    "stale_session",
-                    format!("session `{named}` changed while `{service}.{method}` ran"),
-                ));
-            }
-            if service == "agent"
-                && method == "cancel"
-                && value.get("turn_id").and_then(J::as_str).is_some()
-                && value.get("duplicate").and_then(J::as_bool) != Some(true)
-            {
-                conn.cancel_pending_for_session(Some(methods::APPROVAL_REQUEST), &rt.session_id, "turn cancelled");
-                conn.cancel_pending_for_session(Some(methods::MCP_ELICITATION), &rt.session_id, "turn cancelled");
-            }
-            if service == "ui"
-                && method == "set_keymap"
-                && let Some(reg_id) = value.get("registration_id").and_then(J::as_str)
-            {
-                conn.ui_keymap_regs.borrow_mut().entry(rt.session_id.clone()).or_default().push(reg_id.to_owned());
-            }
-            Ok(value)
         }
-    }
+    })
+    .await
 }
 
 /// A hold on the current session for one bound call; released however the call ends. There is
