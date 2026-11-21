@@ -1109,8 +1109,7 @@ impl Conn {
         timeout: Option<Duration>,
         update_tx: Option<mpsc::Sender<J>>,
     ) -> Result<J, mare_kernel::ServiceCallError> {
-        let session_id =
-            params.get("session_id").or_else(|| params.get("sessionId")).and_then(J::as_str).map(str::to_owned);
+        let session_id = params.get("session_id").and_then(J::as_str).map(str::to_owned);
         self.call_result_tagged(method, session_id, update_tx, params, timeout).await
     }
 
@@ -1305,7 +1304,7 @@ impl SessionIdentity {
     pub(super) async fn current_for_runtime(rt: &SessionRuntime) -> Self {
         Self::current(&rt.host).await.unwrap_or_else(|| {
             let (_, ev_epoch) = rt.host.kernel.event_log().session_identity();
-            Self { id: rt.session_id.clone(), session_epoch: ev_epoch, generation: None }
+            Self { id: rt.session_id.clone(), session_epoch: ev_epoch }
         })
     }
 

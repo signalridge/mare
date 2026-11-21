@@ -287,6 +287,83 @@ pub(super) fn rpc_update_editor(rpc: &RpcRuntime, host: &Host, session_id: &str,
     })
 }
 
+async fn editor_content_parts(
+    conn: &Conn,
+    host: &Host,
+    text: &str,
+    attachments: &[proto::Attachment],
+) -> Result<J, proto::RpcError> {
+    let mut parts = Vec::with_capacity(attachments.len() + 1);
+    if !text.is_empty() {
+        parts.push(json!({ "type": "text", "text": text }));
+    }
+    for a in attachments {
+        if let Some(kind) = a.media_kind() {
+            let (cap, what) = match kind {
+                proto::MediaKind::Video => ("video", "video attachment"),
+                proto::MediaKind::Audio => ("audio", "audio attachment"),
+            };
+            return Err(proto::RpcError::coded("unsupported", format!("{what} is unsupported"))
+                .with_data(json!({ "capability": cap })));
+        }
+        if let Some(data) = &a.data {
+            if a.kind == Some(proto::AttachmentKind::File) {
+                return Err(super::dispatch::rpc_err(
+                    proto::ErrorCode::InvalidArguments,
+                    "file attachment requires `path`",
+                ));
+            }
+            parts.push(json!({
+                "type": "image",
+                "data": data,
+                "mime": a.mime.clone().unwrap_or_else(|| "image/png".into()),
+            }));
+        } else if let Some(url) = &a.url
+            && a.path.is_none()
+        {
+            let Some(rest) = url.strip_prefix("data:") else {
+                return Err(super::dispatch::rpc_err(
+                    proto::ErrorCode::InvalidArguments,
+                    "attachment `url` only supports `data:image/...` URIs; use `path` or base64 `data`",
+                ));
+            };
+            let Some((meta, b64)) = rest.split_once(";base64,") else {
+                return Err(super::dispatch::rpc_err(
+                    proto::ErrorCode::InvalidArguments,
+                    "attachment `url` only supports `data:image/...` URIs; use `path` or base64 `data`",
+                ));
+            };
+            if !meta.to_ascii_lowercase().starts_with("image/") {
+                return Err(super::dispatch::rpc_err(
+                    proto::ErrorCode::InvalidArguments,
+                    "attachment `url` only supports `data:image/...` URIs; use `path` or base64 `data`",
+                ));
+            }
+            parts.push(json!({ "type": "image", "data": b64, "mime": meta }));
+        } else if let Some(p) = &a.path {
+            if a.kind == Some(proto::AttachmentKind::File) {
+                let mut part = json!({ "type": "file", "path": p });
+                if let Some(name) = a.name.as_deref().filter(|s| !s.is_empty()) {
+                    part["name"] = J::String(name.to_owned());
+                }
+                if let Some(mime) = a.mime.as_deref().filter(|s| !s.is_empty()) {
+                    part["mime"] = J::String(mime.to_owned());
+                }
+                parts.push(part);
+            } else {
+                let encoded = super::dispatch::read_policy_image(conn, host, p).await?;
+                parts.push(json!({ "type": "image", "data": encoded.data, "mime": encoded.mime }));
+            }
+        } else {
+            return Err(super::dispatch::rpc_err(
+                proto::ErrorCode::InvalidArguments,
+                "attachment requires `path`, `data`, or `url`",
+            ));
+        }
+    }
+    Ok(J::Array(parts))
+}
+
 pub(super) async fn rpc_send_editor(
     rpc: &RpcRuntime,
     host: &Arc<Host>,
@@ -317,24 +394,26 @@ pub(super) async fn rpc_send_editor(
         };
         return coded_result("invalid_arguments", msg);
     }
-    let mut opts = if !sp_attachments.is_empty() {
+    let built_parts = if !sp_attachments.is_empty() {
         let Some(ref conn) = caller_conn else {
             return coded_result("invalid_arguments", "attachment resolution requires an RPC connection");
         };
-        match super::input_media::build_input_opts(conn, host, preview_text, &sp_attachments, &[]).await {
-            Ok(o) => o,
+        match editor_content_parts(conn, host, preview_text, &sp_attachments).await {
+            Ok(p) => Some(p),
             Err(err) => {
                 let code = err.error_code().unwrap_or("invalid_arguments");
                 return coded_result(code, err.message());
             }
         }
     } else {
-        json!({})
+        None
     };
 
     let (submitted, _taken_atts, next) = host.shell.take_editor_submit(Some(session_id), text);
     rpc.broadcast_editor_state(session_id, host, &next);
-    opts["source"] = json!(if caller_conn.as_ref().is_some_and(|c| !c.is_owner()) { "peer" } else { "rpc" });
+    let opts = json!({
+        "source": if caller_conn.as_ref().is_some_and(|c| !c.is_owner()) { "peer" } else { "rpc" }
+    });
 
     let lua = host.lua();
     let Ok(ev) = lua.create_table() else {
@@ -348,8 +427,9 @@ pub(super) async fn rpc_send_editor(
     let result = if handled {
         None
     } else {
+        let raw_input = built_parts.unwrap_or_else(|| json!(submitted));
         let service_method = mode.as_str();
-        match call_service_scoped(host, "agent", service_method, vec![json!(submitted), opts], true).await {
+        match call_service_scoped(host, "agent", service_method, vec![raw_input, opts], true).await {
             Ok(res) => Some(res),
             Err(err) => {
                 let code = err.error_code().unwrap_or("invalid_arguments");

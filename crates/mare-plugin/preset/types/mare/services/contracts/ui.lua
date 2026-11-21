@@ -526,8 +526,6 @@ return {
 			-- Lua-only UI service methods (until later API6 batches).
 			widget = {},
 			status = {},
-			invalidate = {},
-			key = {},
 			action = {},
 			context = {},
 			handler = {},

@@ -145,13 +145,6 @@ impl Conn {
         }
     }
 
-    /// Has the session granted exact operation `name` to this connection (`peer.allow`)? Only
-    /// exact operation names match (no prefix wildcards).
-    pub(super) fn granted(&self, name: &str) -> bool {
-        let host = self.rpc.anchor_host().unwrap_or_else(|| self.host.clone());
-        self.granted_on(&host, name)
-    }
-
     pub(super) fn granted_on(&self, host: &Host, name: &str) -> bool {
         self.is_owner() || peer_allow(host).iter().any(|entry| entry == name)
     }

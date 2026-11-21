@@ -376,11 +376,20 @@ async fn handle(
             }
             // Admit subsequent pipelined requests before the best-effort session lookup awaits.
             conn.initialized.set(true);
-            if let Ok(rt) = conn.rpc.default_session()
-                && let Ok(info) = call_service(&rt.host, "session", "info", vec![]).await
-            {
-                super::stream_pump::track_active_session(conn, &info);
-            }
+            let session_id = if let Ok(rt) = conn.rpc.default_session() {
+                match call_service(&rt.host, "session", "info", vec![]).await {
+                    Ok(info) => info
+                        .get("session_id")
+                        .or_else(|| info.get("id"))
+                        .and_then(J::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| Some(rt.session_id.clone())),
+                    Err(_) => Some(rt.session_id.clone()),
+                }
+            } else {
+                None
+            };
             let mut methods: Vec<String> =
                 protocol_methods().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
             methods.extend(super::services::operations(conn));
@@ -388,7 +397,7 @@ async fn handle(
                 protocol_version: proto::PROTOCOL_VERSION.into(),
                 server: proto::ServerInfo { name: "mare".into(), version: env!("CARGO_PKG_VERSION").into() },
                 capabilities: proto::ServerCapabilities { methods, callbacks: conn.caps.borrow().clone() },
-                session_id: conn.session_id.borrow().clone(),
+                session_id,
             };
             Ok(serde_json::to_value(r).unwrap_or(J::Null))
         }

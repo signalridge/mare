@@ -1878,6 +1878,7 @@
             "default": 0
           }
         },
+        "additionalProperties": false,
         "required": [
           "selectId",
           "index"

@@ -61,13 +61,12 @@
 "crates/mare-cli/src/rpc/dispatch.rs" = 2
 "crates/mare-cli/src/rpc/host_tools.rs" = 1
 "crates/mare-cli/src/rpc/inbound.rs" = 1
-"crates/mare-cli/src/rpc/input_media.rs" = 2
-"crates/mare-cli/src/rpc/prompt_dispatch.rs" = 1
 "crates/mare-cli/src/rpc/providers.rs" = 1
 "crates/mare-cli/src/rpc/serve.rs" = 2
 "crates/mare-cli/src/rpc/stream_pump.rs" = 1
 "crates/mare-cli/src/session_addr.rs" = 2
 "crates/mare-cli/src/session_cmd.rs" = 1
+"crates/mare-cli/src/web/ws_rpc.rs" = 1
 "crates/mare-host/src/agent/runtime.rs" = 2
 "crates/mare-host/src/approvals/child.rs" = 3
 "crates/mare-host/src/approvals/net.rs" = 1
@@ -104,6 +103,7 @@
 "crates/mare-binding/src/http_response.rs" = 1
 "crates/mare-binding/src/http_serve.rs" = 1
 "crates/mare-binding/src/http_serve_stream.rs" = 1
+"crates/mare-binding/src/http_serve_support.rs" = 1
 "crates/mare-binding/src/http_serve_ws.rs" = 1
 "crates/mare-binding/src/human_wait.rs" = 1
 "crates/mare-binding/src/job.rs" = 4
@@ -137,6 +137,7 @@
 "crates/mare-cli/src/plain.rs" = 1
 "crates/mare-cli/src/rpc/serve.rs" = 1
 "crates/mare-cli/src/signals.rs" = 2
+"crates/mare-cli/src/web/ws_rpc.rs" = 1
 "crates/mare-config/src/trust.rs" = 1
 "crates/mare-host/src/manager.rs" = 1
 "crates/mare-kernel/src/dispatch/tap/admission.rs" = 1
@@ -155,6 +156,7 @@
 "crates/mare-binding/src/http_listener.rs" = 1
 "crates/mare-binding/src/http_response.rs" = 1
 "crates/mare-binding/src/http_serve_stream.rs" = 1
+"crates/mare-binding/src/http_serve_support.rs" = 2
 "crates/mare-binding/src/job.rs" = 5
 "crates/mare-binding/src/mcp/conn.rs" = 1
 "crates/mare-binding/src/mcp/conn_transport.rs" = 2
@@ -206,6 +208,7 @@
 "crates/mare-cli/src/rpc/dispatch.rs" = 1
 "crates/mare-cli/src/rpc/serve.rs" = 4
 "crates/mare-cli/src/signals.rs" = 4
+"crates/mare-cli/src/web/mod.rs" = 3
 "crates/mare-host/src/agent_registry.rs" = 2
 "crates/mare-host/src/config/runtime.rs" = 1
 "crates/mare-host/src/lib.rs" = 1

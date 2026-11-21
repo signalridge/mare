@@ -778,7 +778,7 @@ pub struct CancelRequestParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSelectParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub select_id: Option<String>,
@@ -882,7 +882,7 @@ pub struct UiSelectCloseParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UiSelectHighlightParams {
     #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -904,7 +904,7 @@ pub struct UiSelectHighlightResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiInputParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default)]
     pub title: String,
@@ -930,7 +930,7 @@ pub struct UiInputResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiConfirmParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub prompt: String,
     #[serde(default)]
@@ -951,7 +951,7 @@ pub struct UiConfirmResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiNotifyParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub text: String,
     /// info | success | warning | error
@@ -962,7 +962,7 @@ pub struct UiNotifyParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiEditorParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default)]
     pub title: String,
@@ -984,7 +984,7 @@ pub struct UiEditorResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSetEditorParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub text: String,
     #[serde(default)]
@@ -996,7 +996,7 @@ pub struct UiSetEditorParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiEditorHintParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub text: String,
 }
@@ -1004,7 +1004,7 @@ pub struct UiEditorHintParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiEditorConfigParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
@@ -1019,7 +1019,7 @@ pub struct UiEditorConfigParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiWidgetParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub id: String,
     pub slot: String,
@@ -1032,7 +1032,7 @@ pub struct UiWidgetParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiStatusParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub id: String,
     pub align: String,
@@ -1047,7 +1047,7 @@ pub struct UiStatusParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiOverlayParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1060,7 +1060,7 @@ pub struct UiOverlayParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiComponentUpdateParams {
-    #[serde(rename = "session_id", alias = "sessionId")]
+    #[serde(rename = "session_id")]
     pub session_id: String,
     pub component: String,
     #[serde(default)]
@@ -1114,7 +1114,7 @@ pub fn validate_takeovers(raw: &[String]) -> std::result::Result<Vec<String>, St
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UiAttachParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub responder: Option<bool>,
@@ -1138,7 +1138,7 @@ pub struct UiAttachResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UiDetachParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }
 
@@ -1177,7 +1177,7 @@ pub struct UiEditorAttachment {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiEditorStateParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub text: String,
     pub cursor: usize,
@@ -1239,7 +1239,7 @@ pub struct UiQuestionItem {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiQuestionsParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,

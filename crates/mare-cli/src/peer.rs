@@ -150,11 +150,15 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                 Ok(stream) => {
                     let Some(pid) = admit(&stream) else { continue };
                     let (r, w) = tokio::io::split(stream);
-                    if let Some(ref runtime) = rpc_accept {
-                        tokio::task::spawn_local(crate::rpc::serve_peer_manager(runtime.clone(), r, w, pid));
-                    } else {
-                        tokio::task::spawn_local(crate::rpc::serve_peer(h.clone(), r, w, pid));
-                    }
+                    let runtime = rpc_accept.clone();
+                    let host = h.clone();
+                    tokio::task::spawn_local(async move {
+                        if let Some(runtime) = runtime {
+                            crate::rpc::serve_peer_manager(runtime, r, w, pid).await;
+                        } else {
+                            crate::rpc::serve_peer(host, r, w, pid).await;
+                        }
+                    });
                 }
                 Err(e) => {
                     tracing::warn!("peer socket accept: {e}");

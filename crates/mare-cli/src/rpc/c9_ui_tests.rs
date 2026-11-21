@@ -509,7 +509,7 @@ async fn tdd_peer_cannot_bypass_primary_via_ui_or_keymap() {
                 config: json!({
                     "model": "faux/echo",
                     "plugins": { "permissions": { "enabled": false } },
-                    "peer": { "allow": ["ui.*", "keymap.*"] }
+                    "peer": { "allow": ["ui.get_keymap", "ui.invalidate", "ui.*", "keymap.*"] }
                 }),
                 load_init: false,
                 project_trusted: true,
@@ -567,7 +567,7 @@ async fn tdd_peer_cannot_bypass_primary_via_ui_or_keymap() {
                     assert_eq!(reply["error"]["data"]["code"], code_str, "{reply}");
                 }
             }
-            // Read-only `ui.get_keymap` IS permitted for peer when granted `ui.*`.
+            // Read-only `ui.get_keymap` IS permitted for peer when granted by exact name (while wildcards and primary methods stay denied).
             rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":10,"method":"ui.get_keymap","params":{"session_id":sid}}))
                 .await;
             let snap_rep = read_reply(&mut pcr, 10).await;
@@ -666,6 +666,9 @@ async fn tdd_editor_submit_validates_before_clearing_draft_and_preserves_attachm
                 }
             };
             assert!(ok_att.get("error").is_none(), "real attachment submission failed: {ok_att}");
+            if let Some(turn_id) = ok_att["result"]["result"]["turn_id"].as_str() {
+                let _ = call_service(&rt.host, "agent", "wait", vec![json!(turn_id)]).await.unwrap();
+            }
             assert!(rt.host.shell.peek_editor().1.is_empty(), "submitted shell attachment metadata must be cleared");
             let msgs = call_service(&rt.host, "agent", "messages", vec![]).await.unwrap();
             let msgs_str = serde_json::to_string(&msgs).unwrap();
@@ -822,6 +825,106 @@ async fn tdd_ui_detach_preserves_approvals_and_session_close_cancels_ui_and_exte
             assert!(read_reply(&mut cr, 7).await.get("error").is_none());
             let (_v, reason) = tokio::time::timeout(Duration::from_secs(2), inp).await.unwrap().unwrap().unwrap();
             assert_eq!(reason.as_deref(), Some("unavailable"), "session.close must cancel pending ui.input cleanly");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+            drop(host_guard);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn c9_legacy_unknown_fields_are_rejected_without_default_session_fallback() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let host_guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt1 = manager.create_session(opts.clone()).await.unwrap();
+            let s1 = rt1.session_id.clone();
+            let mut opts2 = opts.clone();
+            opts2.args = json!({ "no_session": true });
+            let rt2 = manager.create_session(opts2).await.unwrap();
+            let s2 = rt2.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt1.host.clone(), Some(s1.clone()), false);
+
+            let (client, server) = tokio::io::duplex(131072);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+
+            // 1) Legacy `sessionId` or unknown camelCase fields must NEVER silently attach/subscribe/mutate S1 (default session).
+            for (idx, (method, params)) in [
+                ("ui.attach", json!({ "sessionId": s2, "responder": true })),
+                ("ui.attach", json!({ "session_id": s2, "responder": true, "legacyTakeover": true })),
+                ("ui.select.highlight", json!({ "sessionId": s2, "selectId": "sel-1", "index": 0 })),
+                ("events.subscribe", json!({ "sessionId": s2 })),
+                ("state.get", json!({ "sessionId": s2 })),
+                ("ui.update_editor", json!({ "sessionId": s2, "text": "legacy-leak" })),
+                ("ui.set_external_editor", json!({ "sessionId": s2, "action": "start" })),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = 10 + idx as i64;
+                rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await;
+                let reply = read_reply(&mut cr, id).await;
+                assert_eq!(
+                    reply["error"]["code"], -32602,
+                    "{method} with legacy/unknown fields must fail with -32602 instead of falling back: {reply}"
+                );
+            }
+            assert!(rt1.host.answerer.holder().is_none(), "rejected ui.attach must not attach default session S1");
+            assert!(rt2.host.answerer.holder().is_none(), "rejected ui.attach must not attach S2");
+            assert_eq!(rt1.host.shell.peek_editor().0, "", "rejected ui.update_editor must not mutate S1 editor");
+            assert!(
+                !rt1.host.shell.is_external_editor_running(),
+                "rejected ui.set_external_editor must not start S1 external editor"
+            );
+
+            // 2) Attach both sessions using canonical `session_id`, then ensure `ui.detach` with legacy `sessionId`
+            // rejects cleanly and does NOT silently detach default session S1 or S2.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":30,"method":"ui.attach","params":{"session_id":s1,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 30).await.get("error").is_none());
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":31,"method":"ui.attach","params":{"session_id":s2,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 31).await.get("error").is_none());
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":32,"method":"ui.detach","params":{"sessionId":s2}})).await;
+            let detach_err = read_reply(&mut cr, 32).await;
+            assert_eq!(detach_err["error"]["code"], -32602, "ui.detach with legacy sessionId must fail: {detach_err}");
+            assert!(rt1.host.answerer.holder().is_some(), "rejected ui.detach must not detach default session S1");
+            assert!(rt2.host.answerer.holder().is_some(), "rejected ui.detach must not detach S2");
 
             drop(cw);
             drop(cr);

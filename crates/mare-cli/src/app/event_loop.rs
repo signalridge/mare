@@ -655,7 +655,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod suspend_pty_tests {
     use std::fs::File;
     use std::io::{self, Read, Write};

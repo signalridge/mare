@@ -329,3 +329,109 @@ fn time_patterns_queries_and_results_roundtrip_with_strict_validation() {
             .is_err()
     );
 }
+
+#[test]
+fn ui_params_reject_or_ignore_legacy_session_id_alias() {
+    assert!(
+        serde_json::from_value::<UiAttachParams>(serde_json::json!({ "sessionId": "s2", "responder": true })).is_err()
+    );
+    assert!(serde_json::from_value::<UiDetachParams>(serde_json::json!({ "sessionId": "s2" })).is_err());
+    assert!(
+        serde_json::from_value::<UiSelectHighlightParams>(
+            serde_json::json!({ "sessionId": "s2", "selectId": "sel-1", "index": 0 })
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<UiComponentUpdateParams>(
+            serde_json::json!({ "sessionId": "s2", "component": "status" })
+        )
+        .is_err()
+    );
+
+    assert_eq!(
+        serde_json::from_value::<UiAttachParams>(serde_json::json!({ "session_id": "s2" }))
+            .unwrap()
+            .session_id
+            .as_deref(),
+        Some("s2")
+    );
+    assert_eq!(
+        serde_json::from_value::<UiSelectParams>(serde_json::json!({ "sessionId": "s2", "items": [] }))
+            .unwrap()
+            .session_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<UiInputParams>(serde_json::json!({ "sessionId": "s2" })).unwrap().session_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<UiConfirmParams>(serde_json::json!({ "sessionId": "s2", "prompt": "p" }))
+            .unwrap()
+            .session_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<UiNotifyParams>(serde_json::json!({ "sessionId": "s2", "text": "t" }))
+            .unwrap()
+            .session_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<UiEditorParams>(serde_json::json!({ "sessionId": "s2" })).unwrap().session_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<UiSetEditorParams>(serde_json::json!({ "sessionId": "s2", "text": "t" }))
+            .unwrap()
+            .session_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<UiEditorHintParams>(serde_json::json!({ "sessionId": "s2", "text": "t" }))
+            .unwrap()
+            .session_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<UiEditorConfigParams>(serde_json::json!({ "sessionId": "s2" })).unwrap().session_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<UiWidgetParams>(
+            serde_json::json!({ "sessionId": "s2", "id": "w", "slot": "above-editor" })
+        )
+        .unwrap()
+        .session_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<UiStatusParams>(serde_json::json!({ "sessionId": "s2", "id": "st", "align": "left" }))
+            .unwrap()
+            .session_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<UiOverlayParams>(
+            serde_json::json!({ "sessionId": "s2", "title": "ov", "open": true })
+        )
+        .unwrap()
+        .session_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<UiEditorStateParams>(
+            serde_json::json!({ "sessionId": "s2", "text": "", "cursor": 0, "revision": 1 })
+        )
+        .unwrap()
+        .session_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<UiQuestionsParams>(serde_json::json!({ "sessionId": "s2", "questions": [] }))
+            .unwrap()
+            .session_id,
+        None
+    );
+}

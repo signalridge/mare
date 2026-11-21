@@ -37,6 +37,42 @@ async fn read_reply(cr: &mut (impl AsyncBufReadExt + Unpin), id: i64) -> J {
     }
 }
 
+async fn prompt_and_wait(
+    cr: &mut (impl AsyncBufReadExt + Unpin),
+    cw: &mut (impl AsyncWriteExt + Unpin),
+    id: i64,
+    session_id: &str,
+    input: J,
+) -> J {
+    rpc_send(
+        cw,
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "agent.prompt",
+            "params": { "session_id": session_id, "input": input }
+        }),
+    )
+    .await;
+    let rep = read_reply(cr, id).await;
+    if rep.get("error").is_some() {
+        return rep;
+    }
+    let turn_id = rep["result"]["turn_id"].as_str().unwrap_or_else(|| panic!("expected turn_id: {rep}")).to_string();
+    let wait_id = id + 10_000;
+    rpc_send(
+        cw,
+        json!({
+            "jsonrpc": "2.0",
+            "id": wait_id,
+            "method": "agent.wait",
+            "params": { "session_id": session_id, "turn_id": turn_id }
+        }),
+    )
+    .await;
+    read_reply(cr, wait_id).await
+}
+
 async fn read_event(cr: &mut (impl AsyncBufReadExt + Unpin), name: &str) -> J {
     loop {
         let msg = rpc_read(cr).await;
@@ -170,12 +206,7 @@ async fn rpc_session_create_load_close_routes_across_sessions_without_stopping_s
             assert_eq!(read_reply(&mut cr, 7).await["result"]["trusted"], false);
 
             // Persist `s2` with a full turn before closing so `session.load` can reload it.
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":70,"method":"prompt","params":{"session_id":s2,"text":"persist s2","wait":true}}),
-            )
-            .await;
-            let p2 = read_reply(&mut cr, 70).await;
+            let p2 = prompt_and_wait(&mut cr, &mut cw, 70, &s2, json!("persist s2")).await;
             assert!(p2.get("error").is_none(), "{p2}");
 
             // `session.close` unloads only `s2`; sibling `s1` and the process stay up.
@@ -304,11 +335,12 @@ async fn rpc_scope_all_injects_into_future_sessions_and_isolates_session_scope()
             // Running a prompt in `s2` fires `global_echo` via `callback.call`.
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":90,"method":"prompt","params":{"session_id":s2,"text":"run global tool","wait":true}}),
+                json!({"jsonrpc":"2.0","id":90,"method":"agent.prompt","params":{"session_id":s2,"input":"run global tool"}}),
             )
             .await;
             let expected_cwd = dir2.path().to_string_lossy().into_owned();
             let mut got_tool_call = false;
+            let turn_id;
             loop {
                 let msg = rpc_read(&mut cr).await;
                 if msg["method"] == "approval.request" {
@@ -324,7 +356,31 @@ async fn rpc_scope_all_injects_into_future_sessions_and_isolates_session_scope()
                     got_tool_call = true;
                 } else if msg["id"] == 90 {
                     assert!(msg.get("error").is_none(), "{msg}");
-                    assert!(got_tool_call, "prompt reply={msg}, tool={got_tool_call}");
+                    turn_id = msg["result"]["turn_id"].as_str().map(str::to_owned);
+                    break;
+                }
+            }
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":91,"method":"agent.wait","params":{"session_id":s2,"turn_id":turn_id.unwrap()}}),
+            )
+            .await;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "approval.request" {
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"decision":"allow"}})).await;
+                } else if msg["method"] == "callback.call" && msg["params"]["callback"] == "execute" {
+                    assert_eq!(msg["params"]["arguments"]["name"], "global_echo", "{msg}");
+                    assert_eq!(msg["params"]["arguments"]["cwd"], expected_cwd, "{msg}");
+                    rpc_send(
+                        &mut cw,
+                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"isError":false}}),
+                    )
+                    .await;
+                    got_tool_call = true;
+                } else if msg["id"] == 91 {
+                    assert!(msg.get("error").is_none(), "{msg}");
+                    assert!(got_tool_call, "wait reply={msg}, tool={got_tool_call}");
                     break;
                 }
             }
@@ -582,12 +638,7 @@ async fn tdd_session_create_load_fork_use_host_manager_and_support_close_and_sub
             let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
 
             // Seed one completed turn in s1 so fork has a completed boundary.
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"session_id":s1,"text":"seed","wait":true}}),
-            )
-            .await;
-            let p1 = read_reply(&mut cr, 2).await;
+            let p1 = prompt_and_wait(&mut cr, &mut cw, 2, &s1, json!("seed")).await;
             assert!(p1.get("error").is_none(), "{p1}");
 
             // session.fork must create an independent SessionRuntime in HostManager.
@@ -628,12 +679,7 @@ async fn tdd_session_create_load_fork_use_host_manager_and_support_close_and_sub
             let new_id = sn["result"]["session_id"].as_str().unwrap().to_string();
             assert!(rpc.manager.session(&new_id).is_ok(), "session.create id must be in HostManager");
 
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":7,"method":"prompt","params":{"session_id":new_id,"text":"persist","wait":true}}),
-            )
-            .await;
-            assert!(read_reply(&mut cr, 7).await.get("error").is_none());
+            assert!(prompt_and_wait(&mut cr, &mut cw, 7, &new_id, json!("persist")).await.get("error").is_none());
 
             rpc_send(
                 &mut cw,
@@ -736,19 +782,33 @@ async fn tdd_events_subscribe_status_changed_isolated_by_session_id() {
                 .await;
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":4,"method":"prompt","params":{"session_id":s1,"text":"p1","wait":true}}),
+                json!({"jsonrpc":"2.0","id":4,"method":"agent.prompt","params":{"session_id":s1,"input":"p1"}}),
             )
             .await;
-            assert!(read_reply_checking_status(&mut cr, 4, &s2, &mut s2_events).await.get("error").is_none());
+            let r4 = read_reply_checking_status(&mut cr, 4, &s2, &mut s2_events).await;
+            assert!(r4.get("error").is_none(), "{r4}");
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":40,"method":"agent.wait","params":{"session_id":s1,"turn_id":r4["result"]["turn_id"]}}),
+            )
+            .await;
+            assert!(read_reply_checking_status(&mut cr, 40, &s2, &mut s2_events).await.get("error").is_none());
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.close","params":{"session_id":s1}}))
                 .await;
             assert!(read_reply_checking_status(&mut cr, 5, &s2, &mut s2_events).await.get("error").is_none());
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":6,"method":"prompt","params":{"session_id":s2,"text":"p2","wait":true}}),
+                json!({"jsonrpc":"2.0","id":6,"method":"agent.prompt","params":{"session_id":s2,"input":"p2"}}),
             )
             .await;
-            assert!(read_reply_checking_status(&mut cr, 6, &s2, &mut s2_events).await.get("error").is_none());
+            let r6 = read_reply_checking_status(&mut cr, 6, &s2, &mut s2_events).await;
+            assert!(r6.get("error").is_none(), "{r6}");
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":60,"method":"agent.wait","params":{"session_id":s2,"turn_id":r6["result"]["turn_id"]}}),
+            )
+            .await;
+            assert!(read_reply_checking_status(&mut cr, 60, &s2, &mut s2_events).await.get("error").is_none());
 
             // Wait for any trailing async `status/changed` emission if not already delivered before prompt reply.
             let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
@@ -805,9 +865,12 @@ async fn tdd_abort_on_other_session_does_not_cancel_in_flight_approval_request()
             // Start s1 prompt that will block awaiting approval.request.
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":10,"method":"prompt","params":{"session_id":s1,"text":"go","wait":true}}),
+                json!({"jsonrpc":"2.0","id":10,"method":"agent.prompt","params":{"session_id":s1,"input":"go"}}),
             )
             .await;
+            let p10_start = read_reply(&mut cr, 10).await;
+            assert!(p10_start.get("error").is_none(), "{p10_start}");
+            let turn_id = p10_start["result"]["turn_id"].as_str().unwrap().to_string();
             let approval_req = loop {
                 let msg = rpc_read(&mut cr).await;
                 if msg["method"] == "approval.request" {
@@ -816,8 +879,8 @@ async fn tdd_abort_on_other_session_does_not_cancel_in_flight_approval_request()
             };
             let approval_id = approval_req["id"].clone();
 
-            // Abort s2 while s1's approval.request is still unanswered.
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":11,"method":"abort","params":{"session_id":s2}})).await;
+            // Cancel s2 while s1's approval.request is still unanswered.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":11,"method":"agent.cancel","params":{"session_id":s2}})).await;
             let mut saw_cancel_for_s1 = false;
             loop {
                 let msg = rpc_read(&mut cr).await;
@@ -829,11 +892,16 @@ async fn tdd_abort_on_other_session_does_not_cancel_in_flight_approval_request()
                     break;
                 }
             }
-            assert!(!saw_cancel_for_s1, "abort(s2) must NOT cancel s1's pending approval.request");
+            assert!(!saw_cancel_for_s1, "agent.cancel(s2) must NOT cancel s1's pending approval.request");
 
-            // Now approve s1's request; prompt 10 must complete cleanly (not denied/aborted).
+            // Now approve s1's request; prompt turn must complete cleanly (not denied/aborted).
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":approval_id,"result":{"decision":"allow"}})).await;
-            let p10 = read_reply(&mut cr, 10).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":12,"method":"agent.wait","params":{"session_id":s1,"turn_id":turn_id}}),
+            )
+            .await;
+            let p10 = read_reply(&mut cr, 12).await;
             assert!(p10.get("error").is_none(), "{p10}");
             assert!(target_file.exists(), "approved tool must execute after s2 abort");
 
@@ -854,22 +922,17 @@ async fn tdd_fork_with_persisted_image_hydrates_verified_attachment_and_preserve
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
 
             // 1. Live session receives inline verified image and completes turn, persisting attachment.
-            rpc_send(
+            let p1 = prompt_and_wait(
+                &mut cr,
                 &mut cw,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "prompt",
-                    "params": {
-                        "session_id": s1,
-                        "text": "describe image",
-                        "attachments": [{ "kind": "image", "mime": "image/png", "data": png_b64 }],
-                        "wait": true
-                    }
-                }),
+                2,
+                &s1,
+                json!([
+                    { "type": "text", "text": "describe image" },
+                    { "type": "image", "mime": "image/png", "data": png_b64 }
+                ]),
             )
             .await;
-            let p1 = read_reply(&mut cr, 2).await;
             assert!(p1.get("error").is_none(), "{p1}");
 
             // Forking live `s1` via `session.fork` MUST succeed and retain image data.
@@ -898,12 +961,7 @@ async fn tdd_fork_with_persisted_image_hydrates_verified_attachment_and_preserve
                 fk_msgs_str.contains(png_b64) || fk_msgs_str.contains("image"),
                 "fork_id must retain hydrated image after source closes: {fk_msgs}"
             );
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":41,"method":"prompt","params":{"session_id":fork_id,"text":"follow up on fork","wait":true}}),
-            )
-            .await;
-            let fk_p = read_reply(&mut cr, 41).await;
+            let fk_p = prompt_and_wait(&mut cr, &mut cw, 41, &fork_id, json!("follow up on fork")).await;
             assert!(fk_p.get("error").is_none(), "follow-up prompt on fork_id failed: {fk_p}");
 
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.load","params":{"path":unbound_src}}))
@@ -938,12 +996,7 @@ async fn tdd_options_set_propagates_to_subsequent_session_create_and_fork() {
             let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
 
             // Seed one completed turn in s1 so fork works later.
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"session_id":s1,"text":"seed","wait":true}}),
-            )
-            .await;
-            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+            assert!(prompt_and_wait(&mut cr, &mut cw, 2, &s1, json!("seed")).await.get("error").is_none());
 
             // Set runtime approval policy via `options.set`.
             rpc_send(
@@ -1028,8 +1081,8 @@ async fn tdd_abort_on_other_session_does_not_cancel_in_flight_mcp_elicitation() 
             };
             let elicit_id = elicit_req["id"].clone();
 
-            // Abort `s2`: must NOT cancel `s1`'s in-flight `mcp.elicitation`.
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":10,"method":"abort","params":{"session_id":s2}})).await;
+            // Cancel `s2`: must NOT cancel `s1`'s in-flight `mcp.elicitation`.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":10,"method":"agent.cancel","params":{"session_id":s2}})).await;
             let mut saw_cancel = false;
             loop {
                 let msg = rpc_read(&mut cr).await;
@@ -1115,12 +1168,7 @@ async fn tdd_options_set_runtime_effort_remains_overridable_on_created_and_forke
             let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
 
             // Seed one turn on s1 so fork works.
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"session_id":s1,"text":"seed","wait":true}}),
-            )
-            .await;
-            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+            assert!(prompt_and_wait(&mut cr, &mut cw, 2, &s1, json!("seed")).await.get("error").is_none());
 
             // Runtime options.set sets effort="high" on s1.
             rpc_send(
@@ -1146,12 +1194,7 @@ async fn tdd_options_set_runtime_effort_remains_overridable_on_created_and_forke
             .await;
             let g2 = read_reply(&mut cr, 6).await;
             assert_eq!(g2["result"]["effort"], "low", "created session effort must not be locked at CLI layer: {g2}");
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":7,"method":"prompt","params":{"session_id":s2,"text":"after effort override","wait":true}}),
-            )
-            .await;
-            assert!(read_reply(&mut cr, 7).await.get("error").is_none());
+            assert!(prompt_and_wait(&mut cr, &mut cw, 7, &s2, json!("after effort override")).await.get("error").is_none());
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":8,"method":"options.get","params":{"session_id":s2,"keys":["effort"]}}),
@@ -1224,12 +1267,7 @@ async fn tdd_options_set_model_with_load_init_does_not_override_loaded_session_m
             // Create and persist historical session s_hist with faux/echo, then close it.
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
             let s_hist = read_reply(&mut cr, 2).await["result"]["session_id"].as_str().unwrap().to_string();
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"session_id":s_hist,"text":"keep echo","wait":true}}),
-            )
-            .await;
-            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+            assert!(prompt_and_wait(&mut cr, &mut cw, 3, &s_hist, json!("keep echo")).await.get("error").is_none());
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"session.close","params":{"session_id":s_hist}}))
                 .await;
             assert!(read_reply(&mut cr, 4).await.get("error").is_none());
@@ -1297,20 +1335,10 @@ async fn tdd_peer_session_create_and_load_enforce_project_boundary() {
             )
             .await;
             let other_sid = read_reply(&mut cr, 2).await["result"]["session_id"].as_str().unwrap().to_string();
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"session_id":other_sid,"text":"other proj","wait":true}}),
-            )
-            .await;
-            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+            assert!(prompt_and_wait(&mut cr, &mut cw, 3, &other_sid, json!("other proj")).await.get("error").is_none());
 
             // Persist a same-project session on s1 as well, so we verify same-project load still works.
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":4,"method":"prompt","params":{"session_id":s1,"text":"same proj","wait":true}}),
-            )
-            .await;
-            assert!(read_reply(&mut cr, 4).await.get("error").is_none());
+            assert!(prompt_and_wait(&mut cr, &mut cw, 4, &s1, json!("same proj")).await.get("error").is_none());
 
             let (p_client, p_server) = tokio::io::duplex(65536);
             let (psr, psw) = tokio::io::split(p_server);
@@ -1374,12 +1402,7 @@ async fn tdd_session_fork_switch_false_uses_snapshot_with_model_effort_overrides
         .run_until(async {
             let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
 
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"session_id":s1,"text":"turn 1","wait":true}}),
-            )
-            .await;
-            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+            assert!(prompt_and_wait(&mut cr, &mut cw, 2, &s1, json!("turn 1")).await.get("error").is_none());
 
             // switch = false delegates to snapshot, carries model/effort overrides, returns loaded=false,
             // and MUST NOT spawn an active SessionRuntime.

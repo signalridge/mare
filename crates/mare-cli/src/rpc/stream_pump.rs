@@ -120,7 +120,7 @@ fn sync_session_tracking(
         if !tracking.contains_key(&rt.session_id) {
             let cur = rt.host.kernel.open_scoped_cursor(
                 conn.rpc.cursor_target(&rt.session_id, false),
-                Arc::new(|name| (name == methods::STATUS_CHANGED).then_some(false)),
+                Arc::new(|name| (name == proto::event_registry::EVENT_STATUS_CHANGED).then_some(false)),
                 Some(conn.sub_wake.clone()),
             );
             tracking.insert(rt.session_id.clone(), (rt.host.clone(), cur));
@@ -363,12 +363,6 @@ pub(super) fn spawn_event_pump(
             }
         }
     })
-}
-
-pub(super) fn track_active_session(conn: &Conn, info: &J) {
-    if let Some(id) = info.get("session_id").or_else(|| info.get("id")).and_then(J::as_str) {
-        *conn.session_id.borrow_mut() = Some(id.to_string());
-    }
 }
 
 async fn finish_session_switch(

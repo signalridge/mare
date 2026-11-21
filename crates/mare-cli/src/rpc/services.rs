@@ -751,12 +751,6 @@ pub(super) async fn open_session(host: &Host) -> Option<(String, String)> {
     Some((identity.id, identity.session_epoch))
 }
 
-/// Live `(session_id, turn_id)` context attached to outbound `callback.call` requests.
-pub(super) async fn callback_context(conn: &Conn) -> (Option<String>, Option<String>) {
-    let session_id = open_session(conn).await.map(|(sid, _)| sid);
-    let turn_id = conn.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
-    (session_id, turn_id)
-}
 pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J, proto::RpcError> {
     let invalid = |message: String| failure("invalid_arguments", message);
     match method {
@@ -1236,11 +1230,7 @@ impl mare_kernel::CallbackChannel for ConnCallbacks {
                     "this connection no longer answers callback.call",
                 ));
             }
-            let mut arguments = arguments;
             let host = weak_host.upgrade().unwrap_or_else(|| conn.host.clone());
-            mare_binding::projection::JsonProjector::from_lua(host.lua())
-                .and_then(|projector| projector.project_json_checked(&mut arguments))
-                .map_err(|error| mare_kernel::ServiceCallError::Arguments(error.to_string()))?;
             let session_id = match CALL_SESSION.try_with(Clone::clone) {
                 Ok(id) => Some(id),
                 Err(_) if !sid.is_empty() => Some(sid),
