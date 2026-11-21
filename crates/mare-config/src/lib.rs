@@ -9,6 +9,7 @@
 pub mod options_gen;
 pub mod state;
 pub mod trust;
+pub mod versioned_json;
 
 pub use options_gen::{CORE_OPTIONS, DEPRECATED_OPTIONS};
 

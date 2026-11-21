@@ -187,27 +187,21 @@ async fn check_config(r: &mut Report, cwd: &Path, trusted: bool) {
 fn check_auth_file(r: &mut Report) {
     // auth.json: malformed or unsupported files are reported, never treated as "no credentials".
     let auth = mare_shared::paths::auth_file();
-    if let Ok(text) = std::fs::read_to_string(&auth) {
-        let expected = mare_host::artifacts::get(mare_shared::artifact::ArtifactId::Auth)
-            .and_then(|artifact| artifact.version)
-            .map(u64::from);
-        let problem = match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text) {
-            Err(e) => Some(e.to_string()),
-            Ok(raw) => match raw.get("version").and_then(serde_json::Value::as_u64) {
-                None => Some("missing or invalid version".into()),
-                Some(version) if Some(version) != expected => Some(format!("unsupported version {version}")),
-                Some(_) => None,
-            },
-        };
-        if let Some(problem) = problem {
-            r.line(
-                false,
-                "auth.json",
-                &format!(
-                    "corrupt ({problem}): saved credentials can't be read or changed until it's fixed — mare keeps a copy in auth.json.bak when it first notices; fix the file or delete it and log in again"
-                ),
-            );
-        }
+    let expected = mare_host::artifacts::get(mare_shared::artifact::ArtifactId::Auth)
+        .and_then(|artifact| artifact.version)
+        .map(u64::from);
+    let problem = match expected {
+        Some(version) => mare_config::versioned_json::read(&auth, version).err(),
+        None => Some("auth.json format version is not registered".into()),
+    };
+    if let Some(problem) = problem {
+        r.line(
+            false,
+            "auth.json",
+            &format!(
+                "{problem}: saved credentials can't be read or changed until it's fixed; fix the file or delete it and log in again"
+            ),
+        );
     }
     #[cfg(unix)]
     if auth.exists() {

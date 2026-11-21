@@ -17,25 +17,38 @@ return function(D)
 			end
 			return nil, ("%s cannot be read: %s"):format(mare.paths.auth, tostring(read_err))
 		end
-		local decode = lossless and mare.json.decode_lossless or mare.json.decode
-		local ok, t = pcall(decode, s)
+		local ok, t = pcall(mare.json.decode, s)
+		if not ok then
+			return nil, tostring(t)
+		end
 		if
-			ok
-			and type(t) == "table"
+			type(t) == "table"
 			and not mare.json.is_array(t)
 			and math.type(t.version) == "integer"
 			and t.version == AUTH_VERSION
 		then
+			if lossless then
+				local converted, result, err = pcall(mare.json.decode_lossless, s)
+				if not converted then
+					return nil, tostring(result)
+				end
+				if not result then
+					return nil, tostring(err)
+				end
+				t = result
+			end
 			t.version = nil
 			return t
 		end
 		local bak = mare.paths.auth .. ".bak"
-		if mare.fs.read(bak) ~= s then
-			pcall(mare.fs.write, bak, s, { mode = 384, atomic = true })
-		end
+		pcall(function()
+			if mare.fs.read(bak) ~= s then
+				mare.fs.write(bak, s, { mode = 384, atomic = true })
+			end
+		end)
 		local err = (
 			"%s is corrupt (invalid JSON or missing, invalid, or unsupported version): saved credentials can't be read or changed "
-			.. "until it's fixed — a copy is in %s; fix the file or delete it and log in again"
+			.. "until it's fixed — mare tries to keep a copy in %s; fix the file or delete it and log in again"
 		):format(mare.paths.auth, bak)
 		if not warned_corrupt then
 			warned_corrupt = true

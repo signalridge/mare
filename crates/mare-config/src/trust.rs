@@ -15,23 +15,9 @@ const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(15);
 fn load_file_at(
     p: &Path,
 ) -> Result<(serde_json::Map<String, serde_json::Value>, serde_json::Map<String, serde_json::Value>)> {
-    let text = match std::fs::read_to_string(p) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((serde_json::Map::new(), serde_json::Map::new()));
-        }
-        Err(e) => return Err(e.into()),
+    let Some(raw) = crate::versioned_json::read(p, VERSION).map_err(anyhow::Error::msg)? else {
+        return Ok((serde_json::Map::new(), serde_json::Map::new()));
     };
-    let raw: serde_json::Map<String, serde_json::Value> = match serde_json::from_str(&text)? {
-        serde_json::Value::Object(m) => m,
-        _ => anyhow::bail!("{} is corrupt (expected JSON object)", p.display()),
-    };
-    let Some(version) = raw.get("version").and_then(|v| v.as_u64()) else {
-        anyhow::bail!("{} is corrupt (missing or invalid version)", p.display());
-    };
-    if version != VERSION {
-        anyhow::bail!("{} is corrupt (unsupported version {version})", p.display());
-    }
     let d = match raw.get("decisions") {
         Some(serde_json::Value::Object(m)) => m.clone(),
         _ => anyhow::bail!("{} is corrupt (expected 'decisions' object)", p.display()),

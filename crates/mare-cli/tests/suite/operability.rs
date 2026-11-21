@@ -553,6 +553,7 @@ fn doctor_reports_invalid_auth_versions_without_exposing_credentials() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("auth.json");
     for raw in [
+        r#""DO-NOT-LOG""#,
         r#"{"openai":{"key":"DO-NOT-LOG"}}"#,
         r#"{"version":"1","openai":{"key":"DO-NOT-LOG"}}"#,
         r#"{"version":2,"openai":{"key":"DO-NOT-LOG"}}"#,
@@ -564,6 +565,42 @@ fn doctor_reports_invalid_auth_versions_without_exposing_credentials() {
         assert!(!out.contains("DO-NOT-LOG"), "doctor leaked stored credentials");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     }
+}
+
+/// Codex `codex-rs/login/src/auth/storage_error_tests.rs:6`: report real read failures.
+#[test]
+fn doctor_reports_non_utf8_auth_as_unreadable() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("config");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("auth.json");
+    let raw = b"\xff\xfe";
+    mare_shared::paths::write_atomic(&path, raw, mare_shared::paths::WriteMode::Private).unwrap();
+    let out = doctor(home.path(), &[]);
+    let line = out.lines().find(|line| line.starts_with("✗ auth.json ")).unwrap_or("");
+    assert!(line.contains("cannot be read"), "doctor must report the read error: {out}");
+    assert_eq!(std::fs::read(path).unwrap(), raw);
+}
+
+/// Codex `codex-rs/login/src/auth/storage_tests.rs:44`: exercise real file permissions.
+#[cfg(unix)]
+#[test]
+fn doctor_reports_unreadable_auth_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("config");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("auth.json");
+    let raw = br#"{"version":1,"openai":{"key":"DO-NOT-LOG"}}"#;
+    mare_shared::paths::write_atomic(&path, raw, mare_shared::paths::WriteMode::Private).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    let out = doctor(home.path(), &[]);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let line = out.lines().find(|line| line.starts_with("✗ auth.json ")).unwrap_or("");
+    assert!(line.contains("cannot be read"), "doctor must report the read error: {out}");
+    assert!(!out.contains("DO-NOT-LOG"));
+    assert_eq!(std::fs::read(path).unwrap(), raw);
 }
 
 /// dsh `packages/schedule/schedule/tests/storage-evolution.spec.ts:165`: unsupported versions

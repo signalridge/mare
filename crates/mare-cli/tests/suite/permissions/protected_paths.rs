@@ -316,7 +316,7 @@ async fn credential_files_readable_by_others_are_refused() {
         let auth: String = eval(&h, "return mare.paths.auth").await;
         let auth = std::path::PathBuf::from(auth);
         std::fs::create_dir_all(auth.parent().unwrap()).unwrap();
-        std::fs::write(&auth, r#"{"openai": {"key": "sk-test"}}"#).unwrap();
+        std::fs::write(&auth, r#"{"version": 1, "openai": {"key": "sk-test"}}"#).unwrap();
         std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o644)).unwrap();
         let (ok, err): (bool, String) =
             eval(&h, r#"local ok, e = pcall(L.auth_get, L, "openai") return ok, tostring(e)"#).await;

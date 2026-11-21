@@ -68,9 +68,14 @@ async fn artifact_auth_versions_fail_closed() {
                 eval(&h, "return not pcall(LLM.auth_set, LLM, 'openai', {key='new'})").await;
             let fallback_rejected: bool =
                 eval(&h, "return not pcall(LLM.api_key, LLM, 'openai', {'OPENAI_API_KEY'})").await;
+            let status_rejected: bool = eval(
+                &h,
+                "return not pcall(LLM.credential_sources, LLM, 'openai') and not pcall(LLM.logged_in, LLM) and not pcall(LLM.auth_status, LLM, 'openai')",
+            )
+            .await;
             let intact = std::fs::read_to_string(&path).unwrap() == raw;
-            if !read_rejected || !err.contains("corrupt") || !write_rejected || !fallback_rejected || !intact {
-                violations.push(format!("{raw:?}: read={read_rejected} err={err} write={write_rejected} fallback={fallback_rejected} intact={intact}"));
+            if !read_rejected || !err.contains("corrupt") || !write_rejected || !fallback_rejected || !status_rejected || !intact {
+                violations.push(format!("{raw:?}: read={read_rejected} err={err} write={write_rejected} fallback={fallback_rejected} status={status_rejected} intact={intact}"));
             }
         }
         assert!(violations.is_empty(), "{}", violations.join("\n"));
@@ -104,6 +109,131 @@ async fn artifact_auth_read_error_never_overwrites() {
         .await;
         assert!(!ok && err.contains("read"), "read failure must be returned: {err}");
         assert_eq!(std::fs::read(&path).unwrap(), before, "read failure must not replace credentials");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Codex `storage_tests.rs:44`: refuse writes that cannot preserve existing credentials.
+#[tokio::test]
+async fn artifact_auth_unrepresentable_number_does_not_create_corrupt_backup() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let path = env.config_dir().join("auth.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = br#"{"version":1,"extra":18446744073709551615,"openai":{"key":"existing"}}"#;
+        mare_shared::paths::write_atomic(&path, raw, WriteMode::Private).unwrap();
+        let (read_ok, write_ok, error): (bool, bool, String) = eval(
+            &h,
+            r#"local record = LLM:auth_get("openai")
+               local ok, err = pcall(LLM.auth_set, LLM, "openai", {key="replacement"})
+               return record.key == "existing", ok, tostring(err)"#,
+        )
+        .await;
+        assert!(read_ok);
+        assert!(!write_ok && error.contains("lossless") && !error.contains("corrupt"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        assert!(!path.with_extension("json.bak").exists(), "valid JSON must not be backed up as corrupt");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// A backup read failure must not mask the original corrupt-file error.
+#[tokio::test]
+async fn artifact_auth_backup_read_failure_keeps_corrupt_diagnostic() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let path = env.config_dir().join("auth.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = b"{";
+        mare_shared::paths::write_atomic(&path, raw, WriteMode::Private).unwrap();
+        let (ok, error): (bool, String) = eval(
+            &h,
+            r#"local read = mare.fs.read
+               mare.fs.read = function(path, ...)
+                 if path == mare.paths.auth .. ".bak" then error("backup read denied") end
+                 return read(path, ...)
+               end
+               local ok, err = pcall(LLM.auth_get, LLM, "openai")
+               mare.fs.read = read
+               return ok, tostring(err)"#,
+        )
+        .await;
+        assert!(!ok && error.contains("corrupt") && !error.contains("backup read denied"), "{error}");
+        assert_eq!(std::fs::read(path).unwrap(), raw);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Kimi `persistence.test.ts:56`: invalid bytes must be rejected without replacement.
+#[tokio::test]
+async fn artifact_state_non_utf8_is_never_overwritten() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let path = env.home.path().join("state/state.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = b"\xff\xfe";
+        std::fs::write(&path, raw).unwrap();
+        let (read_rejected, write_rejected): (bool, bool) =
+            eval(&h, "local value = mare.state.read(); return value == nil, not pcall(mare.state.set, 'k', 'v')").await;
+        assert!(read_rejected && write_rejected);
+        assert_eq!(std::fs::read(path).unwrap(), raw);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Codex `storage_tests.rs:44`: an actual read restriction must prevent replacement.
+#[cfg(unix)]
+#[tokio::test]
+async fn artifact_state_unreadable_is_never_overwritten() {
+    use std::os::unix::fs::PermissionsExt;
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let path = env.home.path().join("state/state.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = br#"{"version":1,"model":"existing"}"#;
+        std::fs::write(&path, raw).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        let (read_rejected, write_rejected): (bool, bool) =
+            eval(&h, "local value = mare.state.read(); return value == nil, not pcall(mare.state.set, 'k', 'v')").await;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(read_rejected && write_rejected);
+        assert_eq!(std::fs::read(path).unwrap(), raw);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Kimi `persistence.test.ts:46`: writes must retain the entire JSON document.
+#[tokio::test]
+async fn artifact_state_unrepresentable_number_is_never_overwritten() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let path = env.home.path().join("state/state.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = br#"{"version":1,"extra":18446744073709551615}"#;
+        std::fs::write(&path, raw).unwrap();
+        let (ok, error): (bool, String) =
+            eval(&h, "local ok, err = pcall(mare.state.set, 'k', 'v'); return ok, tostring(err)").await;
+        assert!(!ok && error.contains("lossless"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        assert!(!path.with_extension("json.bak").exists());
         h.shutdown().await;
     })
     .await;
