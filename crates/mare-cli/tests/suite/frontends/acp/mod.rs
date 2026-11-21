@@ -2,7 +2,7 @@
 use super::*;
 
 /// `mare acp` with a scripted faux model in a temp MARE_HOME.
-fn acp(script: Value) -> (std::process::Child, tempfile::TempDir) {
+fn acp(script: Value) -> (RpcClient, tempfile::TempDir) {
     acp_with_args(script, &[], &[])
 }
 
@@ -12,7 +12,7 @@ pub(super) fn acp_in_home(
     script: Value,
     extra_args: &[&str],
     envs: &[(&str, &str)],
-) -> std::process::Child {
+) -> RpcClient {
     let path = home.join("faux.json");
     std::fs::write(&path, script.to_string()).unwrap();
     let mut cmd = mare_cmd();
@@ -21,13 +21,11 @@ pub(super) fn acp_in_home(
         .arg("acp")
         .env("MARE_HOME", home)
         .env("MARE_FAUX_SCRIPT", &path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    cmd.spawn().unwrap()
+    RpcClient::spawn_cmd(&mut cmd)
 }
 
 /// Read JSON-RPC messages until response `id` arrives, collecting matching `session/update` payloads.
@@ -46,14 +44,10 @@ pub(super) fn read_until(rpc: &mut RpcClient, id: u64, session_id: Option<&str>)
     (resp, updates)
 }
 
-fn acp_with_args(
-    script: Value,
-    extra_args: &[&str],
-    envs: &[(&str, &str)],
-) -> (std::process::Child, tempfile::TempDir) {
+fn acp_with_args(script: Value, extra_args: &[&str], envs: &[(&str, &str)]) -> (RpcClient, tempfile::TempDir) {
     let home = tempfile::tempdir().unwrap();
-    let child = acp_in_home(home.path(), script, extra_args, envs);
-    (child, home)
+    let rpc = acp_in_home(home.path(), script, extra_args, envs);
+    (rpc, home)
 }
 
 mod cancel_and_validation;

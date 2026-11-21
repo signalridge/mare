@@ -417,14 +417,13 @@ async fn headless_is_quiet_and_doctor_reports_only_the_unanswered_step() {
             .args(["-p", "--model", "faux/echo", "--no-session", "hello"])
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(!String::from_utf8_lossy(&out.stdout).to_lowercase().contains("extras"));
         assert!(!String::from_utf8_lossy(&out.stderr).to_lowercase().contains("extras"));
     }
     let doctor = || {
-        let out = mare_cmd().arg("doctor").env("MARE_HOME", home.path()).current_dir(home.path()).output().unwrap();
+        let out = mare_cmd().arg("doctor").env("MARE_HOME", home.path()).current_dir(home.path()).run_output();
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let has_hint = |text: &str| text.lines().any(|line| line.contains("extras") && line.contains("not chosen yet"));
@@ -467,16 +466,12 @@ async fn conflicting_selection_enables_only_the_first_and_explains_refusal() {
 #[tokio::test]
 async fn rpc_with_a_connected_ui_never_requests_extras_questions() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::timed(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(std::process::Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let mut requests = Vec::new();
     let init = rpc.call_raw("initialize", json!({"capabilities": {"ui": true}}), |m| {
         requests.push(m["method"].as_str().unwrap_or_default().to_string());
@@ -489,9 +484,7 @@ async fn rpc_with_a_connected_ui_never_requests_extras_questions() {
     });
     assert!(response.get("error").is_none(), "{response}");
     assert!(!requests.iter().any(|method| method == "ui.questions" || method == "ui.select"), "{requests:?}");
-    drop(rpc);
-    child.kill().unwrap();
-    child.wait().unwrap();
+    rpc.kill_and_wait();
     let path = home.path().join("state/state.json");
     assert!(!std::fs::read_to_string(path).unwrap_or_default().contains("\"extras\""));
 }

@@ -4,7 +4,7 @@
 use super::access::{has_method, protocol_methods};
 use super::forward_approvals::set_approvals;
 use super::forward_ui::forward_ui;
-use super::host_tools::{register_tools_batch, unregister_tools};
+use super::host_tools::register_tools_batch;
 use super::inbound::inbound_message;
 use super::input_media::dispatch_queue_input;
 use super::options::{config_describe, options_get, options_set};
@@ -176,21 +176,10 @@ async fn handle(
         return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection not initialized; call `initialize` first"));
     }
     match method {
-        methods::SERVICES_CALL => {
-            let value = super::services::handle(conn, method, p).await?;
-            if let Some(obj) = p.as_ref().and_then(J::as_object)
-                && let (Some(svc), Some(op)) =
-                    (obj.get("service").and_then(J::as_str), obj.get("method").and_then(J::as_str))
-            {
-                maybe_finish_session_switch(conn, host, svc, op, obj.get("arguments"), &value, activations);
-            }
-            Ok(value)
+        methods::SERVICES_LIST | methods::SERVICES_REGISTER | methods::REGISTRATIONS_RELEASE => {
+            super::services::handle(conn, method, p).await
         }
-        methods::SERVICES_LIST
-        | methods::SERVICES_REGISTER
-        | methods::SERVICES_UNREGISTER
-        | methods::REGISTRATIONS_RELEASE => super::services::handle(conn, method, p).await,
-        methods::PROVIDERS_REGISTER | methods::PROVIDERS_UNREGISTER => super::providers::handle(conn, method, p)
+        methods::PROVIDERS_REGISTER => super::providers::handle(conn, method, p)
             .await
             .map_err(|(code, message)| proto::RpcError::coded(code, message)),
         methods::INITIALIZE => {
@@ -236,16 +225,11 @@ async fn handle(
                 forward_ui(conn).map_err(|e| internal(e.into()))?;
             }
             set_approvals(conn, caps.approvals).map_err(|e| internal(e.into()))?;
-            if !caps.tools {
-                conn.active_tool_calls.borrow_mut().clear();
-            }
             super::mcp::set_elicitation(conn, caps.elicitation).map_err(|e| internal(e.into()))?;
             let withdraw_ui = conn.caps.borrow().ui && !caps.ui;
             let withdraw_callbacks = conn.caps.borrow().callbacks && !caps.callbacks;
             host.kernel
                 .set_callback_channel(conn.ctx_id, caps.callbacks.then(|| super::services::callback_channel(conn)));
-            let withdraw_services = conn.caps.borrow().services && !caps.services;
-            let withdraw_providers = conn.caps.borrow().providers && !caps.providers;
             *conn.caps.borrow_mut() = caps;
             if withdraw_ui {
                 conn.host.answerer.restore_ui(conn.host.lua(), conn.id);
@@ -264,6 +248,9 @@ async fn handle(
                     Some(methods::CALLBACK_CALL),
                     proto::RpcError::coded("unsupported", "this connection no longer answers callback.call"),
                 );
+                for id in conn.host.kernel.owner_registrations_matching(conn.ctx_id, "service:") {
+                    let _ = conn.host.kernel.release_registration(conn.ctx_id, &id).await;
+                }
             }
             if !wants_answerer {
                 host.answerer.release(host.lua(), conn.id, "answerer capabilities withdrawn");
@@ -272,14 +259,6 @@ async fn handle(
             conn.initialized.set(true);
             if let Ok(info) = call_service(host, "session", "info", vec![]).await {
                 track_active_session(conn, &info);
-            }
-            if withdraw_services {
-                conn.cancel_pending(Some(methods::SERVICE_CALL), "services capability withdrawn");
-                super::services::withdraw_all(conn).await;
-            }
-            if withdraw_providers {
-                conn.cancel_pending(Some(methods::PROVIDER_STREAM), "providers capability withdrawn");
-                super::providers::withdraw_all(conn).await;
             }
             let mut methods: Vec<String> =
                 protocol_methods().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
@@ -379,10 +358,10 @@ async fn handle(
             if host.is_busy().await {
                 return Err(rpc_err(proto::ErrorCode::Internal, "agent is busy; cannot compact"));
             }
-            let r = call_service(host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])
+            let _r = call_service(host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])
                 .await
                 .map_err(internal)?;
-            Ok(json!({ "ok": !r.is_null() && r != J::Bool(false) }))
+            Ok(ok())
         }
         methods::SHUTDOWN => {
             conn.cancel_pending(None, "shutdown");
@@ -412,12 +391,7 @@ async fn handle(
             let tp: proto::ToolsRegisterParams = params_req(p).map_err(invalid)?;
             validate_registration_scope(conn, tp.scope, tp.session_id.as_deref()).await?;
             let ids = register_tools_batch(conn, tp.tools).await?;
-            Ok(serde_json::to_value(proto::ToolsRegisterResult { ok: true, ids }).unwrap_or_else(|_| ok()))
-        }
-        methods::TOOLS_UNREGISTER => {
-            let up: proto::ToolsUnregisterParams = params_req(p).map_err(invalid)?;
-            let removed = unregister_tools(conn, up.ids).await?;
-            Ok(serde_json::to_value(proto::ToolsUnregisterResult { ok: true, removed }).unwrap_or_else(|_| ok()))
+            Ok(serde_json::to_value(proto::ToolsRegisterResult { ids }).unwrap_or_else(|_| ok()))
         }
         methods::PEER_INFO => {
             let me = mare_binding::peers::self_entry().unwrap_or(J::Null);
@@ -441,8 +415,6 @@ async fn handle(
                 inbound_message(conn, mp).await.map_err(|(code, message)| proto::RpcError::coded(code, message))?;
             Ok(serde_json::to_value(status).unwrap_or(J::Null))
         }
-        methods::FS_WATCH => fs_rpc::handle_watch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
-        methods::FS_UNWATCH => fs_rpc::handle_unwatch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
         methods::FLAGS_LIST => Ok(super::packages::flags_list(host)),
         methods::FLAGS_GET => super::packages::flags_get(host, p),
         methods::UI_SELECT_HIGHLIGHT => {

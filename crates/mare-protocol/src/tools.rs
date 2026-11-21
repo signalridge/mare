@@ -36,63 +36,22 @@ pub struct ToolSpec {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolsRegisterResult {
-    pub ok: bool,
     pub ids: Vec<String>,
 }
 
-/// `tools.unregister` (host → mare)
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolsUnregisterParams {
-    pub ids: Vec<String>,
-}
-
-/// `tools.unregister` result (mare → host)
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolsUnregisterResult {
-    pub ok: bool,
-    pub removed: Vec<String>,
-}
-
-/// `tool.call` (mare → host)
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolCallParams {
-    pub name: String,
-    pub call_id: String,
-    #[serde(default)]
-    pub arguments: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idempotency_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-}
-
-/// `tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolUpdateParams {
-    /// Active `tool.call` identifier from [`ToolCallParams::call_id`].
-    pub call_id: String,
-    /// Incremental update payload matching `tctx.update(partial)` / `agent/tool-update`
-    /// (for example `{"output": "..."}`).
-    pub partial: ToolUpdatePartial,
-}
-
-/// Incremental progress payload for `tool.update`.
+/// Incremental progress payload for `callback.update` during host tool execution.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolUpdatePartial {
     /// Latest live output text (for example a rolling output tail).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
-    /// Additional extension fields preserved through `tctx.update` to `agent/tool-update`.
+    /// Additional extension fields preserved through `tctx.update` to tool output updates.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
 
-/// `tool.call` result (host → mare)
+/// Host tool `callback.call` execution result (host → mare)
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallResult {
@@ -163,48 +122,25 @@ mod tests {
     }
 
     #[test]
-    fn tool_update_params_require_call_id_and_object_partial() {
-        let valid: ToolUpdateParams =
-            serde_json::from_str(r#"{"callId":"call-1","partial":{"output":"chunk 1","step":1}}"#).unwrap();
-        assert_eq!(valid.call_id, "call-1");
-        assert_eq!(valid.partial.output.as_deref(), Some("chunk 1"));
-        assert_eq!(valid.partial.extra.get("step"), Some(&serde_json::json!(1)));
+    fn tool_update_partial_validates_object_and_output_field() {
+        let valid: ToolUpdatePartial = serde_json::from_str(r#"{"output":"chunk 1","step":1}"#).unwrap();
+        assert_eq!(valid.output.as_deref(), Some("chunk 1"));
+        assert_eq!(valid.extra.get("step"), Some(&serde_json::json!(1)));
 
-        let empty_partial: ToolUpdateParams = serde_json::from_str(r#"{"callId":"call-2","partial":{}}"#).unwrap();
-        assert_eq!(empty_partial.call_id, "call-2");
-        assert!(empty_partial.partial.output.is_none());
+        let empty_partial: ToolUpdatePartial = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(empty_partial.output.is_none());
 
-        for invalid in [
-            r#"{}"#,
-            r#"{"callId":"call-1"}"#,
-            r#"{"partial":{"output":"x"}}"#,
-            r#"{"callId":1,"partial":{"output":"x"}}"#,
-            r#"{"callId":"call-1","partial":null}"#,
-            r#"{"callId":"call-1","partial":"text"}"#,
-            r#"{"callId":"call-1","partial":[]}"#,
-            r#"{"callId":"call-1","partial":{"output":42}}"#,
-        ] {
-            assert!(serde_json::from_str::<ToolUpdateParams>(invalid).is_err(), "accepted {invalid}");
+        for invalid in [r#"null"#, r#""text""#, r#"[]"#, r#"{"output":42}"#] {
+            assert!(serde_json::from_str::<ToolUpdatePartial>(invalid).is_err(), "accepted {invalid}");
         }
     }
 
     #[test]
-    fn tool_spec_requires_parameters_and_tool_call_carries_identity_fields() {
+    fn tool_spec_requires_parameters() {
         assert!(serde_json::from_str::<ToolSpec>(r#"{"name":"t","description":"d"}"#).is_err());
         let spec: ToolSpec =
             serde_json::from_str(r#"{"name":"t","description":"d","parameters":{"type":"object"}}"#).unwrap();
         assert_eq!(spec.name, "t");
         assert_eq!(spec.parameters, serde_json::json!({"type": "object"}));
-
-        let call = ToolCallParams {
-            name: "t".into(),
-            call_id: "call-1".into(),
-            arguments: serde_json::json!({"q": "x"}),
-            idempotency_key: Some("idem-1".into()),
-            cwd: Some("/work".into()),
-        };
-        let encoded = serde_json::to_value(&call).unwrap();
-        assert_eq!(encoded["idempotencyKey"], "idem-1");
-        assert_eq!(encoded["cwd"], "/work");
     }
 }

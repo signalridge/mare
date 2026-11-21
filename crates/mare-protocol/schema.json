@@ -175,31 +175,6 @@
       },
       "access": "peer"
     },
-    "services.call": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "CallParams",
-        "type": "object",
-        "properties": {
-          "service": {
-            "type": "string"
-          },
-          "method": {
-            "type": "string"
-          },
-          "arguments": {
-            "default": {}
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "service",
-          "method"
-        ]
-      },
-      "result": {},
-      "access": "peer"
-    },
     "services.register": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -325,37 +300,6 @@
       },
       "access": "peer"
     },
-    "services.unregister": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "UnregisterParams",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "id"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "UnregisterResult",
-        "type": "object",
-        "properties": {
-          "removed": {
-            "type": "boolean"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "removed"
-        ]
-      },
-      "access": "peer"
-    },
     "registrations.release": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -376,16 +320,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "ReleaseResult",
         "type": "object",
-        "properties": {
-          "removed": {
-            "description": "this connection held the registration and it is withdrawn now (false for an unknown,\nforeign or already released id)",
-            "type": "boolean"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "removed"
-        ]
+        "additionalProperties": false
       },
       "access": "peer"
     },
@@ -574,37 +509,6 @@
       },
       "access": "peer"
     },
-    "providers.unregister": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "ProviderUnregisterParams",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "id"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "ProviderUnregisterResult",
-        "type": "object",
-        "properties": {
-          "removed": {
-            "type": "boolean"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "removed"
-        ]
-      },
-      "access": "peer"
-    },
     "initialize": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -634,10 +538,7 @@
             "description": "Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply).",
             "$ref": "#/methods/initialize/params/$defs/ClientCapabilities",
             "default": {
-              "services": false,
               "callbacks": false,
-              "providers": false,
-              "tools": false,
               "ui": false,
               "approvals": false,
               "elicitation": false
@@ -686,23 +587,8 @@
           "ClientCapabilities": {
             "type": "object",
             "properties": {
-              "services": {
-                "description": "host answers `service.call` for explicitly registered JSON service providers",
-                "type": "boolean",
-                "default": false
-              },
               "callbacks": {
-                "description": "host answers `callback.call` for contract callbacks it implements",
-                "type": "boolean",
-                "default": false
-              },
-              "providers": {
-                "description": "host answers `provider.stream` for providers it registers",
-                "type": "boolean",
-                "default": false
-              },
-              "tools": {
-                "description": "host answers `tool.call` for tools it registers",
+                "description": "host answers `callback.call` for contract callbacks, providers, tools, services, web, and renderers it registers",
                 "type": "boolean",
                 "default": false
               },
@@ -791,23 +677,8 @@
           "ClientCapabilities": {
             "type": "object",
             "properties": {
-              "services": {
-                "description": "host answers `service.call` for explicitly registered JSON service providers",
-                "type": "boolean",
-                "default": false
-              },
               "callbacks": {
-                "description": "host answers `callback.call` for contract callbacks it implements",
-                "type": "boolean",
-                "default": false
-              },
-              "providers": {
-                "description": "host answers `provider.stream` for providers it registers",
-                "type": "boolean",
-                "default": false
-              },
-              "tools": {
-                "description": "host answers `tool.call` for tools it registers",
+                "description": "host answers `callback.call` for contract callbacks, providers, tools, services, web, and renderers it registers",
                 "type": "boolean",
                 "default": false
               },
@@ -1743,22 +1614,9 @@
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok"
-        ]
+        "title": "EmptyResult",
+        "description": "Empty object result for side-effect methods with no resource payload (`{}`).",
+        "type": "object"
       },
       "access": "peer"
     },
@@ -2031,22 +1889,9 @@
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok"
-        ]
+        "title": "EmptyResult",
+        "description": "Empty object result for side-effect methods with no resource payload (`{}`).",
+        "type": "object"
       },
       "access": "peer"
     },
@@ -2187,22 +2032,9 @@
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok"
-        ]
+        "title": "EmptyResult",
+        "description": "Empty object result for side-effect methods with no resource payload (`{}`).",
+        "type": "object"
       },
       "access": "peer"
     },
@@ -2621,22 +2453,9 @@
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok"
-        ]
+        "title": "EmptyResult",
+        "description": "Empty object result for side-effect methods with no resource payload (`{}`).",
+        "type": "object"
       },
       "access": "peer"
     },
@@ -2648,22 +2467,9 @@
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok"
-        ]
+        "title": "EmptyResult",
+        "description": "Empty object result for side-effect methods with no resource payload (`{}`).",
+        "type": "object"
       },
       "access": "peer_default"
     },
@@ -2987,30 +2793,6 @@
         "description": "`tools.register` result (mare → host)",
         "type": "object",
         "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "ok",
-          "ids"
-        ]
-      },
-      "access": "peer"
-    },
-    "tools.unregister": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "ToolsUnregisterParams",
-        "description": "`tools.unregister` (host → mare)",
-        "type": "object",
-        "properties": {
           "ids": {
             "type": "array",
             "items": {
@@ -3020,27 +2802,6 @@
         },
         "required": [
           "ids"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "ToolsUnregisterResult",
-        "description": "`tools.unregister` result (mare → host)",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "removed": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "ok",
-          "removed"
         ]
       },
       "access": "peer"
@@ -3311,64 +3072,6 @@
       },
       "access": "peer_default"
     },
-    "fs.watch": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "FsWatchParams",
-        "description": "Connection-scoped policy-filtered file/tree watch (emits `fs/changed` notifications; cleaned up on disconnect).\nSnapshot sets `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`.",
-        "type": "object",
-        "properties": {
-          "path": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "path"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "FsWatchResult",
-        "type": "object",
-        "properties": {
-          "watchId": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "truncated": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "watchId",
-          "path"
-        ]
-      },
-      "access": "peer"
-    },
-    "fs.unwatch": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "FsUnwatchParams",
-        "type": "object",
-        "properties": {
-          "watchId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "watchId"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "FsUnwatchResult",
-        "type": "object"
-      },
-      "access": "peer"
-    },
     "ui.select.highlight": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3420,58 +3123,6 @@
     }
   },
   "clientNotifications": {
-    "tool.update": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "ToolUpdateParams",
-      "description": "`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.",
-      "type": "object",
-      "properties": {
-        "callId": {
-          "description": "Active `tool.call` identifier from [`ToolCallParams::call_id`].",
-          "type": "string"
-        },
-        "partial": {
-          "description": "Incremental update payload matching `tctx.update(partial)` / `agent/tool-update`\n(for example `{\"output\": \"...\"}`).",
-          "$ref": "#/clientNotifications/tool.update/$defs/ToolUpdatePartial"
-        }
-      },
-      "required": [
-        "callId",
-        "partial"
-      ],
-      "$defs": {
-        "ToolUpdatePartial": {
-          "description": "Incremental progress payload for `tool.update`.",
-          "type": "object",
-          "properties": {
-            "output": {
-              "description": "Latest live output text (for example a rolling output tail).",
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "additionalProperties": true
-        }
-      }
-    },
-    "provider.stream_delta": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "ProviderStreamDeltaParams",
-      "type": "object",
-      "properties": {
-        "streamId": {
-          "type": "string"
-        },
-        "event": true
-      },
-      "additionalProperties": false,
-      "required": [
-        "streamId",
-        "event"
-      ]
-    },
     "callback.update": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "CallbackUpdateParams",
@@ -5676,47 +5327,6 @@
     ]
   },
   "callbacks": {
-    "service.call": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "CallbackParams",
-        "type": "object",
-        "properties": {
-          "registration_id": {
-            "type": "string"
-          },
-          "service": {
-            "type": "string"
-          },
-          "method": {
-            "type": "string"
-          },
-          "arguments": true,
-          "caller_id": {
-            "description": "Server-derived correlation only; not a permission grant or a client-supplied id.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "session_id": {
-            "description": "The session a session-scoped call is bound to.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "registration_id",
-          "service",
-          "method",
-          "arguments"
-        ]
-      },
-      "result": {}
-    },
     "callback.call": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -5748,6 +5358,12 @@
               "null"
             ]
           },
+          "caller_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "arguments": true
         },
         "additionalProperties": false,
@@ -5758,151 +5374,6 @@
         ]
       },
       "result": {}
-    },
-    "provider.stream": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "ProviderStreamParams",
-        "type": "object",
-        "properties": {
-          "registrationId": {
-            "type": "string"
-          },
-          "provider": {
-            "type": "string"
-          },
-          "streamId": {
-            "type": "string"
-          },
-          "request": true
-        },
-        "additionalProperties": false,
-        "required": [
-          "registrationId",
-          "provider",
-          "streamId",
-          "request"
-        ]
-      },
-      "result": {
-        "type": "object"
-      }
-    },
-    "tool.call": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "ToolCallParams",
-        "description": "`tool.call` (mare → host)",
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "callId": {
-            "type": "string"
-          },
-          "arguments": {
-            "default": null
-          },
-          "idempotencyKey": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "cwd": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "name",
-          "callId"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "ToolCallResult",
-        "description": "`tool.call` result (host → mare)",
-        "type": "object",
-        "properties": {
-          "content": {
-            "description": "text, or content blocks (`[{\"type\": \"text\", \"text\": ...}]`)",
-            "$ref": "#/callbacks/tool.call/result/$defs/ToolResultContent"
-          },
-          "isError": {
-            "type": "boolean",
-            "default": false
-          },
-          "terminate": {
-            "description": "when every result of a tool batch sets it, the run stops instead of asking the model\nagain (`agent/turn-stopping` still decides)",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "content"
-        ],
-        "$defs": {
-          "ToolResultContent": {
-            "description": "Host tool content is lossless text or the public text/image content blocks.",
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "array",
-                "items": {
-                  "$ref": "#/callbacks/tool.call/result/$defs/ToolResultBlock"
-                }
-              }
-            ]
-          },
-          "ToolResultBlock": {
-            "oneOf": [
-              {
-                "type": "object",
-                "properties": {
-                  "type": {
-                    "type": "string",
-                    "const": "text"
-                  },
-                  "text": {
-                    "type": "string"
-                  }
-                },
-                "additionalProperties": false,
-                "required": [
-                  "type",
-                  "text"
-                ]
-              },
-              {
-                "type": "object",
-                "properties": {
-                  "type": {
-                    "type": "string",
-                    "const": "image"
-                  },
-                  "data": {
-                    "type": "string"
-                  },
-                  "mime": {
-                    "type": "string"
-                  }
-                },
-                "additionalProperties": false,
-                "required": [
-                  "type",
-                  "data",
-                  "mime"
-                ]
-              }
-            ]
-          }
-        }
-      }
     },
     "approval.request": {
       "params": {

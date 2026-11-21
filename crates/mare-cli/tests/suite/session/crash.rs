@@ -282,7 +282,7 @@ fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<Stri
     drop(barrier);
     mare_binding::platform::signal_tree(Some(child.0.id()), mare_binding::platform::Signal::Kill);
     child.0.wait().unwrap();
-    let out = run(&["-c", "-p", "what happened?"], &second, None).output().unwrap();
+    let out = run(&["-c", "-p", "what happened?"], &second, None).run_output();
     assert!(out.status.success(), "resume failed: {}", String::from_utf8_lossy(&out.stderr));
 
     let mut results: std::collections::HashMap<String, Vec<String>> = Default::default();
@@ -809,8 +809,7 @@ fn child_group_drop_ignores_unreaped_zombie_descendants() {
     let output = Command::new(exe)
         .args(["--exact", "suite::session::crash::child_group_drop_ignores_unreaped_zombie_descendants", "--nocapture"])
         .env(CHILD_ENV, "1")
-        .output()
-        .expect("spawn subreaper zombie probe");
+        .run_output();
     assert!(
         output.status.success(),
         "subreaper zombie probe failed ({}):\nstdout:\n{}\nstderr:\n{}",

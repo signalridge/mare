@@ -5,7 +5,7 @@ use super::*;
 /// admission and must NOT receive a fake `started: true` receipt if policy denies admission.
 #[test]
 fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_policy_denial() {
-    use std::io::{BufReader, Read, Write};
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::process::Stdio;
 
@@ -45,17 +45,13 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "slow turn ".repeat(300), "delay_ms": 20 }]).to_string()).unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     rpc.call_raw("initialize", json!({}), |_| json!(null));
     rpc.call_raw("events.subscribe", json!({ "include": ["item/delta", "turn/completed"] }), |_| json!(null));
     rpc.call_raw("session.new", json!({}), |_| json!(null));
@@ -118,8 +114,7 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
     assert!(resp_a.get("error").is_some(), "request A must fail when policy denies: {resp_a}");
 
     rpc.call_raw("abort", json!({}), |_| json!(null));
-    drop(rpc);
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 /// Regression (`admit-r3` #2): `wait=false` cancelled via `$/cancelRequest` during `agent/queue`
@@ -127,7 +122,7 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
 /// `requestId` returns `queued: true, duplicate: true` instead of enqueuing a second time.
 #[test]
 fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
-    use std::io::{BufReader, Read, Write};
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::process::Stdio;
 
@@ -164,17 +159,13 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     rpc.call_raw("initialize", json!({}), |_| json!(null));
     rpc.call_raw("events.subscribe", json!({ "include": ["item/delta", "turn/completed"] }), |_| json!(null));
     rpc.call_raw("session.new", json!({}), |_| json!(null));
@@ -224,8 +215,7 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
     assert_eq!(retry["result"]["duplicate"], true, "retry must be marked duplicate=true: {retry}");
 
     rpc.call_raw("abort", json!({}), |_| json!(null));
-    drop(rpc);
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 /// Regression (`admit-r4` #3): cancelling a `wait=true` RPC request after `claim_prompt`
@@ -233,7 +223,7 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
 /// must not strand `A.busy = true` permanently.
 #[test]
 fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
-    use std::io::{BufReader, Read, Write};
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::process::Stdio;
 
@@ -275,17 +265,13 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     rpc.call_raw("initialize", json!({}), |_| json!(null));
     rpc.call_raw("events.subscribe", json!({ "include": ["turn/completed"] }), |_| json!(null));
     rpc.call_raw("session.new", json!({}), |_| json!(null));
@@ -331,8 +317,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
     assert_eq!(next["result"]["queued"], false, "subsequent prompt must not be queued: {next}");
 
     rpc.call_raw("abort", json!({}), |_| json!(null));
-    drop(rpc);
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 /// Regression (`admit-r4` #2): `wait=false` cancelled via `$/cancelRequest` while paused in the first `agent/queue` listener
@@ -340,7 +325,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
 /// record the idempotent receipt so retrying with the same `requestId` returns `queued: true, duplicate: true`.
 #[test]
 fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
-    use std::io::{BufReader, Read, Write};
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::process::Stdio;
 
@@ -382,17 +367,13 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     rpc.call_raw("initialize", json!({}), |_| json!(null));
     rpc.call_raw("events.subscribe", json!({ "include": ["item/delta", "turn/completed"] }), |_| json!(null));
     rpc.call_raw("session.new", json!({}), |_| json!(null));
@@ -443,6 +424,5 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
     assert_eq!(retry["result"]["duplicate"], true, "retry must be marked duplicate=true: {retry}");
 
     rpc.call_raw("abort", json!({}), |_| json!(null));
-    drop(rpc);
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }

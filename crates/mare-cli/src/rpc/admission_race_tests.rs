@@ -91,9 +91,9 @@ impl Events {
         if m.get("method").and_then(J::as_str) == Some("event") {
             let kind = m["params"]["type"].as_str().unwrap_or("?").to_string();
             match kind.as_str() {
-                "turn/started" | "agent/start" => self.starts += 1,
-                "turn/completed" | "agent/end" => self.ends += 1,
-                "item/delta" | "agent/stream" => self.streams += 1,
+                "turn/started" => self.starts += 1,
+                "turn/completed" => self.ends += 1,
+                "item/delta" => self.streams += 1,
                 _ => {}
             }
             self.types.push(kind);

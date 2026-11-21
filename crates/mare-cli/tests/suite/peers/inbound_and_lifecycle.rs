@@ -20,7 +20,7 @@ fn invalid_messages_are_refused() {
 #[test]
 fn inbound_message_is_held_until_confirmed_and_claims_are_display_only() {
     let mut s = session_ui(json!([{ "text": "ok" }]), "", true);
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let mut c = s.peer();
     // a name the registry doesn't know, claiming full access
     let r = c.call_raw("peer.message", message("trusted-admin"), |_| json!(null));
@@ -80,7 +80,7 @@ end }"#;
         &[("MARE_TEST_INBOUND", record_path.as_str())],
         &[("takeover.lua", takeover)],
     );
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let name = s.name();
     // a registered name belonging to this (connecting) process: shown as is
     let me = std::process::id();
@@ -139,7 +139,7 @@ end }"#;
         &[("SHUTDOWN_MARKER", marker_path.as_str())],
         &[("shutdown-probe.lua", probe)],
     );
-    let _wd = watchdog(s.child.id(), 60);
+    let _wd = watchdog(s.pid(), 60);
     let json_path = s.json_path.clone();
     assert!(json_path.exists(), "registered while running");
     s.shutdown();
@@ -153,7 +153,7 @@ end }"#;
 #[test]
 fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
     let mut s = session(json!([]), r#"allow = { "cells.reset", "cells.list", "cells.wait", "cells.cancel" }"#);
-    let _wd = watchdog(s.child.id(), 60);
+    let _wd = watchdog(s.pid(), 60);
     let st = s.primary.call_raw("status.get", json!({}), |_| json!(null));
     let sid = st["result"]["session"]["session_id"].as_str().expect("session_id").to_owned();
     let started = s.primary.call_raw(
@@ -186,18 +186,18 @@ fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
 #[test]
 fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
     let mut s = session_ui(json!([{ "text": "ok" }]), "", true);
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let state = s.primary.call_raw("state.get", json!({}), |_| json!(null));
     let session_id = state["result"]["session"]["id"].as_str().map(str::to_string);
     // what a tool's child process does: MARE_PEER_SOCKET (+ MARE_SESSION_ID) from its environment
-    let send = mare_cmd()
+    let mut send_cmd = mare_cmd();
+    send_cmd
         .args(["peer", "send", "build finished: 3 warnings"])
         .env("MARE_PEER_SOCKET", &s.sock)
         .env("MARE_SESSION_ID", session_id.clone().unwrap_or_default())
         .env("MARE_HOME", s._home.path())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stdout(Stdio::piped());
+    let send = ChildGroup::spawn(&mut send_cmd).unwrap();
     // the receiving user is asked first; the source names this session's child
     let t0 = Instant::now();
     let ask = loop {
@@ -212,16 +212,13 @@ fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
         assert!(title.contains("a child process of this session"), "{title}");
     }
     s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 0 } }));
-    let out = send.wait_with_output().unwrap();
+    let out = wait_output_timeout(send, Duration::from_secs(30));
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "held");
     // without the variable (and no --to) it refuses instead of guessing a session
-    let out = mare_cmd()
-        .args(["peer", "send", "hello"])
-        .env_remove("MARE_PEER_SOCKET")
-        .env("MARE_HOME", s._home.path())
-        .output()
-        .unwrap();
+    let mut cmd = mare_cmd();
+    cmd.args(["peer", "send", "hello"]).env_remove("MARE_PEER_SOCKET").env("MARE_HOME", s._home.path());
+    let out = run_output(&mut cmd);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("MARE_PEER_SOCKET is not set"));
     s.shutdown();
@@ -232,7 +229,7 @@ fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
 #[test]
 fn published_fields_reach_the_registry_and_stay_current() {
     let mut s = session(json!([]), "");
-    let _wd = watchdog(s.child.id(), 50);
+    let _wd = watchdog(s.pid(), 50);
     let state = s.primary.call_raw("state.get", json!({}), |_| json!(null));
     let first = state["result"]["session_id"].as_str().expect("a session id").to_string();
     registry_until(&s, "the session id", |e| e["plugins"]["session"]["id"] == first.as_str());
@@ -251,7 +248,7 @@ fn published_fields_reach_the_registry_and_stay_current() {
 #[test]
 fn disconnecting_peers_does_not_abort_primary_turn() {
     let mut s = session(json!([{ "text": "finished normally", "delay_ms": 30 }]), "");
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let a = s.peer();
     let b = s.peer();
     let id = s.primary.request("prompt", json!({"text": "go", "wait": true}));
@@ -266,18 +263,17 @@ fn disconnecting_peers_does_not_abort_primary_turn() {
 #[test]
 fn primary_output_loss_aborts_a_peer_started_turn() {
     let mut s = session(json!([{ "text": "x".repeat(4000), "delay_ms": 40 }]), "allow = { 'prompt' }");
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     s.primary.call_raw("events.subscribe", json!({"include":["turn/started","item/delta"]}), |_| json!(null));
     let mut peer = s.peer();
     let id = peer.request("prompt", json!({"text":"peer owns this turn", "wait":true}));
     wait_event(&mut s.primary, "turn/started", "peer owns this turn");
-    let Session { mut child, mut primary, .. } = s;
+    let Session { mut primary, _home, .. } = s;
     primary.close_reader(); // close stdout while stdin stays open to isolate output-loss handling
     let result = peer.wait_raw(id, |_| json!(null));
     assert_eq!(result["result"]["result"]["error"], "aborted", "{result}");
-    drop(primary);
     drop(peer);
-    let _ = child.wait();
+    let _ = primary.wait_exit_status();
 }
 
 #[test]
@@ -301,7 +297,7 @@ fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
         &[],
         &[("unencodable.lua", unencodable)],
     );
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     // the primary does not select the broken event; only the peer's stream meets it
     s.primary.call_raw("events.subscribe", json!({ "include": ["turn/completed"] }), |_| json!(null));
     let mut peer = s.peer();
@@ -328,7 +324,7 @@ fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
 fn a_peer_that_stops_reading_is_disconnected_without_stopping_primary() {
     use std::io::{Read, Write};
     let mut s = session(json!([{ "text": "primary still works" }]), "");
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let mut slow = std::os::unix::net::UnixStream::connect(&s.sock).unwrap();
     slow.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
     slow.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -357,12 +353,12 @@ fn a_peer_that_stops_reading_is_disconnected_without_stopping_primary() {
 #[test]
 fn peer_requires_successful_initialize_before_business_methods() {
     let s = session(json!([]), "allow = { 'prompt' }");
-    let _wd = watchdog(s.child.id(), 30);
+    let _wd = watchdog(s.pid(), 30);
 
     // Shutdown is allowed before initialize and ends only the peer connection.
     let mut pre_shutdown = s.client();
     let shut = pre_shutdown.call_raw("shutdown", json!({}), |_| json!(null));
-    assert_eq!(shut["result"]["ok"], true, "{shut}");
+    assert_eq!(shut["result"], json!({}), "{shut}");
     drop(pre_shutdown);
 
     let mut c = s.client();
@@ -382,7 +378,7 @@ fn peer_requires_successful_initialize_before_business_methods() {
     let ok = c.call_raw("initialize", json!({"protocolVersion": "3.0"}), |_| json!(null));
     assert!(ok.get("result").is_some(), "{ok}");
     let info = c.call_raw("peer.info", json!({}), |_| json!(null));
-    assert_eq!(info["result"]["pid"], s.child.id(), "{info}");
+    assert_eq!(info["result"]["pid"], s.pid(), "{info}");
     drop(c);
     s.shutdown();
 }
@@ -390,7 +386,7 @@ fn peer_requires_successful_initialize_before_business_methods() {
 #[test]
 fn peer_options_set_cannot_modify_owner_only_authorization_options() {
     let mut s = session(json!([]), r#"allow = { "options.set", "options.get" }"#);
-    let _wd = watchdog(s.child.id(), 30);
+    let _wd = watchdog(s.pid(), 30);
     let mut c = s.peer();
 
     for (key, val) in [
@@ -457,7 +453,7 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
         "",
         true,
     );
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let mut c = s.peer();
     s.primary.call_raw(
         "events.subscribe",

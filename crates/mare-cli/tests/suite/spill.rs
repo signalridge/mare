@@ -685,7 +685,7 @@ fn spawn_spill_rpc(
     let mut args = vec!["--rpc", "--yolo", "--model", "faux/echo"];
     args.extend_from_slice(extra_args);
     let mut client = crate::common::rpc::RpcClient::spawn(&args, &env, &work);
-    let init = client.call("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "services": true } }));
+    let init = client.call("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }));
     client.call("prompt", json!({ "text": "create persistent session", "wait": true }));
     (tmp, home, client, init)
 }
@@ -720,10 +720,7 @@ end}
         .as_str()
         .expect("session_id")
         .to_owned();
-    let handle = client.call(
-        "services.call",
-        json!({ "service": "raw-producer", "method": "save", "arguments": { "data": "raw text" } }),
-    );
+    let handle = client.call("raw-producer.save", json!({ "data": "raw text" }));
     let handle = handle.as_str().expect("handle").to_owned();
     let page = client.call("spill.read", json!({ "session_id": session_id, "spill_id": handle, "encoding": "base64" }));
     let bytes = base64::engine::general_purpose::STANDARD.decode(page["data_base64"].as_str().unwrap()).unwrap();

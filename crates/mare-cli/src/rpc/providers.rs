@@ -1,4 +1,4 @@
-//! Host-owned streaming LLM provider registration (`providers.register` / `providers.unregister`).
+//! Host-owned streaming LLM provider registration (`providers.register`).
 
 use std::rc::Weak;
 
@@ -7,35 +7,13 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
-pub(super) struct Registration {
-    remove: Function,
-    cancel: CancellationToken,
-}
-
-pub(super) struct ActiveStream {
-    id: u64,
-    tx: mpsc::Sender<J>,
-    cancel: Option<Token>,
-}
-
-struct ActiveStreamGuard<'a> {
-    conn: &'a Conn,
-    stream_id: String,
-    id: u64,
+struct DeltaWorkerGuard {
     tx: Option<mpsc::Sender<J>>,
     worker: Option<tokio::task::JoinHandle<()>>,
 }
 
-impl ActiveStreamGuard<'_> {
-    fn deactivate(&self) {
-        let mut map = self.conn.active_provider_streams.borrow_mut();
-        if map.get(&self.stream_id).is_some_and(|e| e.id == self.id) {
-            map.remove(&self.stream_id);
-        }
-    }
-
+impl DeltaWorkerGuard {
     async fn finish(mut self) {
-        self.deactivate();
         drop(self.tx.take());
         if let Some(worker) = self.worker.take() {
             let _ = worker.await;
@@ -43,9 +21,8 @@ impl ActiveStreamGuard<'_> {
     }
 }
 
-impl Drop for ActiveStreamGuard<'_> {
+impl Drop for DeltaWorkerGuard {
     fn drop(&mut self) {
-        self.deactivate();
         drop(self.tx.take());
         if let Some(worker) = self.worker.take() {
             worker.abort();
@@ -60,38 +37,6 @@ fn valid_provider_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
 
-pub(super) async fn withdraw_all(conn: &Rc<Conn>) {
-    let entries = std::mem::take(&mut *conn.provider_registrations.borrow_mut());
-    for registration in entries.values() {
-        registration.cancel.cancel();
-    }
-    for (_, registration) in entries {
-        if let Err(error) = mare_kernel::release_disposer(conn.host.lua(), registration.remove).await {
-            tracing::warn!("RPC provider cleanup: {error}");
-        }
-    }
-}
-
-pub(super) fn handle_stream_delta(conn: &Conn, params: proto::ProviderStreamDeltaParams) {
-    if conn.closed.get() || conn.shutdown.get() || conn.output_lost.get() || !conn.caps.borrow().providers {
-        return;
-    }
-    let tx = {
-        let mut map = conn.active_provider_streams.borrow_mut();
-        let Some(entry) = map.get(&params.stream_id) else {
-            return;
-        };
-        if entry.cancel.as_ref().is_some_and(|t| t.0.is_cancelled()) {
-            map.remove(&params.stream_id);
-            return;
-        }
-        entry.tx.clone()
-    };
-    if let Err(err) = tx.try_send(params.event) {
-        tracing::debug!("rpc: dropping provider.stream_delta for {}: {err}", params.stream_id);
-    }
-}
-
 pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J, (&'static str, String)> {
     let invalid = |message: String| ("invalid_arguments", message);
     match method {
@@ -99,20 +44,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             let def: proto::ProviderRegisterParams = params_req(params).map_err(invalid)?;
             validate_registration_scope(conn, def.scope, def.session_id.as_deref()).await.map_err(error_pair)?;
             register(conn, def).await.map_err(|e| ("invalid_arguments", e.to_string()))
-        }
-        methods::PROVIDERS_UNREGISTER => {
-            let req: proto::ProviderUnregisterParams = params_req(params).map_err(invalid)?;
-            let registration = conn.provider_registrations.borrow_mut().remove(&req.id);
-            let removed = if let Some(registration) = registration {
-                registration.cancel.cancel();
-                mare_kernel::release_disposer(conn.host.lua(), registration.remove)
-                    .await
-                    .map_err(|e| ("internal", e.to_string()))?;
-                true
-            } else {
-                false
-            };
-            Ok(json!({ "removed": removed }))
         }
         _ => Err(("method_not_found", "unknown provider operation".into())),
     }
@@ -132,7 +63,7 @@ fn spawn_delta_worker(
             if conn.closed.get()
                 || conn.shutdown.get()
                 || conn.output_lost.get()
-                || !conn.caps.borrow().providers
+                || !conn.caps.borrow().callbacks
                 || reg_cancel.is_cancelled()
                 || cancel.as_ref().is_some_and(|t| t.0.is_cancelled())
             {
@@ -205,8 +136,8 @@ fn normalize_assistant_message(mut value: J, provider_name: &str, model_id: Opti
 }
 
 async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::Result<J> {
-    if !conn.caps.borrow().providers {
-        return Err(mlua::Error::runtime("providers callback capability is required"));
+    if !conn.caps.borrow().callbacks {
+        return Err(mlua::Error::runtime("callbacks capability is required"));
     }
     if !valid_provider_name(&def.name) || def.models.is_empty() || def.models.len() > 128 {
         return Err(mlua::Error::runtime("invalid provider name or model list"));
@@ -214,7 +145,7 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
     if !conn.granted(&format!("provider-register:{}", def.name)) {
         return Err(mlua::Error::runtime("provider registration is not allowed on this connection"));
     }
-    if conn.provider_registrations.borrow().len() >= 64 {
+    if conn.host.kernel.owner_registrations_matching(conn.ctx_id, "provider:").len() >= 64 {
         return Err(mlua::Error::runtime("provider registration limit exceeded"));
     }
     if !def.replace {
@@ -283,7 +214,7 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
 
     let n = conn.next_id.get();
     conn.next_id.set(n + 1);
-    let id = format!("provider-{}-{n}", conn.ctx_id);
+    let id = format!("provider:{}-{n}", conn.ctx_id);
     let cancel = CancellationToken::new();
 
     let weak = Rc::downgrade(conn);
@@ -299,7 +230,7 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
             let Some(conn) = weak.upgrade() else {
                 return Err(mlua::Error::runtime("RPC host disconnected"));
             };
-            if reg_cancel.is_cancelled() || !conn.caps.borrow().providers || conn.closed.get() {
+            if reg_cancel.is_cancelled() || !conn.caps.borrow().callbacks || conn.closed.get() {
                 return Err(mlua::Error::runtime("provider registration is no longer active"));
             }
             let req_cancel = req
@@ -316,33 +247,36 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
             conn.next_id.set(sn + 1);
             let stream_id = format!("stream-{}-{sn}", conn.ctx_id);
 
-            let guard = sink.map(|sink_fn| {
-                let (tx, rx) = mpsc::channel::<J>(1024);
-                let worker = spawn_delta_worker(
-                    Rc::downgrade(&conn),
-                    lua.clone(),
-                    sink_fn,
-                    req_cancel.clone(),
-                    reg_cancel.clone(),
-                    rx,
-                );
-                conn.active_provider_streams
-                    .borrow_mut()
-                    .insert(stream_id.clone(), ActiveStream { id: sn, tx: tx.clone(), cancel: req_cancel.clone() });
-                ActiveStreamGuard {
-                    conn: &conn,
-                    stream_id: stream_id.clone(),
-                    id: sn,
-                    tx: Some(tx),
-                    worker: Some(worker),
+            let (update_tx, guard) = match sink {
+                Some(sink_fn) => {
+                    let (tx, rx) = mpsc::channel::<J>(1024);
+                    let worker = spawn_delta_worker(
+                        Rc::downgrade(&conn),
+                        lua.clone(),
+                        sink_fn,
+                        req_cancel.clone(),
+                        reg_cancel.clone(),
+                        rx,
+                    );
+                    (Some(tx.clone()), Some(DeltaWorkerGuard { tx: Some(tx), worker: Some(worker) }))
                 }
-            });
+                None => (None, None),
+            };
 
-            let params = serde_json::to_value(proto::ProviderStreamParams {
+            let session_id = super::services::open_session(&conn).await.map(|(sid, _)| sid);
+            let turn_id = conn.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
+            let params = serde_json::to_value(proto::CallbackCallParams {
                 registration_id: reg_id,
-                provider: prov_name.clone(),
-                stream_id,
-                request: request_json,
+                callback: "stream".into(),
+                session_id,
+                turn_id,
+                call_id: None,
+                caller_id: None,
+                arguments: json!({
+                    "provider": prov_name.clone(),
+                    "streamId": stream_id,
+                    "request": request_json,
+                }),
             })
             .map_err(mlua::Error::external)?;
 
@@ -351,12 +285,12 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
                     biased;
                     _ = reg_cancel.cancelled() => return Err(mlua::Error::runtime("provider unregistered")),
                     _ = tok.0.cancelled() => return Err(mlua::Error::runtime("aborted")),
-                    res = conn.call_result(methods::PROVIDER_STREAM, params, Some(conn.timeout.get())) => res,
+                    res = conn.call_result_with_updates(methods::CALLBACK_CALL, params, Some(conn.timeout.get()), update_tx) => res,
                 },
                 None => tokio::select! {
                     biased;
                     _ = reg_cancel.cancelled() => return Err(mlua::Error::runtime("provider unregistered")),
-                    res = conn.call_result(methods::PROVIDER_STREAM, params, Some(conn.timeout.get())) => res,
+                    res = conn.call_result_with_updates(methods::CALLBACK_CALL, params, Some(conn.timeout.get()), update_tx) => res,
                 },
             };
 
@@ -378,6 +312,9 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
     )
     .await?;
     let remove = super::tree_hooks::release_fn(lua, release)?;
-    conn.provider_registrations.borrow_mut().insert(id.clone(), Registration { remove, cancel });
+    conn.host
+        .kernel
+        .insert_connection_registration(conn.ctx_id, Some(id.clone()), Value::Function(remove), Some(cancel))
+        .map_err(mlua::Error::external)?;
     Ok(json!({ "id": id, "name": def.name }))
 }

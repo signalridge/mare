@@ -5,17 +5,13 @@ fn rpc_subagent_spawn_list_wait_and_child_events() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "child-ok" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let parent_sid = init["result"]["session_id"].as_str().unwrap().to_string();
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
@@ -122,8 +118,7 @@ fn rpc_subagent_spawn_list_wait_and_child_events() {
 
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
 }
 
 #[test]
@@ -131,17 +126,13 @@ fn rpc_subagent_wait_cancel_does_not_cancel_child_and_reports_errors() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "turn-1", "delay_ms": 250 }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let parent_sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
@@ -241,8 +232,7 @@ fn rpc_subagent_wait_cancel_does_not_cancel_child_and_reports_errors() {
 
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
 }
 
 #[cfg(unix)]
@@ -259,17 +249,13 @@ fn rpc_jobs_list_read_background_and_kill() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session", "--permission", "full-access"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session", "--permission", "full-access"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
     let prompt_res = rpc.call_raw("prompt", json!({ "text": "start job", "wait": true }), |_| json!(null));
@@ -309,8 +295,7 @@ fn rpc_jobs_list_read_background_and_kill() {
 
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
 }
 
 #[cfg(unix)]
@@ -430,16 +415,12 @@ fn rpc_command_run_returns_real_outcome() {
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
 
     // Unknown command
@@ -508,8 +489,7 @@ fn rpc_command_run_returns_real_outcome() {
 
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
 }
 
 /// JSON-RPC 2.0 envelope (RPC1): a line that is not JSON gets a parse error with `"id": null`;
@@ -520,17 +500,13 @@ fn rpc_envelope_requires_jsonrpc_2_0_and_parse_errors_carry_a_null_id() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     rpc.call_raw("initialize", json!({}), |_| json!(null));
 
     rpc.write_raw_line("{not json");
@@ -606,8 +582,7 @@ fn rpc_envelope_requires_jsonrpc_2_0_and_parse_errors_carry_a_null_id() {
 
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
 }
 
 #[test]
@@ -640,26 +615,22 @@ fn rpc_primary_approval_issues_human_credential_for_protected_arguments() {
         .unwrap(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args([
-            "--rpc",
-            "--permission",
-            "read-only",
-            "--approval-policy",
-            "ask",
-            "--model",
-            "faux/echo",
-            "--no-session",
-        ])
-        .env("MARE_HOME", home.path())
-        .env("MARE_FAUX_SCRIPT", &script)
-        .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut cmd = mare_cmd();
+    cmd.args([
+        "--rpc",
+        "--permission",
+        "read-only",
+        "--approval-policy",
+        "ask",
+        "--model",
+        "faux/echo",
+        "--no-session",
+    ])
+    .env("MARE_HOME", home.path())
+    .env("MARE_FAUX_SCRIPT", &script)
+    .current_dir(home.path())
+    .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init =
         rpc.call_raw("initialize", json!({"capabilities": {"approvals": true}}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
@@ -689,8 +660,7 @@ fn rpc_primary_approval_issues_human_credential_for_protected_arguments() {
     assert_eq!(std::fs::read_to_string(home.path().join("rpc-secret.txt")).unwrap(), "RPC_SECRET_42");
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
 }
 
 /// M1: `/context` under `mare --rpc` without UI capability must not `print()` plain text to
@@ -700,17 +670,13 @@ fn rpc_command_run_context_without_ui_does_not_pollute_stdout() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
 
@@ -725,10 +691,9 @@ fn rpc_command_run_context_without_ui_does_not_pollute_stdout() {
 
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
-    for parsed in rpc.into_messages() {
+    for parsed in rpc.drain_and_wait() {
         assert_eq!(parsed["jsonrpc"], "2.0", "{parsed}");
     }
-    assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
 #[test]
@@ -806,30 +771,22 @@ fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
     std::fs::write(&script, serde_json::to_string(&json!([{ "text": "ok" }, { "text": "ok2" }])).unwrap()).unwrap();
 
     // 1 & 2. RPC path: raw event emitted by plugin + raw contracted service RPC return.
-    let mut rpc_child = mare_cmd()
-        .args(["--rpc", "--no-session", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--no-session", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let rpc_stderr = rpc_child.stderr.take().unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(rpc_child.stdout.take().unwrap()), rpc_child.stdin.take().unwrap());
+        .stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let rpc_stderr = rpc.child.as_mut().unwrap().0.stderr.take().unwrap();
     let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
     assert!(rpc.call_raw("events.subscribe", json!({ "include": ["*"] }), |_| json!(null)).get("error").is_none());
 
-    let svc_res = rpc.call_raw(
-        "services.call",
-        json!({ "service": "secret_probe", "method": "raw", "arguments": { "msg": "rpc-leak" } }),
-        |_| panic!("unexpected callback"),
-    );
+    let svc_res = rpc.call_raw("secret_probe.raw", json!({ "msg": "rpc-leak" }), |_| panic!("unexpected callback"));
     if svc_res.get("error").is_some() {
         let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
-        let _ = rpc_child.wait();
+        rpc.wait_exit();
         let err_out = std::io::read_to_string(rpc_stderr).unwrap_or_default();
         panic!("svc_res={svc_res}\nstderr={err_out}");
     }
@@ -840,8 +797,7 @@ fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
     let prompt_res = rpc.call_raw("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
     assert!(prompt_res.get("error").is_none(), "{prompt_res}");
     assert!(rpc.call_raw("shutdown", json!({}), |_| json!(null)).get("error").is_none());
-    let msgs: Vec<serde_json::Value> = rpc.into_messages().collect();
-    assert_eq!(rpc_child.wait().unwrap().code(), Some(0));
+    let msgs: Vec<serde_json::Value> = rpc.drain_and_wait();
 
     let probe_ev = msgs
         .iter()
@@ -857,8 +813,7 @@ fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out.status.success(), "headless failed: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(!stdout.contains(SECRET), "headless --json leaked plaintext:\n{stdout}");
@@ -982,43 +937,28 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
         .unwrap();
 
     // 1. Non-contract RPC error response path (`Conn::send`) + chunk-split `proc` output.
-    let mut rpc_child = mare_cmd()
-        .args(["--rpc", "--no-session", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--no-session", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(rpc_child.stdout.take().unwrap()), rpc_child.stdin.take().unwrap());
+        .stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     assert!(rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null)).get("error").is_none());
 
-    let boom =
-        rpc.call_raw("services.call", json!({ "service": "err_probe", "method": "boom", "arguments": {} }), |_| {
-            json!(null)
-        });
+    let boom = rpc.call_raw("err_probe.boom", json!({}), |_| json!(null));
     let boom_str = boom.to_string();
     assert!(boom.get("error").is_some(), "expected error response: {boom}");
     assert!(!boom_str.contains(ERR_SEC), "RPC error leaked plaintext: {boom}");
     assert!(boom_str.contains("[[mare-value:"), "expected projection placeholder in RPC error: {boom}");
 
     let py = "import sys\nsys.stdout.write('marker-0123456789abcdef SPLIT_SEC_')\nsys.stdout.flush()\nsys.stdin.readline()\nsys.stdout.write('RET_22 done\\n')\nsys.stdout.flush()\n";
-    let spawn_res = rpc.call_raw(
-        "services.call",
-        json!({ "service": "err_probe", "method": "spawn_split", "arguments": { "command": ["python3", "-c", py] } }),
-        |_| json!(null),
-    );
+    let spawn_res = rpc.call_raw("err_probe.spawn_split", json!({ "command": ["python3", "-c", py] }), |_| json!(null));
     assert!(spawn_res.get("error").is_none(), "{spawn_res}");
     let mut combined = String::new();
     let mut wrote = false;
     loop {
-        let ev = rpc.call_raw(
-            "services.call",
-            json!({ "service": "err_probe", "method": "next_split", "arguments": {} }),
-            |_| json!(null),
-        );
+        let ev = rpc.call_raw("err_probe.next_split", json!({}), |_| json!(null));
         assert!(ev.get("error").is_none(), "next_split failed: {ev}");
         let res = &ev["result"];
         if res["kind"] == "delta" {
@@ -1028,13 +968,9 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
             combined.push_str(&decoded);
             if !wrote && combined.contains("marker-") {
                 let wr = rpc.call_raw(
-                    "services.call",
+                    "err_probe.write_split",
                     json!({
-                        "service": "err_probe",
-                        "method": "write_split",
-                        "arguments": {
-                            "data_base64": base64::engine::general_purpose::STANDARD.encode(b"go\n"),
-                        },
+                        "data_base64": base64::engine::general_purpose::STANDARD.encode(b"go\n"),
                     }),
                     |_| json!(null),
                 );
@@ -1051,7 +987,7 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
     assert!(combined.starts_with("marker-0123456789abcdef [[mare-value:"), "unexpected start: {combined:?}");
     assert!(combined.ends_with("]] done\n"), "unexpected end: {combined:?}");
     assert!(rpc.call_raw("shutdown", json!({}), |_| json!(null)).get("error").is_none());
-    assert_eq!(rpc_child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
 
     // 2. Plain-text headless (`-p --no-session`) projects `settled.text` without `--json`.
     let plain_out = mare_cmd()
@@ -1059,8 +995,7 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(plain_out.status.success(), "{}", String::from_utf8_lossy(&plain_out.stderr));
     let plain_stdout = String::from_utf8_lossy(&plain_out.stdout);
     assert!(!plain_stdout.contains(PLAIN_SEC), "plain headless leaked secret: {plain_stdout}");
@@ -1072,8 +1007,7 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .output()
-        .unwrap();
+        .run_output();
     assert_eq!(res_out.status.code(), Some(1));
     let res_stdout = String::from_utf8_lossy(&res_out.stdout);
     let res_stderr = String::from_utf8_lossy(&res_out.stderr);

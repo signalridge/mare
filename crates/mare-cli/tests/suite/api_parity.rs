@@ -37,7 +37,7 @@ fn contracts() -> BTreeMap<String, mare_kernel::ServiceContract> {
 }
 
 fn rpc_schema() -> Value {
-    let out = mare_cmd().args(["rpc", "schema"]).output().unwrap();
+    let out = mare_cmd().args(["rpc", "schema"]).run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     serde_json::from_slice(&out.stdout).unwrap()
 }
@@ -96,9 +96,7 @@ const PROTOCOL_LAYER: &[&str] = &[
     "events.list",
     "events.subscribe",
     "services.list",
-    "services.call",
     "services.register",
-    "services.unregister",
     "registrations.release",
     "peer.info",
     "peer.message",
@@ -120,17 +118,13 @@ const AWAITING_CONTRACT: &[&str] = &[
     "abort",
     "compact",
     "follow_up",
-    "fs.unwatch",
-    "fs.watch",
     "models.list",
     "prompt",
     "prompt.try",
     "providers.register",
-    "providers.unregister",
     "state.get",
     "steer",
     "tools.register",
-    "tools.unregister",
     "ui.select.highlight",
 ];
 
@@ -149,18 +143,9 @@ fn rpc_has_no_domain_methods_outside_contracts() {
     for listed in &protocol {
         assert!(methods.contains(*listed), "`{listed}` is listed but no longer an RPC method: drop it from the list");
     }
-    // a migrated domain has no hand-written RPC left beside its contract.
-    // `fs.{watch,unwatch}` stay hand-written until API6 B8b migrates watch + releases.
-    const B8B_FS_WATCH_METHODS: &[&str] = &["fs.unwatch", "fs.watch"];
-    for method in B8B_FS_WATCH_METHODS {
-        assert!(
-            AWAITING_CONTRACT.contains(method),
-            "fs watch exemption `{method}` left AWAITING_CONTRACT: drop it here too"
-        );
-    }
     for (service, contract) in contracts().iter().filter(|(_, c)| c.full) {
         for method in &protocol {
-            if *method == "ui.select.highlight" || B8B_FS_WATCH_METHODS.contains(method) {
+            if *method == "ui.select.highlight" {
                 continue;
             }
             assert!(
@@ -170,6 +155,35 @@ fn rpc_has_no_domain_methods_outside_contracts() {
         }
         let _ = contract;
     }
+
+    // P4c guards (api-unification §2.1 & §2.8): single generic reverse callback, single release
+    // method returning {}, and no legacy OkResult / domain unregister / services.call surfaces.
+    for removed_method in [
+        "services.call",
+        "services.unregister",
+        "providers.unregister",
+        "tools.unregister",
+        "web.unregister",
+        "fs.unwatch",
+        "peer.idle_subscribe",
+        "peer.idle_unsubscribe",
+    ] {
+        assert!(!methods.contains(removed_method), "removed RPC method `{removed_method}` still in schema");
+    }
+    let callbacks: BTreeSet<&str> = schema["callbacks"].as_object().unwrap().keys().map(String::as_str).collect();
+    for removed_cb in
+        ["service.call", "provider.stream", "tool.call", "web.call", "entry.render", "markdown.transform_call"]
+    {
+        assert!(!callbacks.contains(removed_cb), "removed callback `{removed_cb}` still in schema");
+    }
+    assert!(callbacks.contains("callback.call"), "callback.call must be in schema callbacks: {callbacks:?}");
+    let client_notes: BTreeSet<&str> =
+        schema["clientNotifications"].as_object().unwrap().keys().map(String::as_str).collect();
+    for removed_note in ["provider.stream_delta", "tool.update"] {
+        assert!(!client_notes.contains(removed_note), "removed client notification `{removed_note}` still in schema");
+    }
+    assert!(client_notes.contains("callback.update"), "{client_notes:?}");
+    assert!(!schema.to_string().contains("OkResult"), "legacy OkResult leaked into mare rpc schema");
 }
 
 /// What the provider check finds in `host`: contracts without a provider, and contract problems

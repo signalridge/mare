@@ -79,7 +79,7 @@ fn c3_filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filte
     }
     assert_eq!(replayed, expected_filtered, "filtered replay must preserve exact seq gaps from live stream");
 
-    // Narrow filter via filter-only `events.subscribe` and run Turn 3 -> only `agent/end` arrives.
+    // Narrow filter via filter-only `events.subscribe` and run Turn 3 -> only `turn/completed` arrives.
     let (narrow_ok, _) =
         peer_raw_call(&mut p_r, &mut p_w, 3, "events.subscribe", json!({ "include": ["turn/completed"] }));
     assert!(narrow_ok.get("error").is_none(), "{narrow_ok}");
@@ -89,7 +89,7 @@ fn c3_filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filte
     assert_eq!(
         t3_types,
         vec!["turn/completed"],
-        "narrowed live subscription must only deliver agent/end: {t3_types:?}"
+        "narrowed live subscription must only deliver turn/completed: {t3_types:?}"
     );
 
     let _ = rpc.call("shutdown", json!({}));

@@ -15,18 +15,17 @@ fn rpc_lost_output_aborts_an_active_primary_turn() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let output = child.stdout.take().unwrap();
-    let mut c = RpcClient::new(BufReader::new(output), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let output = child.0.stdout.take().unwrap();
+    let mut c = RpcClient::new(BufReader::new(output), child.0.stdin.take().unwrap());
     c.call_raw("initialize", json!({}), |_| json!(null));
     c.call_raw("events.subscribe", json!({"include":["item/delta"]}), |_| json!(null));
     c.request("prompt", json!({"text":"go"}));
@@ -39,12 +38,11 @@ fn rpc_lost_output_aborts_an_active_primary_turn() {
     c.close_reader(); // close the actual read end while keeping stdin open
     let end = Instant::now() + Duration::from_secs(5);
     let status = loop {
-        if let Some(s) = child.try_wait().unwrap() {
+        if let Some(s) = child.0.try_wait().unwrap() {
             break Some(s);
         }
         if Instant::now() >= end {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child);
             break None;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -62,17 +60,16 @@ fn rpc_stdin_eof_closes_primary_and_cancels_an_active_turn() {
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{"text":"must not finish after input EOF", "delay_ms":60_000}]).to_string())
         .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut c = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
     c.call_raw("initialize", json!({}), |_| json!(null));
     c.request("prompt", json!({"text":"go", "wait": true}));
     loop {
@@ -90,12 +87,11 @@ fn rpc_stdin_eof_closes_primary_and_cancels_an_active_turn() {
     });
     let deadline = Instant::now() + Duration::from_secs(5);
     let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
+        if let Some(status) = child.0.try_wait().unwrap() {
             break status;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child);
             panic!("RPC process kept the active turn after stdin EOF");
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -144,10 +140,10 @@ fn run_pre_start_rpc_eof_barrier(
         std::fs::write(&script_path, script.to_string()).unwrap();
         cmd.env("MARE_FAUX_SCRIPT", script_path);
     }
-    let mut child = cmd.spawn().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut stderr = child.0.stderr.take().unwrap();
 
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut c = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
     c.call_raw("initialize", json!({}), |_| json!(null));
     c.request(method, params);
 
@@ -159,8 +155,7 @@ fn run_pre_start_rpc_eof_barrier(
     let (mut stream, _) = match accept_rx.recv_timeout(Duration::from_secs(10)) {
         Ok(res) => res.unwrap(),
         Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child);
             let mut err = String::new();
             let _ = stderr.read_to_string(&mut err);
             panic!("barrier listener did not receive connection for {method}; stderr:\n{err}");
@@ -199,12 +194,11 @@ fn run_pre_start_rpc_eof_barrier(
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
+        if let Some(status) = child.0.try_wait().unwrap() {
             break status;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child);
             let mut err = String::new();
             let _ = stderr.read_to_string(&mut err);
             panic!("RPC process hung after stdin EOF during pre-start {method}; stderr:\n{err}");
@@ -296,17 +290,13 @@ fn rpc_stdin_eof_disconnects_while_stdout_remains_open() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{"text":"x".repeat(4000), "delay_ms":25}]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({}), |_| json!(null));
     c.call_raw("events.subscribe", json!({"include":["item/delta"]}), |_| json!(null));
     c.request("prompt", json!({"text":"go", "wait":true}));
@@ -321,12 +311,11 @@ fn rpc_stdin_eof_disconnects_while_stdout_remains_open() {
     // is running. Keep its output reader alive while awaiting input-EOF teardown.
     let end = Instant::now() + Duration::from_secs(5);
     let completed = loop {
-        if child.try_wait().unwrap().is_some() {
+        if c.child.as_mut().unwrap().0.try_wait().unwrap().is_some() {
             break true;
         }
         if Instant::now() >= end {
-            let _ = child.kill();
-            let _ = child.wait();
+            c.kill_and_wait();
             break false;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -361,18 +350,17 @@ fn rpc_output_failure_aborts_a_command_started_turn() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let input = child.stdin.take().unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), input);
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let input = child.0.stdin.take().unwrap();
+    let mut c = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), input);
     c.call_raw("initialize", json!({}), |_| json!(null));
     c.call_raw("events.subscribe", json!({"include":["item/delta"]}), |_| json!(null));
     c.request("commands.run", json!({"line":"/start-turn"}));
@@ -385,12 +373,11 @@ fn rpc_output_failure_aborts_a_command_started_turn() {
     c.close_reader(); // stdout has lost its reader; keep stdin writable
     let end = Instant::now() + Duration::from_secs(5);
     let completed = loop {
-        if child.try_wait().unwrap().is_some() {
+        if child.0.try_wait().unwrap().is_some() {
             break true;
         }
         if Instant::now() >= end {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child);
             break false;
         }
         std::thread::sleep(Duration::from_millis(20));

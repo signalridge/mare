@@ -12,11 +12,8 @@
 //! only, the marker and registry file are private by DACL (`mare_shared::private`), and the
 //! connecting pid comes from `GetNamedPipeClientProcessId` — so the assertions are the same.
 
-use std::io::BufReader;
-#[cfg(unix)]
-use std::os::unix::net::UnixStream as Conn;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::common::*;
@@ -31,32 +28,7 @@ type Primary = RpcClient;
 
 const METHOD_NOT_FOUND: i64 = -32601;
 
-struct KillOnDropChild(Child);
-
-impl std::ops::Deref for KillOnDropChild {
-    type Target = Child;
-    fn deref(&self) -> &Child {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for KillOnDropChild {
-    fn deref_mut(&mut self) -> &mut Child {
-        &mut self.0
-    }
-}
-
-impl Drop for KillOnDropChild {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-}
-
 struct Session {
-    child: KillOnDropChild,
     primary: Primary,
     json_path: PathBuf,
     sock: PathBuf,
@@ -81,12 +53,7 @@ fn watchdog(pid: u32, secs: u64) -> Watchdog {
             std::thread::sleep(Duration::from_millis(100));
         }
         eprintln!("watchdog: killing {pid} after {secs}s");
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGKILL)
-        };
-        #[cfg(windows)]
-        let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).output();
+        mare_binding::platform::signal_tree(Some(pid), mare_binding::platform::Signal::Kill);
     });
     Watchdog(done)
 }
@@ -165,18 +132,15 @@ fn session_env_args(
     if ephemeral {
         args.push("--no-session");
     }
-    let mut child = mare_cmd()
-        .args(&args)
+    let mut cmd = mare_cmd();
+    cmd.args(&args)
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .envs(env.iter().copied())
         .current_dir(&work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let pid = child.id();
+        .stderr(Stdio::null());
+    let mut primary = RpcClient::spawn_cmd(&mut cmd);
+    let pid = primary.pid();
     let peers = home.path().join("state/peers");
     let (json_path, sock) = (peers.join(format!("{pid}.json")), peers.join(format!("{pid}.sock")));
     let t0 = Instant::now();
@@ -185,12 +149,14 @@ fn session_env_args(
         // sleep-ok: poll interval waiting for peer registry and socket files (bounded by 60s)
         std::thread::sleep(Duration::from_millis(50));
     }
-    let mut primary = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     primary.call_raw("initialize", json!({ "capabilities": { "ui": ui, "callbacks": true } }), |_| json!(null));
-    Session { child: KillOnDropChild(child), primary, json_path, sock, _home: home }
+    Session { primary, json_path, sock, _home: home }
 }
 
 /// Connect to the session's peer endpoint.
+#[cfg(unix)]
+type Conn = std::os::unix::net::UnixStream;
+
 fn connect(sock: &Path) -> Conn {
     #[cfg(unix)]
     {
@@ -218,9 +184,12 @@ fn connect(sock: &Path) -> Conn {
 }
 
 impl Session {
+    fn pid(&self) -> u32 {
+        self.primary.pid()
+    }
     fn client(&self) -> Sock {
         let s = connect(&self.sock);
-        RpcClient::new(BufReader::new(s.try_clone().unwrap()), s)
+        RpcClient::timed(s.try_clone().unwrap(), s)
     }
     /// A connected peer (this test process: the same OS user).
     fn peer(&self) -> Sock {
@@ -239,7 +208,7 @@ impl Session {
     }
     fn shutdown(mut self) {
         self.primary.call_raw("shutdown", json!({}), |_| json!(null));
-        let _ = self.child.wait();
+        self.primary.wait_exit();
     }
 }
 

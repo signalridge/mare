@@ -40,16 +40,12 @@ fn local_only_commands_are_refused_over_rpc() {
 end }"#,
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(std::process::Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({}), |_| json!(null));
     for line in ["/secret", "/lua mare.g.x = 1", "/secret-alias", "/secret-hop1", "/lua\t1"] {
         let r = c.call_raw("commands.run", json!({ "line": line }), |_| json!(null));
@@ -66,8 +62,7 @@ end }"#,
     let check =
         c.call_raw("commands.register", json!({ "name": "probe-check", "callbacks": ["run"] }), |_| json!(null));
     assert_eq!(check["error"]["data"]["code"], "unsupported", "capabilities.callbacks required: {check}");
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[tokio::test]

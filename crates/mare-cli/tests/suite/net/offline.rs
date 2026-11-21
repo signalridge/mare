@@ -38,8 +38,7 @@ async fn integration_tests_block_non_loopback_http_by_default() {
             .current_dir(&env.cwd)
             .env("MARE_HOME", env.home.path())
             .env("HOME", env.home.path())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(out.status.success(), "mare_bin failed: {}", String::from_utf8_lossy(&out.stderr));
         assert!(
             String::from_utf8_lossy(&out.stdout).contains("NET_OK"),
@@ -135,7 +134,7 @@ async fn allow_live_overrides_offline_guard_via_mock_proxy() {
             .env("HTTP_PROXY", format!("http://127.0.0.1:{proxy_port}"))
             .env_remove("NO_PROXY")
             .env_remove("no_proxy");
-        let out_offline = tokio::task::spawn_blocking(move || cmd_offline.output().unwrap()).await.unwrap();
+        let out_offline = run_output_async(cmd_offline, DEFAULT_CMD_TIMEOUT).await;
         let out_offline_text =
             format!("{}{}", String::from_utf8_lossy(&out_offline.stdout), String::from_utf8_lossy(&out_offline.stderr));
         assert!(!out_offline.status.success(), "expected offline child to fail: {out_offline_text}");
@@ -155,7 +154,7 @@ async fn allow_live_overrides_offline_guard_via_mock_proxy() {
             .env("HTTP_PROXY", format!("http://127.0.0.1:{proxy_port}"))
             .env_remove("NO_PROXY")
             .env_remove("no_proxy");
-        let out_live = tokio::task::spawn_blocking(move || cmd_live.output().unwrap()).await.unwrap();
+        let out_live = run_output_async(cmd_live, DEFAULT_CMD_TIMEOUT).await;
         let out_live_text = String::from_utf8_lossy(&out_live.stdout);
         assert!(
             out_live.status.success(),
@@ -203,24 +202,23 @@ async fn acp_and_pty_children_enforce_offline_guard_by_default() {
         // 1. ACP child launched via mare_cmd()
         let faux_path = env.home.path().join("faux.json");
         std::fs::write(&faux_path, "[]").unwrap();
-        let mut acp = mare_cmd()
-            .args(["--model", "faux/echo", "acp"])
+        let mut cmd = mare_cmd();
+        cmd.args(["--model", "faux/echo", "acp"])
             .current_dir(&env.cwd)
             .env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &faux_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = acp.stdin.take().unwrap();
-        let mut stdout = BufReader::new(acp.stdout.take().unwrap());
+            .stderr(Stdio::piped());
+        let mut acp = ChildGroup::spawn(&mut cmd).unwrap();
+        let mut stdin = acp.0.stdin.take().unwrap();
+        let mut stdout = BufReader::new(acp.0.stdout.take().unwrap());
         writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":1,"clientCapabilities":{{}}}}}}"#).unwrap();
         stdin.flush().unwrap();
         let mut line = String::new();
         stdout.read_line(&mut line).unwrap();
         drop(stdin);
-        let status = acp.wait().unwrap();
+        let status = acp.0.wait().unwrap();
         assert!(status.success(), "acp child failed: line={line:?}");
         assert!(line.contains(r#""id":1"#), "expected initialize response, got: {line}");
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "ok");

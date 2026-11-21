@@ -250,6 +250,14 @@
 ---@field observation table<string, any>
 ---@field path string
 
+--- Internal watch delta emitted to the owning RPC connection (forwarded as `fs/changed`).
+--- `fs/watch-event` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.fs__watch_event
+---@field changed_paths string[]
+---@field owner integer
+---@field truncated? boolean
+---@field watch_id string
+
 --- Policy gate evaluated before writing a workspace file.
 --- `fs/write-intent` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.fs__write_intent table
@@ -1147,6 +1155,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "editor/changed", listener: (fun(data: mare.event.editor__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "fs/changes-inexact", listener: (fun(data: mare.event.fs__changes_inexact, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "fs/observed", listener: (fun(data: mare.event.fs__observed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "fs/watch-event", listener: (fun(data: mare.event.fs__watch_event, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "input/complete", listener: (fun(data: mare.event.input__complete, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "input/follow-up", listener: (fun(data: mare.event.input__follow_up, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "input/queue-cancel", listener: (fun(data: mare.event.input__queue_cancel, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

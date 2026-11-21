@@ -312,8 +312,7 @@ async fn valid_package_plugin_options_in_init_lua_do_not_warn_and_pass_strict_co
             .env("MARE_HOME", env.home.path())
             .current_dir(&env.cwd)
             .args(["--strict-config", "--model", "faux/echo", "--no-session", "-p", "hi"])
-            .output()
-            .unwrap();
+            .run_output();
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -354,8 +353,7 @@ async fn misspelled_package_plugin_option_warns_with_location_prunes_key_and_fai
             .env("MARE_HOME", env.home.path())
             .current_dir(&env.cwd)
             .args(["--strict-config", "--model", "faux/echo", "--no-session", "-p", "hi"])
-            .output()
-            .unwrap();
+            .run_output();
         assert_eq!(out.status.code(), Some(2));
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("--strict-config") && err.contains("`cont`"), "{err}");
@@ -402,8 +400,7 @@ async fn init_lua_declared_package_checks_table_form_and_still_warns_unknown_plu
             .env("MARE_HOME", env.home.path())
             .current_dir(&env.cwd)
             .args(["--strict-config", "--model", "faux/echo", "--no-session", "-p", "hi"])
-            .output()
-            .unwrap();
+            .run_output();
         assert_eq!(out.status.code(), Some(2));
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("--strict-config") && err.contains("unknown plugin `no_such_plugin`"), "{err}");

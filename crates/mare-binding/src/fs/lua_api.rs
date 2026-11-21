@@ -611,5 +611,13 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             Ok(crate::fileindex::create(lua, root, o))
         })?,
     )?;
+    let c = cwd.to_path_buf();
+    t.set(
+        "watch",
+        lua.create_async_function(move |lua, (p, on_change): (String, mlua::Function)| {
+            let cwd = c.clone();
+            async move { super::watch::start_watch(&lua, &cwd, &p, on_change).await }
+        })?,
+    )?;
     Ok(())
 }

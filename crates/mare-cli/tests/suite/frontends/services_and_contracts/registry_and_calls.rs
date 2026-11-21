@@ -36,7 +36,7 @@ fn generic_service_rpc_registration_callbacks_and_owned_lifecycle() {
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
     std::fs::write(
         home.join("config/init.lua"),
-        "mare.setup { peer = { allow = {\"services.*\",\"rpc-demo.echo\",\"rpc-wide.*\",\"service-register:peer-demo\"} } }\n",
+        "mare.setup { peer = { allow = {\"services.*\",\"registrations.release\",\"rpc-demo.echo\",\"rpc-wide.*\",\"service-register:peer-demo\"} } }\n",
     )
     .unwrap();
     std::fs::write(
@@ -72,7 +72,7 @@ end}
     let cb_clone = callbacks.clone();
     let h_clone = handler.clone();
     client.on_method = Some(Box::new(move |c, msg| {
-        if msg.get("method").and_then(Value::as_str) == Some("service.call") {
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
             cb_clone.lock().unwrap().push(msg.clone());
             let reply = (h_clone.lock().unwrap())(c, msg);
             if let ServiceReply::Result(val) = reply {
@@ -107,41 +107,25 @@ end}
         }
     };
     let invoke = |c: &mut crate::common::rpc::RpcClient, method: &str, arguments: Value| -> Value {
-        c.call("services.call", json!({ "service": "rpc-demo", "method": method, "arguments": arguments }))
+        c.call(&format!("rpc-demo.{method}"), arguments)
     };
 
     let initialized =
-        client.call("initialize", json!({ "capabilities": { "services": true }, "callbackTimeoutMs": 1500 }));
+        client.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 1500 }));
     let advertised = initialized["capabilities"]["methods"].as_array().unwrap();
-    for method in ["services.list", "services.call", "services.register", "services.unregister"] {
+    for method in ["services.list", "services.register", "registrations.release"] {
         assert!(advertised.iter().any(|m| m == method), "{initialized}");
     }
+    for removed in ["services.call", "services.unregister"] {
+        assert!(!advertised.iter().any(|m| m == removed), "{removed} should be removed: {initialized}");
+    }
     for (kind, x) in [("a", json!([])), ("b", json!({}))] {
-        let got = client.call(
-            "services.call",
-            json!({ "service": "variant-probe", "method": "get", "arguments": { "kind": kind } }),
-        );
+        let got = client.call("variant-probe.get", json!({ "kind": kind }));
         assert_eq!(got, json!({ "kind": kind, "x": x }), "{got}");
     }
-    assert_eq!(
-        client.call(
-            "services.call",
-            json!({ "service": "variant-probe", "method": "take", "arguments": { "x": {}, "ys": [] } })
-        ),
-        json!("taken")
-    );
-    refused(
-        &mut client,
-        "services.call",
-        json!({ "service": "variant-probe", "method": "take", "arguments": { "x": [], "ys": [] } }),
-        Some("invalid_arguments"),
-    );
-    refused(
-        &mut client,
-        "services.call",
-        json!({ "service": "variant-probe", "method": "take", "arguments": { "x": {}, "ys": {} } }),
-        Some("invalid_arguments"),
-    );
+    assert_eq!(client.call("variant-probe.take", json!({ "x": {}, "ys": [] })), json!("taken"));
+    refused(&mut client, "variant-probe.take", json!({ "x": [], "ys": [] }), Some("invalid_arguments"));
+    refused(&mut client, "variant-probe.take", json!({ "x": {}, "ys": {} }), Some("invalid_arguments"));
 
     let either = json!({ "oneOf": [{ "oneOf": [{}] }, { "type": "array", "const": [1] }] });
     let echo_v = json!({
@@ -152,12 +136,11 @@ end}
     let either_service =
         client.call("services.register", json!({ "name": "rpc-either", "methods": { "echo": echo_v } }));
     *handler.lock().unwrap() = Box::new(|_, msg| ServiceReply::Result(msg["params"]["arguments"]["v"].clone()));
-    let forwarded =
-        client.call("services.call", json!({ "service": "rpc-either", "method": "echo", "arguments": { "v": {} } }));
+    let forwarded = client.call("rpc-either.echo", json!({ "v": {} }));
     assert_eq!(callbacks.lock().unwrap().last().unwrap()["params"]["arguments"], json!({ "v": {} }));
     assert_eq!(forwarded, json!({}));
     *handler.lock().unwrap() = default_handler();
-    assert_eq!(client.call("services.unregister", json!({ "id": either_service["id"] }))["removed"], json!(true));
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": either_service["id"] })), json!({}));
 
     for (field, value) in [("access", "owner"), ("scope", "global"), ("expose", "sideways")] {
         let mut bad_method = echo.clone();
@@ -175,43 +158,23 @@ end}
             ["echo"]["unconfined"],
         json!(true)
     );
-    refused(
-        &mut client,
-        "services.call",
-        json!({ "service": "rpc-demo", "method": "echo", "arguments": { "text": 12 } }),
-        None,
-    );
-    refused(
-        &mut client,
-        "services.call",
-        json!({ "service": "rpc-demo", "method": "echo", "arguments": { "text": "hello", "unknown": true } }),
-        None,
-    );
-    refused(
-        &mut client,
-        "services.call",
-        json!({ "service": "rpc-demo", "method": "_private", "arguments": {} }),
-        None,
-    );
+    refused(&mut client, "rpc-demo.echo", json!({ "text": 12 }), None);
+    refused(&mut client, "rpc-demo.echo", json!({ "text": "hello", "unknown": true }), None);
+    refused(&mut client, "rpc-demo._private", json!({}), None);
     refused(&mut client, "services.register", definition.clone(), Some("replacement must be explicit"));
     let mut replace_def = definition.clone();
     replace_def["replace"] = json!(true);
     let replacement = client.call("services.register", replace_def);
     let replacement_id = replacement["id"].as_str().unwrap().to_string();
     assert_eq!(invoke(&mut client, "echo", json!({ "text": "new" })), json!(format!("{replacement_id}:new")));
-    assert_eq!(client.call("services.unregister", json!({ "id": replacement["id"] }))["removed"], json!(true));
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": replacement["id"] })), json!({}));
     {
         // the cordis tree has one slot per service and no fallback (SPEC 3.2): the replacement
         // withdrew the connection's first provision, so nothing provides rpc-demo now
-        refused(
-            &mut client,
-            "services.call",
-            json!({ "service": "rpc-demo", "method": "echo", "arguments": { "text": "fallback" } }),
-            Some("rpc-demo.echo"),
-        );
+        refused(&mut client, "rpc-demo.echo", json!({ "text": "fallback" }), Some("method_not_found"));
         first_id = client.call("services.register", definition.clone())["id"].as_str().unwrap().to_string();
     }
-    assert_eq!(client.call("services.unregister", json!({ "id": replacement["id"] }))["removed"], json!(false));
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": replacement["id"] })), json!({}));
 
     let usage_methods = ["get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits", "quota_lines"];
     refused(
@@ -245,16 +208,8 @@ end}
     let mut where_method = echo.clone();
     where_method["scope"] = json!("session");
     client.call("services.register", json!({ "name": "rpc-session", "methods": { "where": where_method } }));
-    refused(
-        &mut client,
-        "services.call",
-        json!({ "service": "rpc-session", "method": "where", "arguments": { "text": "x" } }),
-        Some("session_id"),
-    );
-    client.call(
-        "services.call",
-        json!({ "service": "rpc-session", "method": "where", "arguments": { "text": "x", "session_id": session } }),
-    );
+    refused(&mut client, "rpc-session.where", json!({ "text": "x" }), Some("session_id"));
+    client.call("rpc-session.where", json!({ "text": "x", "session_id": session }));
     assert_eq!(callbacks.lock().unwrap().last().unwrap()["params"]["session_id"], session);
     *handler.lock().unwrap() = default_handler();
 
@@ -291,39 +246,21 @@ end}
     assert_eq!(callbacks.lock().unwrap().len(), before + 5);
 
     *handler.lock().unwrap() = Box::new(|_, _| ServiceReply::Result(json!(12)));
-    refused(
-        &mut client,
-        "services.call",
-        json!({ "service": "rpc-demo", "method": "echo", "arguments": { "text": "wrong result" } }),
-        Some("invalid service result"),
-    );
+    refused(&mut client, "rpc-demo.echo", json!({ "text": "wrong result" }), Some("invalid service result"));
 
     *handler.lock().unwrap() = Box::new(|c, msg| {
         c.send(json!({ "id": msg["id"] }));
         ServiceReply::Silent
     });
-    refused(
-        &mut client,
-        "services.call",
-        json!({ "service": "rpc-demo", "method": "echo", "arguments": { "text": "missing reply value" } }),
-        Some("\"internal\""),
-    );
+    refused(&mut client, "rpc-demo.echo", json!({ "text": "missing reply value" }), Some("\"internal\""));
 
     *handler.lock().unwrap() = Box::new(|_, _| ServiceReply::Silent);
-    refused(
-        &mut client,
-        "services.call",
-        json!({ "service": "rpc-demo", "method": "echo", "arguments": { "text": "timeout" } }),
-        Some("timed out"),
-    );
+    refused(&mut client, "rpc-demo.echo", json!({ "text": "timeout" }), Some("timed out"));
 
-    let request = client.request(
-        "services.call",
-        json!({ "service": "rpc-demo", "method": "echo", "arguments": { "text": "cancel" } }),
-    );
+    let request = client.request("rpc-demo.echo", json!({ "text": "cancel" }));
     let callback = loop {
         let msg = client.read();
-        if msg.get("method").and_then(Value::as_str) == Some("service.call") {
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
             break msg;
         }
         client.dispatch(msg);
@@ -355,7 +292,7 @@ end}
         let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
         peer.call(
             "initialize",
-            json!({ "protocolVersion": initialized["protocolVersion"], "capabilities": { "services": true } }),
+            json!({ "protocolVersion": initialized["protocolVersion"], "capabilities": { "callbacks": true } }),
         );
         let listed = peer.call("services.list", json!({}))["result"].clone();
         let rows: Vec<(&str, Vec<&str>)> = listed
@@ -374,28 +311,18 @@ end}
             vec![("rpc-demo", vec!["echo"]), ("rpc-wide", vec!["open"]), ("status", vec!["get"])],
             "{listed}"
         );
-        let owner_call = peer
-            .call("services.call", json!({ "service": "rpc-wide", "method": "owner", "arguments": { "text": "x" } }));
+        let owner_call = peer.call("rpc-wide.owner", json!({ "text": "x" }));
         assert!(
             matches!(owner_call["error"]["data"]["code"].as_str(), Some("denied" | "method_not_found")),
             "{owner_call}"
         );
-        let opened = peer
-            .call("services.call", json!({ "service": "rpc-wide", "method": "open", "arguments": { "text": "x" } }));
+        let opened = peer.call("rpc-wide.open", json!({ "text": "x" }));
         assert_eq!(opened["error"]["data"]["code"], "timed_out", "{opened}");
         assert!(
-            peer.call(
-                "services.call",
-                json!({ "service": "rpc-demo", "method": "roundtrip", "arguments": { "value": "secret" } }),
-            )
-            .get("error")
-            .is_some()
-        );
-        assert!(
             peer.call("rpc-demo.roundtrip", json!({ "value": "secret" })).get("error").is_some(),
-            "the direct route applies the same grant"
+            "the direct route applies the grant"
         );
-        assert_eq!(peer.call("services.unregister", json!({ "id": first_id }))["result"]["removed"], json!(false));
+        assert_eq!(peer.call("registrations.release", json!({ "registration_id": first_id }))["result"], json!({}));
         peer.call("services.register", json!({ "name": "peer-demo", "methods": { "echo": echo } }));
         assert!(
             client.call("services.list", json!({})).as_array().unwrap().iter().any(|row| row["name"] == "peer-demo")
@@ -409,18 +336,15 @@ end}
     }
 
     *handler.lock().unwrap() = Box::new(|_, _| ServiceReply::Silent);
-    let inflight = client.request(
-        "services.call",
-        json!({ "service": "rpc-demo", "method": "echo", "arguments": { "text": "withdraw capability" } }),
-    );
+    let inflight = client.request("rpc-demo.echo", json!({ "text": "withdraw capability" }));
     let callback = loop {
         let msg = client.read();
-        if msg.get("method").and_then(Value::as_str) == Some("service.call") {
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
             break msg;
         }
         client.dispatch(msg);
     };
-    let withdrawn = client.request("initialize", json!({ "capabilities": { "services": false } }));
+    let withdrawn = client.request("initialize", json!({ "capabilities": { "callbacks": false } }));
     let mut pending = std::collections::HashSet::from([inflight, withdrawn]);
     while !pending.is_empty() {
         let reply = client.read();
@@ -430,7 +354,7 @@ end}
             if id == inflight {
                 assert!(reply.get("error").is_some(), "{reply}");
             } else {
-                assert_eq!(reply["result"]["capabilities"]["callbacks"]["services"], json!(false), "{reply}");
+                assert_eq!(reply["result"]["capabilities"]["callbacks"]["callbacks"], json!(false), "{reply}");
             }
         } else {
             client.dispatch(reply);
@@ -439,9 +363,9 @@ end}
     client.send(json!({ "id": callback["id"], "result": "late after withdrawal" }));
     assert!(client.call("services.list", json!({})).as_array().unwrap().iter().all(|row| row["name"] != "rpc-demo"));
     refused(&mut client, "services.register", definition.clone(), Some("capability"));
-    client.call("initialize", json!({ "capabilities": { "services": true } }));
+    client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
     client.call("services.register", definition);
-    assert_eq!(client.call("services.unregister", json!({ "id": first_id }))["removed"], json!(false));
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": first_id })), json!({}));
     client.shutdown_and_wait();
 }
 
@@ -528,7 +452,7 @@ end}
     let callbacks: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
     let seen = callbacks.clone();
     client.on_method = Some(Box::new(move |c, msg| {
-        if msg.get("method").and_then(Value::as_str) == Some("service.call") {
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
             seen.lock().unwrap().push(msg.clone());
             let args = &msg["params"]["arguments"];
             let result = match args.get("text").and_then(Value::as_str) {
@@ -540,7 +464,7 @@ end}
         }
         false
     }));
-    client.call("initialize", json!({ "capabilities": { "services": true }, "callbackTimeoutMs": 1500 }));
+    client.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 1500 }));
     let items = json!({
         "parameters": {
             "type": "object",
@@ -552,13 +476,10 @@ end}
         "param_order": ["items"],
     });
     let array_service = client.call("services.register", json!({ "name": "rpc-array", "methods": { "take": items } }));
-    assert_eq!(
-        client.call("services.call", json!({ "service": "forward-probe", "method": "forward", "arguments": {} })),
-        json!({ "items": [] })
-    );
+    assert_eq!(client.call("forward-probe.forward", json!({})), json!({ "items": [] }));
     let forward_caller = callbacks.lock().unwrap().last().unwrap()["params"]["caller_id"].clone();
     assert!(forward_caller.as_str().is_some_and(|id| !id.is_empty()), "forward caller: {forward_caller}");
-    assert_eq!(client.call("services.unregister", json!({ "id": array_service["id"] }))["removed"], json!(true));
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": array_service["id"] })), json!({}));
 
     let echo = json!({
         "parameters": {
@@ -593,7 +514,7 @@ end}
     assert!(ctor.to_string().contains("invalid service method"), "{ctor}");
     let first = client.call("services.register", json!({ "name": "rpc-demo", "methods": { "echo": echo } }));
     let first_id = first["id"].as_str().unwrap().to_string();
-    client.call("services.call", json!({ "service": "rpc-demo", "method": "echo", "arguments": { "text": "hello" } }));
+    client.call("rpc-demo.echo", json!({ "text": "hello" }));
     let caller_for = |text: &str| {
         let messages = callbacks.lock().unwrap();
         let callback = messages
@@ -611,14 +532,9 @@ end}
     let other_caller = caller_for("other-apply");
     client.call("commands.run", json!({ "line": "/apply-again" }));
     assert_eq!(caller_for("apply-again"), apply_caller, "the same plugin must keep its owner after apply");
-    client
-        .call("services.call", json!({ "service": "lua-probe", "method": "from_row", "arguments": { "text": "row" } }));
+    client.call("lua-probe.from_row", json!({ "text": "row" }));
     let row_caller = caller_for("row");
-    assert_eq!(
-        client
-            .call("services.call", json!({ "service": "lua-probe", "method": "run", "arguments": { "text": "Lua" } })),
-        json!(format!("{first_id}:Lua"))
-    );
+    assert_eq!(client.call("lua-probe.run", json!({ "text": "Lua" })), json!(format!("{first_id}:Lua")));
     assert_eq!(caller_for("Lua"), row_caller, "the child service must use its parent row's owner");
     assert_ne!(apply_caller, other_caller, "different plugins must have different owners");
     assert_ne!(apply_caller, row_caller, "apply-caller and remote-callers must have different owners");
@@ -627,10 +543,7 @@ end}
     assert_ne!(other_caller, rpc_caller, "other-apply-caller must differ from the connection");
     assert_ne!(row_caller, rpc_caller, "native Lua caller identity was replaced by the RPC caller");
     let count = callbacks.lock().unwrap().len();
-    let err = client.call_err(
-        "services.call",
-        json!({ "service": "lua-probe", "method": "run", "arguments": { "text": "must stay confined", "confined": true } }),
-    );
+    let err = client.call_err("lua-probe.run", json!({ "text": "must stay confined", "confined": true }));
     assert!(err.to_string().contains("unconfined"), "expected \"unconfined\" in {err}");
     assert_eq!(callbacks.lock().unwrap().len(), count, "a local wrapper bypassed remote-backend confinement");
     // status.get calls its service from the host's root context: there is no caller, and the
@@ -746,7 +659,7 @@ end}
     client.shutdown_and_wait();
 }
 
-/// `services.call` on a mare.Service's typed JSON method: the bridge calls the method with its
+/// Direct contract RPC on a mare.Service's typed JSON method: the bridge calls the method with its
 /// arguments after self (no caller argument), on the service as the connection reads it, so
 /// `self.ctx` is the connection's fiber, not the provider (CK-3).
 #[test]
@@ -756,7 +669,7 @@ fn services_call_reaches_a_mare_service_method_as_the_connection() {
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
     std::fs::write(
         home.join("config/init.lua"),
-        r#"mare.setup { peer = { allow = {"hooks.subscribe", "services.call", "svc-probe.echo"} } }"#,
+        r#"mare.setup { peer = { allow = {"hooks.subscribe", "svc-probe.echo"} } }"#,
     )
     .unwrap();
     std::fs::write(
@@ -788,7 +701,7 @@ end}
         &env,
         root.path(),
     );
-    let initialized = client.call("initialize", json!({ "capabilities": { "services": true, "callbacks": true } }));
+    let initialized = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
     let hook = json!({ "event": "status/changed", "callbacks": ["handle"] });
     let primary_hook = client.call("hooks.subscribe", hook.clone());
     assert!(primary_hook["registration_id"].is_string(), "{primary_hook}");
@@ -796,28 +709,24 @@ end}
     let peer_init = peer.call(
         "initialize",
         json!({ "protocolVersion": initialized["protocolVersion"],
-        "capabilities": { "services": true, "callbacks": true } }),
+        "capabilities": { "callbacks": true } }),
     );
     assert!(peer_init["error"].is_null(), "{peer_init}");
     let peer_hook = peer.call("hooks.subscribe", hook);
     assert!(peer_hook["error"].is_null(), "{peer_hook}");
     assert!(peer_hook["result"]["registration_id"].is_string(), "{peer_hook}");
-    let args = json!({ "service": "svc-probe", "method": "echo", "arguments": { "text": "hi" } });
-    let value = client.call("services.call", args.clone());
+    let value = client.call("svc-probe.echo", json!({ "text": "hi" }));
     assert_eq!(value["text"], json!("hi"), "{value}");
     let primary_caller = value["caller"].as_str().unwrap().to_string();
     assert!(primary_caller.starts_with("rpc:"), "primary connection: {value}");
-    let value = peer.call("services.call", args);
+    let value = peer.call("svc-probe.echo", json!({ "text": "hi" }));
     assert!(value["error"].is_null(), "{value}");
     assert_eq!(value["result"]["text"], json!("hi"), "{value}");
     let peer_caller = value["result"]["caller"].as_str().unwrap().to_string();
     assert!(peer_caller.starts_with("rpc:"), "peer connection: {value}");
     assert_ne!(primary_caller, peer_caller);
     // a declared code raised inside the method keeps its code through the service's guard
-    let err = client.call_err(
-        "services.call",
-        json!({ "service": "svc-probe", "method": "echo", "arguments": { "text": "refuse" } }),
-    );
+    let err = client.call_err("svc-probe.echo", json!({ "text": "refuse" }));
     assert_eq!(err["data"]["code"], json!("svc-probe.refused"), "{err}");
     drop(peer);
     client.shutdown_and_wait();
@@ -891,20 +800,13 @@ fn workspace_scoped_service_contract_requires_and_validates_cwd() {
     assert!(required.iter().any(|v| v == "cwd"), "expected cwd in required: {entry}");
 
     // Missing `cwd` fails invalid_arguments; non-open `cwd` fails unknown_session; canonical alias succeeds.
-    let missing = client
-        .call_err("services.call", json!({ "service": "ws-probe", "method": "echo", "arguments": { "msg": "hi" } }));
+    let missing = client.call_err("ws-probe.echo", json!({ "msg": "hi" }));
     assert!(missing.to_string().contains("cwd") || missing.to_string().contains("invalid"), "{missing}");
 
-    let wrong = client.call_err(
-        "services.call",
-        json!({ "service": "ws-probe", "method": "echo", "arguments": { "cwd": other_ws, "msg": "hi" } }),
-    );
+    let wrong = client.call_err("ws-probe.echo", json!({ "cwd": other_ws, "msg": "hi" }));
     assert!(wrong.to_string().contains("unknown_session"), "{wrong}");
 
-    let ok = client.call(
-        "services.call",
-        json!({ "service": "ws-probe", "method": "echo", "arguments": { "cwd": ws_alias, "msg": "hi" } }),
-    );
+    let ok = client.call("ws-probe.echo", json!({ "cwd": ws_alias, "msg": "hi" }));
     assert_eq!(ok, json!("ws:hi"), "{ok}");
 
     client.shutdown_and_wait();

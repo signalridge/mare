@@ -14,7 +14,7 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
 
     // Turn 1: thinking + tool_call (read) + tool_result + assistant reply.
     // Turn 2: interleaved text + PNG image + text -> assistant reply.
-    let mut child = acp_in_home(
+    let mut rpc = acp_in_home(
         home.path(),
         json!([
             {
@@ -27,7 +27,6 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
         &[],
         &[],
     );
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     assert_eq!(init["result"]["agentCapabilities"]["loadSession"], true, "{init}");
 
@@ -63,13 +62,10 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
 
     let closed = rpc.call_raw("session/close", json!({ "sessionId": sid }), |_| json!(null));
     assert!(closed.get("result").is_some(), "{closed}");
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 
     // Restart a fresh ACP process against the same MARE_HOME and load the persisted session.
-    let mut child2 = acp_in_home(home.path(), json!([{ "text": "continued after load" }]), &[], &[]);
-    let mut rpc2 = RpcClient::new(BufReader::new(child2.stdout.take().unwrap()), child2.stdin.take().unwrap());
+    let mut rpc2 = acp_in_home(home.path(), json!([{ "text": "continued after load" }]), &[], &[]);
     let init2 = rpc2.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     assert_eq!(init2["result"]["agentCapabilities"]["loadSession"], true, "{init2}");
 
@@ -128,9 +124,7 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
         .collect();
     assert_eq!(reply_text, "continued after load");
 
-    drop(rpc2);
-    let _ = child2.kill();
-    let _ = child2.wait();
+    rpc2.kill_and_wait();
 }
 
 #[test]
@@ -141,8 +135,7 @@ fn acp_load_session_rejects_invalid_targets_without_replaying_updates() {
     let cwd = dunce::canonicalize(work.path()).unwrap();
     let other_cwd = dunce::canonicalize(other_work.path()).unwrap();
 
-    let mut child = acp_in_home(home.path(), json!([{ "text": "turn 1" }]), &[], &[]);
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = acp_in_home(home.path(), json!([{ "text": "turn 1" }]), &[], &[]);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
     let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
@@ -201,9 +194,7 @@ fn acp_load_session_rejects_invalid_targets_without_replaying_updates() {
     assert!(empty_resp["result"]["configOptions"].is_array(), "{empty_resp}");
     assert!(empty_updates.is_empty(), "{empty_updates:?}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
@@ -225,8 +216,7 @@ fn acp_session_list_paginates_with_cursor() {
         std::fs::write(sess_dir.join(format!("{id}.jsonl")), format!("{header}\n")).unwrap();
     }
 
-    let mut child = acp_in_home(home.path(), json!([]), &[], &[]);
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = acp_in_home(home.path(), json!([]), &[], &[]);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
     let page1 = rpc.call_raw("session/list", json!({ "cwd": cwd }), |_| json!(null));
@@ -246,7 +236,5 @@ fn acp_session_list_paginates_with_cursor() {
     assert_eq!(seen2.len(), 5);
     assert!(seen1.is_disjoint(&seen2), "pages must not overlap");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }

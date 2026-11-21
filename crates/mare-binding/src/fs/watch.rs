@@ -1,37 +1,42 @@
-//! Connection-scoped `fs.watch` / `fs.unwatch` RPC handlers and `fs/changed` notifications
-//! (awaiting B8b migration).
+//! Connection/owner-scoped policy-filtered filesystem watcher backing `mare.fs.watch`.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
-use mare_binding::fs::resolve_path;
-use mare_binding::ossandbox;
-use mare_protocol as proto;
+use mlua::{Function, Lua, Table};
 
-use super::*;
+use crate::ossandbox;
+
+use super::resolve;
 
 const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const WATCH_MAX_ENTRIES: usize = 8192;
-pub(super) const MAX_WATCHES_PER_CONN: usize = 32;
+pub const MAX_WATCHES_PER_CONN: usize = 32;
 
-pub(super) fn active_policy(host: &Host) -> Option<ossandbox::Policy> {
-    let lua = host.lua();
-    ossandbox::enforce_ceiling(lua, ossandbox::current(lua))
+static ACTIVE_WATCHES: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of live background filesystem watcher tasks (used by RPC teardown/limit tests).
+pub fn active_watch_count() -> usize {
+    ACTIVE_WATCHES.load(Ordering::SeqCst)
 }
 
-pub(super) fn check_policy(
-    policy: Option<&ossandbox::Policy>,
-    op: &str,
-    path: &Path,
-    cwd: &Path,
-) -> Result<(), (&'static str, String)> {
-    let Some(policy) = policy else { return Ok(()) };
-    policy.check(op, &path.to_string_lossy(), cwd).map_err(|d| {
-        let marker = policy.denial_marker(&d);
-        let detail = d.path.as_deref().unwrap_or("");
-        ("invalid_arguments", if detail.is_empty() { marker } else { format!("{marker}: {detail}") })
-    })
+struct WatchDropGuard;
+
+impl WatchDropGuard {
+    fn new() -> Self {
+        ACTIVE_WATCHES.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for WatchDropGuard {
+    fn drop(&mut self) {
+        ACTIVE_WATCHES.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -52,30 +57,17 @@ struct TreeSnapshot {
     truncated: bool,
 }
 
-#[cfg(test)]
-static ACTIVE_WATCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(test)]
-pub(super) fn active_watch_count() -> usize {
-    ACTIVE_WATCHES.load(std::sync::atomic::Ordering::SeqCst)
+fn active_policy(lua: &Lua) -> Option<ossandbox::Policy> {
+    ossandbox::enforce_ceiling(lua, ossandbox::current(lua))
 }
 
-#[cfg(test)]
-struct WatchDropGuard;
-
-#[cfg(test)]
-impl WatchDropGuard {
-    fn new() -> Self {
-        ACTIVE_WATCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Self
-    }
-}
-
-#[cfg(test)]
-impl Drop for WatchDropGuard {
-    fn drop(&mut self) {
-        ACTIVE_WATCHES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
+pub fn check_policy(policy: Option<&ossandbox::Policy>, op: &str, path: &Path, cwd: &Path) -> Result<(), String> {
+    let Some(policy) = policy else { return Ok(()) };
+    policy.check(op, &path.to_string_lossy(), cwd).map_err(|d| {
+        let marker = policy.denial_marker(&d);
+        let detail = d.path.as_deref().unwrap_or("");
+        if detail.is_empty() { marker } else { format!("{marker}: {detail}") }
+    })
 }
 
 fn snapshot_tree(root: &Path, policy: Option<&ossandbox::Policy>) -> std::io::Result<TreeSnapshot> {
@@ -150,62 +142,38 @@ fn diff_snapshots(prev: &BTreeMap<PathBuf, EntryMeta>, next: &BTreeMap<PathBuf, 
     changed
 }
 
-pub(super) async fn handle_watch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
-    let req: proto::FsWatchParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
-    let active = conn.fs_watches.borrow().len() + conn.fs_watches_reserved.get();
-    if active >= MAX_WATCHES_PER_CONN {
-        return Err((
-            "busy",
-            format!(
-                "too many active filesystem watches ({MAX_WATCHES_PER_CONN} max per connection); unwatch one first"
-            ),
-        ));
-    }
-    struct WatchSlotGuard<'a>(&'a Conn);
-    impl Drop for WatchSlotGuard<'_> {
-        fn drop(&mut self) {
-            self.0.fs_watches_reserved.set(self.0.fs_watches_reserved.get().saturating_sub(1));
-        }
-    }
-    conn.fs_watches_reserved.set(conn.fs_watches_reserved.get() + 1);
-    let slot = WatchSlotGuard(conn);
-
-    let path = resolve_path(&conn.host.cwd, &req.path);
-    let policy = active_policy(&conn.host);
-    check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)?;
+/// Start a policy-filtered polling watch on `raw_path`, returning a Lua handle `{ truncated, stop }`.
+pub(super) async fn start_watch(lua: &Lua, cwd: &Path, raw_path: &str, on_change: Function) -> mlua::Result<Table> {
+    let path = resolve(cwd, raw_path);
+    let policy = active_policy(lua);
+    check_policy(policy.as_ref(), "read", &path, cwd).map_err(mlua::Error::runtime)?;
     let physical = ossandbox::resolve(&path);
-    check_policy(policy.as_ref(), "read", &physical, &conn.host.cwd)?;
+    check_policy(policy.as_ref(), "read", &physical, cwd).map_err(mlua::Error::runtime)?;
+
     let watch_target = physical.clone();
     let policy_snap = policy.clone();
     let initial = tokio::task::spawn_blocking(move || snapshot_tree(&watch_target, policy_snap.as_ref()))
         .await
-        .map_err(|e| ("internal", e.to_string()))?
-        .map_err(|e| ("invalid_arguments", format!("fs.watch `{}`: {e}", req.path)))?;
-    if conn.closed.get() {
-        return Err(("internal", "connection closed".into()));
-    }
-    let watch_id = uuid::Uuid::new_v4().to_string();
-    let watch_path = physical.to_string_lossy().into_owned();
+        .map_err(mlua::Error::external)?
+        .map_err(|e| mlua::Error::runtime(format!("fs.watch `{raw_path}`: {e}")))?;
+
+    let weak_lua = lua.weak();
+    let cwd_owned = cwd.to_path_buf();
     let initial_truncated = initial.truncated;
-    let w_conn = conn.clone();
-    let w_id = watch_id.clone();
     let task = tokio::task::spawn_local(async move {
-        #[cfg(test)]
         let _guard = WatchDropGuard::new();
         let mut prev = initial.entries;
-        let mut prev_truncated = initial.truncated;
+        // Report initial truncation on the first poll tick after `_bind_id` and the RPC reply complete.
+        let mut prev_truncated = false;
         let mut ticker = tokio::time::interval(WATCH_POLL_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         ticker.tick().await;
         loop {
-            tokio::select! {
-                _ = ticker.tick() => {}
-                _ = w_conn.watch_wake.notified() => {}
-            }
-            if w_conn.closed.get() {
+            ticker.tick().await;
+            let Some(lua) = weak_lua.try_upgrade() else {
                 break;
-            }
-            let current_policy = active_policy(&w_conn.host);
+            };
+            let current_policy = active_policy(&lua);
             let target = physical.clone();
             let next = match tokio::task::spawn_blocking(move || snapshot_tree(&target, current_policy.as_ref())).await
             {
@@ -219,33 +187,41 @@ pub(super) async fn handle_watch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&
             let became_truncated = next.truncated && !prev_truncated;
             prev = next.entries;
             prev_truncated = next.truncated;
+            let _ = &cwd_owned;
             if !changed_paths.is_empty() || became_truncated {
-                let note =
-                    proto::FsChangedNotification { watch_id: w_id.clone(), changed_paths, truncated: next.truncated };
-                w_conn.notify(methods::FS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
+                let Ok(ev) = lua.create_table() else { break };
+                let Ok(paths) = lua.create_sequence_from(changed_paths) else { break };
+                if ev.set("changed_paths", paths).is_err() {
+                    break;
+                }
+                if ev.set("truncated", next.truncated).is_err() {
+                    break;
+                }
+                if let Err(err) = on_change.call_async::<()>(ev).await {
+                    tracing::warn!("fs.watch callback error: {err}");
+                    break;
+                }
             }
         }
     });
-    conn.fs_watches.borrow_mut().insert(watch_id.clone(), task);
-    drop(slot);
-    Ok(serde_json::to_value(proto::FsWatchResult { watch_id, path: watch_path, truncated: initial_truncated })
-        .unwrap_or(J::Null))
-}
 
-pub(super) async fn handle_unwatch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
-    let req: proto::FsUnwatchParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
-    let handle = conn.fs_watches.borrow_mut().remove(&req.watch_id);
-    if let Some(handle) = handle {
-        handle.abort();
-        let _ = handle.await;
-    }
-    Ok(serde_json::to_value(proto::FsUnwatchResult {}).unwrap_or(J::Null))
-}
-
-pub(super) async fn cleanup_watches(conn: &Conn) {
-    let handles: Vec<_> = conn.fs_watches.borrow_mut().drain().collect();
-    for (_, handle) in handles {
-        handle.abort();
-        let _ = handle.await;
-    }
+    let task_slot: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>> = Rc::new(RefCell::new(Some(task)));
+    let handle = lua.create_table()?;
+    handle.set("truncated", initial_truncated)?;
+    let stop_slot = Rc::clone(&task_slot);
+    handle.set(
+        "stop",
+        lua.create_async_function(move |_, ()| {
+            let slot = Rc::clone(&stop_slot);
+            async move {
+                let handle = slot.borrow_mut().take();
+                if let Some(handle) = handle {
+                    handle.abort();
+                    let _ = handle.await;
+                }
+                Ok(())
+            }
+        })?,
+    )?;
+    Ok(handle)
 }

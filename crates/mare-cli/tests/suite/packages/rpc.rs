@@ -312,13 +312,13 @@ fn rpc_pkg_corrupt_lock_and_no_plugins_boundaries() {
     .unwrap();
 
     // 1. Bootstrap installation cleanly so checkout and lock exist, then shut down.
-    let sync = mare_cmd()
+    let mut sync_cmd = mare_cmd();
+    sync_cmd
         .args(["pkg", "sync"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+        .stdin(std::process::Stdio::null());
+    let sync = run_output(&mut sync_cmd);
     assert!(sync.status.success(), "{}", String::from_utf8_lossy(&sync.stderr));
     let lock_path = cfg.join("mare-lock.json");
     let valid_lock = std::fs::read(&lock_path).unwrap();

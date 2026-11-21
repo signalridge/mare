@@ -68,8 +68,7 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let events: Vec<Value> = String::from_utf8(out.stdout)

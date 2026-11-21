@@ -493,7 +493,7 @@ fn concurrent_pkg_processes_serialize_and_merge_lockfile() {
     .unwrap();
 
     let run_pkg =
-        |args: &[&str]| mare_cmd().args(args).env("MARE_HOME", home.path()).current_dir(home.path()).output().unwrap();
+        |args: &[&str]| mare_cmd().args(args).env("MARE_HOME", home.path()).current_dir(home.path()).run_output();
 
     let init = run_pkg(&["pkg", "sync"]);
     assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
@@ -517,21 +517,20 @@ fn concurrent_pkg_processes_serialize_and_merge_lockfile() {
 
     // Spawn three concurrent `mare pkg upgrade` processes: two racing on `me/one`, one on `me/two`.
     let spawn = |pkg: &str| {
-        mare_cmd()
-            .args(["pkg", "upgrade", pkg])
+        let mut cmd = mare_cmd();
+        cmd.args(["pkg", "upgrade", pkg])
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap()
+            .stderr(std::process::Stdio::piped());
+        ChildGroup::spawn(&mut cmd).unwrap()
     };
     let c1a = spawn("me/one");
     let c1b = spawn("me/one");
     let c2 = spawn("me/two");
 
     for child in [c1a, c1b, c2] {
-        let out = child.wait_with_output().unwrap();
+        let out = wait_output_timeout(child, DEFAULT_CMD_TIMEOUT);
         assert!(
             out.status.success(),
             "concurrent upgrade failed:\nstdout: {}\nstderr: {}",
@@ -584,8 +583,7 @@ fn pkg_cli_restore_list_clean_and_corrupt_lock_end_to_end() {
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap()
+            .run_output()
     };
     let combined = |out: &std::process::Output| {
         format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))

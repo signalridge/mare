@@ -74,8 +74,7 @@ async fn herdr_example_reports_and_releases_the_correct_pane() {
             .env("HERDR_ENV", "1")
             .env("HERDR_PANE_ID", "w9:p3")
             .env("HERDR_BIN_PATH", "herdr-owner")
-            .output()
-            .unwrap();
+            .run_output();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("test result: ok. 1 passed;"),
@@ -297,24 +296,13 @@ fn rpc_frontends_receive_status_changes_in_order() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "hi", "delay_ms": 50 }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .current_dir(home.path())
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    // a stuck session fails the test (closed stdout) instead of hanging it
-    let pid = child.id();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(30));
-        let (kill, force) = if cfg!(windows) { ("taskkill", ["/F", "/PID"]) } else { ("kill", ["-9", "--"]) };
-        let _ = std::process::Command::new(kill).args(force).arg(pid.to_string()).status();
-    });
-    let mut rpc = RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(std::process::Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init =
         rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "client": { "name": "test" } }), |_| json!(null));
     assert!(init["error"].is_null(), "{init}");
@@ -333,8 +321,7 @@ fn rpc_frontends_receive_status_changes_in_order() {
         }
         assert!(states.len() < 100, "no final idle: {states:?}");
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
     let w = states.iter().position(|s| s == "working").unwrap_or_else(|| panic!("{states:?}"));
     assert!(states[w..].iter().any(|s| s == "idle"), "{states:?}");
     assert!(seqs.windows(2).all(|p| p[1] > p[0]), "seq strictly increases: {seqs:?}");

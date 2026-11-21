@@ -319,8 +319,7 @@ fn flood_barrier_drop_does_not_hang_when_wakeup_connect_fails() {
             "--nocapture",
         ])
         .env(CHILD_ENV, "1")
-        .output()
-        .expect("spawn fd exhaustion child");
+        .run_output();
     assert!(
         output.status.success(),
         "fd exhaustion child failed ({}):\nstdout:\n{}\nstderr:\n{}",
@@ -356,8 +355,7 @@ fn nofile_guard_restores_rlimit_on_panic() {
     let output = std::process::Command::new(exe)
         .args(["--exact", "suite::frontends::headless_pressure::nofile_guard_restores_rlimit_on_panic", "--nocapture"])
         .env(CHILD_ENV, "1")
-        .output()
-        .expect("spawn NofileGuard panic child");
+        .run_output();
     assert!(
         output.status.success(),
         "NofileGuard panic child failed ({}):\nstdout:\n{}\nstderr:\n{}",

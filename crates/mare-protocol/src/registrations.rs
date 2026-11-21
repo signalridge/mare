@@ -2,7 +2,6 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// `callback.call`: server → client request invoking one contract callback on a registration the
 /// client holds (D11, SPEC §5.8.1 "回调"). Arguments match the callback's params schema; result is
@@ -18,6 +17,8 @@ pub struct CallbackCallParams {
     pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_id: Option<String>,
     pub arguments: serde_json::Value,
 }
 
@@ -31,7 +32,7 @@ pub struct CallbackUpdateParams {
 }
 
 // ---------------------------------------------------------------------------
-// providers.register / providers.unregister + provider.stream / provider.stream_delta
+// providers.register (invoked via callback.call / callback.update, released via registrations.release)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -87,32 +88,4 @@ pub struct ProviderRegisterParams {
 pub struct ProviderRegistration {
     pub id: String,
     pub name: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProviderUnregisterParams {
-    pub id: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProviderUnregisterResult {
-    pub removed: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProviderStreamParams {
-    pub registration_id: String,
-    pub provider: String,
-    pub stream_id: String,
-    pub request: Value,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProviderStreamDeltaParams {
-    pub stream_id: String,
-    pub event: Value,
 }

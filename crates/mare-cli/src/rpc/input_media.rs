@@ -156,8 +156,8 @@ async fn read_policy_image(conn: &Conn, raw_path: &str) -> Result<mare_binding::
     let unresolved = mare_binding::fs::resolve_path(&conn.host.cwd, raw_path);
     let path = mare_binding::fs::normalize_lexical(&unresolved);
     let policy = check_permissions_read(&conn.host, &path).await?;
-    super::fs_rpc::check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)
-        .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
+    mare_binding::fs::check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)
+        .map_err(|m| proto::RpcError::coded("invalid_arguments", m))?;
 
     let cwd = conn.host.cwd.clone();
     let path_for_open = unresolved.clone();
@@ -175,8 +175,8 @@ async fn read_policy_image(conn: &Conn, raw_path: &str) -> Result<mare_binding::
             format!("image path `{raw_path}` resolved to unexpected target `{}`", opened.display()),
         ));
     }
-    super::fs_rpc::check_policy(policy.as_ref(), "read", &opened, &conn.host.cwd)
-        .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
+    mare_binding::fs::check_policy(policy.as_ref(), "read", &opened, &conn.host.cwd)
+        .map_err(|m| proto::RpcError::coded("invalid_arguments", m))?;
     let reopened = mare_binding::fs::opened_path(&file).map_err(|e| {
         rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot re-verify opened image path `{raw_path}`: {e}"))
     })?;

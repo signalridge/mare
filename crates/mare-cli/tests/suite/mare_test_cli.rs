@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Stdio;
 
-use crate::common::mare_cmd;
+use crate::common::{ChildCommandExt, mare_cmd};
 
 fn run_mare_test(cwd: &Path, home: &Path, args: &[&str], envs: &[(&str, &str)]) -> (Option<i32>, String, String) {
     let mut cmd = mare_cmd();
@@ -18,7 +18,7 @@ fn run_mare_test(cwd: &Path, home: &Path, args: &[&str], envs: &[(&str, &str)]) 
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    let out = cmd.output().unwrap();
+    let out = cmd.run_output();
     (
         out.status.code(),
         String::from_utf8_lossy(&out.stdout).into_owned(),

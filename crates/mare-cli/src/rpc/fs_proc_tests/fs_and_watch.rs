@@ -18,8 +18,22 @@ async fn rpc_initialize_advertises_watch_and_process_capabilities() {
             assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
             let methods: Vec<&str> =
                 init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(J::as_str).collect();
-            for m in ["fs.read", "fs.write", "fs.list", "fs.stat", "fs.watch", "fs.unwatch"] {
+            for m in ["fs.read", "fs.write", "fs.list", "fs.stat", "fs.watch"] {
                 assert!(methods.contains(&m), "missing {m} in {methods:?}");
+            }
+            for removed in [
+                "fs.unwatch",
+                "services.call",
+                "services.unregister",
+                "providers.unregister",
+                "tools.unregister",
+                "web.unregister",
+                "peer.idle_subscribe",
+                "peer.idle_unsubscribe",
+            ] {
+                assert!(!methods.contains(&removed), "{removed} must not be advertised in RPC capabilities");
+                let rej = call_rpc(&mut cw, &mut cr, 91, removed, json!({})).await;
+                assert_eq!(rej["error"]["code"], codes::METHOD_NOT_FOUND, "{removed}: {rej}");
             }
             // proc.* and legacy process.* must never be exposed over remote RPC (expose = "lua" only).
             for denied in ["proc.spawn", "proc.write", "proc.resize", "proc.kill", "process.spawn"] {
@@ -139,7 +153,7 @@ async fn rpc_fs_watch_emits_filtered_changes_and_unwatch_stops_them() {
 
             let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
             let watch = call_rpc(&mut cw, &mut cr, 2, "fs.watch", json!({"path": "."})).await;
-            let watch_id = watch["result"]["watchId"].as_str().unwrap().to_string();
+            let watch_id = watch["result"]["registration_id"].as_str().unwrap().to_string();
 
             // Write a denied file on disk + a visible file via RPC; only visible.txt may be reported.
             std::fs::write(ws.path().join("secret.txt"), "changed-secret").unwrap();
@@ -161,8 +175,9 @@ async fn rpc_fs_watch_emits_filtered_changes_and_unwatch_stops_them() {
             assert!(paths.iter().any(|p| p.ends_with("visible.txt")), "{paths:?}");
             assert!(!paths.iter().any(|p| p.ends_with("secret.txt")), "deny_read leaked in fs/changed: {paths:?}");
 
-            let unwatch = call_rpc(&mut cw, &mut cr, 4, "fs.unwatch", json!({"watchId": watch_id})).await;
-            assert!(unwatch.get("error").is_none(), "{unwatch}");
+            let unwatch =
+                call_rpc(&mut cw, &mut cr, 4, "registrations.release", json!({"registration_id": watch_id})).await;
+            assert_eq!(unwatch["result"], json!({}), "{unwatch}");
 
             drop(cr);
             drop(cw);
@@ -205,8 +220,7 @@ async fn rpc_fs_watch_tracks_git_and_dynamic_policy_changes() {
 
             let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
             let watch = call_rpc(&mut cw, &mut cr, 2, "fs.watch", json!({"path": "."})).await;
-            assert!(watch["result"].get("truncated").is_none(), "{watch}");
-            let watch_id = watch["result"]["watchId"].as_str().unwrap().to_string();
+            let watch_id = watch["result"]["registration_id"].as_str().unwrap().to_string();
 
             // 1. Readable .git/HEAD changes are reported; denied .git/secret is filtered.
             std::fs::write(ws.path().join(".git/secret"), "changed-token").unwrap();
@@ -247,7 +261,7 @@ async fn rpc_fs_watch_tracks_git_and_dynamic_policy_changes() {
             assert!(paths.iter().any(|p| p.ends_with("guarded.txt")), "{paths:?}");
             assert!(!paths.iter().any(|p| p.ends_with("trigger.txt")), "denied edit leaked: {paths:?}");
 
-            let _ = call_rpc(&mut cw, &mut cr, 4, "fs.unwatch", json!({"watchId": watch_id})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 4, "registrations.release", json!({"registration_id": watch_id})).await;
             drop(cr);
             drop(cw);
             server_task.await.unwrap();
@@ -293,16 +307,20 @@ async fn rpc_fs_watch_signals_truncation_over_max_entries() {
 
             let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
 
-            // 1. Initial snapshot >8192 entries reports truncated: true.
+            // 1. Initial snapshot >8192 entries reports truncated: true via fs/changed.
             let watch_big = call_rpc(&mut cw, &mut cr, 2, "fs.watch", json!({"path": "big"})).await;
-            assert_eq!(watch_big["result"]["truncated"], true, "{watch_big}");
-            let big_id = watch_big["result"]["watchId"].as_str().unwrap().to_string();
-            let _ = call_rpc(&mut cw, &mut cr, 3, "fs.unwatch", json!({"watchId": big_id})).await;
+            let big_id = watch_big["result"]["registration_id"].as_str().unwrap().to_string();
+            loop {
+                let note = next_notification(&mut cr, "fs/changed").await;
+                if note["watchId"] == big_id && note.get("truncated").and_then(J::as_bool) == Some(true) {
+                    break;
+                }
+            }
+            let _ = call_rpc(&mut cw, &mut cr, 3, "registrations.release", json!({"registration_id": big_id})).await;
 
             // 2. Growing past 8192 entries during watch signals truncated: true on fs/changed.
             let watch_grow = call_rpc(&mut cw, &mut cr, 4, "fs.watch", json!({"path": "growing"})).await;
-            assert!(watch_grow["result"].get("truncated").is_none(), "{watch_grow}");
-            let grow_id = watch_grow["result"]["watchId"].as_str().unwrap().to_string();
+            let grow_id = watch_grow["result"]["registration_id"].as_str().unwrap().to_string();
             for i in 8190..8200 {
                 std::fs::write(growing.join(format!("g_{i:04}.txt")), "").unwrap();
             }
@@ -312,7 +330,7 @@ async fn rpc_fs_watch_signals_truncation_over_max_entries() {
                     break;
                 }
             }
-            let _ = call_rpc(&mut cw, &mut cr, 5, "fs.unwatch", json!({"watchId": grow_id})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 5, "registrations.release", json!({"registration_id": grow_id})).await;
 
             drop(cr);
             drop(cw);
@@ -351,17 +369,17 @@ async fn rpc_fs_watch_cleans_up_on_disconnect() {
             let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
             let watch = call_rpc(&mut cw, &mut cr, 2, "fs.watch", json!({"path": "."})).await;
             assert!(watch.get("error").is_none(), "{watch}");
-            assert_eq!(fs_rpc::active_watch_count(), 1);
+            assert_eq!(mare_binding::fs::active_watch_count(), 1);
 
             std::fs::write(ws.path().join("a.txt"), "2").unwrap();
             let changed = next_notification(&mut cr, "fs/changed").await;
-            assert_eq!(changed["watchId"], watch["result"]["watchId"]);
+            assert_eq!(changed["watchId"], watch["result"]["registration_id"]);
 
-            // Disconnect without calling fs.unwatch; watch task must be aborted and reaped.
+            // Disconnect without calling registrations.release; watch task must be aborted and reaped.
             drop(cr);
             drop(cw);
             server_task.await.unwrap();
-            assert_eq!(fs_rpc::active_watch_count(), 0, "watch task must be gone after disconnect");
+            assert_eq!(mare_binding::fs::active_watch_count(), 0, "watch task must be gone after disconnect");
             host.shutdown().await;
         })
         .await;
@@ -410,20 +428,22 @@ async fn rpc_fs_watch_reports_unreadable_dir_and_does_not_claim_untruncated() {
             let direct = call_rpc(&mut cw, &mut cr, 2, "fs.watch", json!({"path": "unreadable"})).await;
             assert!(direct.get("error").is_some(), "unreadable root must not succeed: {direct}");
 
-            // 2. Watching "." containing a 0111 subdirectory must report truncated: true.
+            // 2. Watching "." containing a 0111 subdirectory must emit fs/changed with truncated: true.
             let root_watch = call_rpc(&mut cw, &mut cr, 3, "fs.watch", json!({"path": "."})).await;
             assert!(root_watch.get("error").is_none(), "{root_watch}");
-            assert_eq!(
-                root_watch["result"]["truncated"], true,
-                "unreadable subdir must mark watch truncated: {root_watch}"
-            );
-            let root_id = root_watch["result"]["watchId"].as_str().unwrap().to_string();
-            let _ = call_rpc(&mut cw, &mut cr, 4, "fs.unwatch", json!({"watchId": root_id})).await;
+            let root_id = root_watch["result"]["registration_id"].as_str().unwrap().to_string();
+            loop {
+                let note = next_notification(&mut cr, "fs/changed").await;
+                if note["watchId"] == root_id && note.get("truncated").and_then(J::as_bool) == Some(true) {
+                    break;
+                }
+            }
+            let _ = call_rpc(&mut cw, &mut cr, 4, "registrations.release", json!({"registration_id": root_id})).await;
 
             // 3. A subdirectory becoming 0111 during watch emits fs/changed with truncated: true.
             let parent_watch = call_rpc(&mut cw, &mut cr, 5, "fs.watch", json!({"path": "parent"})).await;
             assert!(parent_watch["result"].get("truncated").is_none(), "{parent_watch}");
-            let parent_id = parent_watch["result"]["watchId"].as_str().unwrap().to_string();
+            let parent_id = parent_watch["result"]["registration_id"].as_str().unwrap().to_string();
             std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o111)).unwrap();
             loop {
                 let note = next_notification(&mut cr, "fs/changed").await;
@@ -437,7 +457,7 @@ async fn rpc_fs_watch_reports_unreadable_dir_and_does_not_claim_untruncated() {
             drop(cr);
             drop(cw);
             server_task.await.unwrap();
-            assert_eq!(fs_rpc::active_watch_count(), 0);
+            assert_eq!(mare_binding::fs::active_watch_count(), 0);
             host.shutdown().await;
         })
         .await;

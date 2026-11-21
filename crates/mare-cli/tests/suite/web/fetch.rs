@@ -245,25 +245,21 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         )
         .unwrap();
 
-        let mut child = mare_cmd()
-            .args([
-                "--rpc",
-                "--permission",
-                "read-only",
-                "--approval-policy",
-                "ask",
-                "--model",
-                "faux/echo",
-                "--no-session",
-            ])
-            .env("MARE_HOME", home.path())
-            .env("MARE_FAUX_SCRIPT", &script)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        let mut cmd = mare_cmd();
+        cmd.args([
+            "--rpc",
+            "--permission",
+            "read-only",
+            "--approval-policy",
+            "ask",
+            "--model",
+            "faux/echo",
+            "--no-session",
+        ])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
         let _init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
 
         // Direct web.fetch RPC in read-only blocks non-public address 127.0.0.1.
@@ -297,9 +293,8 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         assert!(p2.get("error").is_none(), "{p2}");
         assert_eq!(tool_approvals, 1);
 
-        assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
-        drop(rpc);
-        assert!(child.wait().unwrap().success());
+        assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
+        rpc.wait_exit();
     }
 
     // Part B: --permission auto --approval-policy untrusted with allow={"127.0.0.1"}, allow_local=true, redirect="follow"
@@ -332,26 +327,22 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         )
         .unwrap();
 
-        let mut child = mare_cmd()
-            .args([
-                "--rpc",
-                "--permission",
-                "auto",
-                "--approval-policy",
-                "untrusted",
-                "--model",
-                "faux/echo",
-                "--no-session",
-            ])
-            .current_dir(home.path())
-            .env("MARE_HOME", home.path())
-            .env("MARE_FAUX_SCRIPT", &script)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        let mut cmd = mare_cmd();
+        cmd.args([
+            "--rpc",
+            "--permission",
+            "auto",
+            "--approval-policy",
+            "untrusted",
+            "--model",
+            "faux/echo",
+            "--no-session",
+        ])
+        .current_dir(home.path())
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
         let _init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
 
         // Model tool web_fetch asks approval under untrusted -> deny -> allow.
@@ -395,9 +386,8 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         assert!(redir_rpc["error"]["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"), "{redir_rpc}");
         assert_eq!(server.count("/steal"), 0);
 
-        assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
-        drop(rpc);
-        assert!(child.wait().unwrap().success());
+        assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
+        rpc.wait_exit();
     }
 }
 

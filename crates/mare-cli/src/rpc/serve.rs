@@ -155,11 +155,6 @@ pub(super) async fn serve_inner<R, W>(
         // cancel the peer's committed prompt request before it delivers the `"aborted"` result.
         conn_cancel: tokio_util::sync::CancellationToken::new(),
         requests: RefCell::new(HashMap::new()),
-        service_registrations: RefCell::new(HashMap::new()),
-        provider_registrations: RefCell::new(HashMap::new()),
-        active_provider_streams: RefCell::new(HashMap::new()),
-        owned_disposers: RefCell::new(HashMap::new()),
-        tool_registrations: RefCell::new(HashMap::new()),
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
         timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),
@@ -184,10 +179,6 @@ pub(super) async fn serve_inner<R, W>(
         principal,
         session_id: RefCell::new(None),
         peer_pid,
-        active_tool_calls: RefCell::new(HashMap::new()),
-        fs_watches: RefCell::new(HashMap::new()),
-        fs_watches_reserved: Cell::new(0),
-        watch_wake: tokio::sync::Notify::new(),
     });
     // the cordis tree: this connection is a fiber of the rpc host plugin (remote hooks hang on it)
     super::tree_hooks::connect(&conn).await;
@@ -216,6 +207,32 @@ pub(super) async fn serve_inner<R, W>(
             conn.host.kernel.host_on(&ctx, conn.ctx_id, "ui/markdown-changed", listener, mare_kernel::HostOn::default())
         {
             tracing::warn!("rpc markdown-changed listener: {error}");
+        }
+        let fs_conn = Rc::downgrade(&conn);
+        if let Ok(fs_listener) = conn.host.lua().create_function(move |lua, payload: mlua::Value| {
+            let Some(conn) = fs_conn.upgrade() else {
+                return Ok(());
+            };
+            let Ok(ev_json) = mare_shared::lua::lua_to_json(lua, payload) else {
+                return Ok(());
+            };
+            if conn.fiber_uid.get().is_some_and(|uid| ev_json.get("owner").and_then(J::as_u64) == Some(uid))
+                && let Some(watch_id) = ev_json.get("watch_id").and_then(J::as_str)
+            {
+                let changed_paths: Vec<String> = ev_json
+                    .get("changed_paths")
+                    .and_then(J::as_array)
+                    .map(|arr| arr.iter().filter_map(J::as_str).map(str::to_string).collect())
+                    .unwrap_or_default();
+                let truncated = ev_json.get("truncated").and_then(J::as_bool).unwrap_or(false);
+                let note = proto::FsChangedNotification { watch_id: watch_id.to_string(), changed_paths, truncated };
+                conn.notify(methods::FS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
+            }
+            Ok(())
+        }) && let Err(error) =
+            conn.host.kernel.host_on(&ctx, conn.ctx_id, "fs/watch-event", fs_listener, mare_kernel::HostOn::default())
+        {
+            tracing::warn!("rpc fs-changed listener: {error}");
         }
         let del_host = Arc::downgrade(&conn.host);
         let del_conn = Rc::downgrade(&conn);
@@ -351,9 +368,6 @@ pub(super) async fn serve_inner<R, W>(
                     RequestId::Number(n) => n.to_string(),
                 };
                 if let Some(request) = conn.pending.borrow_mut().remove(&key) {
-                    if let Some(call_id) = &request.tool_call_id {
-                        conn.active_tool_calls.borrow_mut().remove(call_id);
-                    }
                     let _ = request.reply.send(match (msg.result, msg.error) {
                         (Some(result), None) => Ok(result),
                         (None, Some(error)) => Err(error),
@@ -436,15 +450,7 @@ pub(super) async fn serve_inner<R, W>(
             }
             // notification from the host (unknown methods ignored for forward compatibility)
             (Some(method), None) => {
-                if method == methods::TOOL_UPDATE
-                    && let Ok(tp) = params_req::<proto::ToolUpdateParams>(&msg.params)
-                {
-                    host_tools::handle_tool_update(&conn, tp);
-                } else if method == methods::PROVIDER_STREAM_DELTA
-                    && let Ok(dp) = params_req::<proto::ProviderStreamDeltaParams>(&msg.params)
-                {
-                    providers::handle_stream_delta(&conn, dp);
-                } else if method == methods::CALLBACK_UPDATE
+                if method == methods::CALLBACK_UPDATE
                     && let Ok(cu) = params_req::<proto::CallbackUpdateParams>(&msg.params)
                 {
                     services::handle_callback_update(&conn, cu);
@@ -489,12 +495,8 @@ pub(super) async fn serve_inner<R, W>(
     // Withdraw registrations/hooks and dispose the connection's kernel ctx before waking any
     // pending reverse RPCs (`callback.call`, UI prompts), so callers observing the cancel cannot
     // race ahead of registration cleanup.
-    services::withdraw_all(&conn).await;
-    providers::withdraw_all(&conn).await;
-    fs_rpc::cleanup_watches(&conn).await;
     super::tree_hooks::disconnect(&conn).await;
     let deferred_callback_tokens = host.kernel.dispose_ctx_defer_callbacks(conn.ctx_id).await;
-    conn.owned_disposers.borrow_mut().clear();
     conn.cancel_pending(None, "disconnected");
     host.answerer.release(host.lua(), conn.id, "disconnected");
     for token in deferred_callback_tokens {

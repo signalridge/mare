@@ -93,23 +93,19 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
     let faux = tmp.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "slow turn ".repeat(4000), "delay_ms": 20 }]).to_string()).unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--peer", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--peer", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", tmp.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .env("MARE_DISABLE_UPDATE_CHECK", "1")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(std::process::Stdio::null());
 
-    let mut rpc = RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
 
     // Unauthorized peer is denied on all message.* RPC methods without peer.allow.
-    let mut peer = crate::common::rpc::PeerClient::connect(tmp.path(), child.id());
+    let mut peer = crate::common::rpc::PeerClient::connect(tmp.path(), rpc.pid());
     peer.call("initialize", json!({ "protocolVersion": init["result"]["protocolVersion"] }));
     for (m, p) in [
         ("message.list_types", json!({})),
@@ -208,5 +204,5 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
 
     let shut = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shut["error"].is_null(), "{shut}");
-    let _ = child.wait();
+    rpc.wait_exit();
 }

@@ -391,7 +391,7 @@ async fn uninitialized_requests_and_failed_initialize_are_rejected_until_valid_h
             let (id, req) = call("shutdown", json!({}));
             rpc_send(&mut cw, req).await;
             let msg = read_reply(&mut cr, id).await;
-            assert_eq!(msg["result"]["ok"], true, "{msg}");
+            assert_eq!(msg["result"], json!({}), "{msg}");
             server_task.await.unwrap();
             host.shutdown().await;
         })
@@ -622,7 +622,7 @@ async fn rpc_shutdown_delivers_prior_events_and_response_before_closing() {
                     assert!(replies.is_empty(), "notice arrived after shutdown reply: {msg}");
                     notices.push(msg["params"]["data"]["text"].as_str().unwrap().to_string());
                 } else if msg.get("id").and_then(J::as_i64) == Some(2) {
-                    assert_eq!(msg["result"]["ok"], true, "{msg}");
+                    assert_eq!(msg["result"], json!({}), "{msg}");
                     replies.push(2);
                 }
             }
@@ -1283,7 +1283,7 @@ async fn setup_gated_host(block_pre: bool, block_publication: bool) -> GatedHost
         let ctx = host.kernel.host_ctx().unwrap();
         let owner = host.kernel.host_owner().unwrap();
 
-        // Hold a real running turn (`A.busy == true`) at `agent/start` once.
+        // Hold a real running turn (`A.busy == true`) at `turn/started` once.
         let te = turn_entered.clone();
         let tr = turn_release.clone();
         let gated = Arc::new(AtomicBool::new(false));
@@ -1379,7 +1379,7 @@ async fn start_busy_turn(g: &GatedHost) -> tokio::task::JoinHandle<anyhow::Resul
     let task = tokio::task::spawn_local(async move { h.prompt("initial-turn", json!({})).await });
     tokio::time::timeout(Duration::from_secs(5), g.turn_entered.notified())
         .await
-        .expect("initial turn did not reach agent/start");
+        .expect("initial turn did not reach turn/started");
     assert!(g.host.is_busy().await, "real turn must set A.busy = true");
     task
 }
@@ -2061,7 +2061,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut p_cw,
                 1,
                 "initialize",
-                json!({ "capabilities": { "tools": true, "callbacks": true } }),
+                json!({ "capabilities": { "callbacks": true } }),
             )
             .await;
             let sid = p_init["result"]["session_id"].as_str().expect("initialize must carry session_id").to_string();
@@ -2073,7 +2073,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut s_cw,
                 1,
                 "initialize",
-                json!({ "capabilities": { "tools": true, "callbacks": true } }),
+                json!({ "capabilities": { "callbacks": true } }),
             )
             .await;
             assert!(s_init["result"].get("generation").is_none(), "{s_init}");

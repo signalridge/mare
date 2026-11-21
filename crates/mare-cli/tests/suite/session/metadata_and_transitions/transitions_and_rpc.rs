@@ -352,18 +352,14 @@ async fn initial_handoff_failure_surfaces_as_rejected_and_does_not_emit_finished
 
 #[test]
 fn rpc_session_metadata_and_transition_parity() {
-    use std::{io::BufReader, process::Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in [
@@ -410,13 +406,12 @@ fn rpc_session_metadata_and_transition_parity() {
     assert_eq!(tr["error"]["code"], -32601, "session.transition must be Lua-only (-32601 on RPC): {tr}");
 
     let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[test]
 fn rpc_session_rewind_summarize_failure_reports_error_with_leaf() {
-    use std::{io::BufReader, process::Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     let script_path = home.path().join("script.json");
     std::fs::write(
@@ -429,17 +424,13 @@ fn rpc_session_rewind_summarize_failure_reports_error_with_leaf() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script_path)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
     let s1_id = s1["session_id"].as_str().unwrap().to_string();
@@ -467,13 +458,12 @@ fn rpc_session_rewind_summarize_failure_reports_error_with_leaf() {
     assert_eq!(rew["error"]["data"]["data"]["leaf"], target_leaf, "{rew}");
 
     let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[test]
 fn rpc_session_archive_does_not_self_cancel_on_session_changed() {
-    use std::{io::BufReader, process::Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     // Register a yielding session/changed listener in init.lua so session.create yields
     // after rotate_session_cancel() fires on the old session token.
@@ -486,16 +476,12 @@ fn rpc_session_archive_does_not_self_cancel_on_session_changed() {
         "#,
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({}), |_| json!(null));
 
     let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
@@ -509,8 +495,7 @@ fn rpc_session_archive_does_not_self_cancel_on_session_changed() {
     assert!(s2["session_id"].is_string(), "{s2}");
 
     let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[tokio::test]
@@ -540,21 +525,14 @@ async fn lua_session_transition_does_not_self_cancel_on_session_changed() {
 
 #[test]
 fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
-    use std::{io::BufReader, process::Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
     let work = dunce::canonicalize(&work).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
-        .env("MARE_HOME", home.path())
-        .current_dir(&work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"]).env("MARE_HOME", home.path()).current_dir(&work).stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let caps = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for removed in ["session.rename", "session.label"] {
@@ -650,25 +628,20 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
     assert_eq!(parent_filtered["result"]["data"].as_array().unwrap().len(), 0, "{parent_filtered}");
 
     // Another process holding the lock on s1 causes session.archive/delete to return `"busy"`.
-    let mut lock_child = mare_cmd()
+    let mut lock_cmd = mare_cmd();
+    lock_cmd
         .args(["--rpc", "--model", "faux/echo", "--resume", &s1_path])
         .env("MARE_HOME", home.path())
         .current_dir(&work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut lock_rpc =
-        RpcClient::new(BufReader::new(lock_child.stdout.take().unwrap()), lock_child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut lock_rpc = RpcClient::spawn_cmd(&mut lock_cmd);
     assert!(lock_rpc.call_raw("initialize", json!({}), |_| json!(null)).get("error").is_none());
     let locked_arch = rpc.call_raw("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(locked_arch["error"]["data"]["code"], "busy", "{locked_arch}");
     let locked_del = rpc.call_raw("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(locked_del["error"]["data"]["code"], "busy", "{locked_del}");
     let _ = lock_rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    drop(lock_rpc);
-    assert!(lock_child.wait().unwrap().success());
+    lock_rpc.wait_exit();
 
     let loaded_only = rpc.call_raw("session.list", json!({ "loaded": true }), |_| json!(null));
     let loaded_rows = loaded_only["result"]["data"].as_array().unwrap();
@@ -694,8 +667,7 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
     assert!(after_rows.iter().all(|r| r["session_id"] != s1_id), "{after_del}");
 
     let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[tokio::test]

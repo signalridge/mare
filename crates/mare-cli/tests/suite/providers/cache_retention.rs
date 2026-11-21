@@ -474,8 +474,7 @@ mare.plugin("provider-faux", { script_json = '[{"text":"ok"}]' })
             .args(["--strict-config", "--no-session", "--set", &format!("plugins.{key}={value}"), "-p", "hi"])
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
-            .output()
-            .unwrap();
+            .run_output();
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{key}={value} failed under --strict-config: {err}");
     }
@@ -491,8 +490,7 @@ mare.plugin("provider-faux", { script_json = '[{"text":"ok"}]' })
         ])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .output()
-        .unwrap();
+        .run_output();
     let bad_err = String::from_utf8_lossy(&bad.stderr);
     assert_eq!(bad.status.code(), Some(2), "unknown plugin option must fail --strict-config: {bad_err}");
     assert!(bad_err.contains("has no option `unknown_cache_opt`"), "unexpected error: {bad_err}");

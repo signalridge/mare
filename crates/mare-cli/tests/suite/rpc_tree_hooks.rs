@@ -5,22 +5,17 @@
 
 use crate::common::*;
 use serde_json::json;
-use std::io::BufReader;
 use std::process::Stdio;
 
 #[test]
 fn remote_hooks_attach_to_asynchronous_events_only() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
     let subscribe = |rpc: &mut RpcClient, event: &str| {
@@ -38,9 +33,8 @@ fn remote_hooks_attach_to_asynchronous_events_only() {
     let ok = subscribe(&mut rpc, "queue/changed");
     let id = ok["result"]["registration_id"].as_str().unwrap_or_else(|| panic!("{ok}")).to_owned();
     let gone = rpc.call_raw("registrations.release", json!({ "registration_id": id }), |_| json!(null));
-    assert_eq!(gone["result"]["removed"], json!(true), "{gone}");
-    rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    assert_eq!(gone["result"], json!({}), "{gone}");
+    rpc.shutdown_and_wait();
 }
 
 // The same distinction between delegation and a result is tested by dsh's remote-event protocol.
@@ -48,16 +42,12 @@ fn remote_hooks_attach_to_asynchronous_events_only() {
 fn request_build_requires_an_explicit_waterfall_reply() {
     for (answer, valid) in [(json!({"next": true}), true), (json!({}), false)] {
         let home = tempfile::tempdir().unwrap();
-        let mut child = mare_cmd()
-            .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut rpc = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+            .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
         let init = rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true}}), |_| json!(null));
         assert!(init["error"].is_null(), "{init}");
         let sub =
@@ -82,7 +72,6 @@ fn request_build_requires_an_explicit_waterfall_reply() {
         } else {
             assert!(prompt.to_string().contains("invalid_result"), "{prompt}");
         }
-        rpc.call_raw("shutdown", json!({}), |_| json!(null));
-        let _ = child.wait();
+        rpc.shutdown_and_wait();
     }
 }

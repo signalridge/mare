@@ -67,16 +67,12 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
     end }"#,
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
 
     let cmd_id = c.request("commands.run", json!({"line": "/c9-select"}));
@@ -201,8 +197,7 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
         && p["align"] == "left"
         && p["text"].as_str().is_some_and(|t| t.contains("stat"))));
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
@@ -241,17 +236,13 @@ fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
         format!("mare.setup {{ plugins = {{ ['provider-faux'] = {{ script_json = [=[{parent_script}]=] }} }} }}"),
     )
     .unwrap();
-    let mut process = mare_cmd()
-        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env_remove("MARE_FAUX_SCRIPT")
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(process.stdout.take().unwrap()), process.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     rpc.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected approval"));
     for (path, should_exist) in [("root-plain.txt", true), ("root-human.txt", true), ("child-human.txt", true)] {
         let mut approvals = 0;
@@ -264,9 +255,7 @@ fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
         assert_eq!(approvals, 1, "{path}: {response}");
         assert_eq!(home.path().join(path).exists(), should_exist, "{path}: {response}");
     }
-    drop(rpc);
-    let _ = process.kill();
-    let _ = process.wait();
+    rpc.kill_and_wait();
 }
 
 /// Ported from dsh `packages/sdk/client/tests/user-questions.spec.ts:34,40` and
@@ -316,36 +305,27 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
     .unwrap();
 
     // 1. Without `capabilities.ui`, `ui.editor` / `ui.questions` fail closed without hanging.
-    let mut child_nocap = mare_cmd()
+    let mut cmd_nocap = mare_cmd();
+    cmd_nocap
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut nocap =
-        RpcClient::new(BufReader::new(child_nocap.stdout.take().unwrap()), child_nocap.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut nocap = RpcClient::spawn_cmd(&mut cmd_nocap);
     nocap.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let nocap_res = nocap.call_raw("commands.run", json!({ "line": "/c9-nocap" }), |cb| {
         panic!("unexpected UI callback without capabilities.ui: {cb}")
     });
     assert!(nocap_res.get("error").is_none(), "{nocap_res}");
-    nocap.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child_nocap.wait();
+    nocap.shutdown_and_wait();
 
     // 2. With `capabilities.ui = true`, test `sel:close()` -> `ui.select.close` and Lua cancel -> `$/cancelRequest`.
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({ "capabilities": { "ui": true } }), |_| json!(null));
 
     let close_id = c.request("commands.run", json!({ "line": "/c9-close" }));
@@ -410,8 +390,7 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
     assert!(saw_cancel_req, "cancelling ui.select must send $/cancelRequest");
     assert!(cancel_notes.iter().any(|p| p["text"] == "c9-cancel:ok"), "{cancel_notes:?}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 /// SPEC §5.8.1 & §6.9 (C9-1): `sel:close()` and Lua cancel tokens emit `ui.select.close` /
@@ -499,16 +478,12 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
 
     let drive = |c: &mut RpcClient,
@@ -580,8 +555,7 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
         });
     assert!(dismiss_res.get("error").is_none(), "dismiss error: {dismiss_res}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 /// SPEC §5.8.1 & §6.9 (C9-1); adapted from dsh `user-questions.spec.ts:34`, Kimi Code
@@ -654,16 +628,12 @@ end }}"#
     .unwrap();
 
     // 1. No `capabilities.ui` over RPC -> immediate `(nil, "unavailable")` for all 5 UI calls.
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({"capabilities": {}}), |_| json!(null));
     let res = c.call_raw("commands.run", json!({"line": "/c9-probe-all"}), |req| {
         panic!("unexpected UI RPC request when capabilities.ui is false: {req}")
@@ -715,8 +685,7 @@ end }}"#
         }
     }
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 
     // 3. Headless `-p` without any UI responder also returns `(nil, "unavailable")` for all 5 calls.
     let faux_script = home.path().join("headless-script.json");
@@ -734,8 +703,7 @@ end }}"#
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_script)
         .current_dir(home.path())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(
         out.status.success(),
         "headless probe failed: stdout={} stderr={}",
@@ -783,16 +751,12 @@ end }}"#
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
 
     // 1. Host RPC error on confirm/questions must yield (nil, "unavailable").
@@ -821,8 +785,7 @@ end }}"#
             break;
         }
     }
-    drop(c);
-    let _ = child.wait();
+    c.wait_exit();
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "nil:unavailable:unavailable");
 }
 
@@ -901,22 +864,18 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
     c.call_raw("events.subscribe", json!({"include": ["interaction/*"]}), |_| json!(null));
 
     #[cfg(unix)]
     let mut peer = {
-        let sock = home.path().join(format!("state/peers/{}.sock", child.id()));
+        let sock = home.path().join(format!("state/peers/{}.sock", c.pid()));
         let stream = std::os::unix::net::UnixStream::connect(&sock).unwrap();
         let mut p = RpcClient::timed(BufReader::new(stream.try_clone().unwrap()), stream);
         // Even if peer requests `ui = true`, a peer connection never takes over UI or replies.
@@ -1008,8 +967,7 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
     let nocap = c.call_raw("commands.run", json!({"line": "/c9-int-nocap"}), |_| json!(null));
     assert!(nocap.get("error").is_none(), "nocap unavailable check failed: {nocap}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 /// SPEC §6.9 & fable-v2 §1.8 (C9-2): `ui.print` emits lossy/ignorable `ui/print` without
@@ -1038,16 +996,12 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
 
     let listed = c.call_raw("events.list", json!({}), |_| json!(null));
@@ -1104,8 +1058,7 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
     assert!(!entries_str.contains("Temp Card"), "temporary card leaked into session.list_items: {entries_str}");
     assert!(!entries_str.contains("ephemeral-banner"), "ui.print leaked into session.list_items: {entries_str}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 /// SPEC §6.9 & §5.8.3 (C9-2): interrupted/dropped waits still pair `interaction/requested` and

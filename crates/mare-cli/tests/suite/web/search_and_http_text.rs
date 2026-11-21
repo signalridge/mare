@@ -243,15 +243,11 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     std::fs::create_dir_all(home.path().join("config")).unwrap();
     std::fs::write(home.path().join("config/init.lua"), r#"mare.plugin("web-fetch-http", { enabled = false })"#)
         .unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
         .env("MARE_HOME", home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
     let init_no_cb = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": false } }), |_| json!(null));
     let methods = init_no_cb["result"]["capabilities"]["methods"].as_array().unwrap();
@@ -341,17 +337,16 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     assert_eq!(cancel_reply["error"]["data"]["code"], json!("cancelled"), "{cancel_reply}");
 
     assert_eq!(
-        rpc.call_raw("registrations.release", json!({ "registration_id": fetch_reg_id }), |_| json!(null))["result"]["removed"],
-        true
+        rpc.call_raw("registrations.release", json!({ "registration_id": fetch_reg_id }), |_| json!(null))["result"],
+        json!({})
     );
     assert_eq!(
         rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"]["data"],
         json!([])
     );
 
-    assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
+    rpc.wait_exit();
 }
 
 #[tokio::test]
@@ -486,15 +481,11 @@ async fn web_rpc_builtin_http_text_works_by_default() {
     server.route("/page", vec![resp_with(200, "text/html; charset=utf-8", "<h1>Hello</h1><p>World</p>")]);
 
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
         .env("MARE_HOME", home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
     let _init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let providers = rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
@@ -511,9 +502,8 @@ async fn web_rpc_builtin_http_text_works_by_default() {
     let err_msg = blocked["error"]["message"].as_str().unwrap_or("");
     assert!(err_msg.contains("WEB_BLOCKED_URL"), "{blocked}");
 
-    assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
+    rpc.wait_exit();
 }
 
 #[test]
@@ -523,15 +513,9 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
     std::fs::create_dir_all(home.join("config")).unwrap();
     std::fs::write(home.join("config/init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--yolo", "--no-session", "--rpc"])
-        .env("MARE_HOME", &home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut cmd = mare_cmd();
+    cmd.args(["--yolo", "--no-session", "--rpc"]).env("MARE_HOME", &home).stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in ["web.list_providers", "web.search", "web.fetch"] {
@@ -567,8 +551,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
     let missing_search = c.call_raw("web.search", json!({ "queries": ["hello"] }), |_| json!(null));
     assert_eq!(missing_search["error"]["data"]["code"], json!("unavailable"), "{missing_search}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 
     // Case 1: without peer.allow granting `web.*`, a real PeerClient on the UNIX socket is refused.
     {
@@ -630,7 +613,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
         std::fs::create_dir_all(peer_home.join("config/plugins/web-err-probe")).unwrap();
         std::fs::write(
             peer_home.join("config/init.lua"),
-            r#"mare.setup { model = "faux/echo", peer = { allow = { "web.*", "registrations.release", "services.call" } } }"#,
+            r#"mare.setup { model = "faux/echo", peer = { allow = { "web.*", "registrations.release" } } }"#,
         )
         .unwrap();
         std::fs::write(
@@ -678,11 +661,8 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
             "WEB_INVALID_RESULT must map to invalid_result: {inv_res}"
         );
 
-        let svc_err = host.call_err(
-            "services.call",
-            json!({ "service": "web", "method": "fetch", "arguments": { "url": "http://93.184.216.34/plain" } }),
-        );
-        assert_eq!(host.approvals.len(), 1, "services.call web.fetch must ask primary approval: {svc_err}");
+        let svc_err = host.call_err("web.fetch", json!({ "url": "http://93.184.216.34/plain" }));
+        assert_eq!(host.approvals.len(), 1, "web.fetch must ask primary approval: {svc_err}");
         assert!(svc_err["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"), "{svc_err}");
 
         let mut peer = crate::common::rpc::PeerClient::connect(&peer_home, host.pid());
@@ -704,7 +684,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
             "peer registration missing from web.list_providers: {listed}"
         );
         let unreg = peer.call("registrations.release", json!({ "registration_id": peer_reg_id }));
-        assert!(unreg.get("error").is_none(), "permitted peer must unregister its provider: {unreg}");
+        assert_eq!(unreg["result"], json!({}), "permitted peer must release its provider: {unreg}");
 
         let peer_ro_local = peer.call("web.fetch", json!({ "url": "http://127.0.0.1:1/plain" }));
         assert!(
@@ -792,7 +772,7 @@ mare.setup { model = "faux/echo", peer = { allow = { "web.*", "registrations.rel
         "{over_cap}"
     );
     for reg_id in limit_regs {
-        assert_eq!(host.call("registrations.release", json!({ "registration_id": reg_id }))["removed"], json!(true));
+        assert_eq!(host.call("registrations.release", json!({ "registration_id": reg_id })), json!({}));
     }
 
     // 3. Callback timeout -> timed_out (`WEB_CALLBACK_TIMEOUT`).
@@ -809,10 +789,7 @@ mare.setup { model = "faux/echo", peer = { allow = { "web.*", "registrations.rel
     assert_eq!(to_err["data"]["code"], json!("timed_out"), "{to_err}");
     assert!(to_err["message"].as_str().unwrap_or("").contains("WEB_CALLBACK_TIMEOUT"), "{to_err}");
     let to_reg_id = reg_to["result"]["registration_id"].as_str().expect("registration_id");
-    assert_eq!(
-        peer_to.call("registrations.release", json!({ "registration_id": to_reg_id }))["result"]["removed"],
-        json!(true)
-    );
+    assert_eq!(peer_to.call("registrations.release", json!({ "registration_id": to_reg_id }))["result"], json!({}));
     drop(peer_to);
 
     // 4. Client disconnect while callback.call is in flight -> unavailable (`WEB_CALLBACK_DISCONNECTED`).

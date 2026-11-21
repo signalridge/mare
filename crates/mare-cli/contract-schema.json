@@ -1113,6 +1113,33 @@
       "type": "object"
     }
   },
+  "fs.watch": {
+    "description": "Watch a workspace path for policy-filtered filesystem changes (emits `fs/changed`; release via `registrations.release`).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
   "fs.write": {
     "description": "Write base64 bytes to a file within writable sandbox roots and protected-path exclusions.",
     "params": {

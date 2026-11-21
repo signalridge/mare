@@ -74,6 +74,14 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                                     let text = msg["params"]["arguments"]["text"].as_str().unwrap_or("");
                                     json!({ "text": text.replace("RAW", "CLEAN") })
                                 }
+                                "entry.render" => {
+                                    let expanded = msg["params"]["arguments"]["expanded"].as_bool().unwrap_or(false);
+                                    json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
+                                }
+                                "markdown.transform" => {
+                                    let text = msg["params"]["arguments"]["text"].as_str().unwrap_or("");
+                                    json!({ "text": text.replace("RAW", "CLEAN") })
+                                }
                                 _ => json!(null),
                             },
                             _ => json!(null),
@@ -183,10 +191,16 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                             if let Some(cb_method) = msg.get("method").and_then(|v| v.as_str())
                                 && let Some(cb_id) = msg.get("id")
                             {
-                                callbacks.push(cb_method.to_string());
+                                let cb_label = match cb_method {
+                                    "callback.call" => {
+                                        let cb_name = msg["params"]["callback"].as_str().unwrap_or("");
+                                        format!("callback.call:{cb_name}")
+                                    }
+                                    _ => cb_method.to_string(),
+                                };
+                                callbacks.push(cb_label);
                                 let result = match cb_method {
                                     "callback.call" if msg["params"]["callback"] == "render" => {
-                                        callbacks.push("callback.call:render".to_string());
                                         let expanded =
                                             msg["params"]["arguments"]["expanded"].as_bool().unwrap_or(false);
                                         json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
@@ -553,7 +567,7 @@ async fn rpc_render_null_malformed_secret_projection_release_and_disconnect() {
             while !(rel_done && app_done && saw_cancel) {
                 let msg = rpc_read(&mut cr).await;
                 if msg.get("id").and_then(|v| v.as_u64()) == Some(13) {
-                    assert_eq!(msg["result"]["removed"], true, "{msg}");
+                    assert_eq!(msg["result"], json!({}), "{msg}");
                     rel_done = true;
                 } else if msg.get("id").and_then(|v| v.as_u64()) == Some(12) {
                     assert_eq!(msg["error"]["data"]["code"], "cancelled", "{msg}");

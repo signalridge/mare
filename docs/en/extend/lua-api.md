@@ -180,6 +180,7 @@ Defined in `types/mare/services/fs.gen.lua`.
 | `ctx.fs:list(path)` | List directory entries filtered by the active sandbox read policy. |
 | `ctx.fs:read(path, opts)` | Read a file as base64, bounded by active sandbox policy and optional max_bytes. |
 | `ctx.fs:stat(path)` | Inspect file metadata within the active sandbox read policy. |
+| `ctx.fs:watch(path)` | Watch a workspace path for policy-filtered filesystem changes (emits `fs/changed`; release via `registrations.release`). |
 | `ctx.fs:write(path, data_base64, opts)` | Write base64 bytes to a file within writable sandbox roots and protected-path exclusions. |
 
 ## ctx.hooks
@@ -843,6 +844,7 @@ Defined in `types/mare/fs.lua`.
 | `mare.fs.list(p, opts)` |  |
 | `mare.fs.walk(dir, opts)` |  |
 | `mare.fs.index(dir, opts)` | An incrementally maintained, gitignore-aware file list (the `@` completion index). |
+| `mare.fs.watch(path, on_change)` | Watch `path` for policy-filtered filesystem changes, invoking `on_change({ changed_paths, truncated })`. |
 
 ## mare.http
 

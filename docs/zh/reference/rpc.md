@@ -237,7 +237,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | `session_id` | `string \| null` |  |  |
 | `instructions` | `string \| null` |  |  |
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### config
 
@@ -301,7 +301,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### fs
 
@@ -348,24 +348,17 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `nlink` | `integer` |  |  |
 | `size` | `integer` | 是 |  |
 
-#### `fs.unwatch`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `watchId` | `string` | 是 |  |
-
-结果: `FsUnwatchResult`
-
 #### `fs.watch`
-
-Connection-scoped policy-filtered file/tree watch (emits `fs/changed` notifications; cleaned up on disconnect).
-Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `path` | `string` | 是 |  |
 
-结果: `FsWatchResult`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
 
 #### `fs.write`
 
@@ -404,7 +397,7 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"callbacks": false, "ui": false, "approvals": false, "elicitation": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -766,7 +759,7 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 | `session_id` | `string \| null` |  |  |
 | `values` | `object` | 是 | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### peer
 
@@ -896,14 +889,6 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 
 结果: `ProviderRegistration`
 
-#### `providers.unregister`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-
-结果: `ProviderUnregisterResult`
-
 ### query
 
 #### `query.call`
@@ -945,16 +930,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 ### services
 
-#### `services.call`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `service` | `string` | 是 |  |
-| `method` | `string` | 是 |  |
-| `arguments` | `any` |  | (default `{}`) |
-
-结果: `any`
-
 #### `services.list`
 
 无参数。
@@ -972,14 +947,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `session_id` | `string \| null` |  |  |
 
 结果: `Registration`
-
-#### `services.unregister`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-
-结果: `UnregisterResult`
 
 ### session
 
@@ -1296,7 +1263,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 无参数。
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### spill
 
@@ -1408,7 +1375,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### subagent
 
@@ -1744,16 +1711,6 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `session_id` | `string \| null` |  |  |
 
 结果: `ToolsRegisterResult`
-
-#### `tools.unregister`
-
-`tools.unregister` (host → mare)
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `ids` | `string[]` | 是 |  |
-
-结果: `ToolsUnregisterResult`
 
 ### ui
 
@@ -2143,22 +2100,6 @@ An event stream is incomplete and this connection will close.
 | `id` | `RequestId` | 是 |  |
 | `partial` | `any` | 是 |  |
 
-### `provider.stream_delta`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `streamId` | `string` | 是 |  |
-| `event` | `any` | 是 |  |
-
-### `tool.update`
-
-`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `callId` | `string` | 是 | Active `tool.call` identifier from [`ToolCallParams::call_id`]. |
-| `partial` | `ToolUpdatePartial` | 是 | Incremental update payload matching `tctx.update(partial)` / `agent/tool-update` (for example `{"output": "..."}`). |
-
 ## 回调（mare → 客户端的请求）
 
 ### `approval.request`
@@ -2199,6 +2140,7 @@ checked against its result schema.
 | `session_id` | `string \| null` |  |  |
 | `turn_id` | `string \| null` |  |  |
 | `call_id` | `string \| null` |  |  |
+| `caller_id` | `string \| null` |  |  |
 | `arguments` | `any` | 是 |  |
 
 结果: `any`
@@ -2219,44 +2161,6 @@ checked against its result schema.
 | `_meta` | `any` |  |  |
 
 结果: `McpElicitationResult`
-
-### `provider.stream`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `registrationId` | `string` | 是 |  |
-| `provider` | `string` | 是 |  |
-| `streamId` | `string` | 是 |  |
-| `request` | `any` | 是 |  |
-
-结果: `object`
-
-### `service.call`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `registration_id` | `string` | 是 |  |
-| `service` | `string` | 是 |  |
-| `method` | `string` | 是 |  |
-| `arguments` | `any` | 是 |  |
-| `caller_id` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
-| `session_id` | `string \| null` |  | The session a session-scoped call is bound to. |
-
-结果: `any`
-
-### `tool.call`
-
-`tool.call` (mare → host)
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `name` | `string` | 是 |  |
-| `callId` | `string` | 是 |  |
-| `arguments` | `any` |  |  |
-| `idempotencyKey` | `string \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-
-结果: `ToolCallResult`
 
 ### `ui.confirm`
 

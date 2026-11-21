@@ -237,7 +237,7 @@ Result:
 | `session_id` | `string \| null` |  |  |
 | `instructions` | `string \| null` |  |  |
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### config
 
@@ -301,7 +301,7 @@ Result: `FlagsListResult`
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### fs
 
@@ -348,24 +348,17 @@ Result:
 | `nlink` | `integer` |  |  |
 | `size` | `integer` | yes |  |
 
-#### `fs.unwatch`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `watchId` | `string` | yes |  |
-
-Result: `FsUnwatchResult`
-
 #### `fs.watch`
-
-Connection-scoped policy-filtered file/tree watch (emits `fs/changed` notifications; cleaned up on disconnect).
-Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `path` | `string` | yes |  |
 
-Result: `FsWatchResult`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
 
 #### `fs.write`
 
@@ -404,7 +397,7 @@ Result:
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"callbacks": false, "ui": false, "approvals": false, "elicitation": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -766,7 +759,7 @@ Result: `object`
 | `session_id` | `string \| null` |  |  |
 | `values` | `object` | yes | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### peer
 
@@ -896,14 +889,6 @@ Result: `TryPromptResult`
 
 Result: `ProviderRegistration`
 
-#### `providers.unregister`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-
-Result: `ProviderUnregisterResult`
-
 ### query
 
 #### `query.call`
@@ -945,16 +930,6 @@ Result: `ReleaseResult`
 
 ### services
 
-#### `services.call`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `service` | `string` | yes |  |
-| `method` | `string` | yes |  |
-| `arguments` | `any` |  | (default `{}`) |
-
-Result: `any`
-
 #### `services.list`
 
 No parameters.
@@ -972,14 +947,6 @@ Result: `Array_of_ServiceInfo`
 | `session_id` | `string \| null` |  |  |
 
 Result: `Registration`
-
-#### `services.unregister`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-
-Result: `UnregisterResult`
 
 ### session
 
@@ -1296,7 +1263,7 @@ Result: `mare.Session`
 
 No parameters.
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### spill
 
@@ -1408,7 +1375,7 @@ Result: `mare.Status`
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### subagent
 
@@ -1744,16 +1711,6 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `session_id` | `string \| null` |  |  |
 
 Result: `ToolsRegisterResult`
-
-#### `tools.unregister`
-
-`tools.unregister` (host → mare)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `ids` | `string[]` | yes |  |
-
-Result: `ToolsUnregisterResult`
 
 ### ui
 
@@ -2143,22 +2100,6 @@ An event stream is incomplete and this connection will close.
 | `id` | `RequestId` | yes |  |
 | `partial` | `any` | yes |  |
 
-### `provider.stream_delta`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `streamId` | `string` | yes |  |
-| `event` | `any` | yes |  |
-
-### `tool.update`
-
-`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `callId` | `string` | yes | Active `tool.call` identifier from [`ToolCallParams::call_id`]. |
-| `partial` | `ToolUpdatePartial` | yes | Incremental update payload matching `tctx.update(partial)` / `agent/tool-update` (for example `{"output": "..."}`). |
-
 ## Callbacks (mare → client requests)
 
 ### `approval.request`
@@ -2199,6 +2140,7 @@ checked against its result schema.
 | `session_id` | `string \| null` |  |  |
 | `turn_id` | `string \| null` |  |  |
 | `call_id` | `string \| null` |  |  |
+| `caller_id` | `string \| null` |  |  |
 | `arguments` | `any` | yes |  |
 
 Result: `any`
@@ -2219,44 +2161,6 @@ Result: `any`
 | `_meta` | `any` |  |  |
 
 Result: `McpElicitationResult`
-
-### `provider.stream`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `registrationId` | `string` | yes |  |
-| `provider` | `string` | yes |  |
-| `streamId` | `string` | yes |  |
-| `request` | `any` | yes |  |
-
-Result: `object`
-
-### `service.call`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `registration_id` | `string` | yes |  |
-| `service` | `string` | yes |  |
-| `method` | `string` | yes |  |
-| `arguments` | `any` | yes |  |
-| `caller_id` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
-| `session_id` | `string \| null` |  | The session a session-scoped call is bound to. |
-
-Result: `any`
-
-### `tool.call`
-
-`tool.call` (mare → host)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `name` | `string` | yes |  |
-| `callId` | `string` | yes |  |
-| `arguments` | `any` |  |  |
-| `idempotencyKey` | `string \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-
-Result: `ToolCallResult`
 
 ### `ui.confirm`
 

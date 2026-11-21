@@ -1,6 +1,5 @@
 //! Integration coverage for C7 session & event query (`mare.store.*` + `--rpc` `session.*`).
 
-use std::io::BufReader;
 use std::process::Stdio;
 
 use super::*;
@@ -247,17 +246,13 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     let faux_path = home.path().join("faux.json");
     std::fs::write(&faux_path, json!([{ "text": "live-rpc-reply-marker" }]).to_string()).unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)
         .current_dir(&work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
 
     let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init["result"]["protocolVersion"].is_string(), "{init}");
@@ -383,8 +378,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert_eq!(live_hits.len(), 1, "live RPC session should be searchable while journal is active: {live_res}");
     assert_eq!(live_hits[0]["availability"], "live");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
@@ -465,16 +459,12 @@ return {
         ],
     );
 
-    let mut child = mare_cmd()
-        .args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
         .env("MARE_HOME", &home)
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::inherit());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
 
     c.call_raw("initialize", json!({}), |_| json!(null));
 
@@ -535,8 +525,7 @@ return {
     c.call_raw("commands.run", json!({ "line": "/probe-register" }), |_| json!(null));
     assert!(listed(&mut c, "probe-late"), "a command registers a provider");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
@@ -573,16 +562,12 @@ return {
     let script = dir.path().join("faux.json");
     std::fs::write(&script, "[]").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
         .env("MARE_HOME", &home)
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
     let providers = c.call_raw("query.providers", json!({}), |_| json!(null));
@@ -614,11 +599,10 @@ return {
     assert_eq!(p2["result"]["data"], json!(["two"]), "{p2}");
     assert!(p2["result"].get("next_cursor").is_none(), "{p2}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
-fn spawn_query_probe_rpc(dir: &std::path::Path, plugin_source: &str) -> (std::process::Child, RpcClient) {
+fn spawn_query_probe_rpc(dir: &std::path::Path, plugin_source: &str) -> RpcClient {
     let home = dir.join("home");
     let work = dir.join("work");
     let plug = home.join("config/plugins/query-rpc-probe");
@@ -629,24 +613,20 @@ fn spawn_query_probe_rpc(dir: &std::path::Path, plugin_source: &str) -> (std::pr
     std::fs::write(&script, "[]").unwrap();
     std::fs::write(home.join("config/init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
         .env("MARE_HOME", &home)
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::inherit());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    (child, c)
+    c
 }
 
 #[test]
 fn remote_query_call_cancel_cancels_provider_token_and_clears_active() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut child, mut c) = spawn_query_probe_rpc(
+    let mut c = spawn_query_probe_rpc(
         dir.path(),
         r#"
 return {
@@ -700,14 +680,13 @@ return {
     assert_eq!(inspect["result"]["was_cancelled"], json!(true), "{inspect}");
     assert_eq!(inspect["result"]["active_cleared"], json!(true), "{inspect}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
 fn remote_query_call_returns_provider_changed_when_unregistered_mid_call() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut child, mut c) = spawn_query_probe_rpc(
+    let mut c = spawn_query_probe_rpc(
         dir.path(),
         r#"
 return {
@@ -765,8 +744,7 @@ return {
         c.call_raw("query.call", json!({ "operation": "probe.inspect_drop", "arguments": {} }), |_| json!(null));
     assert_eq!(inspect["result"]["saw_drop_cancel"], json!(true), "{inspect}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 // Reproduces mare-plugins tests/session-search-rpc.py:152-161: filesystem writes and network
@@ -775,7 +753,7 @@ return {
 #[test]
 fn query_call_sandbox_denials_surface_as_coded_denied_errors() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut child, mut c) = spawn_query_probe_rpc(
+    let mut c = spawn_query_probe_rpc(
         dir.path(),
         r#"
 return {
@@ -812,8 +790,7 @@ return {
     }
     assert!(!forbidden.exists(), "forbidden write must not create file");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
@@ -865,17 +842,13 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
     let faux_path = home.path().join("faux.json");
     std::fs::write(&faux_path, "[]").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)
         .current_dir(&work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
 
     let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let advertised: Vec<&str> =
@@ -922,12 +895,11 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
     assert_eq!(got["result"]["session_id"], "b18b-child", "{got}");
     assert_eq!(got["result"]["neighbors"].as_array().unwrap().len(), 1, "{got}");
 
-    let via_services = c.call_raw(
-        "services.call",
-        json!({ "service": "session", "method": "search_items", "arguments": { "session_id": "b18b-child", "query": "b18b oversize" } }),
-        |_| json!(null),
-    );
-    let large_id = via_services["result"]["hits"][0]["event_id"].as_str().unwrap().to_string();
+    let via_direct =
+        c.call_raw("session.search_items", json!({ "session_id": "b18b-child", "query": "b18b oversize" }), |_| {
+            json!(null)
+        });
+    let large_id = via_direct["result"]["hits"][0]["event_id"].as_str().unwrap().to_string();
     let chunked =
         c.call_raw("session.get_item", json!({ "item_id": large_id, "offset": 0, "max_bytes": 1024 }), |_| json!(null));
     assert!(chunked["result"]["chunk"].is_string(), "{chunked}");
@@ -990,8 +962,7 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
     assert_ne!(stale_trace["error"]["code"], -32603, "{stale_trace}");
     assert_eq!(stale_trace["error"]["data"]["code"], "stale_session", "{stale_trace}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[tokio::test]

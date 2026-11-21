@@ -181,7 +181,7 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
             &h,
             r#"
             assert(#A:messages() == 0, "custom entries must never enter model context")
-            assert(#ENTRY_EVENTS == 3, "expected 3 session/entry events")
+            assert(#ENTRY_EVENTS == 3, "expected 3 item/completed custom entry events")
             local r = A:prompt("only-user-prompt")
             assert(not r.error, tostring(r.error))
             return S:info().path, r.text
@@ -382,18 +382,14 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
             .to_string(),
         )
         .unwrap();
-        let mut child = mare_cmd()
-            .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
             .env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &rpc_script)
             .current_dir(&env.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut rpc = RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "tools": true } }), |_| {
+            .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+        let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }), |_| {
             json!(null)
         });
         assert!(init["error"].is_null(), "{init}");
@@ -408,7 +404,9 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
         let prompt_id = json!(rpc.request("prompt", json!({ "text": "go", "wait": true })));
         let tool_cb = loop {
             let m = rpc.read();
-            if m.get("method").and_then(Value::as_str) == Some("tool.call") {
+            if m.get("method").and_then(Value::as_str) == Some("callback.call")
+                && m["params"].get("callback").and_then(Value::as_str) == Some("execute")
+            {
                 break m;
             }
         };
@@ -438,8 +436,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
         };
         assert_eq!(prompt_resp["result"]["result"]["text"], "echo: rpc-steer-note", "{prompt_resp}");
 
-        let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
-        let _ = child.wait();
+        rpc.shutdown_and_wait();
     })
     .await;
 }

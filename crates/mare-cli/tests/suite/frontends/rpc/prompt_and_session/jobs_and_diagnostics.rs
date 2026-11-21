@@ -30,27 +30,22 @@ fn primary_rpc_prompt_resets_jobs_max_wakeups() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        cmd.process_group(0);
-    }
-    let mut child = cmd.spawn().unwrap();
-    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut c = RpcClient::timed(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     c.call_raw("events.subscribe", json!({ "include": ["turn/completed", "notice", "turn/started"] }), |_| json!(null));
 
     let p1 = c.call_raw("prompt", json!({ "text": "start 1", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
-    wait_end(&mut c, &mut child, "woke-1", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
+    wait_end(&mut c, &mut child.0, "woke-1", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
 
     // Exhausted max_wakeups=1; a second primary RPC prompt must reset the counter.
     let p2 = c.call_raw("prompt", json!({ "text": "start 2", "wait": true }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
-    wait_end(&mut c, &mut child, "woke-2", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
+    wait_end(&mut c, &mut child.0, "woke-2", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
 
     c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    let _ = child.wait_timeout(std::time::Duration::from_secs(30));
 }
 
 fn read_stderr_bounded(mut err: std::process::ChildStderr, timeout: std::time::Duration) -> String {
@@ -168,21 +163,19 @@ fn wait_end(
 #[cfg(unix)]
 #[test]
 fn wait_end_times_out_and_kills_hung_child_before_collecting_diagnostics() {
-    let mut child = std::process::Command::new("sh")
-        .args(["-c", "echo hung-diag >&2; exec sleep 60"])
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "echo hung-diag >&2; exec sleep 60"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let pid = child.id();
-    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut c = RpcClient::timed(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let res = wait_end(&mut c, &mut child, "woke-1", std::time::Duration::from_millis(200));
-        let exited = child.try_wait().map(|s| s.is_some()).unwrap_or(false);
-        let _ = child.kill();
-        let _ = child.wait();
+        let res = wait_end(&mut c, &mut child.0, "woke-1", std::time::Duration::from_millis(200));
+        let exited = child.0.try_wait().map(|s| s.is_some()).unwrap_or(false);
+        drop(child);
         let _ = tx.send((res, exited));
     });
     match rx.recv_timeout(std::time::Duration::from_secs(2)) {
@@ -228,7 +221,7 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .process_group(0);
-    let mut child = cmd.spawn().unwrap();
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let pid = child.id();
     let guard = PgGuard(pid);
     let desc_pid: libc::pid_t = {
@@ -244,13 +237,12 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     };
-    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut c = RpcClient::timed(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let res = wait_end(&mut c, &mut child, "woke-1", std::time::Duration::from_millis(200));
-        let exited = child.try_wait().map(|s| s.is_some()).unwrap_or(false);
-        let _ = child.kill();
-        let _ = child.wait();
+        let res = wait_end(&mut c, &mut child.0, "woke-1", std::time::Duration::from_millis(200));
+        let exited = child.0.try_wait().map(|s| s.is_some()).unwrap_or(false);
+        drop(child);
         let _ = tx.send((res, exited));
     });
     match rx.recv_timeout(std::time::Duration::from_secs(2)) {

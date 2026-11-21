@@ -476,7 +476,6 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
 /// and `cycleable` arrives as true and as false.
 #[test]
 fn c11_get_model_by_ref_over_real_rpc() {
-    use std::io::BufReader;
     use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
@@ -500,16 +499,12 @@ fn c11_get_model_by_ref_over_real_rpc() {
         "#,
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "probe/ready-model"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "probe/ready-model"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let session = init["result"]["session_id"].clone();
     assert!(session.is_string(), "{init}");
@@ -542,8 +537,7 @@ fn c11_get_model_by_ref_over_real_rpc() {
     assert_eq!(get(&mut rpc, json!({ "session_id": session }))["ref"], "probe/ready-model", "selection unchanged");
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown["error"].is_null(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
 }
 
 /// Real RPC (`mare --rpc`, no `capabilities.ui`): `llm.login` without an explicit key fails closed
@@ -551,7 +545,6 @@ fn c11_get_model_by_ref_over_real_rpc() {
 /// adapter.
 #[test]
 fn c11_headless_login_and_usage_over_real_rpc() {
-    use std::io::BufReader;
     use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
@@ -571,16 +564,12 @@ fn c11_headless_login_and_usage_over_real_rpc() {
         "#,
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let session = init["result"]["session_id"].clone();
     assert!(session.is_string(), "{init}");
@@ -598,8 +587,7 @@ fn c11_headless_login_and_usage_over_real_rpc() {
 
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown["error"].is_null(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
 
     // Also verify `rate_limits` projection over JSON-RPC when `llm/rate-limits` arrives from root.
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {

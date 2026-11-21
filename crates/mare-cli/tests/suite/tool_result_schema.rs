@@ -1,7 +1,6 @@
 //! Shared positive and negative tests for `item/completed` (`item.type == "tool_call"`) across
 //! Rust validation, `schema.json`, Lua kernel payloads, headless `--json`, and `--rpc`.
 
-use std::io::BufReader;
 use std::process::Stdio;
 
 use crate::common::*;
@@ -51,8 +50,7 @@ fn headless_json_tool_result_satisfies_typed_schema_and_id_correspondence() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let catalog = mare_protocol::schema();
@@ -87,17 +85,13 @@ fn rpc_tool_result_satisfies_typed_schema_and_id_correspondence() {
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({}), |_| json!(null));
     c.call_raw("events.subscribe", json!({"include": ["item/completed"]}), |_| json!(null));
 
@@ -122,9 +116,7 @@ fn rpc_tool_result_satisfies_typed_schema_and_id_correspondence() {
     assert_eq!(results.len(), 2, "{results:?}");
     assert_eq!(results[0]["result_status"], "success");
     assert_eq!(results[1]["result_status"], "error");
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    drop(c);
-    assert!(child.wait().unwrap().success());
+    c.shutdown_and_wait();
 }
 
 #[test]
@@ -196,8 +188,7 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(!out.status.success(), "{label}: headless unexpectedly succeeded");
         let lines: Vec<Value> =
             String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -205,17 +196,13 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
         assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0, "{label}: {lines:?}");
 
         // RPC --rpc fails the stream cleanly with stream.failed.
-        let mut child = mare_cmd()
-            .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+            .stderr(Stdio::null());
+        let mut c = RpcClient::spawn_cmd(&mut cmd);
         c.call_raw("initialize", json!({}), |_| json!(null));
         c.call_raw("events.subscribe", json!({"include": ["item/completed"]}), |_| json!(null));
         let prompt = c.request("prompt", json!({"text": "go", "wait": true}));
@@ -230,7 +217,6 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
                 break;
             }
         }
-        drop(c);
-        let _ = child.wait();
+        c.kill_and_wait();
     }
 }

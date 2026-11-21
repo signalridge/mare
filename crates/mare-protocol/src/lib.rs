@@ -9,10 +9,10 @@
 //!
 //! Directions:
 //! * host → mare requests: [`methods`] (`initialize`, `session.*`, `prompt`, …)
-//! * host → mare notifications: `tool.update` ([`ToolUpdateParams`])
+//! * host → mare notifications: `callback.update` ([`CallbackUpdateParams`])
 //! * mare → host notifications: `event` ([`EventParams`], identical to `mare -p --json` lines)
 //!   `ui.notify` and `status/changed` ([`StatusParams`], the unified agent state, SPEC §5.10)
-//! * mare → host requests (callbacks): `callback.call`, `tool.call`, `approval.request`,
+//! * mare → host requests (callbacks): `callback.call`, `approval.request`,
 //!   `ui.select`, `ui.input`, `ui.confirm` — only sent when the host declared the capability in
 //!   `initialize`.
 
@@ -58,8 +58,8 @@ pub mod tools;
 pub use registrations::*;
 
 pub use tools::{
-    ToolCallParams, ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdateParams, ToolUpdatePartial,
-    ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams, ToolsUnregisterResult,
+    ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdatePartial, ToolsRegisterParams,
+    ToolsRegisterResult,
 };
 /// Typed option and config introspection payloads (`options.get`, `options.set`, `config.describe`).
 pub mod options;
@@ -73,7 +73,7 @@ pub mod services;
 
 mod admission;
 pub use admission::{TryPromptOptions, TryPromptParams, TryPromptResult};
-pub use fs_proc::{FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult};
+pub use fs_proc::FsChangedNotification;
 
 /// Structured agent run outcomes.
 pub mod outcome;
@@ -338,10 +338,7 @@ impl Message {
 pub mod methods {
     pub const INITIALIZE: &str = "initialize";
     pub const SERVICES_LIST: &str = "services.list";
-    pub const SERVICES_CALL: &str = "services.call";
     pub const SERVICES_REGISTER: &str = "services.register";
-    pub const SERVICES_UNREGISTER: &str = "services.unregister";
-    pub const SERVICE_CALL: &str = "service.call";
     /// Release one registration returned to this connection (`{registration_id}`).
     pub const REGISTRATIONS_RELEASE: &str = "registrations.release";
     /// server → client: invoke one contract callback the client implements (D11, SPEC 5.8.1 "回调")
@@ -349,9 +346,6 @@ pub mod methods {
     /// client → server notification: partial update for an in-flight `callback.call` (A7-1a, SPEC 5.8.1)
     pub const CALLBACK_UPDATE: &str = "callback.update";
     pub const PROVIDERS_REGISTER: &str = "providers.register";
-    pub const PROVIDERS_UNREGISTER: &str = "providers.unregister";
-    pub const PROVIDER_STREAM: &str = "provider.stream";
-    pub const PROVIDER_STREAM_DELTA: &str = "provider.stream_delta";
     pub const WORKSPACE_GET: &str = "workspace.get";
     pub const WORKSPACE_SET_TRUST: &str = "workspace.set_trust";
     pub const PROMPT: &str = "prompt";
@@ -370,7 +364,6 @@ pub mod methods {
     pub const EVENTS_LIST: &str = "events.list";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const TOOLS_REGISTER: &str = "tools.register";
-    pub const TOOLS_UNREGISTER: &str = "tools.unregister";
     /// available models and the current one (pi `get_available_models`)
     pub const MODELS_LIST: &str = "models.list";
     /// list registered extension CLI flags and their resolved values
@@ -381,13 +374,9 @@ pub mod methods {
     pub const PEER_INFO: &str = "peer.info";
     /// peer socket: the only entry point for messages from other sessions
     pub const PEER_MESSAGE: &str = "peer.message";
-    /// policy-constrained filesystem watch operations
-    pub const FS_WATCH: &str = "fs.watch";
-    pub const FS_UNWATCH: &str = "fs.unwatch";
     pub const UI_SELECT_HIGHLIGHT: &str = "ui.select.highlight";
 
     /// host → mare notifications
-    pub const TOOL_UPDATE: &str = "tool.update";
     pub const MARKDOWN_CHANGED: &str = "ui.markdown_changed";
 
     /// mare → host notifications
@@ -410,7 +399,6 @@ pub mod methods {
     pub const FS_CHANGED: &str = "fs/changed";
 
     /// mare → host requests (callbacks)
-    pub const TOOL_CALL: &str = "tool.call";
     /// typed approval request (Codex `item/*/requestApproval`, dsh `approval/request`)
     pub const APPROVAL_REQUEST: &str = "approval.request";
     /// MCP server elicitation request (primary connection only)
@@ -458,18 +446,9 @@ pub struct ClientInfo {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientCapabilities {
-    /// host answers `service.call` for explicitly registered JSON service providers
-    #[serde(default)]
-    pub services: bool,
-    /// host answers `callback.call` for contract callbacks it implements
+    /// host answers `callback.call` for contract callbacks, providers, tools, services, web, and renderers it registers
     #[serde(default)]
     pub callbacks: bool,
-    /// host answers `provider.stream` for providers it registers
-    #[serde(default)]
-    pub providers: bool,
-    /// host answers `tool.call` for tools it registers
-    #[serde(default)]
-    pub tools: bool,
     /// host answers `ui.select` / `ui.input` / `ui.confirm` and shows `ui.notify`
     #[serde(default)]
     pub ui: bool,
@@ -644,12 +623,15 @@ pub struct AbortParams {
     pub request_id: Option<String>,
 }
 
+/// Empty object result for side-effect methods with no resource payload (`{}`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct OkResult {
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
+pub struct EmptyResult {}
+
+/// Uniform registration result (`{ registration_id }`) for `registrations.release`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegistrationResult {
+    pub registration_id: String,
 }
 
 /// Complete durable input transferred back to an RPC caller by cancellation.

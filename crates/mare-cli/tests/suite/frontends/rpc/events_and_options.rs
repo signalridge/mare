@@ -22,17 +22,13 @@ fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
     .unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "stream continues past drop" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({}), |_| json!(null));
     c.call_raw("events.subscribe", json!({"include":["*"]}), |_| json!(null));
     let prompt = c.request("prompt", json!({"text":"go", "wait":true}));
@@ -49,8 +45,7 @@ fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
         }
     }
     assert!(dropped_count >= 1, "expected dropped notification for unencodable event");
-    drop(c);
-    let _ = child.wait();
+    c.kill_and_wait();
 }
 
 #[test]
@@ -58,17 +53,13 @@ fn rpc_prompt_response_follows_its_selected_terminal_event() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({}), |_| json!(null));
     c.call_raw("events.subscribe", json!({"include":["turn/completed"]}), |_| json!(null));
     let prompt = c.request("prompt", json!({"text":"go", "wait":true}));
@@ -84,8 +75,7 @@ fn rpc_prompt_response_follows_its_selected_terminal_event() {
             break;
         }
     }
-    drop(c);
-    let _ = child.wait();
+    c.kill_and_wait();
 }
 
 #[test]
@@ -102,17 +92,13 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
     .unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({}), |_| json!(null));
     c.call_raw("events.subscribe", json!({"include":["turn/started"]}), |_| json!(null));
     let prompt = c.request("prompt", json!({"text":"go", "wait":true}));
@@ -123,8 +109,7 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
             break;
         }
     }
-    drop(c);
-    let _ = child.wait();
+    c.kill_and_wait();
 }
 
 /// SPEC 5.8.2 第 6 条: `options.set` validates the whole candidate before anything is committed
@@ -133,16 +118,12 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
 #[test]
 fn rpc_options_set_validates_the_whole_batch_before_committing() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
     let get = |rpc: &mut RpcClient| {
@@ -180,25 +161,18 @@ fn rpc_options_set_validates_the_whole_batch_before_committing() {
         let r = rpc.call_raw("options.set", json!({ "values": null_values }), |_| panic!("unexpected callback"));
         assert!(r["error"].is_object(), "{null_values}: null must be rejected, not silently ignored: {r}");
     }
-    let shutdown = rpc.call_raw("shutdown", json!({}), |_| panic!("unexpected callback"));
-    assert!(shutdown.get("error").is_none(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.shutdown_and_wait();
 }
 
 #[test]
 fn events_list_returns_the_registry() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
     let listed = rpc.call_raw("events.list", json!({}), |_| panic!("unexpected callback"));
@@ -226,10 +200,7 @@ fn events_list_returns_the_registry() {
         }
     }
 
-    let shutdown = rpc.call_raw("shutdown", json!({}), |_| panic!("unexpected callback"));
-    assert!(shutdown.get("error").is_none(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.shutdown_and_wait();
 }
 
 #[test]

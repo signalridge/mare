@@ -237,7 +237,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | `session_id` | `string \| null` |  |  |
 | `instructions` | `string \| null` |  |  |
 
-結果: `OkResult`
+結果: `EmptyResult`
 
 ### config
 
@@ -301,7 +301,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
-結果: `OkResult`
+結果: `EmptyResult`
 
 ### fs
 
@@ -348,24 +348,17 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `nlink` | `integer` |  |  |
 | `size` | `integer` | はい |  |
 
-#### `fs.unwatch`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `watchId` | `string` | はい |  |
-
-結果: `FsUnwatchResult`
-
 #### `fs.watch`
-
-Connection-scoped policy-filtered file/tree watch (emits `fs/changed` notifications; cleaned up on disconnect).
-Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `path` | `string` | はい |  |
 
-結果: `FsWatchResult`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
 
 #### `fs.write`
 
@@ -404,7 +397,7 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"callbacks": false, "ui": false, "approvals": false, "elicitation": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -766,7 +759,7 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 | `session_id` | `string \| null` |  |  |
 | `values` | `object` | はい | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
 
-結果: `OkResult`
+結果: `EmptyResult`
 
 ### peer
 
@@ -896,14 +889,6 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 
 結果: `ProviderRegistration`
 
-#### `providers.unregister`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-
-結果: `ProviderUnregisterResult`
-
 ### query
 
 #### `query.call`
@@ -945,16 +930,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 ### services
 
-#### `services.call`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `service` | `string` | はい |  |
-| `method` | `string` | はい |  |
-| `arguments` | `any` |  | (default `{}`) |
-
-結果: `any`
-
 #### `services.list`
 
 パラメーターなし。
@@ -972,14 +947,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `session_id` | `string \| null` |  |  |
 
 結果: `Registration`
-
-#### `services.unregister`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-
-結果: `UnregisterResult`
 
 ### session
 
@@ -1296,7 +1263,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 パラメーターなし。
 
-結果: `OkResult`
+結果: `EmptyResult`
 
 ### spill
 
@@ -1408,7 +1375,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
-結果: `OkResult`
+結果: `EmptyResult`
 
 ### subagent
 
@@ -1744,16 +1711,6 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `session_id` | `string \| null` |  |  |
 
 結果: `ToolsRegisterResult`
-
-#### `tools.unregister`
-
-`tools.unregister` (host → mare)
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `ids` | `string[]` | はい |  |
-
-結果: `ToolsUnregisterResult`
 
 ### ui
 
@@ -2143,22 +2100,6 @@ An event stream is incomplete and this connection will close.
 | `id` | `RequestId` | はい |  |
 | `partial` | `any` | はい |  |
 
-### `provider.stream_delta`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `streamId` | `string` | はい |  |
-| `event` | `any` | はい |  |
-
-### `tool.update`
-
-`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `callId` | `string` | はい | Active `tool.call` identifier from [`ToolCallParams::call_id`]. |
-| `partial` | `ToolUpdatePartial` | はい | Incremental update payload matching `tctx.update(partial)` / `agent/tool-update` (for example `{"output": "..."}`). |
-
 ## コールバック（mare → クライアントへのリクエスト）
 
 ### `approval.request`
@@ -2199,6 +2140,7 @@ checked against its result schema.
 | `session_id` | `string \| null` |  |  |
 | `turn_id` | `string \| null` |  |  |
 | `call_id` | `string \| null` |  |  |
+| `caller_id` | `string \| null` |  |  |
 | `arguments` | `any` | はい |  |
 
 結果: `any`
@@ -2219,44 +2161,6 @@ checked against its result schema.
 | `_meta` | `any` |  |  |
 
 結果: `McpElicitationResult`
-
-### `provider.stream`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `registrationId` | `string` | はい |  |
-| `provider` | `string` | はい |  |
-| `streamId` | `string` | はい |  |
-| `request` | `any` | はい |  |
-
-結果: `object`
-
-### `service.call`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `registration_id` | `string` | はい |  |
-| `service` | `string` | はい |  |
-| `method` | `string` | はい |  |
-| `arguments` | `any` | はい |  |
-| `caller_id` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
-| `session_id` | `string \| null` |  | The session a session-scoped call is bound to. |
-
-結果: `any`
-
-### `tool.call`
-
-`tool.call` (mare → host)
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `name` | `string` | はい |  |
-| `callId` | `string` | はい |  |
-| `arguments` | `any` |  |  |
-| `idempotencyKey` | `string \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-
-結果: `ToolCallResult`
 
 ### `ui.confirm`
 

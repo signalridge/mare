@@ -163,7 +163,7 @@ pub(super) async fn run_rpc_compact_async(
         if compact_reply.get("error").is_some() {
             return Err(format!("RPC compact returned error: {compact_reply}"));
         }
-        if compact_reply.pointer("/result/ok").and_then(|v| v.as_bool()) != Some(true) {
+        if compact_reply.get("result") != Some(&serde_json::json!({})) {
             return Err(format!("RPC compact did not succeed: {compact_reply}"));
         }
 

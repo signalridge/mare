@@ -2,12 +2,9 @@
 
 use crate::common::*;
 use serde_json::json;
-use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
 
-fn spawn_rpc_with_probe(
-    home: &std::path::Path,
-) -> (std::process::Child, std::process::ChildStdin, BufReader<std::process::ChildStdout>) {
+fn spawn_rpc_with_probe(home: &std::path::Path) -> RpcClient {
     let plugins = home.join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
@@ -34,63 +31,29 @@ fn spawn_rpc_with_probe(
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--no-session", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--no-session", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home)
         .current_dir(home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdin = child.stdin.take().unwrap();
-    let stdout = BufReader::new(child.stdout.take().unwrap());
-    (child, stdin, stdout)
-}
-
-fn rpc_call(
-    stdin: &mut std::process::ChildStdin,
-    stdout: &mut BufReader<std::process::ChildStdout>,
-    next_id: &mut u64,
-    method: &str,
-    params: serde_json::Value,
-) -> serde_json::Value {
-    *next_id += 1;
-    let id = *next_id;
-    let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-    writeln!(stdin, "{}", serde_json::to_string(&req).unwrap()).unwrap();
-    stdin.flush().unwrap();
-    loop {
-        let mut line = String::new();
-        let n = stdout.read_line(&mut line).unwrap();
-        assert!(n > 0, "unexpected EOF waiting for response to {method}");
-        let msg: serde_json::Value = serde_json::from_str(&line).unwrap();
-        if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
-            assert!(msg.get("error").is_none(), "RPC error for {method}: {msg}");
-            return msg["result"].clone();
-        }
-    }
+        .stderr(Stdio::null());
+    RpcClient::spawn_cmd(&mut cmd)
 }
 
 #[test]
 fn rpc_sandbox_run_host_callback_and_capabilities() {
     let home = tempfile::tempdir().unwrap();
-    let (mut child, mut stdin, mut stdout) = spawn_rpc_with_probe(home.path());
-    let mut next_id = 0_u64;
+    let mut rpc = spawn_rpc_with_probe(home.path());
 
-    let init = rpc_call(&mut stdin, &mut stdout, &mut next_id, "initialize", json!({ "capabilities": {} }));
+    let init = rpc.call("initialize", json!({ "capabilities": {} }));
     let sid = init["session_id"].as_str().unwrap().to_owned();
 
-    let catalog = rpc_call(&mut stdin, &mut stdout, &mut next_id, "cells.catalog", json!({ "session_id": sid }));
+    let catalog = rpc.call("cells.catalog", json!({ "session_id": sid }));
     assert!(
         catalog["data"].as_array().unwrap().iter().any(|entry| entry["name"].as_str() == Some("echo_tool")),
         "cells.catalog missing echo_tool: {catalog}"
     );
 
-    let denied = rpc_call(
-        &mut stdin,
-        &mut stdout,
-        &mut next_id,
+    let denied = rpc.call(
         "cells.start",
         json!({
             "session_id": sid,
@@ -102,10 +65,7 @@ fn rpc_sandbox_run_host_callback_and_capabilities() {
     assert_eq!(denied["status"], "completed", "{denied}");
     assert_eq!(denied["result"]["has_echo"], false, "{denied}");
 
-    let ok = rpc_call(
-        &mut stdin,
-        &mut stdout,
-        &mut next_id,
+    let ok = rpc.call(
         "cells.start",
         json!({
             "session_id": sid,
@@ -122,23 +82,18 @@ fn rpc_sandbox_run_host_callback_and_capabilities() {
     assert!(items.iter().any(|item| item["text"].as_str() == Some("before")), "{ok}");
     assert!(items.iter().any(|item| item["text"].as_str().unwrap_or("").contains("log")), "{ok}");
 
-    drop(stdin);
-    let _ = child.wait();
+    rpc.shutdown_and_wait();
 }
 
 #[test]
 fn rpc_sandbox_start_wait_list_cancel_and_reset() {
     let home = tempfile::tempdir().unwrap();
-    let (mut child, mut stdin, mut stdout) = spawn_rpc_with_probe(home.path());
-    let mut next_id = 0_u64;
+    let mut rpc = spawn_rpc_with_probe(home.path());
 
-    let init = rpc_call(&mut stdin, &mut stdout, &mut next_id, "initialize", json!({ "capabilities": {} }));
+    let init = rpc.call("initialize", json!({ "capabilities": {} }));
     let sid = init["session_id"].as_str().unwrap().to_owned();
 
-    let started = rpc_call(
-        &mut stdin,
-        &mut stdout,
-        &mut next_id,
+    let started = rpc.call(
         "cells.start",
         json!({
             "session_id": sid,
@@ -150,60 +105,39 @@ fn rpc_sandbox_start_wait_list_cancel_and_reset() {
     assert_eq!(started["cell_id"], "cell-1", "{started}");
     assert_eq!(started["status"], "running", "{started}");
 
-    let listed = rpc_call(&mut stdin, &mut stdout, &mut next_id, "cells.list", json!({ "session_id": sid }));
+    let listed = rpc.call("cells.list", json!({ "session_id": sid }));
     assert!(
         listed["data"].as_array().unwrap().iter().any(|c| c["cell_id"] == "cell-1" && c["status"] == "running"),
         "{listed}"
     );
 
-    let cancelled = rpc_call(
-        &mut stdin,
-        &mut stdout,
-        &mut next_id,
-        "cells.cancel",
-        json!({ "session_id": sid, "cell_id": "cell-1" }),
-    );
+    let cancelled = rpc.call("cells.cancel", json!({ "session_id": sid, "cell_id": "cell-1" }));
     assert_eq!(cancelled, json!({}), "{cancelled}");
 
-    let waited = rpc_call(
-        &mut stdin,
-        &mut stdout,
-        &mut next_id,
-        "cells.wait",
-        json!({ "session_id": sid, "cell_id": "cell-1", "yield_time_ms": 2000 }),
-    );
+    let waited = rpc.call("cells.wait", json!({ "session_id": sid, "cell_id": "cell-1", "yield_time_ms": 2000 }));
     assert_eq!(waited["status"], "cancelled", "{waited}");
 
-    let status = rpc_call(&mut stdin, &mut stdout, &mut next_id, "cells.status", json!({ "session_id": sid }));
+    let status = rpc.call("cells.status", json!({ "session_id": sid }));
     assert!(status.is_object(), "{status}");
 
-    let reset = rpc_call(&mut stdin, &mut stdout, &mut next_id, "cells.reset", json!({ "session_id": sid }));
+    let reset = rpc.call("cells.reset", json!({ "session_id": sid }));
     assert_eq!(reset, json!({}), "{reset}");
 
-    drop(stdin);
-    let _ = child.wait();
+    rpc.shutdown_and_wait();
 }
 
-fn spawn_rpc_with_args(home: &std::path::Path, extra_args: &[&str]) -> (std::process::Child, RpcClient) {
+fn spawn_rpc_with_args(home: &std::path::Path, extra_args: &[&str]) -> RpcClient {
     let mut cmd = mare_cmd();
     cmd.args(["--rpc", "--no-session", "--model", "faux/echo"]);
     cmd.args(extra_args);
-    let mut child = cmd
-        .env("MARE_HOME", home)
-        .current_dir(home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    (child, rpc)
+    cmd.env("MARE_HOME", home).current_dir(home).stderr(Stdio::null());
+    RpcClient::spawn_cmd(&mut cmd)
 }
 
 #[test]
 fn rpc_sandbox_run_denies_nested_write_without_yolo_or_approvals() {
     let home = tempfile::tempdir().unwrap();
-    let (mut child, mut rpc) = spawn_rpc_with_args(home.path(), &[]);
+    let mut rpc = spawn_rpc_with_args(home.path(), &[]);
 
     let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |req| {
         panic!("unexpected server request without approvals capability: {req}");
@@ -227,13 +161,13 @@ fn rpc_sandbox_run_denies_nested_write_without_yolo_or_approvals() {
     assert!(!target.exists(), "unapproved nested write must not create {}", target.display());
 
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[test]
 fn rpc_sandbox_run_nested_write_requests_approval_under_default_permissions() {
     let home = tempfile::tempdir().unwrap();
-    let (mut child, mut rpc) = spawn_rpc_with_args(home.path(), &[]);
+    let mut rpc = spawn_rpc_with_args(home.path(), &[]);
 
     let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |req| {
         panic!("unexpected server request during initialize: {req}");
@@ -283,14 +217,13 @@ fn rpc_sandbox_run_nested_write_requests_approval_under_default_permissions() {
     assert!(!target.exists(), "read-only sandbox must not create {}", target.display());
 
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[test]
 fn rpc_sandbox_run_nested_write_obeys_rpc_approval_flow() {
     let home = tempfile::tempdir().unwrap();
-    let (mut child, mut rpc) =
-        spawn_rpc_with_args(home.path(), &["--permission", "auto", "--approval-policy", "untrusted"]);
+    let mut rpc = spawn_rpc_with_args(home.path(), &["--permission", "auto", "--approval-policy", "untrusted"]);
 
     let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |req| {
         panic!("unexpected server request during initialize: {req}");
@@ -341,7 +274,7 @@ fn rpc_sandbox_run_nested_write_obeys_rpc_approval_flow() {
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "approved-content");
 
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[test]
@@ -397,8 +330,7 @@ mare.plugin("mcp", {{
     )
     .unwrap();
 
-    let (mut child, mut rpc) =
-        spawn_rpc_with_args(home.path(), &["--permission", "auto", "--approval-policy", "untrusted"]);
+    let mut rpc = spawn_rpc_with_args(home.path(), &["--permission", "auto", "--approval-policy", "untrusted"]);
 
     let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |req| {
         panic!("unexpected server request during initialize: {req}");
@@ -480,7 +412,7 @@ mare.plugin("mcp", {{
     assert_eq!(cm_lines_after.lines().filter(|l| *l == "tools/call").count(), 1);
 
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[cfg(target_os = "linux")]
@@ -511,8 +443,8 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
          mare.plugin(\"sandbox\", { execution_mode = \"persistent-in-memory\", max_instructions = 50000 })\n",
     )
     .unwrap();
-    let (mut child, mut rpc) = spawn_rpc_with_args(home.path(), &["--yolo"]);
-    let mare_pid = child.id();
+    let mut rpc = spawn_rpc_with_args(home.path(), &["--yolo"]);
+    let mare_pid = rpc.pid();
 
     let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
@@ -576,8 +508,7 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
         "expected state_lost notice after worker close: {after_limit}"
     );
 
-    rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.shutdown_and_wait();
 
     // Separate session without max_instructions override so timeout_ms=50 genuinely hits the 50ms timeout.
     let timeout_home = tempfile::tempdir().unwrap();
@@ -589,8 +520,8 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
          mare.plugin(\"sandbox\", { execution_mode = \"persistent-in-memory\" })\n",
     )
     .unwrap();
-    let (mut t_child, mut t_rpc) = spawn_rpc_with_args(timeout_home.path(), &["--yolo"]);
-    let t_mare_pid = t_child.id();
+    let mut t_rpc = spawn_rpc_with_args(timeout_home.path(), &["--yolo"]);
+    let t_mare_pid = t_rpc.pid();
     let t_init = t_rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(t_init.get("error").is_none(), "{t_init}");
     let t_sid = t_init["result"]["session_id"].as_str().unwrap().to_owned();
@@ -630,7 +561,7 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
         "expected state_lost notice after timeout: {after_timeout}"
     );
     t_rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    assert!(t_child.wait().unwrap().success());
+    t_rpc.wait_exit();
 }
 
 #[test]
@@ -810,9 +741,8 @@ fn cells_contract_methods_paginate_isolate_callers_and_raise_coded_errors() {
     )
     .unwrap();
 
-    let (mut child, mut stdin, mut stdout) = spawn_rpc_with_probe(home.path());
-    let mut next_id = 0_u64;
-    let _init = rpc_call(&mut stdin, &mut stdout, &mut next_id, "initialize", json!({ "capabilities": {} }));
+    let mut rpc = spawn_rpc_with_probe(home.path());
+    let _init = rpc.call("initialize", json!({ "capabilities": {} }));
     let t0 = std::time::Instant::now();
     let result = loop {
         if let Ok(text) = std::fs::read_to_string(&marker)
@@ -821,27 +751,12 @@ fn cells_contract_methods_paginate_isolate_callers_and_raise_coded_errors() {
             break text;
         }
         if t0.elapsed() >= std::time::Duration::from_secs(30) {
-            let _ = child.kill();
-            let err_out = child
-                .stderr
-                .take()
-                .map(|mut s| {
-                    let mut buf = String::new();
-                    let _ = std::io::Read::read_to_string(&mut s, &mut buf);
-                    buf
-                })
-                .unwrap_or_default();
-            panic!(
-                "lua cells contract probe timed out; other_err={:?}; stderr:\n{}",
-                std::fs::read_to_string(&marker).ok(),
-                err_out
-            );
+            panic!("lua cells contract probe timed out; other_err={:?}", std::fs::read_to_string(&marker).ok(),);
         }
         std::thread::yield_now();
     };
     assert_eq!(result, "OK:shared-id:cell-b");
-    let _ = rpc_call(&mut stdin, &mut stdout, &mut next_id, "shutdown", json!({}));
-    assert!(child.wait().unwrap().success());
+    rpc.shutdown_and_wait();
 }
 
 #[test]
@@ -864,16 +779,11 @@ fn rpc_cells_enforce_os_sandbox_and_protected_path_boundaries() {
     .unwrap();
 
     let mut cmd = mare_cmd();
-    cmd.args(["--rpc", "--no-session", "--model", "faux/echo", "--permission", "auto", "--approval-policy", "never"]);
-    let mut child = cmd
+    cmd.args(["--rpc", "--no-session", "--model", "faux/echo", "--permission", "auto", "--approval-policy", "never"])
         .env("MARE_HOME", home.path())
         .current_dir(&work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
     let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
@@ -919,7 +829,7 @@ fn rpc_cells_enforce_os_sandbox_and_protected_path_boundaries() {
     assert!(!read_secret.to_string().contains("TOP_SECRET_MARKER_B11"), "secret leaked through cell: {read_secret}");
 
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[cfg(target_os = "linux")]
@@ -936,16 +846,11 @@ fn rpc_reload_reaps_active_cells_and_allows_non_blocking_cancel() {
     .unwrap();
 
     let mut cmd = mare_cmd();
-    cmd.args(["--rpc", "--model", "faux/echo", "--permission", "full-access", "--approval-policy", "never"]);
-    let mut child = cmd
+    cmd.args(["--rpc", "--model", "faux/echo", "--permission", "full-access", "--approval-policy", "never"])
         .env("MARE_HOME", home.path())
         .current_dir(&work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
     let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
@@ -1009,5 +914,5 @@ fn rpc_reload_reaps_active_cells_and_allows_non_blocking_cancel() {
     assert_eq!(cancel_res["error"]["data"]["code"], "cells.unknown_cell", "{cancel_res}");
 
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }

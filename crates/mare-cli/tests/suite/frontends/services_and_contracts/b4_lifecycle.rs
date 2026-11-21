@@ -14,8 +14,8 @@ apply=function(ctx)
 end}
 "#;
 
-/// `mare --rpc` with [`B4_DEPENDENT`] installed, initialized with `capabilities.services`, answering
-/// every reverse `service.call` with "pong".
+/// `mare --rpc` with [`B4_DEPENDENT`] installed, initialized with `capabilities.callbacks`, answering
+/// every reverse `callback.call` with "pong".
 fn b4_client() -> (crate::common::rpc::RpcClient, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
@@ -33,13 +33,13 @@ fn b4_client() -> (crate::common::rpc::RpcClient, tempfile::TempDir) {
         root.path(),
     );
     client.on_method = Some(Box::new(|c, msg| {
-        if msg["method"] == "service.call" {
+        if msg["method"] == "callback.call" {
             c.send(json!({ "id": msg["id"], "result": "pong" }));
             return true;
         }
         false
     }));
-    client.call("initialize", json!({ "capabilities": { "services": true } }));
+    client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
     (client, root)
 }
 
@@ -58,7 +58,7 @@ fn b4_service(extra: Value) -> Value {
 fn b4_probe(client: &mut crate::common::rpc::RpcClient, started: u64) -> Value {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        let state = client.call("services.call", json!({ "service": "b4-probe", "method": "state", "arguments": {} }));
+        let state = client.call("b4-probe.state", json!({}));
         if state["started"] == started || std::time::Instant::now() > deadline {
             return state;
         }
@@ -67,21 +67,20 @@ fn b4_probe(client: &mut crate::common::rpc::RpcClient, started: u64) -> Value {
     }
 }
 
-/// CK-2 audit B4 #6/#8: `services.unregister` answers once the withdrawal is done (the dependents'
-/// asynchronous cleanup included), and `removed` says whether this connection's registration
-/// existed: true for a live one, false when released again.
+/// CK-2 audit B4 #6/#8: `registrations.release` answers `{}` once the withdrawal is done (the dependents'
+/// asynchronous cleanup included), and is idempotent when called again.
 #[test]
 fn rpc_service_unregister_awaits_the_cleanup_and_answers_whether_it_existed() {
     let (mut client, _root) = b4_client();
     let registered = client.call("services.register", b4_service(json!({})));
     let state = b4_probe(&mut client, 1);
     assert_eq!(state, json!({ "started": 1, "cleaned": 0 }), "the follower started on the remote service");
-    let removed = client.call("services.unregister", json!({ "id": registered["id"] }));
-    assert_eq!(removed, json!({ "removed": true }));
-    let state = client.call("services.call", json!({ "service": "b4-probe", "method": "state", "arguments": {} }));
-    assert_eq!(state["cleaned"], 1, "services.unregister answered before the cleanup finished: {state}");
-    let again = client.call("services.unregister", json!({ "id": registered["id"] }));
-    assert_eq!(again, json!({ "removed": false }));
+    let removed = client.call("registrations.release", json!({ "registration_id": registered["id"] }));
+    assert_eq!(removed, json!({}));
+    let state = client.call("b4-probe.state", json!({}));
+    assert_eq!(state["cleaned"], 1, "registrations.release answered before the cleanup finished: {state}");
+    let again = client.call("registrations.release", json!({ "registration_id": registered["id"] }));
+    assert_eq!(again, json!({}));
     client.shutdown_and_wait();
 }
 
@@ -96,9 +95,9 @@ fn rpc_service_invalid_replacement_keeps_the_old_service() {
     bad["replace"] = json!(true);
     let err = client.call_err("services.register", bad);
     assert!(err.to_string().contains("expose"), "{err}");
-    let answer = client.call("services.call", json!({ "service": "b4-svc", "method": "echo", "arguments": {} }));
+    let answer = client.call("b4-svc.echo", json!({}));
     assert_eq!(answer, json!("pong"), "the old service no longer answers");
-    let state = client.call("services.call", json!({ "service": "b4-probe", "method": "state", "arguments": {} }));
+    let state = client.call("b4-probe.state", json!({}));
     assert_eq!(state, json!({ "started": 1, "cleaned": 0 }), "the old provision was withdrawn: {state}");
     client.shutdown_and_wait();
 }
@@ -115,8 +114,7 @@ fn rpc_service_can_publish_an_inject_method() {
     });
     client.call("services.register", service);
     assert_eq!(b4_probe(&mut client, 1)["started"], 1);
-    let answer = client
-        .call("services.call", json!({ "service": "b4-svc", "method": "inject", "arguments": { "message": "hello" } }));
+    let answer = client.call("b4-svc.inject", json!({ "message": "hello" }));
     assert_eq!(answer, json!("pong"));
     client.shutdown_and_wait();
 }
@@ -130,9 +128,9 @@ fn reserved_method_replacement_keeps_the_old_service(method: &str) {
     bad["methods"][method] = bad["methods"]["echo"].clone();
     let err = client.call_err("services.register", bad);
     assert!(err.to_string().contains(method), "{err}");
-    let answer = client.call("services.call", json!({ "service": "b4-svc", "method": "echo", "arguments": {} }));
+    let answer = client.call("b4-svc.echo", json!({}));
     assert_eq!(answer, json!("pong"), "the old service no longer answers");
-    let state = client.call("services.call", json!({ "service": "b4-probe", "method": "state", "arguments": {} }));
+    let state = client.call("b4-probe.state", json!({}));
     assert_eq!(state, json!({ "started": 1, "cleaned": 0 }), "the old provision was withdrawn: {state}");
     client.shutdown_and_wait();
 }
@@ -170,23 +168,18 @@ fn rpc_declared_contract_replacement_missing_a_required_method_keeps_the_old_ser
         "last_context": 0, "last_cache_read": 0 });
     let answer = json!({ "totals": totals, "context_tokens": 7, "rate_limits": {} });
     client.on_method = Some(Box::new(move |c, msg| {
-        if msg["method"] == "service.call" {
+        if msg["method"] == "callback.call" {
             c.send(json!({ "id": msg["id"], "result": answer.clone() }));
             return true;
         }
         false
     }));
-    client.call("initialize", json!({ "capabilities": { "services": true } }));
+    client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
     let methods = ["get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits", "quota_lines"];
     let full: serde_json::Map<String, Value> = methods.iter().map(|&m| (m.to_string(), json!({}))).collect();
     client.call("services.register", json!({ "name": "usage", "methods": full }));
     let session = client.call("session.create", json!({}))["session_id"].as_str().unwrap().to_string();
-    let get = |client: &mut crate::common::rpc::RpcClient| {
-        client.call(
-            "services.call",
-            json!({ "service": "usage", "method": "get", "arguments": { "session_id": session } }),
-        )
-    };
+    let get = |client: &mut crate::common::rpc::RpcClient| client.call("usage.get", json!({ "session_id": session }));
     assert_eq!(get(&mut client)["context_tokens"], 7, "the remote usage provider answers");
 
     let mut short = full.clone();
