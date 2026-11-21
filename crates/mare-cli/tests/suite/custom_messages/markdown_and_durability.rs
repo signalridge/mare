@@ -143,6 +143,7 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
     });
     let nt1 = rpc.call("message.append", nt_req.clone(), |_| json!(null));
     assert_eq!(nt1["result"]["status"], "queued", "{nt1}");
+    assert!(nt1["result"].get("ok").is_none(), "{nt1}");
     assert!(nt1["result"].get("duplicate").is_none(), "{nt1}");
     let nt_live_dup = rpc.call("message.append", nt_req.clone(), |_| json!(null));
     assert_eq!(nt_live_dup["result"]["duplicate"], true, "{nt_live_dup}");
@@ -174,6 +175,7 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
     });
     let def1 = rpc.call("message.append", def_req.clone(), |_| json!(null));
     assert_eq!(def1["result"]["status"], "deferred", "{def1}");
+    assert!(def1["result"].get("ok").is_none(), "{def1}");
     let abort_id = rpc.request("abort", json!({}));
     rpc.send(json!({
         "jsonrpc": "2.0",

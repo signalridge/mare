@@ -50,7 +50,7 @@
 -- mcp/codemode {server, tools}, mcp/changed {server}. Listens: mcp/cli {action, server, lines,
 -- code} (`mare mcp …`), doctor.
 --
--- Service `mcp`: status() -> { servers = { { name, state, source, tier, transport, target,
+-- Service `mcp`: list_servers() -> { data = { { name, state, source, tier, transport, target,
 -- tools, error?, missing? }, … }, errors = { config error, … } }, sorted like `/mcp`. A read-only
 -- snapshot: it never connects a server (state is what `/mcp` and `mare doctor` show).
 

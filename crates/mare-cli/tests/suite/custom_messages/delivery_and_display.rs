@@ -427,6 +427,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
             }
         };
         assert_eq!(steer_resp["result"]["status"], "queued", "{steer_resp}");
+        assert!(steer_resp["result"].get("ok").is_none(), "{steer_resp}");
         rpc.send(json!({ "jsonrpc": "2.0", "id": tool_cb["id"], "result": { "content": "gate-done" } }));
         let prompt_resp = loop {
             let m = rpc.read();

@@ -136,7 +136,7 @@ return {
 | `approvals` | `approvals` | 独立的审批策略和审阅者：`policy`、`set`、`request`、`register_reviewer`。 |
 | `commands` | `commands` | 斜杠命令：`register`、`alias`、`run`、`list`、`get`。 |
 | `ui` | `ui` | 限定于插件的界面部件：`widget`、`status`、`invalidate`、`key`、`action`、`renderer`、`style`。 |
-| `theme` | `theme-default` | 主题：`list`、`get`、`register`、`select`、`preview`、`override`、`reset`。 |
+| `theme` | `theme-default` | 主题：`list`、`get`、`register`、`select`、`preview`、`register_override`、`reset`。 |
 | `jobs` | `jobs` | 后台进程：`start`、`track`、`get`、`list`、`background`、`kill`、`read`。 |
 | `usage` | `usage` | token 和费用总计：`totals`、`context_tokens`、`cost_text`、`rate_limits`。 |
 | `status` | `status` | 统一的智能体状态：`get`。 |

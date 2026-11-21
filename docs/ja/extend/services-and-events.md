@@ -136,7 +136,7 @@ return {
 | `approvals` | `approvals` | 独立した承認ポリシーとレビュアー: `policy`、`set`、`request`、`register_reviewer`。 |
 | `commands` | `commands` | スラッシュコマンド: `register`、`alias`、`run`、`list`、`get`。 |
 | `ui` | `ui` | プラグイン単位のインターフェース部品: `widget`、`status`、`invalidate`、`key`、`action`、`renderer`、`style`。 |
-| `theme` | `theme-default` | テーマ: `list`、`get`、`register`、`select`、`preview`、`override`、`reset`。 |
+| `theme` | `theme-default` | テーマ: `list`、`get`、`register`、`select`、`preview`、`register_override`、`reset`。 |
 | `jobs` | `jobs` | バックグラウンドプロセス: `start`、`track`、`get`、`list`、`background`、`kill`、`read`。 |
 | `usage` | `usage` | トークンとコストの合計: `totals`、`context_tokens`、`cost_text`、`rate_limits`。 |
 | `status` | `status` | 統合されたエージェントの状態: `get`。 |

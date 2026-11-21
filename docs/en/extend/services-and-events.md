@@ -136,7 +136,7 @@ To change behaviour without replacing a service, prefer an event listener, or ch
 | `approvals` | `approvals` | Independent approval policy and reviewers: `policy`, `set`, `request`, `register_reviewer`. |
 | `commands` | `commands` | Slash commands: `register` (with `alias_of`), `run`, `list`, `get`. |
 | `ui` | `ui` | Plugin-scoped interface pieces: `widget`, `status`, `invalidate`, `key`, `action`, `renderer`, `style`. |
-| `theme` | `theme-default` | Themes: `list`, `get`, `register`, `select`, `preview`, `override`, `reset`. |
+| `theme` | `theme-default` | Themes: `list`, `get`, `register`, `select`, `preview`, `register_override`, `reset`. |
 | `jobs` | `jobs` | Background processes: `start`, `track`, `get`, `list`, `background`, `kill`, `read`. |
 | `usage` | `usage` | Token and cost totals: `totals`, `context_tokens`, `cost_text`, `rate_limits`. |
 | `status` | `status` | The unified agent state: `get`. |

@@ -7,6 +7,7 @@
 //!   clean | log | diff (log / diff need a name); `opts.on_line(line)` sees the log as it comes
 //!   (live progress), `opts.cancel` (a `mare.task.token`) stops git. Dropping the call (the task
 //!   is aborted: quit, plugin disposed) stops git too.
+//! - `install` / `update` / `uninstall` are conveniences for `sync` / `upgrade` / `clean`.
 //! - `extras()` -> the catalog with `enabled` / `recommended` / `needed_by` / `managed`
 //! - `set_extra(name, on)` -> true | nil, err (conflicts, hand-declared and needed extras refused)
 //! - `fetch_catalog()` -> `{ok, log, error?}` (clone the extras repos without enabling anything)

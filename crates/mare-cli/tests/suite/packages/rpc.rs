@@ -1,4 +1,4 @@
-//! RPC & resource discovery tests for `pkg.{list,install,update,remove}`
+//! RPC & resource discovery tests for `pkg.{list,install,update,uninstall}`
 //! and Lua `mare.pkg.{dirs,manifest,install,update,uninstall}` / `ctx.pkg`.
 
 use std::collections::BTreeMap;
@@ -92,6 +92,8 @@ extensions = ["custom-ext"]
     // Old `packages.*` methods are gone.
     let legacy = rpc.call_err("packages.status", json!({}));
     assert_eq!(legacy["code"], -32601, "{legacy}");
+    let retired_remove = rpc.call_err("pkg.remove", json!({ "name": "me/demo" }));
+    assert_eq!(retired_remove["code"], -32601, "{retired_remove}");
 
     // 3. Push a new commit upstream, then call `pkg.update` and verify HEAD advances and `{log}` is returned.
     std::fs::write(repo.path().join("UPDATED"), "v2").unwrap();
@@ -124,6 +126,7 @@ extensions = ["custom-ext"]
     let mut rpc2 = spawn_pkg_rpc(home.path(), &[], &[]);
     let rem = rpc2.call("pkg.uninstall", json!({ "name": "me/demo" }));
     assert!(rem["log"].is_array(), "{rem}");
+    assert!(rem.get("ok").is_none(), "{rem}");
     let after_rem = rpc2.call("pkg.list", json!({}));
     assert_eq!(after_rem["data"][0]["installed"], false, "{after_rem}");
     assert_eq!(after_rem["data"][0]["disabled"], true, "{after_rem}");
@@ -288,7 +291,7 @@ fn rpc_pkg_update_cancels_lock_wait_on_cancel_and_disconnect() {
     lock_file2.unlock().unwrap();
 }
 
-/// SPEC §3.3 (:514) & §5.1: `pkg.list`, `pkg.update`, `pkg.install`, and `pkg.remove` report clear
+/// SPEC §3.3 (:514) & §5.1: `pkg.list`, `pkg.update`, `pkg.install`, and `pkg.uninstall` report clear
 /// errors under a corrupt lockfile without touching disk, and `--no-plugins` returns empty `packages`/`dirs`/`flags`.
 /// Ref: Kimi Code `packages/node-sdk/test/config.test.ts:34-59`; `packages/kap-server/test/plugins.test.ts:563-571`.
 #[test]
