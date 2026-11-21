@@ -19,7 +19,11 @@ pub fn validate_single_dir(cwd: &Path, raw: &Path) -> Result<PathBuf, String> {
     let physical = crate::ossandbox::validate_root(raw)?;
     for entry in crate::ossandbox::protected::host_protected() {
         let hp = crate::realpath::resolve(&entry.path).map_err(|e| {
-            format!("{}: cannot resolve protected path {}: {e}", crate::ossandbox::SANDBOX_INVALID_ROOT, entry.path.display())
+            format!(
+                "{}: cannot resolve protected path {}: {e}",
+                crate::ossandbox::SANDBOX_INVALID_ROOT,
+                entry.path.display()
+            )
         })?;
         if physical.starts_with(&hp) || hp.starts_with(&physical) {
             return Err(format!(
@@ -31,7 +35,11 @@ pub fn validate_single_dir(cwd: &Path, raw: &Path) -> Result<PathBuf, String> {
         }
     }
     for pp in crate::ossandbox::root_protected_subpaths(&canon(cwd)).map_err(|e| {
-        format!("{}: cannot resolve protected paths under {}: {e}", crate::ossandbox::SANDBOX_INVALID_ROOT, cwd.display())
+        format!(
+            "{}: cannot resolve protected paths under {}: {e}",
+            crate::ossandbox::SANDBOX_INVALID_ROOT,
+            cwd.display()
+        )
     })? {
         if physical.starts_with(&pp) {
             return Err(format!(

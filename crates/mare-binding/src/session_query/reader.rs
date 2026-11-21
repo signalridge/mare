@@ -10,6 +10,13 @@ use super::{
     scope, text,
 };
 
+async fn run_blocking<F>(f: F) -> mlua::Result<Value>
+where
+    F: FnOnce() -> mlua::Result<Value> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f).await.map_err(rt_err)?
+}
+
 fn chunk_bounds(encoded: &str, offset: Option<usize>, max_bytes: Option<usize>) -> mlua::Result<(usize, usize)> {
     let off = offset.unwrap_or(0);
     if off >= encoded.len() && !(off == 0 && encoded.is_empty()) {
@@ -176,13 +183,12 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
             async move {
                 let _guard = guard;
                 let (args, source, live, projector) = prepared?;
-                let result = tokio::task::spawn_blocking(move || {
+                let result = run_blocking(move || {
                     let position: Position = decode(&args.event_id)?;
                     let mut corpus = corpus_with_live(&source, &cancel, Some(&position.session_id), None, &live)?;
                     read_projected(&mut corpus, args, &projector)
                 })
-                .await
-                .map_err(rt_err)??;
+                .await?;
                 json_to_lua(&lua, &result)
             }
         })?,
@@ -202,12 +208,11 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
             async move {
                 let _guard = guard;
                 let (args, source, live, projector) = prepared?;
-                let result = tokio::task::spawn_blocking(move || {
+                let result = run_blocking(move || {
                     let mut corpus = corpus_with_live(&source, &cancel, Some(&args.session_id), None, &live)?;
                     read_item_projected(&mut corpus, args, &projector)
                 })
-                .await
-                .map_err(rt_err)??;
+                .await?;
                 json_to_lua_lossless_bounded(&lua, &result, HISTORY_LOSSLESS_MAX_NODES)
             }
         })?,

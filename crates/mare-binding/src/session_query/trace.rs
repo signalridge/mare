@@ -9,6 +9,13 @@ use super::{
     CancelOnDrop, Corpus, Position, ReadItem, TraceEventArgs, clip, decode, digest, encode, parse_live, scope, text,
 };
 
+async fn run_blocking<F>(f: F) -> mlua::Result<Value>
+where
+    F: FnOnce() -> mlua::Result<Value> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f).await.map_err(rt_err)?
+}
+
 #[cfg(test)]
 pub(super) fn trace_event_in_corpus(
     mut c: Corpus,
@@ -105,7 +112,7 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
             async move {
                 let _guard = guard;
                 let (target, source, live, projector) = prepared?;
-                let result = tokio::task::spawn_blocking(move || {
+                let result = run_blocking(move || {
                     let view = catalog(&source, &cancel)?;
                     let live_records = validate_live(&source, &live, true);
                     let headers = overlay_headers(&view.headers, &live_records);
@@ -113,10 +120,9 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                     ensure_stamps_unchanged(&view.sources)?;
                     result["incomplete"] = json!(view.incomplete);
                     projector.project_json(&mut result);
-                    Ok::<_, mlua::Error>(result)
+                    Ok(result)
                 })
-                .await
-                .map_err(rt_err)??;
+                .await?;
                 json_to_lua(&lua, &result)
             }
         })?,
@@ -161,12 +167,11 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
             async move {
                 let _guard = guard;
                 let (session_id, seq, expected_gen, source, live, projector) = prepared?;
-                let result = tokio::task::spawn_blocking(move || {
+                let result = run_blocking(move || {
                     let mut c = corpus_with_live(&source, &cancel, Some(&session_id), None, &live)?;
                     trace_event_in_corpus_projected(&mut c, &session_id, seq, expected_gen.as_deref(), &projector)
                 })
-                .await
-                .map_err(rt_err)??;
+                .await?;
                 json_to_lua(&lua, &result)
             }
         })?,
@@ -192,12 +197,11 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
             async move {
                 let _guard = guard;
                 let (args, source, live, projector) = prepared?;
-                let result = tokio::task::spawn_blocking(move || {
+                let result = run_blocking(move || {
                     let mut c = corpus_with_live(&source, &cancel, Some(&args.session_id), None, &live)?;
                     trace_item_in_corpus_projected(&mut c, &args.session_id, &args.item_id, &projector)
                 })
-                .await
-                .map_err(rt_err)??;
+                .await?;
                 json_to_lua(&lua, &result)
             }
         })?,

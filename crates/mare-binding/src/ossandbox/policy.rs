@@ -334,35 +334,9 @@ impl Policy {
     pub fn protected_subpaths(&self) -> Vec<PathBuf> {
         let mut out = vec![];
         for root in self.workspace_roots() {
-<<<<<<< HEAD
-            let git = root.join(".git");
-            if mare_shared::git::marker_present(&root) {
-                if git.is_file()
-                    && let Some(gitdir) = gitdir_from_file(&git)
-                {
-                    out.push(gitdir);
-                }
-                if push_with_target(&mut out, git).is_err() {
-                    out.push(root.clone());
-                }
-            }
-            if push_with_target(&mut out, root.join(".mare")).is_err() {
+            if push_root_protected(&mut out, &root).is_err() {
                 out.push(root.clone());
             }
-||||||| 14c2057d
-            let git = root.join(".git");
-            if mare_shared::git::marker_present(&root) {
-                if git.is_file()
-                    && let Some(gitdir) = gitdir_from_file(&git)
-                {
-                    out.push(gitdir);
-                }
-                push_with_target(&mut out, git);
-            }
-            push_with_target(&mut out, root.join(".mare"));
-=======
-            push_root_protected(&mut out, &root);
->>>>>>> 3d6a6588
         }
         // Protect `<root>/.mare` and existing `<root>/.mcp.json` whenever the resource root is
         // inside (or equal to) a writable workspace root (`dedup` collapses workspace `.mare`).
