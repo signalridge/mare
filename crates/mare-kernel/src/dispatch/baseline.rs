@@ -348,6 +348,7 @@ impl Kernel {
     /// `Ok(Some((lua_result, next_cursor)))` after enforcing page bounds and lifecycle release.
     fn baseline_read_raw(
         &self,
+        service: &str,
         owner_ctx: u64,
         baseline_id: &str,
         part: &str,
@@ -404,7 +405,7 @@ impl Kernel {
         let res: Value = page_fn.call((cursor_arg, BASELINE_PAGE_MAX_BYTES))?;
         // The page is still owned by the baseline until the exported value has passed the
         // same strict encoding and result contract as the RPC boundary.
-        self.validate_result("baseline", "read", res.clone())
+        self.validate_result(service, "read", res.clone())
             .map_err(|msg| mlua::Error::external(super::service_error::ServiceCallError::Result(msg)))?;
         let next_cursor = match &res {
             Value::Table(t) => t.get::<Option<String>>("next_cursor")?,
@@ -473,6 +474,7 @@ impl Kernel {
     pub(crate) fn baseline_read_lua(
         &self,
         lua: &mlua::Lua,
+        service: &str,
         owner_ctx: u64,
         args: mlua::MultiValue,
     ) -> mlua::Result<mlua::MultiValue> {
@@ -505,7 +507,7 @@ impl Kernel {
                 }));
             }
         };
-        let value = match self.baseline_read_raw(owner_ctx, &baseline_id, &part, cursor.as_deref())? {
+        let value = match self.baseline_read_raw(service, owner_ctx, &baseline_id, &part, cursor.as_deref())? {
             None => lua.to_value(&BaselineReadStale::stale())?,
             Some(res) => res,
         };

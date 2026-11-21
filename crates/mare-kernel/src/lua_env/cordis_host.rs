@@ -256,7 +256,7 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
                 let owner_ctx = crate::dispatch::service_rpc::export_caller().ok_or_else(|| {
                     mlua::Error::runtime("baseline.read requires an active RPC caller context")
                 })?;
-                return kernel.baseline_read_lua(lua, owner_ctx, args);
+                return kernel.baseline_read_lua(lua, &expected, owner_ctx, args);
             }
             resolve_host_internal(lua, &k_sync, &expected, &name)?.call::<MultiValue>(args)
         })?,
