@@ -34,6 +34,9 @@ return function(D)
 		{ png = "image/png", jpg = "image/jpeg", jpeg = "image/jpeg", gif = "image/gif", webp = "image/webp" }
 
 	tools.register(tools, ctx, "read", {
+		access = function(a)
+			return { { kind = "file", op = "read", path = a.path, recursive = false } }
+		end,
 		readonly = true,
 		side_effect = "read",
 		idempotent = true,
@@ -172,6 +175,13 @@ return function(D)
 	})
 
 	tools.register(tools, ctx, "write", {
+		access = function(a)
+			return {
+				{ kind = "file", op = "read", path = a.path, recursive = false },
+				{ kind = "file", op = "write", path = a.path, recursive = false },
+				{ kind = "file", op = "create", path = a.path, recursive = false },
+			}
+		end,
 		sensitive_inputs = { "content" },
 		side_effect = "write",
 		idempotent = true, -- writing the same content twice leaves the same file
@@ -259,6 +269,12 @@ return function(D)
 	}
 
 	tools.register(tools, ctx, "edit", {
+		access = function(a)
+			return {
+				{ kind = "file", op = "read", path = a.path, recursive = false },
+				{ kind = "file", op = "write", path = a.path, recursive = false },
+			}
+		end,
 		sensitive_inputs = { "old_string", "new_string" },
 		side_effect = "write",
 		idempotent = false,
@@ -328,6 +344,9 @@ return function(D)
 
 	local function register_ls()
 		tools.register(tools, ctx, "ls", {
+			access = function(a)
+				return { { kind = "file", op = "read", path = a.path or ".", recursive = false } }
+			end,
 			readonly = true,
 			snippet = "List directory contents",
 			description = "List a directory (dirs end with /). Includes dotfiles; up to "

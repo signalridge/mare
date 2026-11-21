@@ -334,7 +334,7 @@ impl Host {
         // the same way across modes. It is intentionally !Send.
         let reload =
             ReloadInfo { load_init: opts.load_init, no_user_plugins: opts.no_user_plugins, cli: opts.config.clone() };
-        let workspace = crate::WorkspaceState::new(opts.cwd.clone(), opts.project_trusted, kernel.config());
+        let workspace = crate::WorkspaceState::new(opts.cwd.clone(), opts.project_trusted, kernel.config())?;
         let waits = std::rc::Rc::new(UiWaits::default());
         let reload_gate = kernel.reload_gate();
         #[allow(clippy::arc_with_non_send_sync)]

@@ -137,6 +137,10 @@ function mare.text.fuzzy(query, items, limit) end
 ---@param all? boolean
 ---@return string|nil, string|nil
 function mare.text.replace(content, old, new, all) end
+--- Parse patch paths without opening any of the named files.
+---@param patch string
+---@return {kind: 'add'|'delete'|'update', path: string, move_to?: string}[]|nil, string|nil
+function mare.text.patch_paths(patch) end
 ---@param patch string
 ---@param opts? {dry_run?: boolean}
 ---@return {changes: {path: string, kind: string, move_to?: string, old?: string, new?: string}[], summary: string}|nil, string|nil
@@ -185,7 +189,9 @@ function mare.text.shell_split(cmd) end
 --- `safe_sinks`: extra fixed redirect targets that keep a command analyzable (e.g. "/dev/stderr").
 ---@param opts? {shell?: "bash"|"powershell", budget_ms?: integer, max_nodes?: integer, safe_sinks?: string[]}
 --- Each segment's `unwrapped` is for conservative denial/prompt matching, never allow rules.
----@return {analyzable: boolean, reason?: string, segments: {argv: string[], unwrapped: string[], op?: "&&"|"||"|";"|"|"}[], script?: string}
+--- `literal_paths` contains only statically identifiable argv words; it is not a complete
+--- inventory of the paths a script can access.
+---@return {analyzable: boolean, reason?: string, segments: {argv: string[], unwrapped: string[], op?: "&&"|"||"|";"|"|"}[], script?: string, literal_paths: string[]}
 function mare.text.shell_parse(cmd, opts) end
 --- Built-in dangerous-command rules (Codex command_safety; SPEC §5.9 part 5.5): the rule a
 --- command hits ("forced_rm": rm -f/--force or find -delete anywhere, through sudo/env/trap/

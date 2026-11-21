@@ -21,7 +21,7 @@
 //! rule refuses it and a read restriction keeps it sandboxed (not Kimi's "same action, approve the
 //! rest" shortcut, `apps/kimi-code/src/tui/reverse-rpc/approval/controller.ts:14-25`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use mlua::{Function, Lua, Table, Value};
 use serde_json::Value as J;
@@ -44,11 +44,55 @@ pub(crate) fn shares_parent_rules(spec: &J) -> bool {
     spec.get("config").and_then(|c| c.get("plugins")).and_then(|p| p.get("permissions")).is_none()
 }
 
+pub(crate) fn permissions_service(kernel: &mare_kernel::Kernel) -> Option<Table> {
+    crate::ui_wait::service_table_for_kernel(kernel, "permissions")
+}
+
 /// Parent side: the parent's `permissions` plugin judges the call by its rules.
 /// Returns `Ok(None)` when no rule decides (or permissions is not loaded), and `Err` if
 /// rule evaluation fails so callers fail closed.
+pub(crate) fn validate_access(host: &Host, call: &J, info: &J) -> Result<(), String> {
+    validate_access_lua(host.lua(), call, info)
+}
+
+/// The same check at the instant a one-time approval rule is consumed.
+pub(crate) fn validate_access_lua(lua: &Lua, call: &J, info: &J) -> Result<(), String> {
+    let access = call.get("access").and_then(J::as_object).ok_or("missing frozen access")?;
+    let state = access.get("state").and_then(J::as_str).ok_or("missing access state")?;
+    let info_state = info.get("access_state").and_then(J::as_str).ok_or("missing access state in policy info")?;
+    if state != info_state
+        || info.get("access_version") != info.get("tool_version")
+        || info.get("tool_version").is_none()
+        || call.get("snapshot").and_then(J::as_str).is_none_or(str::is_empty)
+        || call.get("approval_key").and_then(J::as_str).is_none_or(str::is_empty)
+    {
+        return Err("frozen access binding changed".into());
+    }
+    match state {
+        "declared" if access.get("entries").is_some_and(J::is_array) && access.get("entries") == info.get("access") => {
+            for entry in access["entries"].as_array().ok_or("invalid access list")? {
+                let logical = entry.get("logical").and_then(J::as_str).ok_or("missing logical path")?;
+                let physical = entry.get("physical").and_then(J::as_str).ok_or("missing physical path")?;
+                let identity = entry.get("identity").and_then(J::as_str).ok_or("missing path identity")?;
+                let current = mare_binding::fs::resolve_policy_path(lua, Path::new(logical))
+                    .map_err(|_| "child access path cannot be resolved")?;
+                if current.logical != Path::new(logical)
+                    || current.physical != Path::new(physical)
+                    || mare_store::file_identity(&current.existing_ancestor).as_deref() != Some(identity)
+                {
+                    return Err("child access path changed".into());
+                }
+            }
+        }
+        "unknown" if access.get("entries").is_none() && info.get("access").is_none_or(J::is_null) => {}
+        _ => return Err("frozen access declaration is invalid or changed".into()),
+    }
+    Ok(())
+}
+
 pub(crate) async fn evaluate(host: &Host, call: &J, info: &J) -> Result<Option<J>, String> {
-    let Some(svc) = host.service_table("permissions") else {
+    validate_access(host, call, info)?;
+    let Some(svc) = permissions_service(&host.kernel) else {
         return Ok(None);
     };
     let lua = host.lua();

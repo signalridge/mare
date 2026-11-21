@@ -124,6 +124,13 @@ return {
 					},
 					tool = { type = "string", on_invalid = "fail", desc = "Tool name to match." },
 					tool_version = { type = "string", on_invalid = "fail", desc = "Tool version to match." },
+					path = { type = "string", on_invalid = "fail", desc = "Path glob to match." },
+					op = {
+						type = "enum",
+						choices = { "read", "write", "create", "delete" },
+						on_invalid = "fail",
+						desc = "File operation to match.",
+					},
 					cwd = { type = "string", on_invalid = "fail", desc = "Working directory glob to match." },
 					deny_args = {
 						type = "list",
@@ -152,6 +159,49 @@ return {
 		rules_file = {
 			type = "string",
 			desc = 'File of persisted rules ("always allow"); default <state>/permissions.json.',
+		},
+		sensitive = {
+			type = "object",
+			on_invalid = "fail",
+			desc = "Credential path reminders.",
+			fields = {
+				enabled = { type = "boolean", default = true, on_invalid = "fail" },
+				disable = {
+					type = "list",
+					default = {},
+					on_invalid = "fail",
+					items = {
+						type = "enum",
+						on_invalid = "fail",
+						choices = {
+							"env",
+							"ssh_private_keys",
+							"netrc",
+							"git_credentials",
+							"npmrc",
+							"pypirc",
+							"ssh_dir",
+							"aws_dir",
+							"azure_dir",
+							"gnupg_dir",
+							"kube_dir",
+							"docker_dir",
+							"gcloud_dir",
+							"gh_dir",
+							"gcp_dir",
+							"mare_auth",
+							"mare_mcp_oauth",
+							"mare_host_token",
+						},
+					},
+				},
+				patterns = {
+					type = "list",
+					default = {},
+					on_invalid = "fail",
+					items = { type = "string", on_invalid = "fail" },
+				},
+			},
 		},
 		-- extra presets (SPEC §1 "能增补"): name → { like = built-in or another preset name
 		--   (approval behaviour), level?, label?, desc?, writable?, readable?, deny_read?, network? }
@@ -296,6 +346,9 @@ return {
 		D.request = require("permissions.request")(D)
 		D.argv = require("permissions.argv")(D)
 		D.rules = require("permissions.rules")(D)
+		local rules_ok, rules_err = D.rules.validate_source(cfg.rules or {})
+		assert(rules_ok, rules_err)
+		D.sensitive = require("permissions.sensitive")(D)
 		D.vote = require("permissions.vote")(D)
 		require("permissions.approvals")(D)
 		require("permissions.lifecycle")(D)

@@ -87,6 +87,40 @@ pub(super) fn register_edit_ops(lua: &Lua, t: &Table, cwd: PathBuf) -> mlua::Res
     // streaming, agent loop) never stalls on large files. These are async: call them from
     // coroutines (tools, listeners, spawned tasks).
     t.set(
+        "patch_paths",
+        lua.create_function(|lua, patch: String| {
+            let hunks = match apply_patch::parse_patch(&patch) {
+                Ok(hunks) if !hunks.is_empty() => hunks,
+                Ok(_) => return nil_err(lua, "patch must contain at least one file"),
+                Err(err) => return nil_err(lua, err),
+            };
+            let result = lua.create_table()?;
+            for (index, hunk) in hunks.into_iter().enumerate() {
+                let (kind, path, move_to) = match hunk {
+                    apply_patch::Hunk::Add { path, .. } => ("add", path, None),
+                    apply_patch::Hunk::Delete { path } => ("delete", path, None),
+                    apply_patch::Hunk::Update { path, move_to, .. } => ("update", path, move_to),
+                };
+                let valid =
+                    |path: &Path| path.to_str().filter(|s| !s.is_empty() && !s.contains('\0')).map(str::to_owned);
+                let Some(path) = valid(&path) else { return nil_err(lua, "patch contains an invalid path") };
+                let move_to = match move_to {
+                    Some(path) => match valid(&path) {
+                        Some(path) => Some(path),
+                        None => return nil_err(lua, "patch contains an invalid destination path"),
+                    },
+                    None => None,
+                };
+                let item = lua.create_table()?;
+                item.set("kind", kind)?;
+                item.set("path", path)?;
+                item.set("move_to", move_to)?;
+                result.set(index + 1, item)?;
+            }
+            Ok(MultiValue::from_vec(vec![Value::Table(result)]))
+        })?,
+    )?;
+    t.set(
         "replace",
         lua.create_async_function(|lua, (s, old, new, all): (String, String, String, Option<bool>)| async move {
             let r = tokio::task::spawn_blocking(move || replace::replace(&s, &old, &new, all.unwrap_or(false)))

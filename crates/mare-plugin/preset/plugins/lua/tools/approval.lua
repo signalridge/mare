@@ -87,6 +87,7 @@ return function(D)
 			schema = snap.schema,
 			projection = snap.projection_version,
 			inputs = snap.input_policy,
+			access = snap.access,
 		}, {})))
 	end
 

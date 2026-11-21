@@ -20,7 +20,7 @@ pub fn relative_to(p: &str, cwd: &str) -> Option<String> {
         if !Path::new(p).is_absolute() {
             return None;
         }
-        let (cp, cc) = (crate::realpath::resolve(Path::new(p)), crate::realpath::resolve(Path::new(cwd)));
+        let (cp, cc) = (crate::realpath::resolve(Path::new(p)).ok()?, crate::realpath::resolve(Path::new(cwd)).ok()?);
         relative_folded(&cp.to_string_lossy(), &cc.to_string_lossy())
     })
 }

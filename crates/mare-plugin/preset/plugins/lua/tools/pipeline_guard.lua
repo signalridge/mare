@@ -8,6 +8,41 @@ return function(D, projection)
 	local tools, registry = D.registry.tools, D.registry.registry
 	local policy_version, snapshot_hash = D.approval.policy_version, D.approval.snapshot_hash
 	local approve, granted, denied_text = D.approval.approve, D.approval.granted, D.approval.denied_text
+	local access = require("tools.access")(D)
+	local function rule_signature(rule)
+		local value = clone(rule)
+		value.description = nil
+		return mare.json.encode_strict(value)
+	end
+	local function only_added_rule(before, after, amendment)
+		if type(before) ~= "table" or type(after) ~= "table" or type(amendment) ~= "table" then
+			return false
+		end
+		local counts = {}
+		for _, rule in ipairs(before) do
+			local key = rule_signature(rule)
+			counts[key] = (counts[key] or 0) + 1
+		end
+		for _, rule in ipairs(after) do
+			local key = rule_signature(rule)
+			counts[key] = (counts[key] or 0) - 1
+		end
+		local expected = rule_signature(amendment)
+		for key, count in pairs(counts) do
+			if count ~= (key == expected and -1 or 0) then
+				return false
+			end
+		end
+		return counts[expected] == -1
+	end
+	local function without_rule_revision(version)
+		local first, rest = tostring(version):match("^([^:]*):[^:]*:(.*)$")
+		return first and (first .. ":" .. rest) or nil
+	end
+	local function same_non_rule_version(a, b)
+		local left, right = without_rule_revision(a), without_rule_revision(b)
+		return left ~= nil and left == right
+	end
 
 	local function call_cwd(d, arguments)
 		if type(d.resolve_cwd) == "function" then
@@ -103,6 +138,7 @@ return function(D, projection)
 	---   4. right before running, re-check hash, cwd, policy version and tool definition; any
 	---      change voids the approval and the call starts over at step 1 (at most 3 times).
 	local function guarded(call, opts, def, info, run_cancel, execution_id, session, route_desc, route_snapshot)
+		local access_declaration = def.access
 		if registry[call.name] ~= def or not definition_current(def) then
 			return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
 		end
@@ -151,6 +187,14 @@ return function(D, projection)
 				if not valid then
 					return { content = "Invalid arguments: " .. tostring(verr), is_error = true, refused = true }
 				end
+				local frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten))
+				local permissions = D.svc.permissions
+				local initial_rules = permissions and permissions.rules and clone(permissions:rules()) or nil
+				local accepted_rule_version
+				info.access = frozen_access.entries and clone(frozen_access.entries) or nil
+				info.access_state = frozen_access.state
+				info.access_version = def._version
+				info.tool_version = def._version
 				local snap = {
 					id = call.id,
 					name = call.name,
@@ -162,6 +206,7 @@ return function(D, projection)
 					schema = schema_fingerprint,
 					projection_version = mare.projection.revision(),
 					input_policy = clone(def.sensitive_inputs or {}),
+					access = frozen_access,
 				}
 				snap.hash = snapshot_hash(snap)
 				-- the same call independent of policy changes: a sub-agent's approved escalation
@@ -176,6 +221,7 @@ return function(D, projection)
 					schema = schema_fingerprint,
 					projection_version = snap.projection_version,
 					input_policy = snap.input_policy,
+					access = snap.access,
 				})
 				-- the frozen call: one table for the vote, the approval and its result event
 				local frozen = {
@@ -190,6 +236,7 @@ return function(D, projection)
 					projection_version = snap.projection_version,
 					protected_arguments = protected,
 					cwd = snap.cwd, -- permission rules with a `cwd` limit check this directory
+					access = clone(snap.access),
 				}
 				if registry[call.name] ~= def or not definition_current(def) then
 					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
@@ -203,6 +250,48 @@ return function(D, projection)
 						and frozen.snapshot == snap.hash
 						and frozen.approval_key == approval_key
 						and frozen.protected_arguments == protected
+						and mare.json.encode_strict(frozen.access) == mare.json.encode_strict(snap.access)
+				end
+				local function snapshot_current(amendment)
+					local permissions = D.svc.permissions
+					local current_rules = permissions and permissions.rules and permissions:rules() or nil
+					local current_version = policy_version()
+					if current_version ~= snap.policy_version then
+						-- A parent may have persisted exactly the child command's approved amendment
+						-- before replying. Accept only that single addition and only if every other
+						-- policy generation is unchanged; all other changes restart admission.
+						if
+							amendment
+							and mare.mode == "child"
+							and snap.access.state == "unknown"
+							and info.command_tool
+							and same_non_rule_version(current_version, snap.policy_version)
+							and only_added_rule(initial_rules, current_rules, amendment)
+						then
+							accepted_rule_version = current_version
+						end
+						if accepted_rule_version == current_version then
+							current_version = snap.policy_version
+						end
+					end
+					local cur = {
+						name = call.name,
+						projection_version = mare.projection.revision(),
+						input_policy = def.sensitive_inputs or {},
+						arguments = frozen.arguments,
+						cwd = call_cwd(def, frozen.arguments),
+						sandbox = requested,
+						policy_version = current_version,
+						tool_version = registry[call.name] and registry[call.name]._version,
+						schema = schema_fingerprint,
+						access = access.evaluate(def, frozen.arguments, call_cwd(def, frozen.arguments)),
+					}
+					return snapshot_hash(cur) == snap.hash
+						and registry[call.name] == def
+						and definition_current(def)
+						and metadata_current(def, info)
+						and def.access == access_declaration
+						and frame_current()
 				end
 				---@type table<string, any>
 				local snap_args = snap.arguments
@@ -215,9 +304,11 @@ return function(D, projection)
 						arguments = snap.arguments,
 						snapshot = snap.hash,
 						approval_key = approval_key,
-					}, mare_lib.tool_policy_info(def))
+						access = snap.access,
+					}, mare_lib.tool_policy_info(info))
 				end
 				local before_info = table.copy(info)
+				before_info.access = info.access and clone(info.access) or nil
 				before_info.model = admit_model
 				before_info.step_id = admit_opts.step_id
 				before_info.execution_id = execution_id
@@ -301,7 +392,7 @@ return function(D, projection)
 						end
 						local a, human_receipt, approval_id = approve(
 							frozen,
-							info,
+							clone(info),
 							verdict,
 							opts.approve,
 							opts.cancel,
@@ -485,6 +576,24 @@ return function(D, projection)
 						then
 							a.decision, a.amendment = "allow", nil
 						end
+						-- No reusable approval or persistent rule is recorded for a snapshot whose
+						-- path identity, declaration or policy changed during the answer.
+						if
+							granted(a.decision)
+							and not snapshot_current(a.decision == "allow_amend" and a.amendment or nil)
+						then
+							req_opts.resolved = true
+							emit_approval_resolved(
+								approval_id,
+								frozen,
+								{ call = frozen, decision = "deny", source = "policy" }
+							)
+							ctx.bus:emit("tool/snapshot-void", {
+								call = { id = frozen.id, name = frozen.name },
+								reason = "the call changed before it ran",
+							})
+							return "retry"
+						end
 						local approval_event = {
 							call = frozen,
 							info = info,
@@ -597,24 +706,7 @@ return function(D, projection)
 					end
 				end
 				-- re-check right before running: an approval binds this exact snapshot
-				local cur = {
-					name = call.name,
-					projection_version = mare.projection.revision(),
-					input_policy = def.sensitive_inputs or {},
-					arguments = frozen.arguments, -- a listener that mutated the table changes the hash
-					cwd = call_cwd(def, frozen.arguments),
-					sandbox = requested,
-					policy_version = policy_version(),
-					tool_version = registry[call.name] and registry[call.name]._version,
-					schema = schema_fingerprint,
-				}
-				if
-					snapshot_hash(cur) == snap.hash
-					and registry[call.name] == def
-					and definition_current(def)
-					and metadata_current(def, info)
-					and frame_current()
-				then
+				if snapshot_current() then
 					if opts.cancel and opts.cancel:is_cancelled() then
 						return { content = "Tool call cancelled", is_error = true, refused = true }, frozen
 					end
@@ -629,7 +721,9 @@ return function(D, projection)
 						permission_scope,
 						admit_model,
 						admit_opts,
-						projection_authorization
+						projection_authorization,
+						snap.policy_version,
+						accepted_rule_version
 				end
 				if registry[call.name] ~= def or not definition_current(def) then
 					return {
@@ -655,6 +749,7 @@ return function(D, projection)
 	end
 
 	return {
+		access = access,
 		call_cwd = call_cwd,
 		definition_current = definition_current,
 		metadata_current = metadata_current,

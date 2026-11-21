@@ -850,6 +850,10 @@
 | `mare.fs.read_window(p, opts)` | Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err`. |
 | `mare.fs.write(p, data, opts)` | `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory. `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`: fail if the path exists (with atomic: hard-linked into place, never clobbers). |
 | `mare.fs.realpath(p)` | Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet. |
+| `mare.fs.resolve_path(path, base)` | Resolve the logical and physical forms of a path, failing if its identity is ambiguous. |
+| `mare.fs.project_root()` | Current project resource root, or the session working directory when no root is present. |
+| `mare.fs.compile_path_glob(pattern, base)` | Compile a separator-aware absolute or base-relative path glob. |
+| `mare.fs.path_within(path, root, conservative)` |  |
 | `mare.fs.exists(p)` |  |
 | `mare.fs.git_dir(p)` | Return the validated Git directory of the worktree at `p` (Git's rules: a `.git` directory or gitfile naming one with a valid HEAD, objects and refs). nil when there is none or the `.git` directory is not valid (discovery goes on upward); nil, "invalid gitfile" for a `.git` file that names no valid Git directory (Git's discovery stops there: not a repository). Inside a tool call, an unreadable metadata path raises like the other fs functions. |
 | `mare.fs.stat(p, opts)` |  |
@@ -1296,13 +1300,14 @@
 | `mare.text.sanitize(s)` |  |
 | `mare.text.fuzzy(query, items, limit)` |  |
 | `mare.text.replace(content, old, new, all)` |  |
+| `mare.text.patch_paths(patch)` | Parse patch paths without opening any of the named files. |
 | `mare.text.apply_patch(patch, opts)` |  |
 | `mare.text.diff(old, new, opts)` | Unified diff of two texts (`context` lines around each hunk, default 3; `a/<path>` and `b/<path>` headers), with the added and removed line counts (as `diff_stats`) and the longer side's line count (`ui.Diff{unified=, lines=}`) from the same diff. |
 | `mare.text.diff_stats(old, new)` |  |
 | `mare.text.split_lines(s, from, to)` | Lines of `s` (`\n` or `\r\n` ends one; a final line break adds no empty line) and their count. With `from` only lines from..to (1-based, inclusive, `to` default the last) are returned, so a window of a big text builds only its own strings; `total` counts all. |
 | `mare.text.is_utf8(s)` | Whether `s` is valid UTF-8 (what strict `utf8.len` accepts), checked in Rust. |
 | `mare.text.shell_split(cmd)` | POSIX-shell word splitting (nil when quoting is malformed) and whether the command uses compound syntax outside quotes (`;` `&` `\|` `<` `>` newline, `$(…)`, backticks). Command rules must never match a compound command by its first words. |
-| `mare.text.shell_parse(cmd, opts)` | Parse a shell command into plain-word segments joined by `&&` `\|\|` `;` `\|` (SPEC §5.9 part five). `analyzable = false` (with `reason`) for substitutions, expansions, subshells, redirections other than fixed sinks (`/dev/null`, `2>&1`), `eval`, nested shells beyond one `bash -c '…'` level, syntax errors, unknown syntax or an exhausted budget. `script` is the inner script of a `bash -lc '…'` / `pwsh -Command '…'` wrapper. PowerShell uses a conservative lexer (plain words, `\|`, `;` only). `safe_sinks`: extra fixed redirect targets that keep a command analyzable (e.g. "/dev/stderr"). Each segment's `unwrapped` is for conservative denial/prompt matching, never allow rules. |
+| `mare.text.shell_parse(cmd, opts)` | Parse a shell command into plain-word segments joined by `&&` `\|\|` `;` `\|` (SPEC §5.9 part five). `analyzable = false` (with `reason`) for substitutions, expansions, subshells, redirections other than fixed sinks (`/dev/null`, `2>&1`), `eval`, nested shells beyond one `bash -c '…'` level, syntax errors, unknown syntax or an exhausted budget. `script` is the inner script of a `bash -lc '…'` / `pwsh -Command '…'` wrapper. PowerShell uses a conservative lexer (plain words, `\|`, `;` only). `safe_sinks`: extra fixed redirect targets that keep a command analyzable (e.g. "/dev/stderr"). Each segment's `unwrapped` is for conservative denial/prompt matching, never allow rules. `literal_paths` contains only statically identifiable argv words; it is not a complete inventory of the paths a script can access. |
 | `mare.text.dangerous(cmd, opts)` | Built-in dangerous-command rules (Codex command_safety; SPEC §5.9 part 5.5): the rule a command hits ("forced_rm": rm -f/--force or find -delete anywhere, through sudo/env/trap/ bash -c/heredocs/command/exec/nohup/timeout/xargs/find -exec; a script too long to parse or with a syntax error falls back to a plain word scan, so it fails closed; "windows_force_delete": Remove-Item -Force, del /f, rd /s /q — on Windows or for PowerShell), or nil; plus every literal command in the script (argv lists) so plugins can add their own. |
 | `mare.text.retain(s, opts)` | UTF-8 safe head/tail preview; suffix is kept intact inside both budgets. Errors if it cannot fit. |
 | `mare.text.decode(bytes, charset, opts)` | Strictly decode at most 5 MB using a declared WHATWG charset (default UTF-8). Unknown charsets and malformed sequences raise an error; no replacement characters. |

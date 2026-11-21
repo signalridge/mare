@@ -1488,6 +1488,7 @@
         "type": "object",
         "properties": {
           "tools": {
+            "description": "Each tool may declare `access` entries with `kind = \"file\"`, `op = \"read\" | \"write\" | \"create\" | \"delete\"`,\n`path_arg` naming a required string property, and `recursive = false`.",
             "type": "array",
             "items": {
               "$ref": "#/methods/tools.register/params/$defs/ToolSpec"
@@ -1539,12 +1540,61 @@
                   "null"
                 ],
                 "default": null
+              },
+              "access": {
+                "description": "Complete static file access declarations, bound to required string arguments.",
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "$ref": "#/methods/tools.register/params/$defs/ToolFileAccess"
+                }
               }
             },
             "required": [
               "name",
               "description",
               "parameters"
+            ]
+          },
+          "ToolFileAccess": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "$ref": "#/methods/tools.register/params/$defs/ToolAccessKind"
+              },
+              "op": {
+                "$ref": "#/methods/tools.register/params/$defs/ToolAccessOp"
+              },
+              "path_arg": {
+                "type": "string"
+              },
+              "recursive": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "op",
+              "path_arg",
+              "recursive"
+            ]
+          },
+          "ToolAccessKind": {
+            "type": "string",
+            "enum": [
+              "file"
+            ]
+          },
+          "ToolAccessOp": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write",
+              "create",
+              "delete"
             ]
           },
           "RegistrationScopeKind": {

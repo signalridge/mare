@@ -2,6 +2,71 @@ use super::dir::list_dir_entries;
 use super::read::read_capped;
 use super::write::{WriteOptions, capture_directory_sync_plan, sync_parent_dirs, write_file};
 
+#[test]
+fn path_globs_respect_components_and_recursive_overlap() {
+    let dir = tempfile::tempdir().unwrap();
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    super::install(&lua, &mare, dir.path().to_path_buf()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    lua.load(
+        r#"
+        local one = assert(mare.fs.compile_path_glob('docs/*.txt', mare.fs.cwd))
+        assert(one:matches(mare.fs.cwd .. '/docs/a.txt'))
+        assert(not one:matches(mare.fs.cwd .. '/docs/nested/a.txt'))
+        assert(not one:matches(mare.fs.cwd .. '/docs2/a.txt'))
+        assert(one:overlaps(mare.fs.cwd .. '/docs'))
+        assert(not one:overlaps(mare.fs.cwd .. '/src'))
+        assert(not one:covers_recursive(mare.fs.cwd .. '/docs'))
+        local tree = assert(mare.fs.compile_path_glob('docs/**', mare.fs.cwd))
+        assert(tree:matches(mare.fs.cwd .. '/docs/nested/a.txt'))
+        assert(tree:covers_recursive(mare.fs.cwd .. '/docs'))
+        assert(tree:covers_recursive(mare.fs.cwd .. '/docs/sub'))
+        assert(not tree:covers_recursive(mare.fs.cwd .. '/docs2'))
+        assert(not mare.fs.compile_path_glob('', mare.fs.cwd))
+        assert(not mare.fs.compile_path_glob('docs/[broken', mare.fs.cwd))
+        assert(not mare.fs.compile_path_glob('docs/*/../secret', mare.fs.cwd))
+        "#,
+    )
+    .exec()
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn realpath_rejects_dangling_loops_and_unresolvable_ancestors() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path();
+    std::fs::create_dir(ws.join("real")).unwrap();
+    std::fs::write(ws.join("file"), "data").unwrap();
+    std::os::unix::fs::symlink("missing-target", ws.join("dangling")).unwrap();
+    std::os::unix::fs::symlink("loop", ws.join("loop")).unwrap();
+    std::os::unix::fs::symlink("real", ws.join("alias")).unwrap();
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    super::install(&lua, &mare, ws.to_path_buf()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    let (valid, missing_leaf, dangling, cycle, not_dir, missing_parent): (String, String, bool, bool, bool, bool) = lua
+        .load(
+            r#"
+            local function rejected(path)
+                local ok, result = pcall(mare.fs.realpath, path)
+                return not ok or result == nil
+            end
+            return mare.fs.realpath('alias'), mare.fs.realpath('real/new-file'),
+                rejected('dangling/file'), rejected('loop/file'), rejected('file/child'),
+                rejected('missing/../real/file')
+            "#,
+        )
+        .eval()
+        .unwrap();
+    assert_eq!(std::path::Path::new(&valid), dunce::canonicalize(ws.join("real")).unwrap());
+    assert_eq!(std::path::Path::new(&missing_leaf), dunce::canonicalize(ws.join("real")).unwrap().join("new-file"));
+    assert!(dangling && cycle && not_dir && missing_parent, "unresolvable paths must not become allow identities");
+}
+
 #[tokio::test]
 async fn trust_git_dir_checks_read_policy_for_gitfile_target() {
     let dir = tempfile::tempdir().unwrap();

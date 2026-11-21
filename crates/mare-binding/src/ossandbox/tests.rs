@@ -148,14 +148,14 @@ fn link_dotdot_resolves_like_the_kernel_and_is_refused() {
     std::fs::create_dir_all(outside.join("sub")).unwrap();
     std::fs::create_dir_all(&ws_dir).unwrap();
     std::os::unix::fs::symlink(outside.join("sub"), ws_dir.join("link")).unwrap();
-    assert_eq!(resolve(&ws_dir.join("link/../x")), outside.join("x"));
-    assert_eq!(resolve(&ws_dir.join("link/f")), outside.join("sub/f"));
+    assert_eq!(resolve(&ws_dir.join("link/../x")).unwrap(), outside.join("x"));
+    assert_eq!(resolve(&ws_dir.join("link/f")).unwrap(), outside.join("sub/f"));
     let p = ws(&ws_dir, &[]);
     // (the temp dir itself is writable in tests, so compare with the physical target: the
     // check must be the one for outside/x, not for ws/x)
     assert_eq!(p.can_write(&ws_dir.join("link/../x")), p.can_write(&outside.join("x")));
     assert!(!p.can_write(&ws_dir.join("link/../../../../../../../etc/mare-x")));
-    assert!(p.can_write(&ws_dir.join("plain/../x")), "a missing dir resolves lexically");
+    assert!(!p.can_write(&ws_dir.join("plain/../x")), "a parent after a missing directory is ambiguous");
     // .GIT is .git where the file system is case-insensitive
     std::fs::create_dir_all(ws_dir.join(".git")).unwrap();
     if cfg!(target_os = "macos") {
@@ -191,7 +191,7 @@ fn write_check_and_classify() {
     let p = ws(&cwd, &[]);
     assert!(p.can_write(&cwd.join("new/dir/file.txt")));
     assert!(!p.can_write(Path::new("/etc/hosts")));
-    assert_eq!(resolve(&cwd.join("a/../b")), cwd.join("b"));
+    assert!(resolve(&cwd.join("a/../b")).is_err(), "parent after a missing directory is rejected");
     assert!(!p.can_write(Path::new("/usr/local/../escape")));
     assert!(p.can_write(Path::new("/dev/null")));
     let d = p.check("write", "/etc/mare-x", &cwd).unwrap_err();

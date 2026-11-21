@@ -27,9 +27,9 @@ impl WorkspaceId {
 
     /// Build a canonical local [`WorkspaceId`] by resolving symlinks, lexical `.` / `..`,
     /// and platform case-folding (Windows & Linux WSL `/mnt/<drive>`).
-    pub fn local(cwd: impl AsRef<Path>) -> Self {
-        let canonical = mare_shared::paths::normalize_workspace_path(cwd.as_ref());
-        Self { env_id: Self::LOCAL_ENV_ID, cwd: canonical }
+    pub fn local(cwd: impl AsRef<Path>) -> std::io::Result<Self> {
+        let canonical = mare_shared::paths::normalize_workspace_path(cwd.as_ref())?;
+        Ok(Self { env_id: Self::LOCAL_ENV_ID, cwd: canonical })
     }
 }
 
@@ -44,16 +44,16 @@ pub struct WorkspaceState {
 }
 
 impl WorkspaceState {
-    pub fn new(cwd: PathBuf, trusted: bool, config_snapshot: serde_json::Value) -> Self {
-        let id = WorkspaceId::local(&cwd);
+    pub fn new(cwd: PathBuf, trusted: bool, config_snapshot: serde_json::Value) -> std::io::Result<Self> {
+        let id = WorkspaceId::local(&cwd)?;
         let root = id.cwd.clone();
-        Self {
+        Ok(Self {
             id,
             root,
             trusted: Cell::new(trusted),
             config_snapshot: RefCell::new(config_snapshot),
             sibling_sync: RefCell::new(None),
-        }
+        })
     }
 
     pub(crate) fn set_sibling_sync(&self, sync: SiblingTrustSync) {
@@ -326,29 +326,32 @@ mod tests {
         {
             let link = dir.path().join("link");
             std::os::unix::fs::symlink(&real, &link).unwrap();
-            let id_real = WorkspaceId::local(&real);
-            let id_link = WorkspaceId::local(&link);
+            let id_real = WorkspaceId::local(&real).unwrap();
+            let id_link = WorkspaceId::local(&link).unwrap();
             assert_eq!(id_real.env_id, "local");
             assert_eq!(id_real, id_link, "symlink and target must resolve to the same WorkspaceId");
         }
 
         #[cfg(not(unix))]
         {
-            let id = WorkspaceId::local(&real);
+            let id = WorkspaceId::local(&real).unwrap();
             assert_eq!(id.env_id, "local");
         }
 
         // Nonexistent child path resolves its existing symlinked ancestors without panicking.
         let missing = dir.path().join("does-not-exist-yet");
-        let id_missing = WorkspaceId::local(&missing);
+        let id_missing = WorkspaceId::local(&missing).unwrap();
         assert_eq!(id_missing.env_id, "local");
-        assert_eq!(id_missing.cwd, mare_shared::paths::normalize_workspace_path(dir.path()).join("does-not-exist-yet"));
+        assert_eq!(
+            id_missing.cwd,
+            mare_shared::paths::normalize_workspace_path(dir.path()).unwrap().join("does-not-exist-yet")
+        );
     }
 
     #[test]
     fn workspace_state_tracks_trust_and_config_snapshot() {
         let dir = TempDir::new();
-        let ws = WorkspaceState::new(dir.path().to_path_buf(), false, serde_json::json!({"a": 1}));
+        let ws = WorkspaceState::new(dir.path().to_path_buf(), false, serde_json::json!({"a": 1})).unwrap();
         assert_eq!(ws.id().env_id, "local");
         assert!(!ws.is_trusted());
         ws.set_trusted(true);
@@ -360,7 +363,7 @@ mod tests {
     #[tokio::test]
     async fn unloaded_workspace_set_trust_returns_false_without_polluting_state() {
         let dir = TempDir::new();
-        let ws_id = WorkspaceId::local(dir.path());
+        let ws_id = WorkspaceId::local(dir.path()).unwrap();
         let reg = WorkspaceRegistry::new();
         assert!(!reg.set_trust(&ws_id, true, false).await.unwrap());
         assert!(reg.is_empty());

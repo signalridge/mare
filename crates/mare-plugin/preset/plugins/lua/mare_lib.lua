@@ -218,6 +218,10 @@ function M.tool_policy_info(src)
 		permission_request = src.permission_request == true,
 		command_tool = src.command_tool == true,
 		command = type(src.command) == "table" and M.copy_deep(src.command) or nil,
+		access = type(src.access) == "table" and M.copy_deep(src.access) or nil,
+		access_state = src.access_state,
+		access_version = src.access_version,
+		tool_version = src.tool_version,
 	}
 end
 
@@ -231,6 +235,7 @@ function M.policy_binding(call, info)
 		arguments = call.arguments,
 		snapshot = call.snapshot,
 		approval_key = call.approval_key,
+		access = call.access,
 		info = M.tool_policy_info(info),
 	}))
 end

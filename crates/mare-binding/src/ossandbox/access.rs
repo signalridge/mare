@@ -6,15 +6,14 @@ use super::backend::backend;
 use super::caps::Cap;
 use super::roots::{SYSTEM_READ_ROOTS, is_write_device};
 use super::{Backend, Denial, Network, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
-use crate::realpath::{dangling_link, expand, path_within, resolve};
+use crate::realpath::{expand, path_within, resolve};
 
 fn is_protected_host_token_path(path: &Path, include_ancestors: bool) -> bool {
-    if dangling_link(path) {
+    let Some(resolved_path) = super::deny_path::access_path(path) else {
         return true;
-    }
-    let resolved_path = super::deny_path::access_path(path).unwrap_or_else(|| resolve(path));
+    };
     super::protected::host_protected().into_iter().any(|entry| {
-        let resolved_entry = resolve(&entry.path);
+        let Ok(resolved_entry) = resolve(&entry.path) else { return true };
         match entry.shape {
             super::protected::HostShape::Dir => {
                 path_within(&resolved_path, &resolved_entry)
@@ -53,12 +52,7 @@ impl Policy {
         if !self.can_write_deny_read(path) {
             return false;
         }
-        // a symlink whose target doesn't exist counts as outside the sandbox (oh-my-pi): writing
-        // through it would create the target wherever it points
-        if dangling_link(path) {
-            return false;
-        }
-        let p = resolve(path);
+        let Ok(p) = resolve(path) else { return false };
         if is_write_device(&p) {
             return true;
         }
@@ -95,7 +89,7 @@ impl Policy {
         if !self.restrict_read {
             return true;
         }
-        let p = resolve(path);
+        let Ok(p) = resolve(path) else { return false };
         self.read_roots().unwrap_or_default().iter().any(|r| p.starts_with(r))
             || SYSTEM_READ_ROOTS.iter().any(|r| p.starts_with(r))
     }
@@ -144,7 +138,7 @@ impl Policy {
                 } else {
                     Err(Denial {
                         kind: if op == "write" { "write" } else { "read" },
-                        path: Some(resolve(&p).to_string_lossy().into_owned()),
+                        path: Some(p.to_string_lossy().into_owned()),
                         host: None,
                     })
                 }
@@ -155,7 +149,9 @@ impl Policy {
                     // Unix sockets reach local daemons: under a restricted network only the
                     // explicitly listed ones — the same list the kernel profile allows
                     if let Some(sock) = target.strip_prefix("unix:") {
-                        let p = resolve(&expand(sock, cwd));
+                        let Ok(p) = resolve(&expand(sock, cwd)) else {
+                            return Err(Denial { kind: "network", path: None, host: Some("unix socket".into()) });
+                        };
                         return if self.allowed_unix_sockets().contains(&p) {
                             Ok(())
                         } else {

@@ -83,6 +83,10 @@ return function(D)
 	end
 
 	local function vote(call, info)
+		local invalid = R.invalid_deny(call)
+		if invalid then
+			return { decision = "deny", reason = invalid }
+		end
 		local args = type(call.arguments) == "table" and call.arguments or {}
 		local cwd = type(call.cwd) == "string" and call.cwd or mare.cwd
 		local repr = resolve_command(call, info)
@@ -103,12 +107,16 @@ return function(D)
 		end
 		local sr = sv and (sv.decision and sv.rule) or nil
 		local tr = tool_rule(call, info)
+		local pr = R.path_verdict(call, info)
 		if repr ~= nil and not (sv and sv.parsed.analyzable) and tr and tr.decision == "allow" then
 			tr = nil
 		end
 		local rule = sr
 		if tr and (not rule or (SEVERITY[tr.decision] or 0) > (SEVERITY[rule.decision] or 0)) then
 			rule = tr
+		end
+		if pr and (not rule or (SEVERITY[pr.decision] or 0) > (SEVERITY[rule.decision] or 0)) then
+			rule = pr
 		end
 		if rule and rule.decision == "forbidden" then
 			record("request", { tool = call.name, command = cmd_text, result = "forbidden" })
@@ -118,16 +126,33 @@ return function(D)
 					.. (rule.justification and (": " .. rule.justification) or ""),
 			}
 		end
+		local sensitive = D.sensitive.collect(call, info, repr)
+		local sensitive_reason
+		if sensitive then
+			local paths = {}
+			for _, item in ipairs(sensitive) do
+				paths[#paths + 1] = (item.op or "access") .. " " .. item.path
+			end
+			sensitive_reason = "credential path reminder: " .. table.concat(paths, ", ")
+		end
 		local structured = D.request.vote(call, info)
 		if structured then
 			if rule and rule.decision == "prompt" and structured.decision ~= "deny" then
 				structured.decision = "ask"
-				structured.categories = { "rules" }
+				structured.categories = structured.categories or {}
+				structured.categories[#structured.categories + 1] = "rules"
 				structured.reason = (structured.reason and (structured.reason .. " · ") or "")
 					.. "a rule asks before this call"
 			end
 			if structured.decision == "deny" then
 				return structured
+			end
+			if sensitive_reason then
+				structured.decision = "ask"
+				structured.categories = structured.categories or {}
+				structured.categories[#structured.categories + 1] = "tool"
+				structured.reason = (structured.reason and (structured.reason .. " · ") or "") .. sensitive_reason
+				structured.amendment = nil
 			end
 		end
 		-- dangerous commands: after forbidden rules (deny wins), before the preset — full-access still asks
@@ -141,15 +166,50 @@ return function(D)
 			)
 			local st = segments_text(sv)
 			reason = st and (reason .. " · " .. st) or reason
+			if sensitive_reason then
+				reason = reason .. " · " .. sensitive_reason
+			end
 			if structured then
 				structured.decision = "ask"
 				structured.reason = (structured.reason and (structured.reason .. " · ") or "") .. reason
 				return structured
 			end
-			return { decision = "ask", reason = reason }
+			return { decision = "ask", category = sensitive_reason and "tool" or nil, reason = reason }
 		end
 		if structured then
 			return structured
+		end
+		if sensitive_reason then
+			local amendment
+			if
+				#sensitive == 1
+				and not sensitive[1].shell
+				and not sensitive[1].recursive
+				and mare.fs.path_within(sensitive[1].logical, sensitive[1].physical)
+				and mare.fs.path_within(sensitive[1].physical, sensitive[1].logical)
+			then
+				local item = sensitive[1]
+				amendment = {
+					tool = call.name,
+					path = item.logical,
+					op = item.op,
+					decision = "allow",
+					expires = "never",
+					description = "allow this tool and file",
+				}
+			end
+			local sandbox
+			if (LIKE[P.preset] or P.preset) == "read-only" and info.side_effect == "write" then
+				sandbox = writes_widened(base_spec())
+			end
+			return {
+				decision = "ask",
+				category = "tool",
+				categories = { "tool" },
+				reason = sensitive_reason,
+				amendment = amendment,
+				sandbox = sandbox,
+			}
 		end
 		-- `like` decides only the approval behaviour; the sandbox is always the preset's own
 		-- effective policy (the session's current one) — never switched off by a vote
@@ -169,7 +229,12 @@ return function(D)
 		-- running what a rule may forbid (PERM-ESCAPE; rules.lua shell_verdict marks it "prompt").
 		-- Command tools with no analyzable command representation at all also never auto-allow.
 		local unresolved = rule and rule.decision == "prompt" and sv and not sv.parsed.analyzable
-		if preset == "full-access" and not unresolved and not missing_repr then
+		if
+			preset == "full-access"
+			and not unresolved
+			and not missing_repr
+			and not (rule and rule.decision == "prompt")
+		then
 			return auto_allow("full-access")
 		end
 
@@ -327,6 +392,9 @@ return function(D)
 			and (sv == nil or sv.parsed.analyzable)
 			and (rule.tool_version == nil or rule.tool_version == tostring(info.tool_version or ""))
 		then
+			if rule.path_rule and preset == "read-only" and #rule.write_roots > 0 then
+				sandbox = E.apply_inc(base_spec(), { write = rule.write_roots })
+			end
 			if rule.scope then
 				local s = widen(rule.scope)
 				if s ~= nil then

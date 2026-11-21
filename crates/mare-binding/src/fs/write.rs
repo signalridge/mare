@@ -269,9 +269,9 @@ pub fn write_file(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: 
         };
         write_anchored(root, path, data, append, atomic, create_new, mode)?;
         if let Some((norm_root, norm_path, boundary)) = sync_plan {
-            let physical = crate::ossandbox::resolve(&norm_path);
-            let physical_root = crate::ossandbox::resolve(&norm_root);
-            let physical_boundary = crate::ossandbox::resolve(&boundary);
+            let physical = crate::ossandbox::resolve(&norm_path)?;
+            let physical_root = crate::ossandbox::resolve(&norm_root)?;
+            let physical_boundary = crate::ossandbox::resolve(&boundary)?;
             let anchored_beneath = Some(vec![physical_root]);
             sync_parent_dirs(&physical, &physical_boundary, &anchored_beneath)?;
         }
@@ -282,7 +282,7 @@ pub fn write_file(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: 
     {
         return Err(deny_write(path, pol));
     }
-    let physical = crate::ossandbox::resolve(path);
+    let physical = crate::ossandbox::resolve(path)?;
     if let Some(pol) = policy
         && !pol.can_write(&physical)
     {
@@ -294,7 +294,7 @@ pub fn write_file(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: 
     };
     let boundary = match sync_boundary {
         Some(boundary) => {
-            let boundary = crate::ossandbox::resolve(boundary);
+            let boundary = crate::ossandbox::resolve(boundary)?;
             if !physical.parent().is_some_and(|parent| parent.starts_with(&boundary)) {
                 return Err(std::io::Error::other("sync boundary must be a parent directory"));
             }
@@ -408,7 +408,7 @@ fn write_file_inner(
     // act on the physical path the policy checked (symlinks resolved per component, `..` after
     // them, as the kernel does — dsh fs-sandbox index.ts:148-175): `ws/link/..` can't be checked
     // as `ws/` and then opened as link's parent, and a write through a link edits its target
-    let physical = crate::ossandbox::resolve(path);
+    let physical = crate::ossandbox::resolve(path)?;
     if let Some(pol) = policy
         && (!pol.can_write(path) || !pol.can_write(&physical))
     {

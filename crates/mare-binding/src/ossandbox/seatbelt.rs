@@ -74,7 +74,10 @@ impl Policy {
             s.push_str(")\n");
         }
         for entry in super::protected::host_protected() {
-            let resolved = crate::realpath::resolve(&entry.path);
+            let Ok(resolved) = crate::realpath::resolve(&entry.path) else {
+                s.push_str("(deny file-read* file-write*)\n");
+                continue;
+            };
             let _ = writeln!(s, "(deny file-read* file-write* (subpath \"{}\"))", q(&resolved));
         }
         s
@@ -87,7 +90,7 @@ pub(super) fn profile_masks_host_protected(profile: &str) -> bool {
     let q = |p: &Path| p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
     super::protected::host_protected().into_iter().filter(|e| e.on_gap == super::protected::GapAction::Refuse).all(
         |entry| {
-            let resolved = crate::realpath::resolve(&entry.path);
+            let Ok(resolved) = crate::realpath::resolve(&entry.path) else { return false };
             let rule = format!("(deny file-read* file-write* (subpath \"{}\"))", q(&resolved));
             profile.contains(&rule)
         },

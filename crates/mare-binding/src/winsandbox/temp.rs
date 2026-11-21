@@ -44,7 +44,7 @@ pub fn session_temp_dir() -> Result<PathBuf, String> {
         }
         let dir = base.join(format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        let dir = dunce_canonical(&dir);
+        let dir = dunce_canonical(&dir)?;
         <crate::platform::Process as crate::platform::ProcessBackend>::at_exit(remove_session_temp);
         Ok(dir)
     })
@@ -127,22 +127,25 @@ mod cleanup_tests {
     }
 }
 
-pub(super) fn dunce_canonical(p: &Path) -> PathBuf {
+pub(super) fn dunce_canonical(p: &Path) -> Result<PathBuf, String> {
     // the one path resolver (symlinks resolved per component, `\\?\` stripped)
-    crate::realpath::resolve(p)
+    crate::realpath::resolve(p).map_err(|e| format!("cannot resolve sandbox path: {e}"))
 }
 
 /// `inner` is `outer` or inside it, by canonical identity (case, `\\?\` and 8.3 short names
 /// don't count as differences; only real links and junctions do).
 fn within(inner: &Path, outer: &Path) -> bool {
-    let (ki, ko) = (crate::realpath::canonical_path_key(inner), crate::realpath::canonical_path_key(outer));
+    let (Ok(ki), Ok(ko)) = (crate::realpath::canonical_path_key(inner), crate::realpath::canonical_path_key(outer))
+    else {
+        return false;
+    };
     ki == ko || ki.starts_with(&format!("{}/", ko.trim_end_matches('/')))
 }
 
 /// The private temp directory and a writable root must not nest either way: ACE inheritance
 /// would hand one's capability to the other (dsh sandbox-windows-acl `path-boundary.ts:22-40`).
 pub fn disjoint(a: &Path, b: &Path) -> bool {
-    !within(a, b) && !within(b, a)
+    crate::realpath::resolve(a).is_ok() && crate::realpath::resolve(b).is_ok() && !within(a, b) && !within(b, a)
 }
 
 /// What `/permission caps`, `mare doctor` and the sandbox report say when a writable root
@@ -168,6 +171,9 @@ pub enum TempGrant {
 /// `temp_base` shares; any other overlap with the private directory (a root at `mare-sbx` or
 /// inside the private directory) is refused as before.
 pub fn temp_grant(roots: &[PathBuf], temp_base: &Path, private: &Path) -> Result<TempGrant, String> {
+    for path in roots.iter().map(PathBuf::as_path).chain([temp_base, private]) {
+        crate::realpath::resolve(path).map_err(|e| format!("cannot resolve sandbox path: {e}"))?;
+    }
     if let Some(r) = roots.iter().find(|r| within(temp_base, r)) {
         return Ok(TempGrant::Shared(r.clone()));
     }
@@ -184,5 +190,5 @@ pub fn temp_grant(roots: &[PathBuf], temp_base: &Path, private: &Path) -> Result
 
 /// [`temp_grant`] for this process's %TEMP% and private temp directory.
 pub fn session_temp_grant(roots: &[PathBuf]) -> Result<TempGrant, String> {
-    temp_grant(roots, &dunce_canonical(&std::env::temp_dir()), &session_temp_dir()?)
+    temp_grant(roots, &dunce_canonical(&std::env::temp_dir())?, &session_temp_dir()?)
 }

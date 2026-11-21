@@ -116,8 +116,8 @@ pub fn secret_status(entry: &HostPath) -> SecretStatus {
 pub fn host_protected_unmaskable() -> bool {
     host_protected().into_iter().any(|entry| {
         entry.shape == HostShape::Dir && entry.on_gap == GapAction::Refuse && {
-            let resolved = crate::realpath::resolve(&entry.path);
-            resolved.starts_with("/proc") || resolved.starts_with("/dev")
+            crate::realpath::resolve(&entry.path)
+                .map_or(true, |resolved| resolved.starts_with("/proc") || resolved.starts_with("/dev"))
         }
     })
 }

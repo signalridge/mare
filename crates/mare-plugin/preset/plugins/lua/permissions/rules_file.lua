@@ -9,7 +9,7 @@
 -- process added in between is kept (pi `core/settings-manager.ts`: one locked read-modify-write;
 -- Codex `core/src/exec_policy.rs:437-484`: append under an update lock, then refresh the policy).
 -- A file that isn't a JSON object is never overwritten. Readers pick up other writers' rules on
--- the next `refresh()` (a stat; the file is re-read only when its size or mtime changed).
+-- the next `refresh()`; compare contents so same-size, same-mtime replacements are not missed.
 --
 -- Format: { version = 1, rules = {...}, ... } — unknown top-level fields and unknown rule fields
 -- are kept verbatim (SPEC §1 "格式能演进").
@@ -37,28 +37,27 @@ local function same(a, b)
 end
 
 return function(path, bump_policy_revision)
-	local S = { rules = {}, stamp = nil }
-
-	local function stamp()
-		local st = mare.fs.stat(path)
-		return st and (tostring(st.size) .. ":" .. tostring(st.mtime)) or "missing"
-	end
+	local S = { rules = {}, stamp = nil, error = nil }
 
 	--- the file's document: {} when missing or empty; nil, err when corrupt or unsupported version
 	local function load()
-		if not mare.fs.exists(path) then
-			return {}
+		local st, serr, kind = mare.fs.stat(path, { strict = true })
+		if not st then
+			if kind == "not_found" then
+				return {}, nil, "missing"
+			end
+			return nil, path .. ": " .. tostring(serr or "stat failed"), "stat-error:" .. tostring(serr)
 		end
 		local text, rerr = mare.fs.read(path)
 		if text == nil then
-			return nil, path .. ": " .. tostring(rerr or "read failed")
+			return nil, path .. ": " .. tostring(rerr or "read failed"), "read-error:" .. tostring(rerr)
 		end
 		if not text:match("%S") then
-			return {}
+			return {}, nil, "bytes:" .. text
 		end
-		local ok, doc = pcall(mare.json.decode, text)
+		local ok, doc = pcall(mare.json.decode_lossless, text)
 		if not ok or type(doc) ~= "table" or #doc > 0 then
-			return nil, path .. " is corrupt (not a JSON object): not overwritten"
+			return nil, path .. " is corrupt (not a JSON object): not overwritten", "bytes:" .. text
 		end
 		if doc.version ~= VERSION then
 			return nil,
@@ -66,20 +65,41 @@ return function(path, bump_policy_revision)
 					path,
 					tostring(doc.version),
 					VERSION
-				)
+				),
+				"bytes:" .. text
 		end
-		return doc
+		if doc.rules ~= nil then
+			if type(doc.rules) ~= "table" or not mare.json.is_array(doc.rules) then
+				return nil, path .. ": rules must be a dense list", "bytes:" .. text
+			end
+			local count, max = 0, 0
+			for k in pairs(doc.rules) do
+				if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then
+					return nil, path .. ": rules must be a dense list", "bytes:" .. text
+				end
+				count, max = count + 1, math.max(max, k)
+			end
+			if count ~= max then
+				return nil, path .. ": rules must be a dense list", "bytes:" .. text
+			end
+		end
+		return doc, nil, "bytes:" .. text
 	end
 
 	local function adopt(doc, st)
 		S.rules = type(doc.rules) == "table" and doc.rules or {}
 		S.stamp = st
+		S.error = nil
 	end
 
-	--- re-read the file when another writer changed it; keeps the last good copy on errors
+	--- Re-read when another writer changed it. Invalid replacements close the rule source;
+	--- retaining its old rules could hide a newly added denial.
 	--- (reading needs a coroutine: from plain code the cached rules stay)
 	function S.refresh()
-		local st = stamp()
+		local ok, doc, err, st = pcall(load)
+		if not ok then
+			st = "exception:" .. tostring(doc)
+		end
 		if st == S.stamp then
 			return
 		end
@@ -87,9 +107,11 @@ return function(path, bump_policy_revision)
 		if S.stamp ~= nil then
 			bump_policy_revision()
 		end
-		local ok, doc = pcall(load)
 		if ok and doc then
 			adopt(doc, st)
+		else
+			S.rules, S.stamp = {}, st
+			S.error = tostring(ok and err or doc)
 		end
 	end
 
@@ -119,11 +141,12 @@ return function(path, bump_policy_revision)
 			end
 			doc.rules = mare.json.array(rules)
 			doc.version = VERSION
-			local w, we = mare.fs.write(path, mare.json.encode(doc, { pretty = true }), { atomic = true, mode = 384 })
+			local text = mare.json.encode(doc, { pretty = true })
+			local w, we = mare.fs.write(path, text, { atomic = true, mode = 384 })
 			if not w then
 				return nil, we
 			end
-			adopt(doc, stamp())
+			adopt(doc, "bytes:" .. text)
 			return true
 		end)
 		guard:release()

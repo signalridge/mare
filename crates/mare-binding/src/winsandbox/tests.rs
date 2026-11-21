@@ -11,7 +11,7 @@ fn temp_and_workspace_must_not_nest() {
     assert!(disjoint(&root.join("a"), &root.join("b")));
     // `..` and (macOS/Windows) case can't hide the nesting
     assert!(!disjoint(&ws, &root.join("x").join("..").join("ws").join("t")));
-    if cfg!(any(target_os = "macos", windows)) {
+    if cfg!(windows) {
         assert!(!disjoint(&root.join("WS"), &tmp));
         // the capability SID follows the canonical key, not the spelling
         assert_eq!(workspace_write_sid(&root.join("WS")), workspace_write_sid(&ws));
@@ -24,7 +24,7 @@ fn temp_and_workspace_must_not_nest() {
 #[test]
 fn a_workspace_under_temp_is_disjoint_from_the_private_temp() {
     let ws = tempfile::tempdir().unwrap();
-    let ws = crate::realpath::resolve(ws.path());
+    let ws = crate::realpath::resolve(ws.path()).unwrap();
     let tmp = session_temp_dir().unwrap();
     assert!(disjoint(&ws, &tmp), "{ws:?} vs {tmp:?}");
 }
@@ -34,7 +34,7 @@ fn a_workspace_under_temp_is_disjoint_from_the_private_temp() {
 #[test]
 fn a_root_containing_temp_shares_instead_of_refusing() {
     let d = tempfile::tempdir().unwrap();
-    let home = crate::realpath::resolve(d.path());
+    let home = crate::realpath::resolve(d.path()).unwrap();
     let base = home.join("AppData").join("Local").join("Temp");
     let private = base.join("mare-sbx").join("1-abc");
     let g = |roots: &[PathBuf]| temp_grant(roots, &base, &private);
@@ -58,7 +58,7 @@ fn a_root_containing_temp_shares_instead_of_refusing() {
     assert!(g(std::slice::from_ref(&private)).is_err());
     assert!(g(&[private.join("x")]).is_err());
     // spelling doesn't hide containment where the file system folds case
-    if cfg!(any(target_os = "macos", windows)) {
+    if cfg!(windows) {
         let upper = PathBuf::from(home.to_string_lossy().to_uppercase());
         assert!(matches!(g(&[upper]), Ok(TempGrant::Shared(_))));
     }
@@ -66,11 +66,11 @@ fn a_root_containing_temp_shares_instead_of_refusing() {
 
 #[test]
 fn sids_are_stable_and_distinct() {
-    let a = workspace_write_sid(Path::new("C:\\work\\repo"));
-    assert_eq!(a, workspace_write_sid(Path::new("C:\\work\\repo")));
-    assert_ne!(a, workspace_write_sid(Path::new("C:\\work\\other")));
+    let a = workspace_write_sid(Path::new("C:\\work\\repo")).unwrap();
+    assert_eq!(a, workspace_write_sid(Path::new("C:\\work\\repo")).unwrap());
+    assert_ne!(a, workspace_write_sid(Path::new("C:\\work\\other")).unwrap());
     assert!(a.starts_with("S-1-4-") && a.matches('-').count() == 4, "{a}");
-    let t = temp_write_sid(Path::new("C:\\work\\repo"));
+    let t = temp_write_sid(Path::new("C:\\work\\repo")).unwrap();
     assert!(t.ends_with("-1") && t.matches('-').count() == 5, "{t}");
     assert_ne!(t.trim_end_matches("-1"), a, "temp identities never collide with workspace ones");
 }
@@ -124,7 +124,7 @@ fn grant_write_is_idempotent() {
         return;
     }
     let d = tempfile::tempdir().unwrap();
-    let sid = workspace_write_sid(d.path());
+    let sid = workspace_write_sid(d.path()).unwrap();
     win::grant_write(d.path(), &sid).unwrap();
     win::grant_write(d.path(), &sid).unwrap();
     let _ = win::probe();
@@ -173,12 +173,12 @@ fn explicit_root_grants_do_not_materialize_an_implicit_temp_capability() {
     let temp = fixture.path().join("private-temp");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&temp).unwrap();
-    let roots = vec![crate::realpath::resolve(&root)];
+    let roots = vec![crate::realpath::resolve(&root).unwrap()];
     let exact = prepare_root_grants(&roots).unwrap();
-    assert_eq!(exact, vec![workspace_write_sid(&roots[0])]);
-    assert!(!exact.contains(&temp_write_sid(&temp)));
+    assert_eq!(exact, vec![workspace_write_sid(&roots[0]).unwrap()]);
+    assert!(!exact.contains(&temp_write_sid(&temp).unwrap()));
     let with_temp = prepare_grants(&roots, &temp).unwrap();
-    assert!(with_temp.contains(&temp_write_sid(&temp)));
+    assert!(with_temp.contains(&temp_write_sid(&temp).unwrap()));
 }
 
 #[test]

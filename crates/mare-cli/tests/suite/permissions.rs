@@ -14,6 +14,7 @@ mod protected_paths;
 mod request;
 mod rules;
 mod scopes;
+mod sensitive;
 mod shell;
 mod subagents;
 

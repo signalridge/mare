@@ -1,6 +1,131 @@
 use super::*;
 
 #[tokio::test]
+async fn child_sensitive_rule_is_not_saved_after_path_identity_changes() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join(".env"), "old secret\n").unwrap();
+        let h = host(&env, true, json!({ "preset": "auto" }), json!({ "no_session": true })).await;
+        exec(&h, r#"
+            ENTER_TX, ENTER_RX = mare.task.channel()
+            RELEASE_TX, RELEASE_RX = mare.task.channel()
+            local first = true
+            C.cordis:get("policy"):voter("tool/approval-host", function(_, _, verdict)
+                if first then
+                    first = false
+                    ENTER_TX:send(true)
+                    RELEASE_RX:recv()
+                    return { decision = "allow", grant = "allow_amend", amendment = verdict.amendment, source = "user" }
+                end
+                return { decision = "deny", source = "user" }
+            end)
+            local script = {
+                { tool_calls = {{ name = "read", arguments = { path = ".env" } }} },
+                { text = "done" },
+            }
+            CHILD = mare.subagent.spawn({ prompt = "read", no_session = true,
+                config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(script) } } } })
+            ENTER_RX:recv()
+        "#).await;
+        std::fs::rename(env.cwd.join(".env"), env.cwd.join("old.env")).unwrap();
+        std::fs::write(env.cwd.join(".env"), "replacement secret\n").unwrap();
+        exec(&h, r#"RELEASE_TX:send(true); pcall(function() CHILD:wait() end)"#).await;
+        h.shutdown().await;
+        let file = env.home.path().join("state/permissions.json");
+        if file.exists() {
+            let value: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            assert!(value["rules"].as_array().unwrap().is_empty(), "changed child access must not persist a rule: {value}");
+        }
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn child_sensitive_rule_is_not_saved_if_path_changes_during_result_event() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join(".env"), "old secret\n").unwrap();
+        let h = host(&env, true, json!({ "preset": "auto" }), json!({ "no_session": true })).await;
+        exec(&h, r#"
+            EVENT_ENTER_TX, EVENT_ENTER_RX = mare.task.channel()
+            EVENT_RELEASE_TX, EVENT_RELEASE_RX = mare.task.channel()
+            local first_event, first_vote = true, true
+            C.cordis:on("pipeline/approval-decided", function(ev)
+                if ev.origin and first_event then
+                    first_event = false
+                    EVENT_ENTER_TX:send(true)
+                    EVENT_RELEASE_RX:recv()
+                end
+            end, { prepend = true })
+            C.cordis:get("policy"):voter("tool/approval-host", function(_, _, verdict)
+                if first_vote then
+                    first_vote = false
+                    return { decision = "allow", grant = "allow_amend", amendment = verdict.amendment, source = "user" }
+                end
+                return { decision = "deny", source = "user" }
+            end)
+            local script = {
+                { tool_calls = {{ name = "read", arguments = { path = ".env" } }} },
+                { text = "done" },
+            }
+            EVENT_CHILD = mare.subagent.spawn({ prompt = "read", no_session = true,
+                config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(script) } } } })
+            EVENT_ENTER_RX:recv()
+        "#).await;
+        std::fs::rename(env.cwd.join(".env"), env.cwd.join("old.env")).unwrap();
+        std::fs::write(env.cwd.join(".env"), "replacement secret\n").unwrap();
+        exec(&h, r#"EVENT_RELEASE_TX:send(true); pcall(function() EVENT_CHILD:wait() end)"#).await;
+        h.shutdown().await;
+        let file = env.home.path().join("state/permissions.json");
+        if file.exists() {
+            let value: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            assert!(value["rules"].as_array().unwrap().is_empty(), "changed child access must not persist a rule: {value}");
+        }
+    }).await
+}
+
+#[tokio::test]
+async fn child_sensitive_rule_is_not_saved_if_policy_changes_during_result_event() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join(".env"), "secret\n").unwrap();
+        let h = host(&env, true, json!({ "preset": "auto" }), json!({ "no_session": true })).await;
+        exec(&h, r#"
+            local changed = false
+            C.cordis:on("pipeline/approval-decided", function(ev)
+                if ev.origin and not changed then
+                    changed = true
+                    C.cordis:get("permissions"):add_rules({ { tool = "read", decision = "forbidden" } })
+                end
+            end, { prepend = true })
+            local first = true
+            C.cordis:get("policy"):voter("tool/approval-host", function(_, _, verdict)
+                if first then
+                    first = false
+                    return { decision = "allow", grant = "allow_amend", amendment = verdict.amendment, source = "user" }
+                end
+                return { decision = "deny", source = "user" }
+            end)
+            local script = {
+                { tool_calls = {{ name = "read", arguments = { path = ".env" } }} },
+                { text = "done" },
+            }
+            local child = mare.subagent.spawn({ prompt = "read", no_session = true,
+                config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(script) } } } })
+            pcall(function() child:wait() end)
+            assert(changed, "the policy must change during the result event")
+        "#).await;
+        h.shutdown().await;
+        let file = env.home.path().join("state/permissions.json");
+        if file.exists() {
+            let value: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            assert!(value["rules"].as_array().unwrap().is_empty(), "changed policy must not persist a rule: {value}");
+        }
+    }).await
+}
+
+#[tokio::test]
 async fn higher_priority_policy_listener_cannot_mutate_arguments_for_later_deny() {
     local(async {
         let env = TestEnv::new().await;

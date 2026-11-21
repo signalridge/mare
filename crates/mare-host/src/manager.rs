@@ -480,7 +480,13 @@ impl HostManager {
     }
 
     fn prepare_opts(&self, mut opts: HostOptions) -> HostOptions {
-        let ws_id = WorkspaceId::local(&opts.cwd);
+        let Ok(ws_id) = WorkspaceId::local(&opts.cwd) else {
+            opts.project_trusted = false;
+            if let Some(obj) = opts.args.as_object_mut() {
+                obj.insert("trust".into(), serde_json::Value::String("untrusted".into()));
+            }
+            return opts;
+        };
         if let Some(trusted) = self.workspaces.trusted_override(&ws_id) {
             opts.project_trusted = trusted;
             if let Some(obj) = opts.args.as_object_mut() {

@@ -38,6 +38,29 @@ function mare.fs.write(p, data, opts) end
 ---@param p string
 ---@return string
 function mare.fs.realpath(p) end
+---Resolve the logical and physical forms of a path, failing if its identity is ambiguous.
+---@param path string
+---@param base? string
+---@return {logical: string, physical: string, identity: string}
+function mare.fs.resolve_path(path, base) end
+---Current project resource root, or the session working directory when no root is present.
+---@return string
+function mare.fs.project_root() end
+---@class mare.PathGlob
+---@field matches fun(self: mare.PathGlob, path: string, conservative?: boolean): boolean
+---@field overlaps fun(self: mare.PathGlob, directory: string): boolean
+---@field covers_recursive fun(self: mare.PathGlob, directory: string, conservative?: boolean): boolean
+---@field literal fun(self: mare.PathGlob): string|nil
+---Compile a separator-aware absolute or base-relative path glob.
+---@param pattern string
+---@param base? string
+---@return mare.PathGlob|nil, string|nil
+function mare.fs.compile_path_glob(pattern, base) end
+---@param path string
+---@param root string
+---@param conservative? boolean
+---@return boolean
+function mare.fs.path_within(path, root, conservative) end
 ---@param p string
 ---@return boolean
 function mare.fs.exists(p) end

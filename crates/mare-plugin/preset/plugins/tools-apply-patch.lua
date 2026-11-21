@@ -103,6 +103,29 @@ return {
 			})
 		end)
 		tools:register("apply_patch", {
+			access = function(a)
+				local paths, err = mare.text.patch_paths(a.input)
+				assert(paths, err)
+				local out = {}
+				local function add(path, op)
+					out[#out + 1] = { kind = "file", op = op, path = path, recursive = false }
+				end
+				for _, item in ipairs(paths) do
+					add(item.path, "read")
+					if item.kind == "add" then
+						add(item.path, "create")
+					elseif item.kind == "delete" then
+						add(item.path, "delete")
+					elseif item.move_to then
+						add(item.path, "delete")
+						add(item.move_to, "write")
+						add(item.move_to, "create")
+					else
+						add(item.path, "write")
+					end
+				end
+				return out
+			end,
 			side_effect = "write",
 			idempotent = false,
 			enabled = function(_, mode)

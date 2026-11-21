@@ -53,8 +53,8 @@ fn lock_file_with_timeout(p: &Path, timeout: std::time::Duration) -> Result<std:
     }
 }
 
-fn key(cwd: &Path) -> String {
-    mare_shared::paths::normalize_workspace_path(cwd).to_string_lossy().into_owned()
+fn key(cwd: &Path) -> Result<String> {
+    Ok(mare_shared::paths::normalize_workspace_path(cwd)?.to_string_lossy().into_owned())
 }
 
 fn lookup_at(p: &Path, cwd: &Path) -> Result<Option<bool>> {
@@ -63,14 +63,14 @@ fn lookup_at(p: &Path, cwd: &Path) -> Result<Option<bool>> {
     let subject = mare_shared::project::trust_subject(&rr);
     let deny_bound = rr.bound.as_deref().unwrap_or(subject);
     for d in rr.start.ancestors() {
-        if let Some(false) = t.get(&key(d)).and_then(|v| v.as_bool()) {
+        if let Some(false) = t.get(&key(d)?).and_then(|v| v.as_bool()) {
             return Ok(Some(false));
         }
         if d == deny_bound {
             break;
         }
     }
-    Ok(t.get(&key(subject)).and_then(|v| v.as_bool()).filter(|v| *v))
+    Ok(t.get(&key(subject)?).and_then(|v| v.as_bool()).filter(|v| *v))
 }
 
 fn decision_at(p: &Path, cwd: &Path) -> Option<bool> {
@@ -89,7 +89,7 @@ fn set_at(p: &Path, cwd: &Path, trusted: bool) -> Result<()> {
     }
     let _guard = lock_file(p)?;
     let (mut file, mut t) = load_file_at(p)?;
-    t.insert(key(cwd), serde_json::Value::Bool(trusted));
+    t.insert(key(cwd)?, serde_json::Value::Bool(trusted));
     file.insert("version".into(), VERSION.into());
     file.insert("decisions".into(), serde_json::Value::Object(t));
     let json = serde_json::to_string_pretty(&file)? + "\n";
@@ -498,14 +498,14 @@ mod tests {
         let p = mare_shared::paths::trust_file();
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["version"], 1, "{v}");
-        assert_eq!(v["decisions"][key(&parent)], true);
+        assert_eq!(v["decisions"][key(&parent).unwrap()], true);
         let mut v = v;
         v["extra"] = serde_json::json!(1);
         std::fs::write(&p, v.to_string()).unwrap();
         set(&plain, true).unwrap();
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["extra"], 1, "unknown fields are kept");
-        let flat = serde_json::json!({ key(&plain): false });
+        let flat = serde_json::json!({ key(&plain).unwrap(): false });
         std::fs::write(&p, flat.to_string()).unwrap();
         assert_eq!(decision(&plain), None, "unversioned file is rejected and fails closed");
     }

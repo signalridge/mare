@@ -116,7 +116,7 @@ pub use session::{
 };
 pub use spec::PolicyUd;
 
-pub use crate::realpath::{canonical_path_key, dangling_link, expand, gitdir_from_file, path_within, resolve};
+pub use crate::realpath::{canonical_path_key, expand, gitdir_from_file, path_within, resolve};
 
 /// Error code prefix when no backend can enforce a confined level.
 pub const SANDBOX_UNAVAILABLE: &str = "SANDBOX_UNAVAILABLE";

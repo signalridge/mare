@@ -28,16 +28,16 @@ pub(crate) fn lexical(p: &Path) -> PathBuf {
 /// returned path and then write to that same path (dsh fs-sandbox `index.ts:148-175`: return the
 /// canonical target and act on it). One implementation for every backend (Windows included,
 /// `dunce` strips `\\?\`).
-pub fn resolve(p: &Path) -> PathBuf {
-    mare_shared::paths::resolve_canonical_lexical(p)
+pub fn resolve(p: &Path) -> std::io::Result<PathBuf> {
+    Ok(mare_shared::paths::resolve_path(p)?.physical)
 }
 
 /// Case-folding key for comparing paths on case-insensitive file systems (macOS, Windows):
 /// resolved, separators unified, lowercased there; unchanged elsewhere (Codex
 /// `windows-sandbox-rs/src/path_normalization.rs` canonical_path_key).
-pub fn canonical_path_key(p: &Path) -> String {
-    let s = resolve(p).to_string_lossy().into_owned();
-    if cfg!(any(target_os = "macos", windows)) { s.replace('\\', "/").to_lowercase() } else { s }
+pub fn canonical_path_key(p: &Path) -> std::io::Result<String> {
+    let s = resolve(p)?.to_string_lossy().into_owned();
+    Ok(if cfg!(windows) { s.replace('\\', "/").to_lowercase() } else { s })
 }
 
 /// `p` is `root` or inside it, compared case-insensitively where the file system is
@@ -63,19 +63,5 @@ pub fn gitdir_from_file(dot_git: &Path) -> Option<PathBuf> {
         return None;
     }
     let p = dot_git.parent()?.join(raw.trim());
-    p.exists().then(|| resolve(&p))
-}
-
-pub fn dangling_link(p: &Path) -> bool {
-    let mut cur = Some(lexical(p));
-    while let Some(c) = cur {
-        if let Ok(m) = std::fs::symlink_metadata(&c)
-            && m.file_type().is_symlink()
-            && std::fs::metadata(&c).is_err()
-        {
-            return true;
-        }
-        cur = c.parent().map(Path::to_path_buf);
-    }
-    false
+    resolve(&p).ok().filter(|p| p.exists())
 }

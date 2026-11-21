@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 mod dir;
 mod lua_api;
 mod no_follow;
+mod path_glob;
 mod read;
 #[cfg(all(test, unix))]
 mod tests;
@@ -13,7 +14,7 @@ mod write;
 
 #[cfg(test)]
 pub(crate) use dir::list_dir_entries;
-pub use lua_api::install;
+pub use lua_api::{install, resolve_policy_path};
 pub use no_follow::{normalize_lexical, open_dir_no_follow, open_no_follow, opened_path};
 #[cfg(any(test, debug_assertions))]
 pub use read::testing;

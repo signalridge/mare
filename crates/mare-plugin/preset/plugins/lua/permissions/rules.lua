@@ -5,14 +5,170 @@ return function(D)
 	local copy, all_rules = D.copy, D.all_rules
 	local norm_argv, argv_match, exe_key, cwd_ok = D.argv.norm_argv, D.argv.argv_match, D.argv.exe_key, D.argv.cwd_ok
 
+	-- Validate the original rule from every source before matching it. In particular, a
+	-- condition this version cannot evaluate must never turn into a tool-only allow.
+	local FIELDS = {
+		decision = true,
+		argv = true,
+		tool = true,
+		tool_version = true,
+		cwd = true,
+		deny_args = true,
+		scope = true,
+		justification = true,
+		description = true,
+		name = true,
+		expires = true,
+		path = true,
+		op = true,
+	}
+	local SEVERITY = { forbidden = 3, prompt = 2, allow = 1 }
+	local OP = { read = true, write = true, create = true, delete = true }
+	local glob_revision, glob_cache
+	local function path_glob(pattern)
+		local revision = D.policy_revision()
+		if glob_revision ~= revision then
+			glob_revision, glob_cache = revision, {}
+		end
+		local root = mare.fs.project_root()
+		local key = root .. "\0" .. pattern
+		if not glob_cache[key] then
+			local glob, err = mare.fs.compile_path_glob(pattern, root)
+			if not glob then
+				return nil, err
+			end
+			glob_cache[key] = glob
+		end
+		return glob_cache[key]
+	end
+	local function string_list(value, nonempty)
+		if type(value) ~= "table" then
+			return false
+		end
+		local count, max = 0, 0
+		for k, v in pairs(value) do
+			if type(k) ~= "number" or k < 1 or k % 1 ~= 0 or type(v) ~= "string" or v == "" then
+				return false
+			end
+			count, max = count + 1, math.max(max, k)
+		end
+		return count == max and (not nonempty or count > 0)
+	end
+	local function validate_rule(r)
+		if type(r) ~= "table" then
+			return "rule must be an object"
+		end
+		-- Unknown decisions have no meaning and never match (SPEC 5.9).
+		if not SEVERITY[r.decision] then
+			return nil, true
+		end
+		for k in pairs(r) do
+			if not FIELDS[k] then
+				return "unknown rule field " .. tostring(k)
+			end
+		end
+		for _, k in ipairs({ "tool", "tool_version", "cwd", "scope", "justification", "description", "name", "expires" }) do
+			if r[k] ~= nil and (type(r[k]) ~= "string" or r[k] == "") then
+				return "invalid rule field " .. k
+			end
+		end
+		if r.argv ~= nil and not string_list(r.argv, true) then
+			return "argv must be a non-empty dense string list"
+		end
+		if r.deny_args ~= nil and (not r.argv or not string_list(r.deny_args, false)) then
+			return "deny_args requires a dense string list and an argv rule"
+		end
+		if not r.tool and not r.argv and not r.path and not r.op then
+			return "rule requires a tool, argv, path or op"
+		end
+		if r.tool and r.argv then
+			return "combining tool and argv is not supported"
+		end
+		if r.tool_version and not r.tool then
+			return "tool_version requires a tool"
+		end
+		if r.expires and r.expires ~= "session" and r.expires ~= "never" then
+			return "invalid rule expiry"
+		end
+		if r.cwd then
+			local glob, err = path_glob(r.cwd)
+			if not glob then
+				return "invalid cwd pattern: " .. tostring(err)
+			end
+		end
+		if
+			r.scope
+			and not (
+				r.scope == "all"
+				or r.scope == "danger-full-access"
+				or r.scope == "network"
+				or r.scope == "workspace-write"
+				or r.scope:match("^network:.+$")
+				or r.scope:match("^write:.+$")
+			)
+		then
+			return "invalid rule scope"
+		end
+		if r.argv and (r.path ~= nil or r.op ~= nil) then
+			return "path/op cannot be combined with an argv rule"
+		end
+		if r.path ~= nil then
+			if type(r.path) ~= "string" or r.path == "" then
+				return "invalid path pattern"
+			end
+			local glob, err = path_glob(r.path)
+			if not glob then
+				return "invalid path pattern: " .. tostring(err)
+			end
+		end
+		if r.op ~= nil and not OP[r.op] then
+			return "invalid file operation"
+		end
+	end
+	local function validate_source(src)
+		if type(src) ~= "table" then
+			return nil, "rules must be a dense list"
+		end
+		local count, max = 0, 0
+		for k, r in pairs(src) do
+			if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then
+				return nil, "rules must be a dense list"
+			end
+			count, max = count + 1, math.max(max, k)
+			local err = validate_rule(r)
+			if err then
+				return nil, ("rule %d: %s"):format(k, err)
+			end
+		end
+		if count ~= max then
+			return nil, "rules must be a dense list"
+		end
+		return true
+	end
+	local function invalid_deny(call)
+		if D.shared.error then
+			return "permission rules file is invalid: " .. D.shared.error
+		end
+		for i, r in ipairs(all_rules()) do
+			local err, ignored = validate_rule(r)
+			if err and not ignored then
+				local decision = type(r) == "table" and r.decision or nil
+				local tool = type(r) == "table" and r.tool or nil
+				if decision ~= "allow" and (type(tool) ~= "string" or tool == "" or tool == call.name) then
+					return ("invalid permission rule %d: %s"):format(i, err)
+				end
+			end
+		end
+	end
+
 	--- the first argv rule matching one segment's argv
 	-- several rules can match one command: the strictest wins, whatever their order or
 	-- specificity — forbidden > prompt > allow (Kimi permissionPolicyService, SPEC §5.9)
-	local SEVERITY = { forbidden = 3, prompt = 2, allow = 1 }
 	local function strictest(pred)
 		local best
 		for _, r in ipairs(all_rules()) do
-			if pred(r) and (not best or (SEVERITY[r.decision] or 0) > (SEVERITY[best.decision] or 0)) then
+			local err, ignored = validate_rule(r)
+			if not err and not ignored and pred(r) and (not best or SEVERITY[r.decision] > SEVERITY[best.decision]) then
 				best = r
 			end
 		end
@@ -21,7 +177,7 @@ return function(D)
 	local tighten_parse
 	local function rule_for(seg, nested_shell, cwd, shell)
 		return strictest(function(r)
-			if not r.argv or (nested_shell and r.decision == "allow") then
+			if not r.argv or r.path or r.op or (nested_shell and r.decision == "allow") then
 				return false
 			end
 			if r.decision == "allow" then
@@ -35,8 +191,134 @@ return function(D)
 	local function tool_rule(call, info)
 		local ver = tostring(info and info.tool_version or "")
 		return strictest(function(r)
-			return r.tool and r.tool == call.name and (r.tool_version == nil or r.tool_version == ver)
+			return r.tool
+				and not r.path
+				and not r.op
+				and r.tool == call.name
+				and (r.tool_version == nil or r.tool_version == ver)
+				and cwd_ok(r.cwd, call.cwd, r.decision ~= "allow")
 		end)
+	end
+	local function operation_matches(rule, op)
+		return rule.op == nil or rule.op == op or (rule.op == "write" and (op == "create" or op == "delete"))
+	end
+	local function scope_covers(rule, item)
+		local scope = rule.scope
+		return not scope
+			or scope == "all"
+			or scope == "danger-full-access"
+			or (scope == "workspace-write" and mare.proc.sandbox.within(item.physical, { mare.cwd }))
+			or (scope:match("^write:(.+)$") and mare.proc.sandbox.within(item.physical, { scope:sub(7) }))
+	end
+	local function sensitive_exempt(call, item, tool_version)
+		if item.recursive then
+			return false
+		end
+		for _, r in ipairs(all_rules()) do
+			local err, ignored = validate_rule(r)
+			if
+				not err
+				and not ignored
+				and r.decision == "allow"
+				and r.tool == call.name
+				and r.path
+				and not r.argv
+				and operation_matches(r, item.op)
+				and scope_covers(r, item)
+				and (not r.tool_version or r.tool_version == tostring(tool_version or ""))
+				and cwd_ok(r.cwd, call.cwd, false)
+			then
+				local glob = path_glob(r.path)
+				if glob and glob:literal() and glob:matches(item.logical) and glob:matches(item.physical) then
+					return true
+				end
+			end
+		end
+		return false
+	end
+	local function path_verdict(call, info)
+		local candidates = {}
+		for _, r in ipairs(all_rules()) do
+			local err, ignored = validate_rule(r)
+			if
+				not err
+				and not ignored
+				and (r.path or r.op)
+				and not r.argv
+				and (not r.tool or r.tool == call.name)
+				and (not r.tool_version or r.tool_version == tostring(info.tool_version or ""))
+				and cwd_ok(r.cwd, call.cwd, r.decision ~= "allow")
+			then
+				candidates[#candidates + 1] = r
+			end
+		end
+		if #candidates == 0 then
+			return nil
+		end
+		if info.access_state ~= "declared" or type(info.access) ~= "table" then
+			for _, r in ipairs(candidates) do
+				if r.decision ~= "allow" then
+					return { decision = "forbidden", justification = "tool access declaration is required" }
+				end
+			end
+			return nil
+		end
+		if #info.access == 0 then
+			return nil
+		end
+		local all_allowed, prompt, write_roots = true, nil, {}
+		for _, item in ipairs(info.access) do
+			local logical_allowed, physical_allowed = false, false
+			for _, r in ipairs(candidates) do
+				if operation_matches(r, item.op) then
+					local glob = r.path and path_glob(r.path) or nil
+					if r.path and not glob then
+						return { decision = "forbidden", justification = "path pattern could not be evaluated" }
+					end
+					local function hit(path)
+						if not glob then
+							return not item.recursive or r.decision ~= "allow"
+						end
+						if item.recursive then
+							if r.decision == "allow" then
+								return glob:covers_recursive(path)
+							end
+							return glob:overlaps(path)
+						end
+						return glob:matches(path, r.decision ~= "allow")
+					end
+					local logical, physical = hit(item.logical), hit(item.physical)
+					if (logical or physical) and r.decision == "forbidden" then
+						return r
+					end
+					if (logical or physical) and r.decision == "prompt" then
+						prompt = r
+					end
+					if r.decision == "allow" then
+						if scope_covers(r, item) then
+							logical_allowed = logical_allowed or logical
+							physical_allowed = physical_allowed or physical
+						end
+					end
+				end
+			end
+			all_allowed = all_allowed and logical_allowed and physical_allowed
+			if item.op ~= "read" then
+				local parent = item.recursive and item.physical
+					or item.physical:match(mare.os == "windows" and "^(.*)[/\\][^/\\]+$" or "^(.*)/[^/]+$")
+				if not parent or parent == "" then
+					all_allowed = false
+				else
+					write_roots[#write_roots + 1] = parent
+				end
+			end
+		end
+		if prompt then
+			return prompt
+		end
+		if all_allowed and not info.unconfined then
+			return { decision = "allow", path_rule = true, write_roots = write_roots }
+		end
 	end
 	--- permission/parse: listeners see a copy of the authoritative parse; only tightening
 	--- survives (analyzable → not, a segment → unanalyzable, deny reasons, notes)
@@ -305,13 +587,16 @@ return function(D)
 				end
 			end
 			for _, r in ipairs(all_rules()) do
+				local err, ignored = validate_rule(r)
 				-- the same directory scope as argv_match: a rule for /repos/prod never asks in /repos/dev
 				if
-					r.argv
+					not err
+					and not ignored
+					and r.argv
 					and r.argv[1]
 					and seen[exe_key(r.argv[1], shell)]
 					and r.decision ~= "allow"
-					and cwd_ok(r.cwd, call.cwd)
+					and cwd_ok(r.cwd, call.cwd, true)
 				then
 					-- the verdict is "ask", whatever the rule says: the vote keeps only a rule
 					-- whose decision is the verdict's, so carry a prompt copy (PERM-ESCAPE)
@@ -462,6 +747,11 @@ return function(D)
 		{ "-c", "-C", "-e", "--exec", "--eval", "--config", "--config-env", "--upload-pack", "--receive-pack" }
 
 	return {
+		validate_source = validate_source,
+		invalid_deny = invalid_deny,
+		path_verdict = path_verdict,
+		path_glob = path_glob,
+		sensitive_exempt = sensitive_exempt,
 		resolve_command = resolve_command,
 		command_text = command_text,
 		tool_rule = tool_rule,
