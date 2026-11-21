@@ -27,6 +27,7 @@ return {
 					.. "The budget uses the protocol-independent request and the output cap from its resolved parameter mappings; "
 					.. "later `provider/request` changes to the output cap are not included.",
 				expose = "lua",
+				optional = true,
 				params = object({
 					request = { type = "object", additionalProperties = true },
 					history = { type = "array", items = { type = "object", additionalProperties = true } },

@@ -153,7 +153,7 @@ return function(D)
 		local function prepare(prepared, original)
 			prepare_parameters(prepared)
 			local compact = D.follow.compact()
-			if compact then
+			if compact and lib.callable(compact.prepare_request) then
 				local result = compact:prepare_request(prepared, original)
 				prepared.messages = result.messages
 				return result.compacted

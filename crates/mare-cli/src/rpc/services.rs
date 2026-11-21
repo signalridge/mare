@@ -555,11 +555,15 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             } else {
                 request_cancel()
             };
-            let target_host = baseline_target
-                .as_ref()
-                .map(|(host, _)| host)
-                .or_else(|| session_rt.as_ref().map(|rt| &rt.host))
-                .unwrap_or(&anchor);
+            let target_host = if service == "session" && matches!(method, "archive" | "unarchive" | "delete") {
+                &anchor
+            } else {
+                baseline_target
+                    .as_ref()
+                    .map(|(host, _)| host)
+                    .or_else(|| session_rt.as_ref().map(|rt| &rt.host))
+                    .unwrap_or(&anchor)
+            };
             let sid = session_rt
                 .as_ref()
                 .map(|rt| rt.session_id.clone())

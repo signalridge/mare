@@ -259,7 +259,7 @@ async fn cli_print_cd_spaced_file_ref_and_policy_matrix() {
                     name = "inspect",
                     default_model = "echo",
                     is_configured = function() return true end,
-                    models = { { id = "echo", name = "Inspect", context_window = 32768, max_output = 4096 } },
+                    models = { { id = "echo", name = "Inspect", context_window = 128000, max_output = 4096 } },
                     stream = function(req, sink)
                         local parts = {}
                         for i = #req.messages, 1, -1 do

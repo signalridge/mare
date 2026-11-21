@@ -221,7 +221,7 @@ return function(D)
 			return res
 		end
 		local cancelled = res.cancelled == true
-		if mare.projection.active() then
+		if mare.projection and mare.projection.project then
 			local out, lossy = mare.projection.project(res, { lossy = true })
 			if lossy and mare.ui and mare.ui.notify then
 				mare.ui.notify("tool result contained non-UTF-8 bytes; replaced lossily with U+FFFD", "warning")
