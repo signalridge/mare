@@ -33,6 +33,65 @@ async fn al1_queue_only_keeps_idle_inbox_idle_after_wakeup_events() {
     .await;
 }
 
+/// dsh `packages/core/agent-loop/src/agent.ts:171-189`: a non-waking delivery stays parked
+/// even when it arrives while a cancelled turn is still unwinding.
+#[tokio::test]
+async fn al1_queue_only_during_cancel_does_not_wake_a_new_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "id": "c1", "name": "slow_hold", "arguments": {} }] },
+                { "text": "must-not-run" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (starts, restarted, queued): (i64, bool, String) = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            local restarted_tx, restarted_rx = mare.task.channel()
+            C.cordis:get("tools"):register("slow_hold", {
+                desc = "hold the cancelled turn until explicitly released",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    return { content = { { type = "text", text = "released" } } }
+                end,
+            })
+            local starts = 0
+            C.cordis:on("agent/start", function()
+                starts = starts + 1
+                if starts > 1 then restarted_tx:send(true) end
+            end)
+
+            local t1 = A:prompt("first")
+            assert(entered_rx:recv() == true)
+            assert(A:cancel({ turn_id = t1.turn_id, clear_queue = true }).turn_id == t1.turn_id)
+            local q = A:submit("queue-only-during-cancel", { when_busy = "queue", queue_only = true })
+            assert(q.status == "queued" and type(q.input_id) == "string", mare.json.encode(q))
+            release_tx:send(true)
+            assert(A:wait(t1.turn_id).status == "cancelled")
+            local _, restarted = mare.task.select(
+                function() return restarted_rx:recv() end,
+                function() mare.task.sleep(250); return false end
+            )
+            return starts, restarted, mare.json.encode(A:list_queue().data)
+            "#,
+        )
+        .await;
+        assert!(!restarted, "queue-only delivery during cancellation must not start another turn");
+        assert_eq!(starts, 1);
+        assert!(queued.contains("queue-only-during-cancel"), "{queued}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn al1_prompt_when_busy_queue_during_cancel_persists_before_ack_and_wakes_next_turn() {
     local(async {
@@ -562,6 +621,8 @@ async fn al1_compacting_defers_wakeup_until_compact_after_same_session() {
     .await;
 }
 
+/// dsh `packages/core/agent-loop/tests/cancel.spec.ts:314`: disposing the live agent
+/// must not latch a pending wakeup or start another turn.
 #[tokio::test]
 async fn al1_dispose_unload_while_unwinding_never_wakes_new_turn() {
     local(async {
@@ -575,11 +636,13 @@ async fn al1_dispose_unload_while_unwinding_never_wakes_new_turn() {
             .build()
             .await;
         expose(&h);
-        exec(
+        let (starts, restarted, queued): (i64, bool, String) = eval(
             &h,
             r#"
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
+            local reload_tx, reload_rx = mare.task.channel()
+            local restarted_tx, restarted_rx = mare.task.channel()
             C.cordis:get("tools"):register("slow_hold", {
                 desc = "hold until released",
                 parameters = { type = "object", properties = {} },
@@ -591,38 +654,57 @@ async fn al1_dispose_unload_while_unwinding_never_wakes_new_turn() {
             })
 
             _G._al1_turn_starts = 0
-            C.cordis:on("agent/turn-start", function()
+            C.cordis:on("agent/start", function()
                 _G._al1_turn_starts = _G._al1_turn_starts + 1
+                if _G._al1_turn_starts > 1 then restarted_tx:send(true) end
             end)
 
-            local t1 = A:prompt("before-shutdown")
+            local t1 = A:prompt("before-reload")
             assert(entered_rx:recv() == true)
             assert(A:cancel({ turn_id = t1.turn_id, clear_queue = true }).turn_id == t1.turn_id)
-            assert(A:prompt("queued-before-shutdown", { when_busy = "queue" }).status == "queued")
-            release_tx:send(true)
-            "#,
-        )
-        .await;
-        h.shutdown().await;
-        let h2 = env.host().faux(json!([{ "text": "must-not-run-after-dispose" }])).resume().build().await;
-        expose(&h2);
-        let (starts, qlen, mlen): (i64, usize, usize) = eval(
-            &h2,
-            r#"
-            local starts = 0
-            C.cordis:on("agent/turn-start", function()
-                starts = starts + 1
+            assert(A:prompt("queued-before-reload", { when_busy = "queue" }).status == "queued")
+            assert(#A:list_queue().data == 1, "input must be queued before reload")
+
+            local old_agent = C.cordis:get("agent")
+            assert(rawequal(C.cordis:get("agent"), old_agent), "agent identity must be stable before reload")
+            local kernel = C.cordis:get("kernel")
+            mare.task.spawn(function()
+                local ok, result = pcall(function()
+                    local applied = kernel:reload("agent")
+                    kernel:reload_barrier()
+                    return applied
+                end)
+                reload_tx:send({ ok = ok, result = result })
             end)
-            mare.task.yield()
-            mare.task.yield()
-            return starts, #A:list_queue().data, #A:list_messages().data
+            local _, reload = mare.task.select(
+                function() return reload_rx:recv() end,
+                function() mare.task.sleep(4000); return { ok = false, result = "reload timed out" } end
+            )
+            assert(reload.ok, tostring(reload.result))
+            local replaced = false
+            for _, name in ipairs(reload.result) do
+                if name == "agent" then replaced = true end
+            end
+            assert(replaced, "targeted reload must replace the agent")
+
+            -- No release was sent before the old provider was disposed.
+            -- Release slow_hold if cancellation did not already close the receiver.
+            release_tx:send(true)
+            local _, restarted = mare.task.select(
+                function() return restarted_rx:recv() end,
+                function() mare.task.sleep(250); return false end
+            )
+            local agent = C.cordis:get("agent")
+            assert(agent ~= nil, "agent service must be available after reload")
+            assert(not rawequal(agent, old_agent), "the previous agent provider must have been disposed")
+            return _G._al1_turn_starts, restarted, mare.json.encode(agent:list_queue().data)
             "#,
         )
         .await;
-        assert_eq!(starts, 0, "resumed unconsumed queue after shutdown/dispose must stay idle");
-        assert_eq!(qlen, 1);
-        assert!(mlen <= 2, "must not auto-execute Turn 2: {mlen}");
-        h2.shutdown().await;
+        assert_eq!(starts, 1, "disposing the old agent must not start another turn");
+        assert!(!restarted, "no new agent/start may occur after the reload");
+        assert!(queued.contains("queued-before-reload"), "queue must survive the reload: {queued}");
+        h.shutdown().await;
     })
     .await;
 }

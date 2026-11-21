@@ -551,7 +551,7 @@ local function agent_prompt(s, _, _, raw_input, opts)
 			if session_op then
 				session_op.state.committed = true
 			end
-			if run_opts.queue_only and not s.A.busy then
+			if run_opts.queue_only then
 				wakeup.park_input(s, eid)
 			end
 			settle_ok({ status = "queued", input_id = eid })
