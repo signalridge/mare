@@ -37,6 +37,7 @@ macro_rules! builtins {
             "jobs",
             "fs",
             "web",
+            "webserver",
             "web-fetch-http",
             "mcp",
             "agent",

@@ -31,6 +31,17 @@ pub struct Manifest {
     #[serde(default)]
     pub extras: Vec<String>,
     pub recommended: Option<Recommended>,
+    /// Declarative static frontend assets (`[web] dir = "dist"`, WEB3, SPEC §5.13).
+    pub web: Option<WebManifest>,
+}
+
+/// `[web]` table in `mare-pkg.toml`: pre-built static assets served by the host webserver (WEB3).
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebManifest {
+    pub dir: String,
+    pub prefix: Option<String>,
+    pub index: Option<String>,
+    pub fallback: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

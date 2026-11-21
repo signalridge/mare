@@ -102,6 +102,15 @@ pub struct ServiceContract {
     pub events: BTreeMap<String, crate::dispatch::contracts::EventSpec>,
 }
 
+/// Declarative static frontend assets on a plugin definition (`web = { dir = ... }`, WEB3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebPluginDef {
+    pub dir: String,
+    pub prefix: Option<String>,
+    pub index: Option<String>,
+    pub fallback: Option<String>,
+}
+
 /// A loaded (evaluated) plugin definition.
 #[derive(Clone)]
 pub struct PluginDef {
@@ -116,6 +125,8 @@ pub struct PluginDef {
     pub provide: Vec<String>,
     /// Declarative CLI flags registered by this definition (`flags = { name = { type, ... } }`).
     pub flags: Vec<mare_shared::flags::FlagSpec>,
+    /// Declarative web asset mount (`web = { dir, prefix?, index?, fallback? }`, WEB3).
+    pub web: Option<WebPluginDef>,
     /// `tags = { "provider", … }`: what kind of plugin it is (SPEC §3.5.1); `plugins.preset
     /// = "minimal"` keeps the built-ins tagged `minimal` or `provider`
     pub tags: Vec<String>,

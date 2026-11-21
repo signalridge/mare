@@ -35,3 +35,6 @@ pub mod wire_projection;
 
 pub mod image_resource;
 pub mod layout;
+
+/// Plugin definition table field for declarative static web assets (`SPEC §5.13.1`).
+pub const WEB_ASSETS_DEF_FIELD: &str = "web";

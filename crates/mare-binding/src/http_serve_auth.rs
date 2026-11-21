@@ -23,7 +23,7 @@ const FAILURE_ENTRY_TTL: Duration = Duration::from_secs(300);
 const MAX_CONSECUTIVE_AUTH_FAILURES: u32 = 5;
 const AUTH_LOCKOUT_DURATION: Duration = Duration::from_secs(30);
 
-pub(super) enum TokenSource {
+pub enum TokenSource {
     Disabled,
     Static(String),
     RuntimeFile { path: PathBuf },
@@ -43,13 +43,14 @@ struct AuthInner {
     aggregate_failure: Option<FailureState>,
 }
 
-pub(super) struct AuthState {
+pub struct AuthState {
     source: TokenSource,
     cookie_name: String,
+    secure_cookie: bool,
     inner: Mutex<AuthInner>,
 }
 
-pub(super) enum AuthOutcome {
+pub enum AuthOutcome {
     Allowed,
     Redirect(hyper::Response<ServeBody>),
     Denied(hyper::Response<ServeBody>),
@@ -197,8 +198,7 @@ fn read_runtime_token(path: &Path) -> Option<String> {
 }
 
 impl AuthState {
-    #[cfg(test)]
-    pub(super) fn new(source: TokenSource) -> Result<Self, String> {
+    pub fn new(source: TokenSource) -> Result<Self, String> {
         Self::new_with_cancel(source, None)
     }
 
@@ -214,16 +214,27 @@ impl AuthState {
         Ok(Self {
             source,
             cookie_name: SESSION_COOKIE_NAME.to_string(),
+            secure_cookie: false,
             inner: Mutex::new(AuthInner { last_token: initial, ..Default::default() }),
         })
     }
 
-    pub(super) fn set_cookie_name(&mut self, name: String) {
+    pub fn set_cookie_name(&mut self, name: String) {
         self.cookie_name = name;
     }
 
-    pub(super) fn is_enabled(&self) -> bool {
+    pub fn set_secure_cookie(&mut self, secure: bool) {
+        self.secure_cookie = secure;
+    }
+
+    pub fn is_enabled(&self) -> bool {
         !matches!(self.source, TokenSource::Disabled)
+    }
+
+    /// Return the current expected token string (for printing the initial startup banner only).
+    pub fn current_token(&self) -> Option<String> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.current_expected_token(&mut inner)
     }
 
     /// Resolve the active expected token and clear in-memory cookie sessions if rotated.
@@ -242,7 +253,7 @@ impl AuthState {
         }
     }
 
-    pub(super) fn authenticate(
+    pub fn authenticate(
         &self,
         method: &Method,
         path: &str,
@@ -350,7 +361,7 @@ impl AuthState {
                     auth_method = %format!("{via}_token_strip"),
                     "http auth succeeded"
                 );
-                return AuthOutcome::Redirect(build_token_strip_redirect(&location, None));
+                return AuthOutcome::Redirect(build_token_strip_redirect(&location, None, self.secure_cookie));
             }
             tracing::info!(
                 target: "mare::http_auth",
@@ -398,6 +409,7 @@ impl AuthState {
                     return AuthOutcome::Redirect(build_token_strip_redirect(
                         &location,
                         Some((&self.cookie_name, &session_id)),
+                        self.secure_cookie,
                     ));
                 }
             }
@@ -504,7 +516,11 @@ fn strip_token_from_location(path: &str, query: &[(String, String)]) -> String {
     format!("{path}?{qs}")
 }
 
-fn build_token_strip_redirect(location: &str, session: Option<(&str, &str)>) -> hyper::Response<ServeBody> {
+fn build_token_strip_redirect(
+    location: &str,
+    session: Option<(&str, &str)>,
+    secure: bool,
+) -> hyper::Response<ServeBody> {
     let mut builder = hyper::Response::builder()
         .status(StatusCode::SEE_OTHER)
         .header(http::header::CACHE_CONTROL, "no-store")
@@ -513,7 +529,8 @@ fn build_token_strip_redirect(location: &str, session: Option<(&str, &str)>) -> 
         builder = builder.header(http::header::LOCATION, loc);
     }
     if let Some((cookie_name, session_id)) = session {
-        let cookie = format!("{cookie_name}={session_id}; Path=/; HttpOnly; SameSite=Strict");
+        let secure_attr = if secure { "; Secure" } else { "" };
+        let cookie = format!("{cookie_name}={session_id}; Path=/; HttpOnly; SameSite=Strict{secure_attr}");
         if let Ok(sc) = HeaderValue::from_str(&cookie) {
             builder = builder.header(http::header::SET_COOKIE, sc);
         }
@@ -540,10 +557,15 @@ fn normalize_origin(raw: &str) -> Option<(String, String, u16)> {
     Some((scheme.to_string(), host, port))
 }
 
-fn is_same_authority_origin(origin: &str, host_header: &str) -> bool {
+fn is_same_authority_origin(origin: &str, host_header: &str, expected_scheme: Option<&str>) -> bool {
     let Some((scheme, origin_host, origin_port)) = normalize_origin(origin) else {
         return false;
     };
+    if let Some(exp) = expected_scheme
+        && !scheme.eq_ignore_ascii_case(exp)
+    {
+        return false;
+    }
     let Ok(host_url) = url::Url::parse(&format!("{scheme}://{}", host_header.trim())) else {
         return false;
     };
@@ -564,13 +586,15 @@ fn origin_matches_allowed(origin: &str, allowed: &[String]) -> bool {
 }
 
 /// Validate `Sec-Fetch-Site` and `Origin` headers against the validated `Host` authority
-/// (SPEC §5.13; dsh `api-request-trust.ts:141-176`).
-pub(super) fn validate_request_origin(
+/// (SPEC §5.13; dsh `api-request-trust.ts:141-176`). When `expected_scheme` is `Some`,
+/// same-authority origins must also match that scheme (`"http"` vs `"https"`).
+pub fn validate_request_origin(
     headers: &HeaderMap,
     host_header: &str,
     allowed_origins: &[String],
     peer_addr: SocketAddr,
     path: &str,
+    expected_scheme: Option<&str>,
 ) -> Option<hyper::Response<ServeBody>> {
     for val in headers.get_all("sec-fetch-site") {
         if let Ok(s) = val.to_str()
@@ -620,7 +644,9 @@ pub(super) fn validate_request_origin(
         );
         return Some(plain_status_response(StatusCode::FORBIDDEN, "forbidden Origin header"));
     }
-    if origin_matches_allowed(trimmed, allowed_origins) || is_same_authority_origin(trimmed, host_header) {
+    if origin_matches_allowed(trimmed, allowed_origins)
+        || is_same_authority_origin(trimmed, host_header, expected_scheme)
+    {
         return None;
     }
     tracing::warn!(

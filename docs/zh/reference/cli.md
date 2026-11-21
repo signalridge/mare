@@ -82,6 +82,10 @@ Options:
           Shorthand for --permission full-access
       --peer
           Headless / --rpc: also serve RPC on this session's peer socket and register it (interactive sessions always do unless `peer = false`; SPEC §5.11)
+      --web
+          Enable the host HTTP/WebSocket RPC listener (`SPEC §5.13`)
+      --web-listen <ADDR>
+          Bind address (`HOST:PORT`) for the host HTTP/WebSocket RPC listener (`--web`)
       --set <KEY=VALUE>
           Override config values: --set plugins.tools.edit_mode=replace
       --strict-config

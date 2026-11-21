@@ -90,6 +90,12 @@ pub(crate) struct Cli {
     /// (interactive sessions always do unless `peer = false`; SPEC §5.11)
     #[arg(long)]
     pub(crate) peer: bool,
+    /// Enable the host HTTP/WebSocket RPC listener (`SPEC §5.13`)
+    #[arg(long, conflicts_with_all = ["print", "json"])]
+    pub(crate) web: bool,
+    /// Bind address (`HOST:PORT`) for the host HTTP/WebSocket RPC listener (`--web`)
+    #[arg(long, value_name = "ADDR", conflicts_with_all = ["print", "json"])]
+    pub(crate) web_listen: Option<String>,
     /// Override config values: --set plugins.tools.edit_mode=replace
     #[arg(long = "set", value_name = "KEY=VALUE", global = true, value_parser = mare_config::parse_override)]
     pub(crate) set: Vec<(String, serde_json::Value)>,

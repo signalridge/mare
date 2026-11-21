@@ -24,7 +24,7 @@ fn failure(kind: &str, message: impl Into<String>) -> proto::RpcError {
 /// methods are never grantable by pattern.
 fn allowed_on(conn: &Conn, host: &Host, service: &str, method: &str, access: &str) -> bool {
     if conn.is_owner() {
-        return true;
+        return conn.is_remote_admin() || !super::access::withheld_for_non_admin_contract(service, method);
     }
     if access != "peer" {
         return false;
@@ -40,11 +40,12 @@ fn allowed(conn: &Conn, service: &str, method: &str, access: &str) -> bool {
 
 /// May this connection perform contract operation `service.method` on `host`?
 pub(super) fn permits_on(conn: &Conn, host: &Host, service: &str, method: &str) -> bool {
-    conn.is_owner()
-        || host
-            .kernel
-            .service_method(service, method)
-            .is_some_and(|spec| allowed_on(conn, host, service, method, spec.access_name()))
+    if conn.is_owner() {
+        return allowed_on(conn, host, service, method, "owner");
+    }
+    host.kernel
+        .service_method(service, method)
+        .is_some_and(|spec| allowed_on(conn, host, service, method, spec.access_name()))
 }
 
 /// This connection's grant, for work it starts indirectly.
@@ -473,7 +474,30 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         .ok_or_else(|| failure("method_not_found", format!("unknown method `{service}.{method}`")))?;
     let perm_host = named_rt.as_ref().map_or(&anchor, |r| &r.host);
     if !allowed_on(conn, perm_host, service, method, spec.access_name()) {
-        return Err(failure("denied", format!("`{service}.{method}` is not allowed on this connection")));
+        if conn.is_remote_transport() {
+            tracing::warn!(
+                target: "mare::web_audit",
+                conn_id = conn.id.0,
+                operation = %format!("{service}.{method}"),
+                remote_admin = conn.is_remote_admin(),
+                "remote service call denied"
+            );
+        }
+        let msg = if conn.is_owner() && !conn.is_remote_admin() {
+            format!("`{service}.{method}` requires remote_admin")
+        } else {
+            format!("`{service}.{method}` is not allowed on this connection")
+        };
+        return Err(failure("denied", msg));
+    }
+    if conn.is_remote_transport() && spec.access_name() == "primary" {
+        tracing::info!(
+            target: "mare::web_audit",
+            conn_id = conn.id.0,
+            operation = %format!("{service}.{method}"),
+            remote_admin = conn.is_remote_admin(),
+            "remote primary service call"
+        );
     }
     if service == "session"
         && matches!(method, "create" | "load" | "fork" | "close")

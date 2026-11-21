@@ -2051,6 +2051,73 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 结果: `mare.WebSearchResult`
 
+### webserver
+
+#### `webserver.get`
+
+无参数。
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `host` | `string` |  |  |
+| `port` | `integer` |  |  |
+| `running` | `boolean` | 是 |  |
+| `tls` | `boolean` |  |  |
+| `trusted_hosts` | `string[]` |  |  |
+| `url` | `string` |  |  |
+| `ws_url` | `string` |  |  |
+
+#### `webserver.list_assets`
+
+无参数。
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ asset_id: string, dir: string, fallback?: string, index?: string, plugin?: string, prefix: string }[]` | 是 |  |
+
+#### `webserver.list_routes`
+
+无参数。
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ method: string, owner_session_id?: string, path: string, plugin?: string, route_id: string }[]` | 是 |  |
+
+#### `webserver.register_assets`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `dir` | `string` | 是 |  |
+| `fallback` | `string` |  |  |
+| `index` | `string` |  |  |
+| `prefix` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
+
+#### `webserver.register_route`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `method` | `"GET" \| "POST" \| "PUT" \| "PATCH" \| "DELETE" \| "HEAD" \| "ANY"` |  |  |
+| `path` | `string` | 是 |  |
+| `callbacks` | `"handle"[]` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
+
 ### workspace
 
 #### `workspace.get`

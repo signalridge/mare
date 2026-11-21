@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn is_loopback_ip(ip: IpAddr) -> bool {
+pub fn is_loopback_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback(),
         IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
@@ -18,7 +18,7 @@ pub fn is_loopback_host(host: &str) -> bool {
 
 /// Parses and normalizes an HTTP `Host` header or `trusted_hosts` entry (`host` or `host:port`,
 /// with bracketed IPv6 support). Returns `(normalized_host, optional_port)`.
-pub(crate) fn parse_host_header(raw: &str) -> Option<(String, Option<u16>)> {
+pub fn parse_host_header(raw: &str) -> Option<(String, Option<u16>)> {
     let s = raw.trim();
     if s.is_empty() || s.chars().any(|c| c.is_control() || c.is_whitespace()) || s.contains(['/', '@', '?', '#']) {
         return None;
@@ -62,7 +62,7 @@ pub fn is_valid_loopback_host_header(raw: &str) -> bool {
     is_loopback_host(&host)
 }
 
-pub(super) fn is_valid_host_header(raw: &str, trusted_hosts: &[(String, Option<u16>)]) -> bool {
+pub fn is_valid_host_header(raw: &str, trusted_hosts: &[(String, Option<u16>)]) -> bool {
     let Some((host, port)) = parse_host_header(raw) else {
         return false;
     };
@@ -70,4 +70,16 @@ pub(super) fn is_valid_host_header(raw: &str, trusted_hosts: &[(String, Option<u
         return true;
     }
     trusted_hosts.iter().any(|(th, tp)| *th == host && (tp.is_none() || *tp == port))
+}
+
+/// Validate and normalize a list of `trusted_hosts` config entries.
+pub fn parse_trusted_hosts(entries: &[String]) -> Result<Vec<(String, Option<u16>)>, String> {
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(parsed) = parse_host_header(entry) else {
+            return Err(format!("trusted_hosts: invalid host entry '{entry}'"));
+        };
+        out.push(parsed);
+    }
+    Ok(out)
 }

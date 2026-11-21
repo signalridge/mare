@@ -37,15 +37,31 @@ mod stream;
 #[path = "http_serve_support.rs"]
 mod support;
 
-pub(crate) use host::parse_host_header;
 pub use host::{is_loopback_host, is_valid_loopback_host_header};
-use host::{is_loopback_ip, is_valid_host_header};
+use host::{is_loopback_ip, is_valid_host_header, parse_trusted_hosts};
 use stream::{PeerGone, PumpIo, collect_headers_vec, peer_gone, wait_handler_abort};
 pub(super) use support::CancelOnDrop;
 use support::{
     AbortOnDrop, ReceiverStreamBody, accept_next, acquire_permit, empty_body, full_body, header_contains_token,
     parse_limit, plain_status_response, serve_with_binder,
 };
+
+/// Shared HTTP/WebSocket host-server building blocks reused by `mare-cli`'s host webserver (SPEC §5.13).
+pub mod host_transport {
+    pub use super::auth::{AuthOutcome, AuthState, TokenSource, validate_request_origin};
+    pub use super::host::{
+        is_loopback_host, is_loopback_ip, is_valid_host_header, is_valid_loopback_host_header, parse_host_header,
+        parse_trusted_hosts,
+    };
+    pub use super::next_listener_cookie_name;
+    pub use super::support::{
+        accept_backoff_wait, acquire_permit, empty_body, full_body, header_contains_token, plain_status_response,
+    };
+    pub use super::{
+        ACCEPT_BACKOFF_INITIAL_MS, ACCEPT_BACKOFF_MAX_MS, ServeBody, is_websocket_upgrade_request,
+        validate_request_host,
+    };
+}
 
 const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENCY: usize = 64;
@@ -60,8 +76,8 @@ const DEFAULT_HEADER_READ_TIMEOUT_MS: u64 = 30_000;
 const MAX_HEADER_READ_TIMEOUT_MS: u64 = 3_600_000;
 const DEFAULT_WS_MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 const DEFAULT_WS_MAX_FRAME_BYTES: usize = 1024 * 1024;
-const ACCEPT_BACKOFF_INITIAL_MS: u64 = 10;
-const ACCEPT_BACKOFF_MAX_MS: u64 = 200;
+pub const ACCEPT_BACKOFF_INITIAL_MS: u64 = 10;
+pub const ACCEPT_BACKOFF_MAX_MS: u64 = 200;
 const STREAM_QUEUE_CAPACITY: usize = 16;
 const WS_QUEUE_CAPACITY: usize = 64;
 
@@ -70,7 +86,7 @@ const UPGRADE_IN_PROGRESS: u8 = 1;
 const UPGRADE_SUCCEEDED: u8 = 2;
 const UPGRADE_FAILED: u8 = 3;
 
-type ServeBody = BoxBody<Bytes, std::io::Error>;
+pub type ServeBody = BoxBody<Bytes, std::io::Error>;
 
 #[derive(Clone, Default)]
 struct ActiveTasks {
@@ -137,7 +153,8 @@ struct ConnCtx {
     peer_eof: ws::PeerEof,
 }
 
-fn validate_request_host<'a>(
+/// Validate and extract the HTTP `Host` header against loopback/trusted host rules.
+pub fn validate_request_host<'a>(
     headers: &'a HeaderMap,
     trusted_hosts: &[(String, Option<u16>)],
     peer_addr: SocketAddr,
@@ -163,6 +180,13 @@ fn validate_request_host<'a>(
     Ok(host_str)
 }
 
+/// Return `true` when HTTP headers request a WebSocket upgrade.
+pub fn is_websocket_upgrade_request(method: &http::Method, headers: &HeaderMap) -> bool {
+    *method == http::Method::GET
+        && header_contains_token(headers, http::header::CONNECTION.as_str(), "upgrade")
+        && header_contains_token(headers, http::header::UPGRADE.as_str(), "websocket")
+}
+
 async fn handle_http_request(
     mut req: hyper::Request<Incoming>,
     ctx: ServeCtx,
@@ -174,7 +198,7 @@ async fn handle_http_request(
         Err(resp) => return Ok(*resp),
     };
     if let Some(resp) =
-        validate_request_origin(req.headers(), host_str, &ctx.allowed_origins, conn_ctx.peer_addr, &path)
+        validate_request_origin(req.headers(), host_str, &ctx.allowed_origins, conn_ctx.peer_addr, &path, Some("http"))
     {
         return Ok(resp);
     }
@@ -186,9 +210,7 @@ async fn handle_http_request(
         .map(|q| url::form_urlencoded::parse(q.as_bytes()).map(|(k, v)| (k.into_owned(), v.into_owned())).collect())
         .unwrap_or_default();
 
-    let is_ws_upgrade = req.method() == http::Method::GET
-        && header_contains_token(req.headers(), "connection", "upgrade")
-        && header_contains_token(req.headers(), "upgrade", "websocket")
+    let is_ws_upgrade = is_websocket_upgrade_request(req.method(), req.headers())
         && req.headers().get("sec-websocket-version").and_then(|v| v.to_str().ok()) == Some("13")
         && req.headers().contains_key("sec-websocket-key");
 
@@ -599,13 +621,10 @@ where
     };
     let allowed_origins = opts.get::<Option<Vec<String>>>("allowed_origins")?.unwrap_or_default();
     let raw_trusted_hosts = opts.get::<Option<Vec<String>>>("trusted_hosts")?.unwrap_or_default();
-    let mut trusted_hosts = Vec::with_capacity(raw_trusted_hosts.len());
-    for entry in raw_trusted_hosts {
-        let Some(parsed) = parse_host_header(&entry) else {
-            return nil_err(&lua, format!("trusted_hosts: invalid host entry '{entry}'"));
-        };
-        trusted_hosts.push(parsed);
-    }
+    let trusted_hosts = match parse_trusted_hosts(&raw_trusted_hosts) {
+        Ok(list) => list,
+        Err(msg) => return nil_err(&lua, msg),
+    };
     let accept_partial = opts.get::<Option<Vec<String>>>("accept_partial")?.unwrap_or_default();
     let mut accepted_host_protect = false;
     for cap_name in &accept_partial {
@@ -723,17 +742,10 @@ where
                     Err(e) => {
                         drop(conn_permit);
                         tracing::warn!("mare.http.serve accept error: {e}");
-                        accept_backoff = if accept_backoff.is_zero() {
-                            std::time::Duration::from_millis(ACCEPT_BACKOFF_INITIAL_MS)
-                        } else {
-                            (accept_backoff * 2).min(std::time::Duration::from_millis(ACCEPT_BACKOFF_MAX_MS))
-                        };
-                        tokio::select! {
-                            biased;
-                            _ = shutdown_loop.cancelled() => break,
-                            // sleep-ok: bounded exponential accept backoff after an accept error; the shutdown branch cancels it
-                            _ = tokio::time::sleep(accept_backoff) => continue,
+                        if !support::accept_backoff_wait(&mut accept_backoff, &shutdown_loop).await {
+                            break;
                         }
+                        continue;
                     }
                 }
             };
@@ -761,7 +773,7 @@ async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
     .await
 }
 
-pub(crate) fn next_listener_cookie_name(port: u16) -> String {
+pub fn next_listener_cookie_name(port: u16) -> String {
     static NEXT_LISTENER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let listener_id = NEXT_LISTENER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("mare_session_{port}_{listener_id}_{:08x}", rand::random::<u32>())

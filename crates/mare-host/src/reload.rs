@@ -124,6 +124,7 @@ impl Host {
         // once the update is done, whichever path changed it (rows, slots): a dependent whose
         // provider was turned off waits too, though it was not restarted
         let waiting = self.kernel.waiting().await;
+        self.sync_web_assets();
         Ok(serde_json::json!({
             "changed": changed, "reloaded": reloaded, "warnings": warnings, "failures": failures, "pending": waiting,
         }))
@@ -227,6 +228,7 @@ impl Host {
         self.startup_blocked.replace(vec![]);
         self.plugin_failures.replace(definition_failures);
         self.reloaded.set(true);
+        self.sync_web_assets();
         if !incomplete {
             let startup = self.startup_problems.take();
             self.kernel.retain_problems(|p| !startup.iter().any(|s| s == p));

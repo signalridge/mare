@@ -48,6 +48,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "ui",
     "update_check",
     "watchdog_ms",
+    "webserver",
     "working_indicator",
 ];
 

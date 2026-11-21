@@ -19,6 +19,8 @@ pub use mare_shared::ui::Mode;
 
 /// Built-in subagent global table and service namespace (`mare.subagent` / `contracts/subagent.lua`).
 pub const SUBAGENT_GLOBAL_NAME: &str = "subagent";
+/// Built-in webserver global table and service namespace (`mare.webserver` / `contracts/webserver.lua`).
+pub const WEBSERVER_GLOBAL_NAME: &str = "webserver";
 
 pub fn ui_prelude() -> std::borrow::Cow<'static, str> {
     mare_macro::preset_text!("ui_prelude.lua")
@@ -119,6 +121,10 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/contracts/ui.lua", mare_macro::preset_text!("types/mare/services/contracts/ui.lua")),
         ("mare/services/contracts/usage.lua", mare_macro::preset_text!("types/mare/services/contracts/usage.lua")),
         ("mare/services/contracts/web.lua", mare_macro::preset_text!("types/mare/services/contracts/web.lua")),
+        (
+            "mare/services/contracts/webserver.lua",
+            mare_macro::preset_text!("types/mare/services/contracts/webserver.lua"),
+        ),
         ("mare/services/extras.lua", mare_macro::preset_text!("types/mare/services/extras.lua")),
         ("mare/services/fs.gen.lua", mare_macro::preset_text!("types/mare/services/fs.gen.lua")),
         ("mare/services/hooks.gen.lua", mare_macro::preset_text!("types/mare/services/hooks.gen.lua")),
@@ -152,6 +158,8 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/usage.gen.lua", mare_macro::preset_text!("types/mare/services/usage.gen.lua")),
         ("mare/services/web.gen.lua", mare_macro::preset_text!("types/mare/services/web.gen.lua")),
         ("mare/services/web.lua", mare_macro::preset_text!("types/mare/services/web.lua")),
+        ("mare/services/webserver.gen.lua", mare_macro::preset_text!("types/mare/services/webserver.gen.lua")),
+        ("mare/webserver.lua", mare_macro::preset_text!("types/mare/webserver.lua")),
         ("mare/stream.lua", mare_macro::preset_text!("types/mare/stream.lua")),
         ("mare/std.lua", mare_macro::preset_text!("types/mare/std.lua")),
         ("mare/store.lua", mare_macro::preset_text!("types/mare/store.lua")),
@@ -199,6 +207,7 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
         mare_macro::preset_text!("types/mare/services/contracts/subagent.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/web.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/session.lua"),
+        mare_macro::preset_text!("types/mare/services/contracts/webserver.lua"),
     ];
     let mut chunk =
         format!("local S = (function(...)\n{schema}\nend)()\nlocal C = {components}\nlocal contracts = {{}}\n");

@@ -23,15 +23,20 @@ impl Host {
         Self::with_ui(opts, ui).await
     }
 
-    pub async fn with_ui(opts: HostOptions, ui: Arc<UiShared>) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, None, None, None, None, None).await
+    pub async fn new_with_web(opts: HostOptions, web: std::rc::Rc<crate::WebRegistry>) -> Result<Arc<Self>> {
+        Self::with_ui_inherited(opts, UiShared::new(), None, None, None, None, None, None, Some(web)).await
     }
 
-    pub(crate) async fn new_with_fork_images(
+    pub(crate) async fn new_with_fork_images_and_web(
         opts: HostOptions,
         fork_images: Option<std::collections::HashMap<String, String>>,
+        web: std::rc::Rc<crate::WebRegistry>,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, UiShared::new(), None, None, None, None, None, fork_images).await
+        Self::with_ui_inherited(opts, UiShared::new(), None, None, None, None, None, fork_images, Some(web)).await
+    }
+
+    pub async fn with_ui(opts: HostOptions, ui: Arc<UiShared>) -> Result<Arc<Self>> {
+        Self::with_ui_inherited(opts, ui, None, None, None, None, None, None, None).await
     }
 
     /// For the interactive frontend: signal when package installation would start, then wait for
@@ -41,7 +46,7 @@ impl Host {
         ui: Arc<UiShared>,
         before_install: tokio::sync::oneshot::Sender<InstallStart>,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, Some(before_install), None, None, None, None).await
+        Self::with_ui_inherited(opts, ui, None, Some(before_install), None, None, None, None, None).await
     }
 
     pub(crate) async fn new_child(
@@ -60,6 +65,7 @@ impl Host {
             Some(scope),
             net_approver,
             None,
+            None,
         )
         .await
     }
@@ -74,7 +80,12 @@ impl Host {
         scope: Option<crate::agent_tree::Scope>,
         net_approver: Option<mare_binding::netauth::NetApprover>,
         fork_images: Option<std::collections::HashMap<String, String>>,
+        web: Option<std::rc::Rc<crate::WebRegistry>>,
     ) -> Result<Arc<Self>> {
+        static NEXT_HOST_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let instance_id = NEXT_HOST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let web = web.unwrap_or_else(|| std::rc::Rc::new(crate::WebRegistry::new()));
+        let web_session_id = std::rc::Rc::new(std::cell::RefCell::new(None));
         let lua = lua::new_lua()?;
         let env = Env {
             cwd: opts.cwd.clone(),
@@ -274,6 +285,15 @@ impl Host {
                 Ok(mlua::Value::Table(tbl))
             })?,
         )?;
+        let mare: mlua::Table = kernel.lua().globals().get("mare")?;
+        crate::web_registry::install_lua(
+            kernel.lua(),
+            &mare,
+            web.clone(),
+            instance_id,
+            web_session_id.clone(),
+            opts.cwd.clone(),
+        )?;
         let t_plugins = std::time::Instant::now();
         kernel.start().await.context("starting plugins")?;
         kernel.bind_declaration_problem_targets();
@@ -319,6 +339,9 @@ impl Host {
             inbound_held: crate::InboundHeld::default(),
             prompt_receipts: crate::SessionPromptReceipts::new(),
             shell: crate::UiShellState::new(),
+            instance_id,
+            web,
+            web_session_id,
             reload,
             reload_gate,
             reload_active: std::cell::Cell::new(false),
@@ -365,7 +388,9 @@ impl Host {
             .flatten()
             .and_then(|info| info.get::<Option<String>>("id").ok().flatten());
         mare_binding::peers::session_cell(host.lua()).set(id.clone());
+        host.set_web_session_id(id.clone());
         host.kernel.set_session_identity(id);
+        host.sync_web_assets();
         host.sync_net_origin();
         host.forward_child_events();
         // The interactive TUI emits app/ready itself *after* its first frame, so session restore
@@ -411,8 +436,11 @@ impl Host {
 
     fn install_peer_session_hook(self: &Arc<Self>) -> Result<()> {
         let session = mare_binding::peers::session_cell(self.lua());
+        let web_sid = self.web_session_id.clone();
         let cb = self.lua().create_function(move |_, event: Table| {
-            session.set(event.get("id")?);
+            let sid: Option<String> = event.get("id")?;
+            session.set(sid.clone());
+            *web_sid.borrow_mut() = sid;
             Ok(())
         })?;
         // Update the peer identity before init.lua's already-registered session listeners run.
@@ -433,6 +461,7 @@ impl Host {
     /// logged and reported as `stop_unconfirmed`.
     pub async fn shutdown_report(&self) -> crate::ShutdownReport {
         // Cancel the host root token (and child tokens: session_cancel, package ops) first.
+        self.web.remove_host(self.instance_id);
         self.cancel.cancel();
         let scope = self.lua().app_data_ref::<crate::agent_tree::Scope>().map(|s| s.clone());
         let grace = self.shutdown_grace();
