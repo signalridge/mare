@@ -94,12 +94,11 @@ pub enum MatchMode {
 
 impl Cassette {
     pub fn load(path: &std::path::Path) -> Self {
-        let raw = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cassette {}: {e}", path.display()));
-        let c: Self = serde_json::from_str(&raw)
-            .unwrap_or_else(|e| panic!("cassette {}: not a v1 cassette: {e}", path.display()));
-        assert_eq!(c.version, 1, "cassette {}: unsupported version {}", path.display(), c.version);
+        let raw = std::fs::read_to_string(path).unwrap_or_else(|_| panic!("cassette: failed to read"));
+        let c: Self = serde_json::from_str(&raw).unwrap_or_else(|_| panic!("cassette: not a v1 cassette"));
+        assert_eq!(c.version, 1, "cassette: unsupported version");
         for (i, it) in c.interactions.iter().enumerate() {
-            assert_eq!(it.transport, "http", "cassette {} interaction {i}: only http is replayed", path.display());
+            assert!(it.transport == "http", "cassette interaction {i}: only http is replayed");
         }
         c
     }
@@ -108,19 +107,20 @@ impl Cassette {
         self.metadata["name"].as_str().unwrap_or("<unnamed>")
     }
 
+    fn assert_nonempty(&self) {
+        assert!(!self.interactions.is_empty(), "cassette has no interactions");
+    }
+
     /// How to replay it: request+response when every interaction has its request (mare's own
     /// recordings), response-only when none has (public response recordings, a mare extension to
     /// opencode's schema, where `request` is required). A mix is refused.
     pub fn mode(&self) -> MatchMode {
+        self.assert_nonempty();
         let with = self.interactions.iter().filter(|it| it.request.is_some()).count();
         match with {
             0 => MatchMode::ResponseOnly,
             n if n == self.interactions.len() => MatchMode::RequestAndResponse,
-            n => panic!(
-                "cassette {}: {n} of {} interactions have a request: all or none",
-                self.name(),
-                self.interactions.len()
-            ),
+            n => panic!("cassette: {n} of {} interactions have a request: all or none", self.interactions.len()),
         }
     }
 }
@@ -246,13 +246,78 @@ fn normalize_at(v: &Value, top: bool) -> Value {
 /// A body as compared: normalized JSON when it parses, else the normalized text.
 pub fn canonical_body(body: &str) -> Value {
     match serde_json::from_str::<Value>(body) {
-        Ok(v) => normalize(&v),
-        Err(_) => normalize(&Value::String(body.to_string())),
+        Ok(v) => normalize(&mare_shared::redact::redact_json(&v)),
+        Err(_) => normalize(&Value::String(mare_shared::redact::redact_str(body))),
     }
 }
 
-/// JSON-path differences, at most `limit` lines (opencode `requestDiff`).
+// The recorder's form parser is private to mare-binding; decode form components here so the
+// matcher can apply the same public sensitive_form_key/redact_str rules to both sides.
+fn decode_form_component(raw: &str) -> String {
+    fn hex(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let input = raw.as_bytes();
+    let mut output = Vec::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        if input[i] == b'%'
+            && i + 2 < input.len()
+            && let (Some(high), Some(low)) = (hex(input[i + 1]), hex(input[i + 2]))
+        {
+            output.push(high * 16 + low);
+            i += 3;
+        } else {
+            output.push(if input[i] == b'+' { b' ' } else { input[i] });
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&output).into_owned()
+}
+
+fn canonical_request_body(body: &str, content_type: Option<&str>) -> Value {
+    let is_form = content_type.is_some_and(|ct| {
+        ct.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/x-www-form-urlencoded")
+    });
+    if !is_form {
+        return canonical_body(body);
+    }
+    let fields = body
+        .split('&')
+        .filter(|field| !field.is_empty())
+        .map(|field| {
+            let (key, value) = field.split_once('=').unwrap_or((field, ""));
+            let key = decode_form_component(key);
+            let value = decode_form_component(value);
+            let redacted_key = mare_shared::redact::redact_str(&key);
+            let redacted_value = if mare_shared::redact::sensitive_form_key(&key) || redacted_key != key {
+                mare_shared::redact::REDACTED.to_string()
+            } else {
+                mare_shared::redact::redact_str(&value)
+            };
+            Value::Array(vec![Value::String(redacted_key), Value::String(redacted_value)])
+        })
+        .collect();
+    normalize(&Value::Array(fields))
+}
+
+/// JSON-path differences, at most `limit` lines, without request values or arbitrary field names.
 pub fn json_diff(expected: &Value, actual: &Value, limit: usize) -> Vec<String> {
+    fn field_name(key: &str) -> &str {
+        match key {
+            "model" | "messages" | "role" | "content" | "type" | "text" | "input" | "output" | "tools" | "name"
+            | "arguments" | "function" | "tool_calls" | "tool_call_id" | "id" | "parameters" | "properties"
+            | "required" | "description" | "system" | "instructions" | "stream" | "temperature" | "top_p"
+            | "api_key" | "access_token" | "refresh_token" => key,
+            _ => "<field>",
+        }
+    }
+
     fn walk(path: &str, e: &Value, a: &Value, out: &mut Vec<String>, limit: usize) {
         if out.len() >= limit || e == a {
             return;
@@ -263,47 +328,33 @@ pub fn json_diff(expected: &Value, actual: &Value, limit: usize) -> Vec<String> 
                 keys.sort();
                 keys.dedup();
                 for k in keys {
-                    let p = format!("{path}.{k}");
+                    if out.len() >= limit {
+                        break;
+                    }
+                    let p = format!("{path}.{}", field_name(k));
                     match (em.get(k), am.get(k)) {
                         (Some(x), Some(y)) => walk(&p, x, y, out, limit),
-                        (Some(x), None) => out.push(format!("{p} expected {x}, missing")),
-                        (None, Some(y)) => out.push(format!("{p} unexpected {y}")),
+                        (Some(_), None) => out.push(format!("{p} missing")),
+                        (None, Some(_)) => out.push(format!("{p} unexpected")),
                         (None, None) => {}
                     }
                 }
             }
             (Value::Array(ea), Value::Array(aa)) => {
                 for i in 0..ea.len().max(aa.len()) {
+                    if out.len() >= limit {
+                        break;
+                    }
                     let p = format!("{path}[{i}]");
                     match (ea.get(i), aa.get(i)) {
                         (Some(x), Some(y)) => walk(&p, x, y, out, limit),
-                        (Some(x), None) => out.push(format!("{p} expected {x}, missing")),
-                        (None, Some(y)) => out.push(format!("{p} unexpected {y}")),
+                        (Some(_), None) => out.push(format!("{p} missing")),
+                        (None, Some(_)) => out.push(format!("{p} unexpected")),
                         (None, None) => {}
                     }
                 }
             }
-            (Value::String(x), Value::String(y)) if x.len() > 120 || y.len() > 120 => {
-                // long strings: where they part, with some context
-                let at = x
-                    .char_indices()
-                    .zip(y.chars())
-                    .find(|((_, c), d)| c != d)
-                    .map_or(x.len().min(y.len()), |((i, _), _)| i);
-                let from = x.floor_char_boundary(at.saturating_sub(60));
-                let window = |t: &str| {
-                    let end = t.floor_char_boundary((at + 60).min(t.len()));
-                    format!("{:?}", t.get(from..end).unwrap_or(""))
-                };
-                out.push(format!("{path} differs at byte {at}: expected …{}…, received …{}…", window(x), window(y)));
-            }
-            _ => {
-                let short = |v: &Value| {
-                    let s = v.to_string();
-                    if s.len() > 120 { format!("{}…", &s[..s.floor_char_boundary(120)]) } else { s }
-                };
-                out.push(format!("{path} expected {}, received {}", short(e), short(a)));
-            }
+            _ => out.push(format!("{path} differs")),
         }
     }
     let mut out = Vec::new();
@@ -325,6 +376,7 @@ pub struct Replay {
 
 impl Replay {
     pub fn new(cassette: Cassette, mode: MatchMode, prefix: &str) -> Arc<Self> {
+        cassette.assert_nonempty();
         let n = cassette.interactions.len();
         Arc::new(Self {
             cassette,
@@ -354,13 +406,14 @@ impl Replay {
         let pick = match self.mode {
             MatchMode::ResponseOnly => used.iter().position(|u| !u),
             MatchMode::RequestAndResponse => {
-                let actual = canonical_body(&req.body);
+                let actual = canonical_request_body(&req.body, req.header("content-type"));
                 self.cassette.interactions.iter().enumerate().position(|(i, it)| {
                     !used[i]
-                        && it
-                            .request
-                            .as_ref()
-                            .is_some_and(|r| self.path_matches(r, req) && canonical_body(&r.body) == actual)
+                        && it.request.as_ref().is_some_and(|r| {
+                            let content_type = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+                            self.path_matches(r, req)
+                                && canonical_request_body(&r.body, content_type.map(|(_, v)| v.as_str())) == actual
+                        })
                 })
             }
         };
@@ -374,7 +427,6 @@ impl Replay {
     }
 
     fn miss_detail(&self, req: &Request, used: &[bool]) -> String {
-        let name = self.cassette.name();
         let candidate = self
             .cassette
             .interactions
@@ -382,14 +434,15 @@ impl Replay {
             .enumerate()
             .find(|(i, it)| !used[*i] && it.request.as_ref().is_some_and(|r| self.path_matches(r, req)));
         match candidate {
-            None if self.mode == MatchMode::ResponseOnly => {
-                format!("cassette {name}: no unused interaction left for {} {}", req.method, req.path)
-            }
-            None => format!("cassette {name}: no unused interaction for {} {}", req.method, req.path),
+            None if self.mode == MatchMode::ResponseOnly => "cassette: no unused interaction left".to_string(),
+            None => "cassette: no unused interaction matches the request route".to_string(),
             Some((i, it)) => {
-                let expected = canonical_body(&it.request.as_ref().unwrap().body);
-                let diff = json_diff(&expected, &canonical_body(&req.body), 8);
-                format!("cassette {name}: request does not match interaction {i}:\n  {}", diff.join("\n  "))
+                let recorded = it.request.as_ref().unwrap();
+                let content_type = recorded.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+                let expected = canonical_request_body(&recorded.body, content_type.map(|(_, v)| v.as_str()));
+                let actual = canonical_request_body(&req.body, req.header("content-type"));
+                let diff = json_diff(&expected, &actual, 8);
+                format!("cassette: request does not match interaction {i}:\n  {}", diff.join("\n  "))
             }
         }
     }
@@ -401,12 +454,11 @@ impl Replay {
 
     /// Every interaction was used and every request matched.
     pub fn assert_done(&self) {
-        let name = self.cassette.name();
         let misses = self.misses.lock().unwrap();
-        assert!(misses.is_empty(), "cassette {name}: unmatched requests:\n{}", misses.join("\n"));
+        assert!(misses.is_empty(), "cassette: unmatched requests:\n{}", misses.join("\n"));
         let unused: Vec<usize> =
             self.used.lock().unwrap().iter().enumerate().filter(|(_, u)| !**u).map(|(i, _)| i).collect();
-        assert!(unused.is_empty(), "cassette {name}: unused recorded interactions {unused:?}");
+        assert!(unused.is_empty(), "cassette: unused recorded interactions {unused:?}");
     }
 }
 
@@ -422,7 +474,7 @@ mod tests {
         assert_eq!(canonical_body(a), canonical_body(b));
         let c = r#"{"model":"m","messages":[{"tool_call_id":"call_abcdef123","content":"other"}]}"#;
         let d = json_diff(&canonical_body(a), &canonical_body(c), 8);
-        assert_eq!(d, vec![r#"$.messages[0].content expected "<PATH>", received "other""#.to_string()]);
+        assert_eq!(d, vec!["$.messages[0].content differs".to_string()]);
     }
 
     /// terra review: `thinking` is dropped only as the top-level request option; a history block's
@@ -451,5 +503,128 @@ mod tests {
         );
         let sum = |c: &str| format!(r#"{{"messages":[{{"content":"sha {c}"}}],"tools":[{{"args":{{"sum":"{c}"}}}}]}}"#);
         assert_ne!(canonical_body(&sum("0123456789abcdef")), canonical_body(&sum("fedcba9876543210")));
+    }
+
+    fn replay_with_body(body: Value) -> Arc<Replay> {
+        let cassette: Cassette = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "metadata": { "name": "offline-fixture" },
+            "interactions": [{
+                "transport": "http",
+                "request": { "method": "POST", "url": "https://example.invalid/v1/messages", "body": body.to_string() },
+                "response": { "status": 200, "body": "ok" }
+            }]
+        }))
+        .unwrap();
+        Replay::new(cassette, MatchMode::RequestAndResponse, "")
+    }
+
+    fn request(path: &str, body: Value) -> Request {
+        Request { method: "POST".into(), path: path.into(), body: body.to_string(), headers: vec![] }
+    }
+
+    #[test]
+    fn cassette_matches_redacted_recording_against_actual_secret_fields() {
+        // Recorder redaction: mare-binding/src/http_record.rs:145-146,257-261.
+        let recorded = serde_json::json!({
+            "model": "offline-model",
+            "api_key": "[REDACTED]",
+            "messages": [{ "content": "business text", "access_token": "[REDACTED]" }]
+        });
+        let actual = serde_json::json!({
+            "model": "offline-model",
+            "api_key": "fake-cassette-api-secret-123",
+            "messages": [{ "content": "business text", "access_token": "fake-nested-token-456" }]
+        });
+        let replay = replay_with_body(recorded);
+        assert_eq!(replay.respond(&request("/v1/messages", actual)).status, 200);
+        replay.assert_done();
+    }
+
+    #[test]
+    fn cassette_matches_redacted_form_fields_without_ignoring_business_values() {
+        let content_type = "application/x-www-form-urlencoded; charset=utf-8";
+        let recorded = "grant_type=authorization_code&%63ode=%5BREDACTED%5D&scope=read";
+        let cassette: Cassette = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "interactions": [{
+                "transport": "http",
+                "request": { "method": "POST", "url": "https://example.invalid/oauth", "headers": { "content-type": content_type }, "body": recorded },
+                "response": { "status": 200, "body": "ok" }
+            }]
+        })).unwrap();
+        let request = |scope: &str| Request {
+            method: "POST".into(),
+            path: "/oauth".into(),
+            headers: vec![("content-type".into(), content_type.into())],
+            body: format!("grant_type=authorization_code&%63ode=fake-form-secret-123&scope={scope}"),
+        };
+        let replay = Replay::new(cassette.clone(), MatchMode::RequestAndResponse, "");
+        assert_eq!(replay.respond(&request("read")).status, 200, "redacted form secret must match");
+        let replay = Replay::new(cassette, MatchMode::RequestAndResponse, "");
+        let mismatch = replay.respond(&request("write"));
+        assert_eq!(mismatch.status, 599, "a changed form business field must not match");
+        assert!(!mismatch.body.contains("fake-form-secret-123"), "form mismatch leaked a credential");
+    }
+
+    #[test]
+    fn cassette_mismatch_exposes_only_safe_field_paths() {
+        let secret = "fake-secret-as-object-key-123";
+        let replay = replay_with_body(serde_json::json!({
+            "model": "offline-model", "messages": [{ "content": "expected-business-value" }]
+        }));
+        let mut actual = serde_json::json!({
+            "model": "offline-model", "messages": [{ "content": "different-business-value" }]
+        });
+        actual.as_object_mut().unwrap().insert(secret.into(), serde_json::json!("fake-secret-value-456"));
+        let response = replay.respond(&request("/v1/messages", actual));
+        assert_eq!(response.status, 599, "a changed business field must not match");
+        let diagnostic = response.body;
+        assert!(diagnostic.contains("$.messages[0].content"), "missing useful safe field path");
+        for forbidden in [secret, "fake-secret-value-456", "expected-business-value", "different-business-value"] {
+            assert!(!diagnostic.contains(forbidden), "mismatch diagnostic exposed a request value or unsafe key");
+        }
+    }
+
+    #[test]
+    fn cassette_unmatched_route_does_not_echo_request_path_or_credentials() {
+        let replay = replay_with_body(serde_json::json!({"model": "offline-model"}));
+        let response = replay.respond(&request("/other?api_key=fake-query-secret-123", serde_json::json!({})));
+        assert_eq!(response.status, 599);
+        assert!(!response.body.contains("fake-query-secret-123"), "unmatched route leaked a credential");
+    }
+
+    #[test]
+    fn cassette_empty_interactions_cannot_choose_response_only_mode() {
+        let cassette: Cassette =
+            serde_json::from_value(serde_json::json!({ "version": 1, "interactions": [] })).unwrap();
+        assert!(std::panic::catch_unwind(|| cassette.mode()).is_err(), "empty cassettes must be rejected");
+        assert!(
+            std::panic::catch_unwind(|| Replay::new(cassette, MatchMode::ResponseOnly, "")).is_err(),
+            "an explicitly selected response-only replay must also reject an empty cassette"
+        );
+    }
+
+    #[test]
+    fn cassette_invalid_transport_diagnostic_does_not_echo_values_or_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fake-cassette-path-secret-123.json");
+        let cassette = serde_json::json!({
+            "version": 1,
+            "interactions": [{ "transport": "fake-transport-secret-456", "response": { "status": 200 } }]
+        });
+        std::fs::write(&path, cassette.to_string()).unwrap();
+        let error = std::panic::catch_unwind(|| Cassette::load(&path)).unwrap_err();
+        let diagnostic = error
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(
+            diagnostic.contains("only http is replayed"),
+            "expected the transport validation to reject the fixture"
+        );
+        assert!(!diagnostic.contains("fake-cassette-path-secret-123"), "cassette path leaked");
+        assert!(!diagnostic.contains("fake-transport-secret-456"), "invalid transport value leaked");
     }
 }

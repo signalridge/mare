@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::common::cassette::Cassette;
+use crate::common::cassette::{Cassette, MatchMode};
 use crate::common::*;
 use serde_json::Value;
 
@@ -9,10 +9,62 @@ pub(super) fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cassettes/mare-record").join(name)
 }
 
+pub(super) fn publish_recorded_cassette(cassette: &Path, target: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(cassette).map_err(|_| "failed to read recorded cassette".to_string())?;
+    validate_recorded_cassette(&bytes)?;
+    let staged = target.with_extension("json.new");
+    std::fs::write(&staged, bytes).map_err(|_| "failed to stage recorded cassette".to_string())?;
+    std::fs::rename(&staged, target).map_err(|_| "failed to replace recorded cassette".to_string())
+}
+
+pub(super) fn validate_recorded_cassette(bytes: &[u8]) -> Result<(), String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| "recorded cassette is not valid JSON".to_string())?;
+    let interactions = value["interactions"]
+        .as_array()
+        .filter(|items| !items.is_empty())
+        .ok_or_else(|| "recorded cassette has no interactions".to_string())?;
+    for (index, interaction) in interactions.iter().enumerate() {
+        if !interaction.get("request").is_some_and(Value::is_object) {
+            return Err(format!("recorded interaction {index} has no request object"));
+        }
+    }
+    let phases =
+        value["metadata"]["phases"].as_array().ok_or_else(|| "recorded cassette has no phase list".to_string())?;
+    if phases.len() != interactions.len() || phases.iter().any(|phase| !phase.is_string()) {
+        return Err("recorded cassette must have one phase per interaction".to_string());
+    }
+    for required in ["turn_1", "compact", "turn_2"] {
+        if !phases.iter().any(|phase| phase.as_str() == Some(required)) {
+            return Err(format!("recorded cassette is missing phase {required}"));
+        }
+    }
+    let cassette: Cassette =
+        serde_json::from_value(value).map_err(|_| "recorded cassette has invalid structure".to_string())?;
+    if cassette.version != 1 || cassette.interactions.iter().any(|it| it.transport != "http") {
+        return Err("recorded cassette has an unsupported version or transport".to_string());
+    }
+    if cassette.mode() != MatchMode::RequestAndResponse {
+        return Err("recorded cassette requires a request for every interaction".to_string());
+    }
+    Ok(())
+}
+
+pub(super) async fn run_recording_child(mut command: tokio::process::Command) -> Result<(), String> {
+    let status = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .status()
+        .await
+        .map_err(|_| "failed to start recording child".to_string())?;
+    if status.success() { Ok(()) } else { Err(format!("recording child failed ({status}); diagnostics suppressed")) }
+}
+
 /// The recorded interactions of one session phase, as `MockServer` responses.
 pub(super) fn phase(c: &Cassette, name: &str) -> Vec<Resp> {
     let phases = c.metadata["phases"].as_array().expect("metadata.phases");
-    assert_eq!(phases.len(), c.interactions.len(), "cassette {}: one phase per interaction", c.name());
+    assert_eq!(phases.len(), c.interactions.len(), "cassette: one phase per interaction");
     let out: Vec<Resp> = c
         .interactions
         .iter()
@@ -20,7 +72,7 @@ pub(super) fn phase(c: &Cassette, name: &str) -> Vec<Resp> {
         .filter(|(_, p)| p.as_str() == Some(name))
         .map(|(it, _)| it.response.to_resp())
         .collect();
-    assert!(!out.is_empty(), "cassette {}: no {name} interactions", c.name());
+    assert!(!out.is_empty(), "cassette: no interactions for requested phase");
     out
 }
 
@@ -173,9 +225,7 @@ pub(super) fn verify_resume_request_history(
                             })
                         })
                 })
-                .ok_or_else(|| {
-                    format!("anthropic resume request missing matching tool_result for call_id={call_id}")
-                })?;
+                .ok_or_else(|| "anthropic resume request missing matching tool_result".to_string())?;
 
             let has_reply = msgs.iter().enumerate().any(|(i, m)| {
                 i > tr_idx
@@ -252,9 +302,7 @@ pub(super) fn verify_resume_request_history(
                         && item["call_id"].as_str() == Some(call_id.as_str())
                         && value_text(&item["output"]).contains("中文跨字节边界测试")
                 })
-                .ok_or_else(|| {
-                    format!("responses resume request missing matching function_call_output for call_id={call_id}")
-                })?;
+                .ok_or_else(|| "responses resume request missing matching function_call_output".to_string())?;
 
             let has_reply = items.iter().enumerate().any(|(i, item)| {
                 i > tr_idx
@@ -324,9 +372,7 @@ pub(super) fn verify_resume_request_history(
                         && m["tool_call_id"].as_str() == Some(call_id.as_str())
                         && value_text(&m["content"]).contains("中文跨字节边界测试")
                 })
-                .ok_or_else(|| {
-                    format!("openai-completions resume request missing matching tool result for call_id={call_id}")
-                })?;
+                .ok_or_else(|| "openai-completions resume request missing matching tool result".to_string())?;
 
             let has_reply = msgs.iter().enumerate().any(|(i, m)| {
                 i > tr_idx && i < u2_idx && m["role"] == "assistant" && value_text(&m["content"]).contains(text1)
@@ -336,10 +382,153 @@ pub(super) fn verify_resume_request_history(
             }
             Ok(())
         }
-        other => Err(format!("unexpected route {other}")),
+        _ => Err("unexpected route".to_string()),
     }
 }
 
-pub(super) fn redact_key(s: &str, key: &str) -> String {
-    if key.is_empty() { s.to_string() } else { s.replace(key, "[REDACTED]") }
+/// Child stderr may contain encoded or otherwise unrecognizable credentials.
+pub(super) fn redact_key(_s: &str, _key: &str) -> String {
+    "[child stderr suppressed]".to_string()
+}
+
+#[cfg(test)]
+mod record_guard_tests {
+    use super::*;
+    use base64::Engine as _;
+
+    fn valid_cassette() -> Value {
+        let interaction = serde_json::json!({
+            "transport": "http",
+            "request": { "method": "POST", "url": "https://example.invalid/v1/messages", "body": "{}" },
+            "response": { "status": 200, "body": "ok" }
+        });
+        serde_json::json!({
+            "version": 1,
+            "metadata": { "name": "offline-recording", "phases": ["turn_1", "compact", "turn_2"] },
+            "interactions": [interaction.clone(), interaction.clone(), interaction]
+        })
+    }
+
+    #[test]
+    fn recorded_cassette_guard_refuses_incomplete_inputs_before_replacement() {
+        // dsh session-snapshot/tests/suite.spec.ts:244 checks record write-back.
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("candidate.json");
+        let target = dir.path().join("existing.json");
+        let staged = target.with_extension("json.new");
+        let mut cases = Vec::new();
+        let mut empty = valid_cassette();
+        empty["interactions"] = serde_json::json!([]);
+        cases.push(("empty", empty));
+        let mut response_only = valid_cassette();
+        for interaction in response_only["interactions"].as_array_mut().unwrap() {
+            interaction.as_object_mut().unwrap().remove("request");
+        }
+        cases.push(("response-only", response_only));
+        let mut mixed = valid_cassette();
+        mixed["interactions"][1].as_object_mut().unwrap().remove("request");
+        cases.push(("mixed", mixed));
+        let mut non_object = valid_cassette();
+        non_object["interactions"][1]["request"] = serde_json::json!("fake-secret-not-an-object");
+        cases.push(("request-not-object", non_object));
+        let mut invalid_request = valid_cassette();
+        invalid_request["interactions"][1]["request"].as_object_mut().unwrap().remove("url");
+        cases.push(("request-missing-url", invalid_request));
+        let mut short_phases = valid_cassette();
+        short_phases["metadata"]["phases"] = serde_json::json!(["turn_1", "turn_2"]);
+        cases.push(("phase-count", short_phases));
+        let mut missing_compact = valid_cassette();
+        missing_compact["metadata"]["phases"] = serde_json::json!(["turn_1", "turn_1", "turn_2"]);
+        cases.push(("missing-compact", missing_compact));
+        let mut missing_turn = valid_cassette();
+        missing_turn["metadata"]["phases"] = serde_json::json!(["turn_1", "compact", "compact"]);
+        cases.push(("missing-turn-2", missing_turn));
+
+        let mut bad = Vec::new();
+        for (label, candidate) in cases {
+            std::fs::write(&source, candidate.to_string()).unwrap();
+            std::fs::write(&target, "existing fixture").unwrap();
+            let result = publish_recorded_cassette(&source, &target);
+            if result.is_ok() || std::fs::read_to_string(&target).unwrap() != "existing fixture" || staged.exists() {
+                bad.push(label);
+            }
+        }
+        assert!(bad.is_empty(), "invalid recordings replaced or staged fixtures: {bad:?}");
+    }
+
+    #[test]
+    fn recorded_cassette_guard_accepts_complete_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("candidate.json");
+        let target = dir.path().join("existing.json");
+        let input = valid_cassette().to_string();
+        std::fs::write(&source, &input).unwrap();
+        std::fs::write(&target, "old fixture").unwrap();
+        publish_recorded_cassette(&source, &target).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), input);
+    }
+
+    #[test]
+    fn recording_diagnostics_do_not_expose_encoded_fake_key() {
+        // Codex oauth/error_tests.rs:57 checks plain and JSON-escaped credentials.
+        let key = "fake key+/=record-123";
+        let form = "fake%20key%2B%2F%3Drecord-123";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(key);
+        let diagnostic = redact_key(&format!("raw={key}; form={form}; base64={encoded}"), key);
+        for secret in [key, form, encoded.as_str()] {
+            assert!(!diagnostic.contains(secret), "record diagnostic exposed a fake credential");
+        }
+    }
+
+    #[test]
+    fn replay_history_diagnostic_does_not_echo_untrusted_call_id() {
+        let secret = "fake-call-id-secret-123";
+        let body = serde_json::json!({ "messages": [
+            { "role": "user", "content": "first prompt" },
+            { "role": "assistant", "content": [
+                { "type": "tool_use", "name": "read", "id": secret, "input": { "path": "corpus.txt" } }
+            ] },
+            { "role": "user", "content": "second prompt" }
+        ] });
+        let error = verify_resume_request_history("anthropic", &body, "first prompt", "second prompt", "reply", false)
+            .unwrap_err();
+        assert!(error.contains("missing matching tool_result"), "expected a missing tool result error");
+        assert!(!error.contains(secret), "history diagnostic leaked a fake credential");
+    }
+
+    #[tokio::test]
+    async fn recording_child_failure_does_not_forward_untrusted_output() {
+        const TEST: &str = "suite::replay_corpus::harness::record_guard_tests::recording_child_failure_does_not_forward_untrusted_output";
+        const STAGE: &str = "MARE_TEST_RECORD_DIAGNOSTIC_STAGE";
+        const SECRET: &str = "fake-record-child-secret-123";
+        const ENCODED: &str = "ZmFrZS1yZWNvcmQtY2hpbGQtc2VjcmV0LTEyMw==";
+        match std::env::var(STAGE).ok().as_deref() {
+            Some("emit") => {
+                println!("{SECRET}");
+                eprintln!("{ENCODED}");
+                std::process::exit(42);
+            }
+            Some("wrapper") => {
+                let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+                command.args(["--exact", TEST, "--nocapture"]).env(STAGE, "emit").env_remove("OPENCODE_API_KEY");
+                let error = run_recording_child(command).await.expect_err("emitter must fail");
+                eprintln!("{error}");
+            }
+            _ => {
+                let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(STAGE, "wrapper")
+                    .env_remove("OPENCODE_API_KEY")
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(output.status.success(), "diagnostic wrapper failed");
+                let diagnostic =
+                    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+                for secret in [SECRET, ENCODED] {
+                    assert!(!diagnostic.contains(secret), "child output exposed a fake credential");
+                }
+            }
+        }
+    }
 }

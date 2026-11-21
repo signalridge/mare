@@ -59,7 +59,7 @@ fn route_prefix(route: &str) -> &'static str {
     match route {
         "anthropic" => "/anthropic",
         "responses" | "openai-completions" => "/openai/v1",
-        other => panic!("unexpected route {other}"),
+        _ => panic!("unexpected route"),
     }
 }
 
@@ -86,14 +86,14 @@ async fn record_corpus(upstream: &str, key: &str, model: &str, route: &str, cass
     env.set_var("MARE_RECORD_PHASE", "turn_1");
     let prompt_turn1 =
         "请使用 read 工具读取相对路径 corpus.txt（不要传绝对路径），简短用中文总结其中包含的中文测试句和最后一行行号。";
-    let (events, stdout) =
+    let (events, _) =
         run_headless_turn_async(home.clone(), cwd.clone(), model_ref.clone(), prompt_turn1.into(), None, key.clone())
             .await;
     let sid = events
         .iter()
         .find(|e| e["type"] == "session")
         .and_then(|e| e["data"]["id"].as_str())
-        .unwrap_or_else(|| panic!("turn 1 started no session: {stdout}"))
+        .unwrap_or_else(|| panic!("turn 1 started no session"))
         .to_string();
     let sess_path = find_session_file(&home, &sid).expect("saved session");
 
@@ -111,6 +111,19 @@ async fn record_corpus(upstream: &str, key: &str, model: &str, route: &str, cass
 #[tokio::test]
 #[ignore = "live: run through `just record` (needs OPENCODE_API_KEY)"]
 async fn record_opencode_go_corpus() {
+    const CHILD: &str = "MARE_RECORD_CORPUS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        std::env::var("OPENCODE_API_KEY").ok().filter(|k| !k.trim().is_empty()).expect("OPENCODE_API_KEY");
+        let mut command = tokio::process::Command::new(std::env::current_exe().expect("test executable"));
+        command
+            .args(["--exact", "suite::replay_corpus::record_opencode_go_corpus", "--ignored", "--nocapture"])
+            .env(CHILD, "1");
+        run_recording_child(command).await.unwrap_or_else(|e| panic!("{e}"));
+        eprintln!("recorded cassette");
+        return;
+    }
+    // Even a directly invoked child must not print panic payloads from the recorder or runner.
+    std::panic::set_hook(Box::new(|_| eprintln!("recording failed; diagnostic details suppressed")));
     let key = std::env::var("OPENCODE_API_KEY").ok().filter(|k| !k.trim().is_empty()).expect("OPENCODE_API_KEY");
     let var = |k: &str, d: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| d.to_string());
     let (model, route) = (var("MARE_RECORD_MODEL", "glm-5.3-flash"), var("MARE_RECORD_ROUTE", "anthropic"));
@@ -120,13 +133,13 @@ async fn record_opencode_go_corpus() {
     let cassette = out.path().join(&name);
     local(record_corpus(&upstream, &key, &model, &route, &cassette)).await;
 
+    let bytes = std::fs::read(&cassette).expect("read recorded cassette");
+    validate_recorded_cassette(&bytes).unwrap_or_else(|e| panic!("{e}"));
+
     // replace the fixture only once the new cassette replays
     local(run_replay_case_from_path(&cassette, &model, &route, route_prefix(&route), false)).await;
     let target = fixture_path(&name);
-    let staged = target.with_extension("json.new");
-    std::fs::copy(&cassette, &staged).unwrap();
-    std::fs::rename(&staged, &target).unwrap();
-    eprintln!("recorded {}", target.display());
+    publish_recorded_cassette(&cassette, &target).unwrap();
 }
 
 /// terra review #3/#4 (dsh session-snapshot suite.spec.ts:177/244 runs record mode and checks the
