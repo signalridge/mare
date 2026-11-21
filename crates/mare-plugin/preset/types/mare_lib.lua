@@ -17,6 +17,15 @@ local M = {}
 ---@return T
 function M.stream_record(record, keys) end
 
+--- Generate a deterministic call ID and return the sequence used after collision checks.
+---@param seen table<string, any>
+---@param seed string
+---@param hex_len integer
+---@param seq integer
+---@return string id
+---@return integer seq
+function M.next_hashed_call_id(seen, seed, hex_len, seq) end
+
 --- Append to a field previously selected by stream_record. String fragments accumulate in
 --- the public byte buffer; other values preserve Lua concatenation/coercion errors.
 --- With empty_if_nil, an absent initial field behaves as an empty string.

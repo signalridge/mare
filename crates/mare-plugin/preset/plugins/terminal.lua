@@ -1,4 +1,4 @@
--- terminal: owner-bound PTY sessions (`terminal.open/send/read/signal/resize/close/list`).
+-- terminal: owner-bound PTY sessions (`terminal.create/send/read/signal/resize/close/list`).
 local MAX_SESSIONS_PER_OWNER = 16
 local DEFAULT_COLS = 80
 local DEFAULT_ROWS = 24

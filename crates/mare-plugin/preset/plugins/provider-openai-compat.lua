@@ -617,25 +617,14 @@ function M.new_parser(sink, on_error, opts)
 				cur.name = fn.name
 				if not cur.id then
 					missing_id_seq = missing_id_seq + 1
-					local src = (opts and opts.id_source) or M.id_source
-					if type(src) == "function" then
-						cur.id = src({ record_id = d.id, name = cur.name, index = tc.index, seq = missing_id_seq })
-					elseif P.record_id then
+					if P.record_id then
 						-- Deterministic across replays of the same response, <= 40 chars (Chat Completions limit)
-						local id
-						repeat
-							local seed = ("%s:%s:%s:%d"):format(
-								P.record_id,
-								tostring(cur.name or ""),
-								tostring(tc.index or ""),
-								missing_id_seq
-							)
-							id = "call_" .. mare.crypto.sha256(seed):sub(1, 32)
-							if P.by_id[id] then
-								missing_id_seq = missing_id_seq + 1
-							end
-						until not P.by_id[id]
-						cur.id = id
+						local seed = ("%s:%s:%s"):format(
+							P.record_id,
+							tostring(cur.name or ""),
+							tostring(tc.index or "")
+						)
+						cur.id, missing_id_seq = stream.next_hashed_call_id(P.by_id, seed, 32, missing_id_seq)
 					else
 						local id
 						repeat
@@ -1054,8 +1043,8 @@ return {
 
 		for name, ep in pairs(endpoints) do
 			local envs = ep.api_key_env and { ep.api_key_env } or {}
-			-- Config-defined `mare.config.providers` entries may carry secret specs (`{ cmd = ... }`,
-			-- `{ env = ... }`, `{ file = ... }`), so route them through `llm:api_key` / `D.credential_scope`.
+			-- Config-defined credentials may be `{ cmd = ... }`, an uppercase environment variable
+			-- name, or a literal string; resolve them through `llm:api_key` / `D.credential_scope`.
 			local raw_key = not from_config[name] and type(ep.api_key) == "string" and ep.api_key ~= "" and ep.api_key
 				or nil
 			local function api_key()

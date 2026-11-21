@@ -1083,6 +1083,50 @@ return type(r.vllm) == "number" and m ~= nil and m.listed == true
     .await
 }
 
+/// Custom compat credentials use the same 401 invalidation as built-in providers.
+/// Ref: Codex `model-provider/src/auth_tests.rs:357` (refresh after unauthorized response).
+#[tokio::test]
+async fn custom_compat_cmd_credential_refreshes_after_401() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/vllm/chat/completions",
+            vec![Resp::status(401, r#"{"error":{"message":"expired"}}"#), Resp::sse(fixture("openai-compat.sse"))],
+        );
+        let counter = env.cwd.join("vllm-key-runs");
+        let script = r#"n=$(cat "$1" 2>/dev/null || printf 0); n=$((n+1)); printf '%s' "$n" > "$1"; printf 'vllm-key-%s' "$n""#;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "vllm": {
+                        "base_url": format!("{}/vllm", server.base),
+                        "api_key": { "cmd": ["sh", "-c", script, "key-helper", counter.to_string_lossy()], "refresh_interval_ms": 600000 },
+                        "models": [{ "id": "llama-seed", "name": "Llama Seed" }]
+                    }
+                },
+                "plugins": { "llm": { "catalog_refresh_ms": 0 } }
+            }),
+        )
+        .await;
+        assert!(!counter.exists(), "key helper must not run at startup");
+        let message = stream(&h, "vllm/llama-seed").await;
+        assert_fixture_message("custom compat", &message, 0);
+        assert_eq!(std::fs::read_to_string(counter).unwrap(), "2", "401 must re-run the helper exactly once");
+        let authorization: Vec<String> = server
+            .requests()
+            .iter()
+            .filter(|request| request.path.starts_with("/vllm/chat/completions"))
+            .filter_map(|request| request.header("authorization").map(str::to_owned))
+            .collect();
+        assert_eq!(authorization, ["Bearer vllm-key-1", "Bearer vllm-key-2"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// M10-S1: A child agent VM (`mare.mode == "child"`) reads cached catalogs on startup when
 /// resolved, never initiates network refresh calls (`refresh_catalog` / `refresh_models` / `ui/ready`),
 /// and never writes catalog files to disk.

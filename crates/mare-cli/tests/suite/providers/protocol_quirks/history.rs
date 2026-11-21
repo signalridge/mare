@@ -344,6 +344,55 @@ async fn tool_call_id_missing_id_is_deterministic_across_replays() {
     .await
 }
 
+#[tokio::test]
+async fn deterministic_missing_call_ids_skip_existing_ids_on_both_wires() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let (chat_collision, chat_next, google_collision, google_next): (String, String, String, String) = eval(
+            &h,
+            r#"
+            local function id(seed, len) return "call_" .. mare.crypto.sha256(seed):sub(1, len) end
+            return id("chatcmpl_collision:read:1:1", 32), id("chatcmpl_collision:read:1:2", 32),
+                   id("google_collision:read:1", 24), id("google_collision:read:2", 24)
+            "#,
+        )
+        .await;
+        let compat = compat_events(&[
+            json!({"id":"chatcmpl_collision","choices":[{"index":0,"delta":{"tool_calls":[
+                {"index":0,"id":chat_collision,"type":"function","function":{"name":"existing","arguments":"{}"}},
+                {"index":1,"type":"function","function":{"name":"read","arguments":"{}"}}
+            ]}}]}),
+            json!({"id":"chatcmpl_collision","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+        ]);
+        server.route("/compat", vec![Resp::sse(compat)]);
+        let google = format!(
+            "data: {}\n\n",
+            json!({ "responseId": "google_collision", "candidates": [{ "content": { "role": "model", "parts": [
+                { "functionCall": { "id": google_collision, "name": "existing", "args": {} } },
+                { "functionCall": { "name": "read", "args": {} } }
+            ] }, "finishReason": "STOP" }] })
+        );
+        server.route("/google", vec![Resp::sse(google)]);
+        let chat = ask(&h, "deepseek/deepseek-reasoner").await;
+        let google = ask(&h, "google/gemini-2.5-pro").await;
+        let ids = |message: &Value| -> Vec<String> {
+            message["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["type"] == "tool_call")
+                .map(|item| item["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(ids(&chat), [chat_collision, chat_next]);
+        assert_eq!(ids(&google), [google_collision, google_next]);
+        h.shutdown().await;
+    })
+    .await
+}
+
 // ---- 3. Encrypted reasoning content (Responses encrypted_content) ------------------------------
 
 #[tokio::test]

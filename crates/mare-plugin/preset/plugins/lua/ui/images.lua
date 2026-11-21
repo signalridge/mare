@@ -40,10 +40,8 @@ return function(D, service)
 		end
 	end, "ui output image resolver")
 	function service.artifact_image(_, _, artifact, opts)
-		assert(
-			type(artifact) == "table" and type(artifact.handle) == "string" and #artifact.handle <= 65536,
-			"invalid output image locator"
-		)
+		local locator = type(artifact) == "table" and (artifact.spill_id or artifact.handle)
+		assert(type(locator) == "string" and #locator <= 65536, "invalid output image locator")
 		assert(
 			type(artifact.sha256) == "string" and artifact.sha256:match("^%x+$") and #artifact.sha256 == 64,
 			"invalid image digest"
@@ -56,7 +54,7 @@ return function(D, service)
 		local key = mare.json.encode({
 			session_id = owner.id,
 			generation = owner.generation,
-			handle = artifact.handle,
+			handle = locator,
 			sha256 = artifact.sha256,
 		})
 		return U.image({

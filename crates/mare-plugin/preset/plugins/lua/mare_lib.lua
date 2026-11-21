@@ -8,6 +8,17 @@
 
 local M = {}
 
+--- Generate a deterministic tool-call ID, advancing the sequence past collisions.
+function M.next_hashed_call_id(seen, seed, hex_len, seq)
+	while true do
+		local id = "call_" .. mare.crypto.sha256(("%s:%d"):format(seed, seq)):sub(1, hex_len)
+		if not seen[id] then
+			return id, seq
+		end
+		seq = seq + 1
+	end
+end
+
 -- Internal parser state: selected fields are lazy byte buffers. Parser state is opaque;
 -- final provider messages must be materialized before returning them to callers.
 local stream_fields = setmetatable({}, { __mode = "k" })

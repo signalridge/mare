@@ -1008,7 +1008,7 @@ function ui.image_cache_info() end
 local ArtifactUi = {}
 --- Bind a saved output image to the current session generation. Locator/digest/dimensions
 --- remain in history; reads use the same output service, with authorization and digest check.
----@param artifact {session_id:string,handle:string,sha256:string,width:integer,height:integer}
+---@param artifact {session_id:string,spill_id?:string,handle?:string,sha256:string,width:integer,height:integer}
 ---@param opts? {max_rows?:integer,max_cols?:integer,image_id?:integer,fallback?:mare.Node}
 ---@return mare.Node
 function ArtifactUi:artifact_image(artifact, opts) end

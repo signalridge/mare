@@ -360,9 +360,9 @@ return function(M)
 		return nil
 	end
 
-	--- new_parser(sink, on_error?, opts?) — `on_error(api_err)` turns a mid-stream `{"error": …}` into
+	--- new_parser(sink, on_error?) — `on_error(api_err)` turns a mid-stream `{"error": …}` into
 	--- the error raised at the end.
-	function M.new_parser(sink, on_error, opts)
+	function M.new_parser(sink, on_error)
 		local stream = require("mare_lib")
 		local P = { content = {}, usage = nil, finish = nil, ids = {}, active_tool = nil }
 		local current_record_id = nil
@@ -391,16 +391,10 @@ return function(M)
 		local function next_call_id(fc)
 			local id = type(fc.id) == "string" and fc.id ~= "" and fc.id or nil
 			if not id or P.ids[id] then
-				local src = (opts and opts.id_source) or M.id_source
-				if type(src) == "function" then
+				if type(current_record_id) == "string" and current_record_id ~= "" then
 					parser_call_seq = parser_call_seq + 1
-					id = src({ record_id = current_record_id, name = fc.name, seq = parser_call_seq })
-				elseif type(current_record_id) == "string" and current_record_id ~= "" then
-					repeat
-						parser_call_seq = parser_call_seq + 1
-						local seed = ("%s:%s:%d"):format(current_record_id, fc.name or "call", parser_call_seq)
-						id = "call_" .. mare.crypto.sha256(seed):sub(1, 24)
-					until not P.ids[id]
+					local seed = ("%s:%s"):format(current_record_id, fc.name or "call")
+					id, parser_call_seq = stream.next_hashed_call_id(P.ids, seed, 24, parser_call_seq)
 				else
 					call_counter = call_counter + 1
 					id = ("%s_%d_%d"):format(fc.name or "call", math.floor(mare.task.now()), call_counter)

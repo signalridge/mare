@@ -3,16 +3,7 @@
 local S = ...
 local object, integer, string, boolean, map, list_of = S.object, S.integer, S.string, S.boolean, S.map, S.list_of
 
-local function merged(base, extra)
-	local out = {}
-	for k, v in pairs(base) do
-		out[k] = v
-	end
-	for k, v in pairs(extra) do
-		out[k] = v
-	end
-	return out
-end
+local merged = S.merged
 
 local function list_merged(base, extra)
 	local out = { table.unpack(base) }

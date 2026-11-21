@@ -258,7 +258,7 @@ return function(D)
 	--- list(opts?) -> { data = jobs in start order (without internal handle), next_cursor? }
 	function service.list(_, _, opts)
 		local o = type(opts) == "table" and opts or {}
-		local owner = type(opts) == "string" and opts or o.owner
+		local owner = o.owner
 		local data = {}
 		for _, j in ipairs(raw_list(owner)) do
 			data[#data + 1] = public_job(j)
@@ -348,9 +348,7 @@ return function(D)
 		if text ~= "" then
 			parts[#parts + 1] = (string.gsub(text, "\n$", ""))
 		end
-		if not done and next_pos < total_bytes then
-			parts[#parts + 1] = "[more output: call job_output again]"
-		elseif not done and j.status == "running" then
+		if not done and (next_pos < total_bytes or j.status == "running") then
 			parts[#parts + 1] = "[more output: call job_output again]"
 		end
 		parts[#parts + 1] = ("[status: %s]"):format(status_text(j))

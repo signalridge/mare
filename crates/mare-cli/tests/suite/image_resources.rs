@@ -2,6 +2,58 @@
 use crate::common::*;
 
 #[tokio::test]
+async fn artifact_image_loads_bytes_saved_by_spill_service() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            local spill = C.cordis:get("spill")
+            local owner = S:info().id
+            local bytes = "\0\255image from spill service"
+            local saved = {}
+            local backend = { identity = "image-test" }
+            function backend.save_bytes(session_id, content)
+                assert(session_id == owner)
+                saved["image"] = content
+                return { handle = "image", size = #content }
+            end
+            function backend.read_bytes(session_id, handle)
+                assert(session_id == owner)
+                local value = assert(saved[handle])
+                return { bytes = value, size = #value, more = false }
+            end
+            function backend.save() error("unused") end
+            function backend.read() error("unused") end
+            function backend.remove(_, handle) saved[handle] = nil end
+            function backend.dispose() end
+            KEEP_IMAGE_BACKEND = spill:register("image_test", backend)
+            local artifact = spill:save_bytes(owner, bytes, { backend = "image_test" })
+            assert(type(artifact.spill_id) == "string" and artifact.handle == nil)
+            artifact.session_id, artifact.sha256 = owner, mare.crypto.sha256(bytes)
+            artifact.width, artifact.height = 4, 2
+            IMAGE_FROM_SPILL = C.cordis:get("ui"):artifact_image(artifact).resource
+            "#,
+        )
+        .await;
+        let resource: mlua::Table = h.lua().globals().get("IMAGE_FROM_SPILL").unwrap();
+        let reference = mare_shared::image_resource::Reference::new(
+            resource.get("resolver_id").unwrap(),
+            resource.get("key").unwrap(),
+            4,
+            2,
+        )
+        .unwrap();
+        let bytes = tokio::task::spawn_blocking(move || reference.load()).await.unwrap().unwrap();
+        assert_eq!(&*bytes, b"\0\xffimage from spill service");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn image_resources_resolve_readonly_on_demand_and_revoke_native_and_wire_identity() {
     local(async {
         let env = TestEnv::new().await;
