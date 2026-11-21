@@ -113,6 +113,10 @@ pub(super) fn coded_err(code: &'static str, message: impl Into<String>) -> mlua:
     mlua::Error::external(mare_shared::errors::Coded { code, message: message.into() })
 }
 
+pub(super) fn parse_args<T: serde::de::DeserializeOwned>(lua: &Lua, val: mlua::Value) -> mlua::Result<T> {
+    serde_json::from_value(lua_to_json(lua, val)?).map_err(|e| coded_err("invalid_arguments", e.to_string()))
+}
+
 pub(super) fn decode<T: serde::de::DeserializeOwned>(s: &str) -> mlua::Result<T> {
     if s.len() > 4096 {
         return Err(coded_err("invalid_arguments", "invalid history token"));
@@ -144,7 +148,7 @@ pub(super) fn parse_live(lua: &Lua, opts: &Option<Table>) -> mlua::Result<Vec<Li
     if matches!(val, mlua::Value::Nil) {
         return Ok(Vec::new());
     }
-    serde_json::from_value(lua_to_json(lua, val)?).map_err(|e| coded_err("invalid_arguments", e.to_string()))
+    parse_args(lua, val)
 }
 
 pub(super) fn text(entry: &Value) -> String {

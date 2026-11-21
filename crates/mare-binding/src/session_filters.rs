@@ -1,6 +1,6 @@
 //! Independently implemented: dsh tool-session-query/src/input.ts@fcc0ad4621:143-219.
 //! Session query predicates over already-authorized observations, independent of consumers.
-use mare_shared::lua::rt_err;
+use crate::session_query::query_err;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -31,13 +31,13 @@ pub(super) struct EventFilters {
 fn timestamp(s: &str) -> mlua::Result<i64> {
     s.parse::<jiff::Timestamp>()
         .map(|t| t.as_millisecond())
-        .map_err(|_| rt_err("QUERY_INVALID_FILTER: expected timezone-qualified ISO 8601 timestamp"))
+        .map_err(|_| query_err("QUERY_INVALID_FILTER: expected timezone-qualified ISO 8601 timestamp"))
 }
 fn time_range(from: &Option<String>, to: &Option<String>) -> mlua::Result<(Option<i64>, Option<i64>)> {
     let from = from.as_deref().map(timestamp).transpose()?;
     let to = to.as_deref().map(timestamp).transpose()?;
     if from.zip(to).is_some_and(|(f, t)| f > t) {
-        return Err(rt_err("QUERY_INVALID_FILTER: reversed time range"));
+        return Err(query_err("QUERY_INVALID_FILTER: reversed time range"));
     }
     Ok((from, to))
 }
@@ -52,7 +52,7 @@ fn in_time(value: Option<f64>, range: (Option<i64>, Option<i64>)) -> bool {
 }
 fn validate_list<T>(list: &Option<Vec<T>>) -> mlua::Result<()> {
     if list.as_ref().is_some_and(|a| a.is_empty() || a.len() > 100) {
-        return Err(rt_err("QUERY_INVALID_FILTER: list must contain 1..100 values"));
+        return Err(query_err("QUERY_INVALID_FILTER: list must contain 1..100 values"));
     }
     Ok(())
 }
@@ -62,14 +62,14 @@ pub(super) fn archived(entries: &[Value]) -> bool {
 impl SessionFilters {
     pub fn validate(&self) -> mlua::Result<()> {
         if self.exclude_ids.len() > 100 {
-            return Err(rt_err("QUERY_INVALID_FILTER: too many exclusions"));
+            return Err(query_err("QUERY_INVALID_FILTER: too many exclusions"));
         }
         validate_list(&self.session_ids)?;
         validate_list(&self.parent_session_ids)?;
         validate_list(&self.availability)?;
         time_range(&self.created_at_from, &self.created_at_to)?;
         if self.availability.as_ref().is_some_and(|a| a.iter().any(|v| v != "live" && v != "persisted")) {
-            return Err(rt_err("QUERY_INVALID_FILTER: unknown source availability"));
+            return Err(query_err("QUERY_INVALID_FILTER: unknown source availability"));
         }
         Ok(())
     }
@@ -113,7 +113,7 @@ impl SessionFilters {
 impl EventFilters {
     pub fn validate(&self) -> mlua::Result<()> {
         if self.seq_from.zip(self.seq_to).is_some_and(|(f, t)| f > t) {
-            return Err(rt_err("QUERY_INVALID_FILTER: reversed sequence range"));
+            return Err(query_err("QUERY_INVALID_FILTER: reversed sequence range"));
         }
         time_range(&self.time_from, &self.time_to)?;
         validate_list(&self.event_types)?;
@@ -121,7 +121,7 @@ impl EventFilters {
         if let Some(surfaces) = &self.surfaces {
             for s in surfaces {
                 if !matches!(s.as_str(), "current" | "shadowed" | "log-only") {
-                    return Err(rt_err("QUERY_INVALID_FILTER: unsupported event surface"));
+                    return Err(query_err("QUERY_INVALID_FILTER: unsupported event surface"));
                 }
             }
         }
@@ -160,6 +160,41 @@ mod tests {
         assert!(bad.validate().is_err());
         let bad: SessionFilters = serde_json::from_value(json!({"created_at_from":"2026-01-01"})).unwrap();
         assert!(bad.validate().is_err());
+    }
+    #[test]
+    fn invalid_filters_report_invalid_arguments() {
+        let cases = [
+            (
+                "timezone",
+                SessionFilters { created_at_from: Some("2026-01-01T00:00:00".into()), ..Default::default() }.validate(),
+            ),
+            (
+                "time range",
+                SessionFilters {
+                    created_at_from: Some("2026-01-02T00:00:00Z".into()),
+                    created_at_to: Some("2026-01-01T00:00:00Z".into()),
+                    ..Default::default()
+                }
+                .validate(),
+            ),
+            ("empty list", SessionFilters { session_ids: Some(vec![]), ..Default::default() }.validate()),
+            ("exclusions", SessionFilters { exclude_ids: vec!["id".into(); 101], ..Default::default() }.validate()),
+            (
+                "availability",
+                SessionFilters { availability: Some(vec!["unknown".into()]), ..Default::default() }.validate(),
+            ),
+            ("sequence", EventFilters { seq_from: Some(2), seq_to: Some(1), ..Default::default() }.validate()),
+            ("surface", EventFilters { surfaces: Some(vec!["unknown".into()]), ..Default::default() }.validate()),
+        ];
+        for (name, result) in cases {
+            let error = result.expect_err(name);
+            let coded = error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<mare_shared::errors::Coded>())
+                .unwrap_or_else(|| panic!("{name}: missing coded error: {error}"));
+            assert_eq!(coded.code, "invalid_arguments", "{name}: {error}");
+            assert!(coded.message.starts_with("QUERY_INVALID_FILTER:"), "{name}: {error}");
+        }
     }
     #[test]
     fn archive_filter_uses_latest_record_not_path_or_title() {

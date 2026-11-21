@@ -1,5 +1,5 @@
 //! Batched session and event search over authorized persisted and live sources.
-use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
+use mare_shared::lua::{json_to_lua, rt_err};
 use mare_store::search::SortOrder;
 use mlua::{Lua, Table};
 use serde_json::{Value, json};
@@ -593,8 +593,7 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                 let guard = CancelOnDrop(cancel.clone());
                 let prepared: mlua::Result<_> = (|| {
                     let live = parse_live(&lua, &opts)?;
-                    let args: Search = serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?)
-                        .map_err(|e| super::coded_err("invalid_arguments", e.to_string()))?;
+                    let args: Search = super::parse_args(&lua, mlua::Value::Table(args))?;
                     if events && args.session_id.is_none() {
                         return Err(super::coded_err("invalid_arguments", "session_id is required"));
                     }

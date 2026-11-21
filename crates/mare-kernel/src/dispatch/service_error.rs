@@ -122,7 +122,7 @@ impl From<mlua::Error> for ServiceCallError {
             return known.clone();
         }
         if let Some(coded) = error.chain().find_map(|cause| cause.downcast_ref::<mare_shared::errors::Coded>()) {
-            return Self::coded(coded.code, coded.message.clone());
+            return Self::coded(coded.code, mare_shared::errors::bounded(&coded.message));
         }
         internal("service call", &error.to_string())
     }
@@ -355,5 +355,32 @@ mod tests {
         let settled = settle_error(&lua, "session", "search_items", &declared, Value::Error(Box::new(wrapped)));
         assert_eq!(settled.code(), "unavailable");
         assert_eq!(settled.message(), "session unavailable in this workspace");
+    }
+
+    #[test]
+    fn converted_coded_error_message_is_bounded_at_a_utf8_boundary() {
+        let prefix = "a".repeat(mare_shared::errors::MESSAGE_LIMIT - 1);
+        let error = mlua::Error::external(mare_shared::errors::Coded {
+            code: "invalid_arguments",
+            message: format!("{prefix}界 and more"),
+        });
+        let mapped = ServiceCallError::from(error);
+        assert_eq!(mapped.code(), "invalid_arguments");
+        assert_eq!(mapped.public_message(), prefix);
+    }
+
+    #[test]
+    fn settle_callback_runtime_error_hides_private_details_from_public_message() {
+        let lua = Lua::new();
+        let secret_path = "/home/example/private-session/history.jsonl";
+        let wrapped = mlua::Error::CallbackError {
+            traceback: format!("traceback at {secret_path}"),
+            cause: std::sync::Arc::new(mlua::Error::RuntimeError(format!("cannot read {secret_path}"))),
+        };
+        let settled = settle_error(&lua, "session", "search_items", &BTreeMap::new(), Value::Error(Box::new(wrapped)));
+        assert_eq!(settled.code(), "internal");
+        assert!(settled.message().contains(secret_path));
+        assert_eq!(settled.public_message(), "session.search_items failed (details are in the log)");
+        assert!(!settled.public_message().contains(secret_path));
     }
 }
