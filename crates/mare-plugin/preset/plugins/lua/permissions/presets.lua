@@ -60,13 +60,49 @@ return function(D)
 
 	-- preset tables: built-ins < `presets` option
 	local LEVEL_RANK = { ["read-only"] = 1, ["workspace-write"] = 2, ["danger-full-access"] = 3 }
+	local APPROVAL_RANK = { ["read-only"] = 1, auto = 2, ["full-access"] = 3 }
 	local RANK, LEVEL, LABEL, DESC, PRESETS, LIKE, EXTRA =
 		copy_table(RANK), copy_table(LEVEL), copy_table(LABEL), copy_table(DESC), copy_table(PRESETS), {}, {}
+	local configured = cfg.presets or {}
+	-- Resolve from the original configuration, not the partially built tables: pairs() order
+	-- must not change the approval behavior of a chain of custom presets.
+	local function resolve_like(name, def)
+		local next_name = def.like
+		if next_name == nil then
+			return APPROVAL_RANK[name] and name or "auto"
+		end
+		local seen = { [name] = true }
+		while true do
+			if type(next_name) ~= "string" or seen[next_name] and not APPROVAL_RANK[next_name] then
+				mare.log("warn", "permissions: invalid or cyclic preset like for " .. tostring(name))
+				return "read-only"
+			end
+			if APPROVAL_RANK[next_name] then
+				return next_name
+			end
+			seen[next_name] = true
+			local next_def = configured[next_name]
+			if type(next_def) ~= "table" then
+				mare.log("warn", "permissions: unknown preset like for " .. tostring(name))
+				return "read-only"
+			end
+			if next_def.like == nil then
+				return "auto"
+			end
+			next_name = next_def.like
+		end
+	end
 	for _, name in ipairs(PRESETS) do
 		LIKE[name] = name
 	end
-	for name, def in pairs(cfg.presets or {}) do
-		local like = RANK[def.like or ""] and def.like or (RANK[name] and name or "auto")
+	-- Apply built-in sandbox overrides first so a custom preset's default level is deterministic.
+	for name, def in pairs(configured) do
+		if APPROVAL_RANK[name] and type(def) == "table" and def.level then
+			LEVEL[name] = def.level
+		end
+	end
+	for name, def in pairs(configured) do
+		local like = resolve_like(name, def)
 		if not RANK[name] then
 			PRESETS[#PRESETS + 1] = name
 		end
@@ -248,7 +284,10 @@ return function(D)
 		})
 	end
 
-	local APPROVAL_RANK = { ["read-only"] = 1, auto = 2, ["full-access"] = 3 }
+	local function approval_rank_of(name)
+		local like = LIKE[name] or name
+		return APPROVAL_RANK[like] or RANK[like] or 0
+	end
 	local function exceeds_ceiling(name, ceiling)
 		if not (name and ceiling and RANK[name] and RANK[ceiling]) then
 			return false
@@ -256,9 +295,7 @@ return function(D)
 		if RANK[name] > RANK[ceiling] then
 			return true
 		end
-		local like_rank = APPROVAL_RANK[LIKE[name] or name] or RANK[LIKE[name] or name] or 0
-		local ceiling_like_rank = APPROVAL_RANK[LIKE[ceiling] or ceiling] or RANK[LIKE[ceiling] or ceiling] or 0
-		return like_rank > ceiling_like_rank
+		return approval_rank_of(name) > approval_rank_of(ceiling)
 	end
 
 	--- switch preset. opts: {source = "user"|"cli"|"rpc"|"resume"|"init", confirm = bool,

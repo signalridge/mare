@@ -85,16 +85,17 @@ return function(D)
 		rpc = true,
 	}
 
-	local function notify_cap(from, to)
-		local msg = ("Untrusted project: capped restored permission preset from %s to %s"):format(
-			tostring(from),
-			tostring(to)
-		)
+	local function warn_ui(msg)
 		mare.log("warn", msg)
 		local connected_ok, connected = pcall(mare.ui.connected)
 		if connected_ok and connected then
 			pcall(mare.ui.notify, msg, "warning")
 		end
+	end
+	local function notify_cap(from, to)
+		warn_ui(
+			("Untrusted project: capped restored permission preset from %s to %s"):format(tostring(from), tostring(to))
+		)
 	end
 
 	local function restore_from_session()
@@ -120,12 +121,14 @@ return function(D)
 			end
 			local target = last.preset
 			if not mare.trusted and exceeds_ceiling(target, valid) then
-				notify_cap(target, valid)
 				target = valid
 			end
 			local ok, err = set_preset(target, { source = "resume" })
 			if not ok then
 				return nil, err
+			end
+			if target ~= last.preset then
+				notify_cap(last.preset, target)
 			end
 			return true
 		end
@@ -135,11 +138,7 @@ return function(D)
 		P.sandbox_ready = false
 		P.sandbox_error = tostring(reason or "permission sandbox could not be restored")
 		pcall(ctx.bus.emit, ctx.bus, "permission/changed", { preset = "off", label = "OFF" })
-		mare.log("warn", P.sandbox_error)
-		local connected_ok, connected = pcall(mare.ui.connected)
-		if connected_ok and connected then
-			pcall(mare.ui.notify, P.sandbox_error, "warning")
-		end
+		warn_ui(P.sandbox_error)
 	end
 	local function start()
 		local default_name, default_source = initial_preset()
@@ -178,11 +177,7 @@ return function(D)
 		local ok, err = set_preset(default_name, { source = default_source })
 		if not ok then
 			local warning = "permissions: " .. tostring(err) .. "; using read-only fallback"
-			mare.log("warn", warning)
-			local connected_ok, connected = pcall(mare.ui.connected)
-			if connected_ok and connected then
-				pcall(mare.ui.notify, warning, "warning")
-			end
+			warn_ui(warning)
 			local safe, safe_err = set_preset("read-only", { source = "fallback" })
 			if not safe then
 				permission_failure(
@@ -266,10 +261,14 @@ return function(D)
 					end
 				else
 					local capped = apply_initial("resume")
+					local capped_spec = capped and spec_for(capped)
 					if
 						capped
 						and type(last_mode) == "table"
-						and (last_mode.level ~= LEVEL[capped] or last_mode.network == true)
+						and (
+							last_mode.level ~= LEVEL[capped]
+							or (last_mode.network == true and capped_spec and capped_spec.network ~= true)
+						)
 					then
 						notify_cap(last_mode.level or "custom", capped)
 					end

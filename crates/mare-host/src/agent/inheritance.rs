@@ -5,33 +5,69 @@ use crate::child_params::{carry_param_rules, inherit_params};
 use mare_shared::lua::{lua_to_json, rt_err};
 
 const LEVEL_RANK: [(&str, u8); 3] = [("read-only", 1), ("workspace-write", 2), ("danger-full-access", 3)];
+type PermissionRank = (u8, u8);
+
+fn approval_rank(name: &str) -> Option<u8> {
+    match name {
+        "read-only" => Some(1),
+        "auto" => Some(2),
+        "full-access" | "yolo" => Some(3),
+        _ => None,
+    }
+}
+
+fn within(rank: PermissionRank, limit: PermissionRank) -> bool {
+    rank.0 <= limit.0 && rank.1 <= limit.1
+}
 
 /// The built-in presets by the sandbox level they expand to: the ranking used when the parent has
 /// no `permissions` service to describe its presets.
-fn builtin_rank(name: &str) -> Option<u8> {
+fn builtin_rank(name: &str) -> Option<PermissionRank> {
     let level = match name {
         "read-only" => "read-only",
         "auto" => "workspace-write",
         "full-access" | "yolo" => "danger-full-access",
         _ => return None,
     };
-    LEVEL_RANK.iter().find(|(l, _)| *l == level).map(|(_, r)| *r)
+    let level = LEVEL_RANK.iter().find(|(l, _)| *l == level).map(|(_, r)| *r)?;
+    Some((level, approval_rank(name)?))
 }
 
-/// The parent's effective preset and a ranking function (by the sandbox level each preset
-/// expands to; custom presets from `presets = {...}` included). `None` without a `permissions`
-/// service (the plugin is disabled).
-fn parent_permissions(lua: &Lua) -> Option<(String, impl Fn(&str) -> Option<u8>)> {
+struct ParentPermissions {
+    preset: String,
+    names: Vec<String>,
+    service: Table,
+    describe: Function,
+}
+
+impl ParentPermissions {
+    fn rank(&self, name: &str) -> Option<PermissionRank> {
+        let d: Option<Table> = self.describe.call((self.service.clone(), name)).ok()?;
+        let d = d?;
+        let level: String = d.get("level").ok()?;
+        let level = LEVEL_RANK.iter().find(|(l, _)| *l == level).map(|(_, r)| *r)?;
+        let approval = match d.get::<Option<String>>("like").ok()? {
+            Some(like) => approval_rank(&like)?,
+            None => level,
+        };
+        Some((level, approval))
+    }
+}
+
+/// The parent's effective preset and its sandbox/approval ranks, including custom presets.
+/// `None` without a `permissions` service (the plugin is disabled).
+fn parent_permissions(lua: &Lua) -> Option<ParentPermissions> {
     let host = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())?;
-    let svc = host.service_table("permissions")?;
-    let preset: String = svc.get::<Function>("preset").ok()?.call(svc.clone()).ok()?;
-    let describe: Function = svc.get("describe").ok()?;
-    let rank = move |name: &str| -> Option<u8> {
-        let d: Option<Table> = describe.call((svc.clone(), name)).ok()?;
-        let level: String = d?.get("level").ok()?;
-        LEVEL_RANK.iter().find(|(l, _)| *l == level).map(|(_, r)| *r)
-    };
-    Some((preset, rank))
+    let service = host.service_table("permissions")?;
+    let preset = service.get::<Function>("preset").ok()?.call(service.clone()).ok()?;
+    let mut names = service
+        .get::<Function>("presets")
+        .ok()
+        .and_then(|presets| presets.call::<Vec<String>>(service.clone()).ok())
+        .unwrap_or_default();
+    names.sort();
+    let describe = service.get("describe").ok()?;
+    Some(ParentPermissions { preset, names, service, describe })
 }
 
 /// SPEC §5.9 part six: a child inherits the parent's preset as its `permission_ceiling` and may
@@ -40,35 +76,44 @@ fn parent_permissions(lua: &Lua) -> Option<(String, impl Fn(&str) -> Option<u8>)
 /// "custom" preset ranks by it). A caller's own `permission_ceiling` / `permission` only narrow
 /// it — never widen, never get overwritten by a looser inherited value; the child's permissions
 /// plugin rejects any later switch above the ceiling.
-pub(super) fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value, inherited: &str) {
+pub(super) fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value, inherited: &str) -> mlua::Result<()> {
     let svc = parent_permissions(lua);
-    let rank = |name: &str| -> Option<u8> {
+    let rank = |name: &str| -> Option<PermissionRank> {
         match &svc {
-            Some((_, r)) => r(name).or_else(|| builtin_rank(name)),
+            Some(parent) => parent.rank(if name == "yolo" { "full-access" } else { name }),
             None => builtin_rank(name),
         }
     };
-    // the sandbox in force always ranks (a built-in preset name)
-    let mut parent = (inherited.to_string(), builtin_rank(inherited).unwrap_or(1));
-    if let Some((preset, _)) = &svc
-        && let Some(r) = rank(preset)
-        && r <= parent.1
-    {
-        parent = (preset.clone(), r);
-    }
-    let (parent, top) = parent;
-    let narrower = |key: &str, limit: u8| -> Option<(String, u8)> {
+    // A narrower active sandbox limits the level, but it does not replace the parent's
+    // independent approval limit. For an unrecognized/custom parent retain the previous
+    // conservative builtin fallback based on the sandbox in force.
+    let sandbox = builtin_rank(inherited).unwrap_or((1, 1));
+    let parent = svc.as_ref().and_then(|p| rank(&p.preset).map(|r| (p.preset.clone(), r)));
+    let top = parent.as_ref().map_or(sandbox, |(_, r)| (sandbox.0.min(r.0), r.1));
+    let narrower = |key: &str, limit: PermissionRank| -> Option<(String, PermissionRank)> {
         let name = spec.get(key)?.as_str()?.to_string();
         let r = rank(&name)?;
-        (r <= limit).then_some((name, r))
+        within(r, limit).then_some((name, r))
     };
-    let (ceiling, crank) = narrower("permission_ceiling", top).unwrap_or((parent, top));
+    let fallback = || {
+        parent.as_ref().filter(|(_, r)| within(*r, top)).cloned().or_else(|| {
+            let mut candidates = vec![inherited.to_string(), "read-only".into(), "auto".into(), "full-access".into()];
+            if let Some(parent) = &svc {
+                candidates.extend(parent.names.iter().cloned());
+            }
+            candidates.into_iter().find_map(|name| rank(&name).filter(|r| within(*r, top)).map(|r| (name, r)))
+        })
+    };
+    let (ceiling, crank) = narrower("permission_ceiling", top)
+        .or_else(fallback)
+        .ok_or_else(|| rt_err("no permission preset satisfies the inherited ceiling"))?;
     let permission = narrower("permission", crank).map(|(n, _)| n).unwrap_or_else(|| ceiling.clone());
     if !spec.is_object() {
         *spec = serde_json::json!({});
     }
     spec["permission_ceiling"] = ceiling.into();
     spec["permission"] = permission.into();
+    Ok(())
 }
 
 /// Inherit the parent's config, carry param rules, overlay `spec.config`, and apply `model`/`effort`.
@@ -135,7 +180,7 @@ pub(super) fn apply_inheritance(
         Some(mare_binding::ossandbox::Level::WorkspaceWrite) => "auto",
         _ => "full-access",
     };
-    inherit_permissions(lua, spec, inherited_preset);
+    inherit_permissions(lua, spec, inherited_preset)?;
     let (config, carried) = merge_child_config(lua, spec)?;
     inherit_approval_gates(lua, spec)?;
     inherit_params(lua, spec, &config);

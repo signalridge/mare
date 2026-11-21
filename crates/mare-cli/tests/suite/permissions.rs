@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 mod approval_policy;
 mod child_terminal;
+mod followups;
 mod presets;
 mod protected_paths;
 mod request;

@@ -153,7 +153,7 @@ return {
 			type = "string",
 			desc = 'File of persisted rules ("always allow"); default <state>/permissions.json.',
 		},
-		-- extra presets (SPEC §1 "能增补"): name → { like = "read-only"|"auto"|"full-access"
+		-- extra presets (SPEC §1 "能增补"): name → { like = built-in or another preset name
 		--   (approval behaviour), level?, label?, desc?, writable?, readable?, deny_read?, network? }
 		-- an entry named like a built-in overrides its label / description / sandbox fields
 		presets = { type = "map", default = {}, desc = "Extra presets by name." },
