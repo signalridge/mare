@@ -28,7 +28,7 @@ fn compile_cached_at(
     let meta = std::fs::metadata(path)?;
     let mtime = modified_nanos(&meta);
     let source = path.to_string_lossy();
-    let cache = directory.join(format!("{:016x}.luac", fnv(source.as_bytes())));
+    let cache = cache_path(directory, &source);
     let may_write = match std::fs::read(&cache) {
         Ok(data) => {
             if let Some(entry) = parse_entry(&data)
@@ -122,12 +122,16 @@ fn luac_dir() -> PathBuf {
     mare_shared::paths::cache_dir().join("luac")
 }
 
+fn cache_path(directory: &std::path::Path, source: &str) -> PathBuf {
+    directory.join(format!("{:016x}.luac", fnv(source.as_bytes())))
+}
+
 /// `mare.loader.reset([path])` (Neovim `vim.loader.reset`): drop the bytecode cache, or the
 /// entry of one source file. Returns how many entries were removed.
 pub fn loader_reset(path: Option<&std::path::Path>) -> usize {
     let dir = luac_dir();
     if let Some(p) = path {
-        let f = dir.join(format!("{:016x}.luac", fnv(p.to_string_lossy().as_bytes())));
+        let f = cache_path(&dir, &p.to_string_lossy());
         return usize::from(std::fs::remove_file(f).is_ok());
     }
     let mut n = 0;
@@ -258,7 +262,7 @@ mod tests {
         std::fs::write(&source, "return 42\n").unwrap();
         let lua = Lua::new();
         let original = compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
-        let cache = cache_dir.join(format!("{:016x}.luac", fnv(source.to_string_lossy().as_bytes())));
+        let cache = cache_path(&cache_dir, &source.to_string_lossy());
         let entry = std::fs::read(&cache).unwrap();
         let body_start = entry.len() - original.len();
         std::fs::write(&cache, &entry[..body_start]).unwrap();
@@ -277,7 +281,7 @@ mod tests {
         std::fs::write(&source, "return 42\n").unwrap();
         let lua = Lua::new();
         let original = compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
-        let cache = cache_dir.join(format!("{:016x}.luac", fnv(source.to_string_lossy().as_bytes())));
+        let cache = cache_path(&cache_dir, &source.to_string_lossy());
         let mut entry = std::fs::read(&cache).unwrap();
         let last = entry.len() - 1;
         entry[last] ^= 1;
@@ -298,13 +302,20 @@ mod tests {
         std::fs::write(&source, "return 42\n").unwrap();
         let lua = Lua::new();
         let original = compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
-        let cache = cache_dir.join(format!("{:016x}.luac", fnv(source.to_string_lossy().as_bytes())));
+        let cache = cache_path(&cache_dir, &source.to_string_lossy());
         std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o000)).unwrap();
-        assert_eq!(std::fs::read(&cache).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        let read = std::fs::read(&cache);
+        if read.is_ok() {
+            // A privileged process can bypass the permission bits.
+            std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o600)).unwrap();
+            return;
+        }
+        assert_eq!(read.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
 
         let recovered = compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
         assert_eq!(recovered, original);
         assert_eq!(std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777, 0);
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     #[test]
@@ -315,7 +326,7 @@ mod tests {
         std::fs::write(&source, "return 42\n").unwrap();
         let lua = Lua::new();
         let original = compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
-        let cache = cache_dir.join(format!("{:016x}.luac", fnv(source.to_string_lossy().as_bytes())));
+        let cache = cache_path(&cache_dir, &source.to_string_lossy());
         let valid = std::fs::read(&cache).unwrap();
         let end = valid.iter().position(|&b| b == b'\n').unwrap();
         let header = std::str::from_utf8(&valid[..end]).unwrap();
@@ -389,7 +400,7 @@ mod tests {
         std::fs::write(&source, "return 42\n").unwrap();
         let lua = Lua::new();
         compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
-        let cache = cache_dir.join(format!("{:016x}.luac", fnv(source.to_string_lossy().as_bytes())));
+        let cache = cache_path(&cache_dir, &source.to_string_lossy());
         let invalid = cache_dir.join("invalid.luac");
         let old = cache_dir.join("old.luac");
         let mut truncated = std::fs::read(&cache).unwrap();
@@ -414,6 +425,16 @@ mod tests {
         std::fs::write(&source, "return 42\n").unwrap();
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let probe = cache_dir.join("probe");
+        match std::fs::write(&probe, b"") {
+            Ok(()) => {
+                // A privileged process can bypass the permission bits.
+                std::fs::remove_file(probe).unwrap();
+                std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+                return;
+            }
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied),
+        }
         let lua = Lua::new();
         let result = compile_cached_at(&lua, &source, "@source.lua", &cache_dir);
         std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o700)).unwrap();

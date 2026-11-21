@@ -439,43 +439,56 @@ mod tests {
         assert!(write_atomic(&d.path().join("nope/f"), b"x", WriteMode::Shared).is_err());
     }
 
+    type AtomicWriter = fn(&Path, &[u8], WriteMode) -> std::io::Result<()>;
+
     /// Concurrent writers of distinct, large payloads: every read sees one whole payload.
-    #[test]
-    fn write_atomic_concurrent_writers_never_tear() {
+    fn assert_concurrent_writers_never_tear(write: AtomicWriter, mode: WriteMode) {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("shared");
-        write_atomic(&p, &vec![b'a'; 64 * 1024], WriteMode::Shared).unwrap();
+        write(&p, &vec![b'a'; 64 * 1024], mode).unwrap();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(5));
         let reader = {
-            let (p, stop) = (p.clone(), stop.clone());
+            let (p, stop, barrier) = (p.clone(), stop.clone(), barrier.clone());
             std::thread::spawn(move || {
                 let mut reads = 0;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    // Windows: a read can race a rename; that's a retry, not a torn file
-                    let Ok(b) = std::fs::read(&p) else { continue };
-                    assert_eq!(b.len(), 64 * 1024);
-                    assert!(b.iter().all(|&c| c == b[0]), "torn read");
-                    reads += 1;
+                barrier.wait();
+                loop {
+                    // Windows: a read can race a rename; that's a retry, not a torn file.
+                    if let Ok(data) = std::fs::read(&p) {
+                        assert_eq!(data.len(), 64 * 1024);
+                        assert!(data.iter().all(|&byte| byte == data[0]), "torn publication");
+                        reads += 1;
+                    }
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
                 }
                 reads
             })
         };
         let writers: Vec<_> = (0..4u8)
             .map(|i| {
-                let p = p.clone();
+                let (p, barrier) = (p.clone(), barrier.clone());
                 std::thread::spawn(move || {
+                    barrier.wait();
                     for _ in 0..10 {
-                        write_atomic(&p, &vec![b'b' + i; 64 * 1024], WriteMode::Shared).unwrap();
+                        write(&p, &vec![b'b' + i; 64 * 1024], mode).unwrap();
                     }
                 })
             })
             .collect();
-        for w in writers {
-            w.join().unwrap();
+        for writer in writers {
+            writer.join().unwrap();
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(reader.join().unwrap() > 0);
         assert!(temps(d.path()).is_empty());
+    }
+
+    #[test]
+    fn write_atomic_concurrent_writers_never_tear() {
+        assert_concurrent_writers_never_tear(write_atomic, WriteMode::Shared);
     }
 
     #[test]
@@ -518,46 +531,25 @@ mod tests {
 
     #[test]
     fn concurrent_cache_publications_are_never_torn() {
+        assert_concurrent_writers_never_tear(write_atomic_cache, WriteMode::Private);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_writes_replace_symlinks_without_modifying_the_target() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("cache");
-        write_atomic_cache(&p, &vec![b'a'; 64 * 1024], WriteMode::Private).unwrap();
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(5));
-        let reader = {
-            let (p, stop, barrier) = (p.clone(), stop.clone(), barrier.clone());
-            std::thread::spawn(move || {
-                let mut reads = 0;
-                barrier.wait();
-                loop {
-                    if let Ok(data) = std::fs::read(&p) {
-                        assert_eq!(data.len(), 64 * 1024);
-                        assert!(data.iter().all(|&byte| byte == data[0]), "torn cache publication");
-                        reads += 1;
-                    }
-                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        break;
-                    }
-                }
-                reads
-            })
-        };
-        let writers: Vec<_> = (0..4u8)
-            .map(|i| {
-                let (p, barrier) = (p.clone(), barrier.clone());
-                std::thread::spawn(move || {
-                    barrier.wait();
-                    for _ in 0..10 {
-                        write_atomic_cache(&p, &vec![b'b' + i; 64 * 1024], WriteMode::Private).unwrap();
-                    }
-                })
-            })
-            .collect();
-        for writer in writers {
-            writer.join().unwrap();
+        let target = d.path().join("target");
+        let link = d.path().join("link");
+        std::fs::write(&target, b"original").unwrap();
+
+        for write in [write_atomic as AtomicWriter, write_atomic_cache] {
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            write(&link, b"replacement", WriteMode::Private).unwrap();
+            assert!(!std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read(&link).unwrap(), b"replacement");
+            assert_eq!(std::fs::read(&target).unwrap(), b"original");
+            std::fs::remove_file(&link).unwrap();
         }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(reader.join().unwrap() > 0);
-        assert!(temps(d.path()).is_empty());
     }
 
     #[test]
