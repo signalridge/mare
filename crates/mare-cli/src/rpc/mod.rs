@@ -45,15 +45,18 @@ mod forward_approvals;
 mod forward_ui;
 mod host_tools;
 mod inbound;
+mod input_media;
 mod mcp;
 mod options;
 mod packages;
+mod prompt_dispatch;
 mod providers;
 #[cfg(test)]
 #[path = "rpc_harness_tests.rs"]
 pub(in crate::rpc) mod rpc_harness;
 mod serve;
 mod services;
+mod stream_pump;
 mod tree_hooks;
 #[cfg(test)]
 mod wait_probe;
