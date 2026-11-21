@@ -80,7 +80,7 @@ cargo build --release --locked -p mare-cli
 | --- | --- |
 | `just run <args>` | `cargo run -- <args>`；debug 构建会从磁盘上的 `crates/mare-plugin/preset` 读取内置插件，`/reload` 会应用你的修改 |
 | `just release` | `cargo build --release` |
-| `just test` | 运行工作区测试（已安装 nextest 时使用它，否则用 `cargo test`） |
+| `just test` | 运行工作区测试和 doctest（需要 cargo-nextest 0.9.138 或更新版本） |
 | `just check` | 检查并测试 |
 
 `mare --version` 会打印版本、提交、构建日期和目标。

@@ -80,7 +80,7 @@ The repository also has a `justfile`:
 | --- | --- |
 | `just run <args>` | `cargo run -- <args>`; debug builds read the built-in plugins from `crates/mare-plugin/preset` on disk, and `/reload` picks up edits |
 | `just release` | `cargo build --release` |
-| `just test` | Run the workspace tests (nextest when installed, otherwise `cargo test`) |
+| `just test` | Run workspace tests and doctests (requires cargo-nextest 0.9.138 or newer) |
 | `just check` | Lint and test |
 
 `mare --version` prints the version, the commit, the build date and the target.

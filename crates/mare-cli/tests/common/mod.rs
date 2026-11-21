@@ -384,13 +384,8 @@ mod cleanup_tests {
         assert_eq!(std::env::var("MARE_NEXTEST_HOME_DEPTH").as_deref(), Ok("1"), "wrapper must run exactly once");
         let root = mare_home.parent().unwrap();
         assert_eq!(mare_home, root.join("mare"));
-        let parent = ["MARE_TMPDIR", "TMPDIR", "TEMP", "TMP"]
-            .into_iter()
-            .find_map(|name| std::env::var_os(name).filter(|value| !value.is_empty()))
-            .expect("caller supplied an absolute temporary root");
         let root_real = dunce::canonicalize(root).unwrap();
-        assert_eq!(root_real.parent(), Some(dunce::canonicalize(parent).unwrap().as_path()));
-        assert!(root.file_name().unwrap().to_string_lossy().starts_with("mare-nextest-"));
+        assert!(root.file_name().unwrap().to_string_lossy().starts_with("mn-"));
         for (name, dir) in [
             ("HOME", "home"),
             ("USERPROFILE", "home"),
@@ -398,8 +393,39 @@ mod cleanup_tests {
             ("XDG_CONFIG_HOME", "xdg-config"),
             ("XDG_DATA_HOME", "xdg-data"),
             ("XDG_CACHE_HOME", "xdg-cache"),
+            ("APPDATA", "appdata"),
+            ("LOCALAPPDATA", "local-appdata"),
         ] {
             assert_eq!(std::env::var_os(name).map(PathBuf::from), Some(root.join(dir)), "{name}");
+        }
+        let home = dunce::canonicalize(root.join("home")).unwrap();
+        let temp = dunce::canonicalize(std::env::var_os("TMPDIR").expect("isolated TMPDIR")).unwrap();
+        for name in ["TEMP", "TMP"] {
+            assert_eq!(
+                std::env::var_os(name).map(PathBuf::from).map(dunce::canonicalize).transpose().unwrap(),
+                Some(temp.clone())
+            );
+        }
+        assert!(!home.starts_with(&temp) && !temp.starts_with(&home));
+        if let Some(parent) = std::env::var_os("MARE_TMPDIR") {
+            let parent = dunce::canonicalize(parent).unwrap();
+            assert!(root_real.parent() == Some(parent.as_path()) || temp.parent() == Some(parent.as_path()));
+        }
+        #[cfg(unix)]
+        {
+            assert!(!home.starts_with(dunce::canonicalize("/tmp").unwrap()));
+            let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+            assert!(!home.starts_with(dunce::canonicalize(workspace).unwrap()));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let mut bytes = vec![0u8; 4096];
+            // SAFETY: confstr writes at most bytes.len() bytes into the valid buffer.
+            let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, bytes.as_mut_ptr().cast(), bytes.len()) };
+            assert!(n > 0 && n <= bytes.len(), "cannot determine Darwin user temp directory");
+            let user_temp = Path::new(std::ffi::OsStr::from_bytes(&bytes[..n - 1]));
+            assert!(!home.starts_with(dunce::canonicalize(user_temp).unwrap()));
         }
         for path in [
             mare_shared::paths::state_file(),

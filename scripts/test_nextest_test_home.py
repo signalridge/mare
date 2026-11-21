@@ -41,22 +41,28 @@ class TestHomeWrapper(unittest.TestCase):
             }
         )
 
-    def run_wrapper(self, *args, env=None):
+    def run_wrapper(self, *args, env=None, timeout=15):
         return subprocess.run(
             [sys.executable, str(WRAPPER), *args],
             env=self.env if env is None else env,
             capture_output=True,
             check=False,
-            timeout=15,
+            timeout=timeout,
         )
+
+    def private_runtime(self):
+        runtime = tempfile.TemporaryDirectory(prefix="mare-runtime-", dir="/var/tmp")
+        self.addCleanup(runtime.cleanup)
+        return Path(runtime.name).resolve()
 
     def test_arguments_environment_output_and_exit_are_forwarded(self):
         code = """
 import json, os, pathlib, sys
 p = pathlib.Path(os.environ['MARE_HOME'])
 keys = ['HOME', 'USERPROFILE', 'MARE_HOME', 'XDG_STATE_HOME', 'XDG_CONFIG_HOME',
-        'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR']
-print(json.dumps({'args':sys.argv[1:], 'env':{k:os.environ[k] for k in keys},
+        'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR',
+        'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA']
+print(json.dumps({'args':sys.argv[1:], 'env':{k:os.environ.get(k) for k in keys},
                   'mode':p.parent.stat().st_mode & 0o777}), flush=True)
 sys.stderr.buffer.write(b'stderr marker\\n')
 sys.exit(17)
@@ -77,9 +83,17 @@ sys.exit(17)
             ("XDG_CONFIG_HOME", "xdg-config"),
             ("XDG_DATA_HOME", "xdg-data"),
             ("XDG_CACHE_HOME", "xdg-cache"),
+            ("TMPDIR", "tmp"),
+            ("TEMP", "tmp"),
+            ("TMP", "tmp"),
+            ("APPDATA", "appdata"),
+            ("LOCALAPPDATA", "local-appdata"),
         ]:
             self.assertEqual(Path(actual[name]), root / directory)
-        for name in ("TMPDIR", "CARGO_HOME", "RUSTUP_HOME"):
+        home, temp = Path(actual["HOME"]), Path(actual["TMPDIR"])
+        self.assertFalse(home.is_relative_to(temp))
+        self.assertFalse(temp.is_relative_to(home))
+        for name in ("CARGO_HOME", "RUSTUP_HOME"):
             self.assertEqual(actual[name], self.env[name])
         if os.name != "nt":
             self.assertEqual(obj["mode"], 0o700)
@@ -126,16 +140,242 @@ for name in ['state/state.json', 'state/trust.json', 'config/auth.json', 'state/
         self.assertNotEqual(
             self.run_wrapper(sys.executable, "-c", "pass", env=env).returncode, 0
         )
+        env = dict(self.env, MARE_TMPDIR=str(self.root / "does-not-exist"))
+        self.assertNotEqual(
+            self.run_wrapper(sys.executable, "-c", "pass", env=env).returncode, 0
+        )
+        env = dict(self.env, MARE_TMPDIR="")
+        self.assertNotEqual(
+            self.run_wrapper(sys.executable, "-c", "pass", env=env).returncode, 0
+        )
         sensitive = self.fake_home / ".local" / "state" / "mare"
         sensitive.mkdir(parents=True)
         env = dict(self.env, MARE_TMPDIR=str(sensitive))
         self.assertNotEqual(
             self.run_wrapper(sys.executable, "-c", "pass", env=env).returncode, 0
         )
-        env = dict(self.env, MARE_TMPDIR=str(self.root / "does-not-exist"))
-        self.assertNotEqual(
-            self.run_wrapper(sys.executable, "-c", "pass", env=env).returncode, 0
+
+    @unittest.skipIf(os.name == "nt", "POSIX system temporary-directory fallback")
+    def test_unset_temp_variables_fall_back_to_system_temp(self):
+        runtime_path = self.private_runtime()
+        env = self.env.copy()
+        for name in ("MARE_TMPDIR", "TMPDIR", "TEMP", "TMP"):
+            env.pop(name, None)
+        env["XDG_RUNTIME_DIR"] = str(runtime_path)
+        code = "import json,os; print(json.dumps([os.environ['HOME'], os.environ['TMPDIR']]))"
+        result = self.run_wrapper(sys.executable, "-c", code, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        home, temp = map(Path, json.loads(result.stdout))
+        root = home.parent
+        self.assertEqual(root.parent, runtime_path)
+        self.assertEqual(temp, root / "tmp")
+        self.assertFalse(home.is_relative_to(Path("/tmp").resolve()))
+        self.assertFalse(home.is_relative_to(temp))
+        self.assertFalse(temp.is_relative_to(home))
+        self.assertFalse(root.exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX split temporary roots")
+    def test_unsafe_temp_parents_use_a_separate_home_and_clean_both_roots(self):
+        runtime_path = self.private_runtime()
+        workspace = WRAPPER.resolve().parent.parent
+        for base in (Path("/tmp"), self.fake_home, workspace):
+            with (
+                self.subTest(base=base),
+                tempfile.TemporaryDirectory(dir=base) as parent,
+            ):
+                temp_parent = Path(parent).resolve()
+                env = dict(
+                    self.env,
+                    MARE_TMPDIR=str(temp_parent),
+                    TMPDIR=str(temp_parent),
+                    XDG_RUNTIME_DIR=str(runtime_path),
+                )
+                code = "import json,os; print(json.dumps([os.environ['HOME'], os.environ['TMPDIR']]))"
+                result = self.run_wrapper(sys.executable, "-c", code, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                home, temp = map(Path, json.loads(result.stdout))
+                self.assertEqual(home.parent.parent, runtime_path)
+                self.assertEqual(temp.parent, temp_parent)
+                self.assertFalse(home.is_relative_to(Path("/tmp").resolve()))
+                self.assertFalse(home.is_relative_to(temp))
+                self.assertFalse(temp.is_relative_to(home))
+                self.assertFalse(home.parent.exists())
+                self.assertFalse(temp.exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX fallback validation")
+    def test_invalid_runtime_falls_back_to_var_tmp(self):
+        env = self.env.copy()
+        for name in ("MARE_TMPDIR", "TMPDIR", "TEMP", "TMP"):
+            env.pop(name, None)
+        for runtime in (
+            self.fake_home,
+            WRAPPER.resolve().parent.parent,
+            Path("/tmp"),
+            Path("relative"),
+        ):
+            with self.subTest(runtime=runtime):
+                env["XDG_RUNTIME_DIR"] = str(runtime)
+                result = self.run_wrapper(
+                    sys.executable,
+                    "-c",
+                    "import os; print(os.environ['HOME'])",
+                    env=env,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                home = Path(result.stdout.decode().strip())
+                self.assertEqual(home.parent.parent, Path("/var/tmp").resolve())
+                self.assertFalse(home.parent.exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX fallback validation")
+    def test_missing_safe_home_parent_fails_closed(self):
+        with (
+            mock.patch.dict(
+                os.environ, {"XDG_RUNTIME_DIR": str(self.parent)}, clear=True
+            ),
+            mock.patch.object(nextest_test_home.os, "access", return_value=False),
+            self.assertRaisesRegex(ValueError, "MARE_TMPDIR"),
+        ):
+            nextest_test_home._run([sys.executable, "-c", "pass"])
+        env = self.env.copy()
+        for name in ("MARE_TMPDIR", "TMPDIR", "TEMP", "TMP", "XDG_RUNTIME_DIR"):
+            env.pop(name, None)
+        env["MARE_HOME"] = "/var/tmp"
+        result = self.run_wrapper(sys.executable, "-c", "pass", env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"MARE_TMPDIR", result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "POSIX fallback validation")
+    def test_runtime_owner_and_darwin_temp_are_checked(self):
+        runtime_path = self.private_runtime()
+        env = dict(self.env, XDG_RUNTIME_DIR=str(runtime_path))
+        exclusions = nextest_test_home._home_exclusions(env)
+        with mock.patch.object(
+            nextest_test_home.os, "getuid", return_value=os.getuid() + 1
+        ):
+            self.assertEqual(
+                nextest_test_home._home_parent(env, exclusions),
+                Path("/var/tmp").resolve(),
+            )
+        darwin_temp = self.parent / "darwin-user-temp"
+        darwin_temp.mkdir()
+        record = self.root / "darwin-paths"
+        env.update(MARE_TMPDIR=str(darwin_temp), XDG_RUNTIME_DIR=str(runtime_path))
+        code = "import json,os,sys; open(sys.argv[1],'w').write(json.dumps([os.environ['HOME'],os.environ['TMPDIR']]))"
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(
+                nextest_test_home,
+                "_darwin_user_temp",
+                return_value=darwin_temp.resolve(),
+            ),
+        ):
+            self.assertEqual(
+                nextest_test_home._run([sys.executable, "-c", code, str(record)]), 0
+            )
+        home, temp = map(Path, json.loads(record.read_text()))
+        self.assertEqual(home.parent.parent, runtime_path)
+        self.assertEqual(temp.parent, darwin_temp.resolve())
+        self.assertFalse(home.parent.exists())
+        self.assertFalse(temp.exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX Darwin directory validation")
+    def test_darwin_confstr_path_and_failure(self):
+        import ctypes
+
+        value = os.fsencode(str(self.parent.resolve())) + b"\0"
+
+        def confstr(key, buffer, size):
+            self.assertEqual(key, 65537)
+            if buffer is not None:
+                self.assertEqual(size, len(value))
+                ctypes.memmove(buffer, value, len(value))
+            return len(value)
+
+        library = mock.Mock(confstr=confstr)
+        with (
+            mock.patch.object(nextest_test_home.sys, "platform", "darwin"),
+            mock.patch.object(ctypes, "CDLL", return_value=library),
+        ):
+            self.assertEqual(
+                nextest_test_home._darwin_user_temp(), self.parent.resolve()
+            )
+            library.confstr = mock.Mock(return_value=0)
+            with self.assertRaisesRegex(ValueError, "macOS user temporary"):
+                nextest_test_home._darwin_user_temp()
+
+    @unittest.skipIf(os.name == "nt", "POSIX split temporary roots")
+    def test_replacing_either_split_root_still_cleans_the_other(self):
+        runtime = self.private_runtime()
+        with tempfile.TemporaryDirectory(dir="/tmp") as parent:
+            env = dict(self.env, MARE_TMPDIR=parent, XDG_RUNTIME_DIR=str(runtime))
+            victim = self.root / "victim-split"
+            victim.mkdir()
+            (victim / "sentinel").write_text("keep")
+            code = """
+import json,os,pathlib,sys
+home = pathlib.Path(os.environ['HOME']).parent
+tmp = pathlib.Path(os.environ['TMPDIR'])
+target = home if sys.argv[1] == 'home' else tmp
+target.rename(target.with_name(target.name + '-moved'))
+target.symlink_to(sys.argv[2], target_is_directory=True)
+print(json.dumps([str(home), str(tmp)]))
+"""
+            for replaced in ("home", "tmp"):
+                with self.subTest(replaced=replaced):
+                    result = self.run_wrapper(
+                        sys.executable, "-c", code, replaced, str(victim), env=env
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    home, temp = map(Path, json.loads(result.stdout))
+                    self.assertFalse((temp if replaced == "home" else home).exists())
+                    self.assertEqual((victim / "sentinel").read_text(), "keep")
+
+    @unittest.skipIf(os.name == "nt", "POSIX signal forwarding")
+    def test_split_roots_are_cleaned_on_termination(self):
+        runtime = self.private_runtime()
+        with tempfile.TemporaryDirectory(dir="/tmp") as parent:
+            env = dict(self.env, MARE_TMPDIR=parent, XDG_RUNTIME_DIR=str(runtime))
+            code = """
+import json,os,signal,sys
+signal.signal(signal.SIGTERM, lambda sig, frame: sys.exit(128 + sig))
+print(json.dumps([os.environ['HOME'],os.environ['TMPDIR']]), flush=True)
+signal.pause()
+"""
+            p = subprocess.Popen(
+                [sys.executable, str(WRAPPER), sys.executable, "-c", code],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                self.assertTrue(
+                    select.select([p.stdout], [], [], 10)[0], "child did not start"
+                )
+                home, temp = map(Path, json.loads(p.stdout.readline()))
+                p.send_signal(signal.SIGTERM)
+                self.assertEqual(p.wait(timeout=10), -signal.SIGTERM)
+                self.assertFalse(home.parent.exists())
+                self.assertFalse(temp.exists())
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+                p.stdout.close()
+                p.stderr.close()
+
+    def test_appdata_directories_are_isolated(self):
+        env = dict(
+            self.env, APPDATA=str(self.fake_home), LOCALAPPDATA=str(self.fake_home)
         )
+        code = """
+import json, os
+print(json.dumps([os.environ['MARE_HOME'], os.environ['APPDATA'], os.environ['LOCALAPPDATA']]))
+"""
+        result = self.run_wrapper(sys.executable, "-c", code, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        mare, appdata, local = map(Path, json.loads(result.stdout))
+        self.assertEqual(appdata, mare.parent / "appdata")
+        self.assertEqual(local, mare.parent / "local-appdata")
 
     def test_unset_toolchain_homes_keep_their_original_defaults(self):
         env = self.env.copy()
@@ -224,7 +464,8 @@ print(root)
         canonical = lambda sid: sid
         owner, user = "S-1-5-21-user", "S-1-5-21-user"
         validate(
-            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-21-user)",
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-21-user)"
+            "(A;OICIIO;GA;;;CO)",
             user,
             owner,
             canonical,
@@ -233,6 +474,7 @@ print(root)
             "D:NO_ACCESS_CONTROL",
             "D:(A;OICI;FR;;;WD)",
             "D:(A;IO;FR;;;WD)",
+            "D:(A;OICI;GA;;;CO)",
             "D:(OA;;FR;;;WD)",
             "D:(XA;;FR;;;WD;(TRUE))",
         ]:
@@ -280,11 +522,11 @@ print(root)
         self.assertNotIn(Path(third.stdout.decode().strip()).parent, roots)
 
     def test_doctest_driver_isolates_merged_examples_and_preserves_failures(self):
-        crate = self.root / "doc-fixture"
-        (crate / "src").mkdir(parents=True)
-        (crate / "Cargo.toml").write_text(
-            '[package]\nname = "home-doctest-fixture"\nversion = "0.1.0"\nedition = "2024"\n',
-            encoding="utf-8",
+        workspace = self.root / "doc-workspace"
+        workspace.mkdir()
+        manifest = workspace / "Cargo.toml"
+        manifest.write_text(
+            '[workspace]\nmembers = ["one", "two"]\nresolver = "2"\n', encoding="utf-8"
         )
         record = self.root / "doc-roots"
         snippet = (
@@ -293,60 +535,77 @@ print(root)
             'std::env::var("DOC_PROBE_RECORD").unwrap()).unwrap(), "{}", '
             'std::env::var("MARE_HOME").unwrap()).unwrap();\n'
         )
-        src = crate / "src" / "lib.rs"
-        src.write_text(
-            "//! ```\n" + snippet + "//! ```\n//! ```ignore\n//! panic!();\n//! ```\n"
-            "//! ```\n" + snippet + "//! ```\n"
-            '//! ```should_panic\n//! panic!("expected");\n//! ```\n'
-            '//! ```compile_fail\n//! let _: u32 = "not a number";\n//! ```\n',
-            encoding="utf-8",
-        )
+        for member in ("one", "two"):
+            crate = workspace / member
+            (crate / "src").mkdir(parents=True)
+            (crate / "Cargo.toml").write_text(
+                f'[package]\nname = "home-doc-{member}"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (crate / "src" / "lib.rs").write_text(
+                "//! ```\n"
+                + snippet
+                + "//! ```\n//! ```ignore\n//! panic!();\n//! ```\n"
+                "//! ```\n" + snippet + "//! ```\n"
+                '//! ```should_panic\n//! panic!("expected");\n//! ```\n'
+                '//! ```compile_fail\n//! let _: u32 = "not a number";\n//! ```\n',
+                encoding="utf-8",
+            )
         env = dict(
             self.env,
             DOC_PROBE_RECORD=str(record),
-            MARE_DOC_SLOT_HOME=os.environ.get("HOME", ""),
+            CARGO_TERM_COLOR="always",
         )
         for key, default in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")]:
             env[key] = os.environ.get(key) or str(
                 Path(os.environ.get("HOME") or os.environ["USERPROFILE"]) / default
             )
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(WRAPPER),
-                "--doc",
-                "--manifest-path",
-                str(crate / "Cargo.toml"),
-            ],
+        result = self.run_wrapper(
+            "--doc",
+            "--manifest-path",
+            str(manifest),
             env=env,
-            capture_output=True,
-            check=False,
             timeout=120,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         roots = record.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(roots), 2, roots)
-        self.assertEqual(len(set(roots)), 2, roots)
+        self.assertEqual(len(roots), 4, roots)
+        self.assertEqual(len(set(roots)), 4, roots)
         self.assertTrue(all(not Path(root).exists() for root in roots))
-        src.write_text(
+        (workspace / "one" / "src" / "lib.rs").write_text(
             '//! ```\n//! panic!("doctest failure must propagate");\n//! ```\n',
             encoding="utf-8",
         )
-        failed = subprocess.run(
-            [
-                sys.executable,
-                str(WRAPPER),
-                "--doc",
-                "--manifest-path",
-                str(crate / "Cargo.toml"),
-            ],
+        failed = self.run_wrapper(
+            "--doc",
+            "--manifest-path",
+            str(manifest),
             env=env,
-            capture_output=True,
-            check=False,
             timeout=120,
         )
         self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
         self.assertIn(b"doctest failure must propagate", failed.stdout + failed.stderr)
+
+    def assert_termination_forwarded(self, command, env, marker, ready_stream):
+        p = subprocess.Popen(
+            command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        try:
+            stream = getattr(p, ready_stream)
+            self.assertTrue(
+                select.select([stream], [], [], 10)[0], "child did not start"
+            )
+            root = Path(stream.readline().decode().strip()).parent
+            p.send_signal(signal.SIGTERM)
+            self.assertEqual(p.wait(timeout=10), -signal.SIGTERM)
+            self.assertEqual(marker.read_text(), str(signal.SIGTERM))
+            self.assertFalse(root.exists())
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            p.stdout.close()
+            p.stderr.close()
 
     @unittest.skipIf(os.name == "nt", "POSIX signal forwarding")
     def test_doctest_driver_forwards_termination_and_cleans_up(self):
@@ -367,27 +626,12 @@ print(root)
         env = dict(
             self.env, MARE_DOC_CARGO=str(fake_cargo), DOC_SIGNAL_MARKER=str(marker)
         )
-        p = subprocess.Popen(
+        self.assert_termination_forwarded(
             [sys.executable, str(WRAPPER), "--doc"],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            env,
+            marker,
+            "stderr",
         )
-        try:
-            self.assertTrue(
-                select.select([p.stderr], [], [], 10)[0], "doctest child did not start"
-            )
-            root = Path(p.stderr.readline().decode().strip()).parent
-            p.send_signal(signal.SIGTERM)
-            self.assertEqual(p.wait(timeout=10), -signal.SIGTERM)
-            self.assertEqual(marker.read_text(), str(signal.SIGTERM))
-            self.assertFalse(root.exists())
-        finally:
-            if p.poll() is None:
-                p.kill()
-                p.wait()
-            p.stdout.close()
-            p.stderr.close()
 
     @unittest.skipIf(os.name == "nt", "POSIX signal forwarding")
     def test_termination_reaches_child_and_cleans_up(self):
@@ -401,24 +645,12 @@ signal.signal(signal.SIGTERM, stop)
 print(os.environ['MARE_HOME'], flush=True)
 signal.pause()
 """
-        p = subprocess.Popen(
+        self.assert_termination_forwarded(
             [sys.executable, str(WRAPPER), sys.executable, "-c", code, str(marker)],
-            env=self.env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            self.env,
+            marker,
+            "stdout",
         )
-        try:
-            root = Path(p.stdout.readline().decode().strip()).parent
-            p.send_signal(signal.SIGTERM)
-            self.assertEqual(p.wait(timeout=10), -signal.SIGTERM)
-            self.assertEqual(marker.read_text(), str(signal.SIGTERM))
-            self.assertFalse(root.exists())
-        finally:
-            if p.poll() is None:
-                p.kill()
-                p.wait()
-            p.stdout.close()
-            p.stderr.close()
 
     @unittest.skipIf(os.name == "nt", "POSIX signal forwarding")
     def test_repeated_termination_signals_reach_the_child(self):

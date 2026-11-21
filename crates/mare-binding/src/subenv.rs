@@ -72,14 +72,7 @@ mod tests {
             assert!(std::env::var_os("MARE_HOME").is_none(), "production scrub still removes MARE_HOME");
             let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("isolated HOME"));
             let root = home.parent().unwrap();
-            for (name, directory) in [
-                ("XDG_STATE_HOME", "xdg-state"),
-                ("XDG_CONFIG_HOME", "xdg-config"),
-                ("XDG_DATA_HOME", "xdg-data"),
-                ("XDG_CACHE_HOME", "xdg-cache"),
-            ] {
-                assert_eq!(std::env::var_os(name).map(std::path::PathBuf::from), Some(root.join(directory)), "{name}");
-            }
+            crate::test_home::assert_xdg(root);
             for path in [
                 mare_shared::paths::state_file(),
                 mare_shared::paths::auth_file(),

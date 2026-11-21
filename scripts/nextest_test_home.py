@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Give each nextest list/run process a private, disposable set of home paths."""
 
-import json
 import os
 import re
 import shutil
@@ -10,7 +9,23 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
+
+_HANDLED_SIGNALS = (
+    signal.SIGINT,
+    signal.SIGTERM,
+    signal.SIGBREAK if os.name == "nt" else signal.SIGHUP,
+)
+
+
+def _install_signal_handlers(handler):
+    return {sig: signal.signal(sig, handler) for sig in _HANDLED_SIGNALS}
+
+
+def _restore_signal_handlers(handlers):
+    for sig, handler in handlers.items():
+        signal.signal(sig, handler)
 
 
 def _within(path, ancestor):
@@ -68,15 +83,21 @@ def _system_home():
             ole.CoUninitialize()
 
 
+def _configured_mare_dirs(env):
+    if env.get("MARE_HOME"):
+        yield Path(env["MARE_HOME"])
+    for key in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        if env.get(key):
+            yield Path(env[key]) / "mare"
+
+
 def _temp_parent(env):
     raw = next(
-        (
-            env.get(key)
-            for key in ("MARE_TMPDIR", "TMPDIR", "TEMP", "TMP")
-            if env.get(key)
-        ),
+        (env[key] for key in ("MARE_TMPDIR", "TMPDIR", "TEMP", "TMP") if key in env),
         None,
     )
+    if raw is None and os.name != "nt":
+        raw = tempfile.gettempdir()
     if not raw or not os.path.isabs(raw):
         raise ValueError(
             "MARE_TMPDIR, TMPDIR, TEMP or TMP must name an absolute temporary directory"
@@ -88,17 +109,7 @@ def _temp_parent(env):
         Path(value) for value in (env.get("HOME"), env.get("USERPROFILE")) if value
     ]
     homes.append(_system_home())
-    protected = [Path(env["MARE_HOME"])] if env.get("MARE_HOME") else []
-    protected += [
-        Path(env[key]) / "mare"
-        for key in (
-            "XDG_CONFIG_HOME",
-            "XDG_STATE_HOME",
-            "XDG_DATA_HOME",
-            "XDG_CACHE_HOME",
-        )
-        if env.get(key)
-    ]
+    protected = list(_configured_mare_dirs(env))
     for home in homes:
         protected += [
             home / ".config" / "mare",
@@ -114,6 +125,63 @@ def _temp_parent(env):
     if os.name == "nt":
         _check_windows_private(parent)
     return parent
+
+
+def _darwin_user_temp():
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+
+    confstr = ctypes.CDLL(None, use_errno=True).confstr
+    confstr.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
+    confstr.restype = ctypes.c_size_t
+    size = confstr(65537, None, 0)  # _CS_DARWIN_USER_TEMP_DIR
+    if not size:
+        raise ValueError("cannot determine the macOS user temporary directory")
+    buffer = ctypes.create_string_buffer(size)
+    actual = confstr(65537, buffer, size)
+    if not actual or actual > size:
+        raise ValueError("cannot determine the macOS user temporary directory")
+    path = Path(os.fsdecode(buffer.value))
+    if not path.is_absolute():
+        raise ValueError("macOS user temporary directory is not absolute")
+    return path.resolve()
+
+
+def _home_exclusions(env):
+    roots = [
+        Path("/tmp").resolve(),
+        Path(__file__).resolve().parent.parent,
+        _system_home().resolve(),
+    ]
+    roots.extend(
+        Path(env[key]).resolve() for key in ("HOME", "USERPROFILE") if env.get(key)
+    )
+    roots.extend(path.resolve() for path in _configured_mare_dirs(env))
+    darwin = _darwin_user_temp()
+    if darwin is not None:
+        roots.append(darwin)
+    return roots
+
+
+def _home_parent(env, exclusions):
+    for raw, require_owner in ((env.get("XDG_RUNTIME_DIR"), True), ("/var/tmp", False)):
+        if not raw or not os.path.isabs(raw):
+            continue
+        try:
+            parent = Path(raw).resolve(strict=True)
+            if (
+                parent.is_dir()
+                and os.access(parent, os.W_OK | os.X_OK)
+                and (not require_owner or parent.stat().st_uid == os.getuid())
+                and not any(_within(parent, root) for root in exclusions)
+            ):
+                return parent
+        except OSError:
+            continue
+    raise ValueError(
+        "no safe home parent; set MARE_TMPDIR outside /tmp, the user home, and the workspace"
+    )
 
 
 def _validate_windows_dacl(sddl, user, owner, canonical):
@@ -133,7 +201,11 @@ def _validate_windows_dacl(sddl, user, owner, canonical):
             continue
         if kind != "A":
             raise ValueError("unsupported temporary-directory ACE")
-        if sid in ("SY", "BA") or (sid == "OW" and owner in trusted):
+        if (
+            sid in ("SY", "BA")
+            or (sid == "OW" and owner in trusted)
+            or (sid == "CO" and "IO" in fields[1])
+        ):
             continue
         if canonical(sid) not in trusted:
             raise ValueError("temporary directory grants another principal access")
@@ -313,13 +385,7 @@ class _SignalRelay:
         self.old = {}
 
     def install(self):
-        handled = [
-            signal.SIGINT,
-            signal.SIGTERM,
-            signal.SIGBREAK if os.name == "nt" else signal.SIGHUP,
-        ]
-        for sig in handled:
-            self.old[sig] = signal.signal(sig, self.forward)
+        self.old = _install_signal_handlers(self.forward)
 
     def send(self, signum):
         if self.child is not None:
@@ -352,30 +418,44 @@ class _SignalRelay:
         return code
 
     def restore(self):
-        for sig, handler in self.old.items():
-            signal.signal(sig, handler)
+        _restore_signal_handlers(self.old)
 
 
-def _run(command, *, doctest_harness=False, doctest_child=False, cargo_slot=False):
+def _run(command, *, doctest_harness=False, doctest_child=False):
     if not command:
         raise ValueError("missing test command")
-    if not (doctest_harness or doctest_child or cargo_slot):
+    if not (doctest_harness or doctest_child):
         _verify_nextest_command(command)
-    parent = _temp_parent(os.environ)
+    explicit_temp = any(
+        key in os.environ for key in ("MARE_TMPDIR", "TMPDIR", "TEMP", "TMP")
+    )
+    temp_parent = _temp_parent(os.environ) if explicit_temp or os.name == "nt" else None
+    exclusions = _home_exclusions(os.environ) if os.name != "nt" else []
+    if temp_parent is not None and not any(
+        _within(temp_parent, root) for root in exclusions
+    ):
+        parent = temp_parent
+    else:
+        parent = _home_parent(os.environ, exclusions)
     relay = _SignalRelay()
-    root = None
-    identity = None
+    roots = []
     code = 0
 
     try:
         relay.install()
-        root = Path(tempfile.mkdtemp(prefix="mare-nextest-", dir=parent))
+        root = Path(tempfile.mkdtemp(prefix="mn-", dir=parent))
         info = root.lstat()
-        identity = (info.st_dev, info.st_ino)
+        roots.append((parent, root, (info.st_dev, info.st_ino)))
         if os.name == "nt":
             _check_windows_private(root)
+        if temp_parent is not None and temp_parent != parent:
+            temp = Path(tempfile.mkdtemp(prefix="mt-", dir=temp_parent))
+            info = temp.lstat()
+            roots.append((temp_parent, temp, (info.st_dev, info.st_ino)))
+        else:
+            temp = root / "tmp"
+            temp.mkdir(mode=0o700)
         env = os.environ.copy()
-        env.pop("MARE_DOC_SLOT_HOME", None)
         original_home = Path(
             env.get("HOME") or env.get("USERPROFILE") or str(Path.home())
         )
@@ -389,10 +469,14 @@ def _run(command, *, doctest_harness=False, doctest_child=False, cargo_slot=Fals
             ("XDG_CONFIG_HOME", "xdg-config"),
             ("XDG_DATA_HOME", "xdg-data"),
             ("XDG_CACHE_HOME", "xdg-cache"),
+            ("APPDATA", "appdata"),
+            ("LOCALAPPDATA", "local-appdata"),
         ]:
             directory = root / name
             directory.mkdir(exist_ok=True, mode=0o700)
             env[variable] = str(directory)
+        for variable in ("TMPDIR", "TEMP", "TMP"):
+            env[variable] = str(temp)
         env["MARE_NEXTEST_TEST_HOME"] = "1"
         env["MARE_NEXTEST_HOME_DEPTH"] = str(
             int(env.get("MARE_NEXTEST_HOME_DEPTH", "0")) + 1
@@ -412,20 +496,6 @@ def _run(command, *, doctest_harness=False, doctest_child=False, cargo_slot=Fals
             env.pop("RUSTDOC_DOCTEST_BIN_PATH", None)
             env.pop("MARE_DOCTEST_BINARY", None)
             env.pop("MARE_DOCTEST_PYTHON", None)
-        if cargo_slot:
-            if os.name == "nt":
-                raise ValueError("cargo-slot is only supported by the Unix worker")
-            env["MARE_DOC_ISOLATED_HOME"] = env["HOME"]
-            env["MARE_DOC_SLOT_HOME"] = (
-                os.environ.get("MARE_DOC_SLOT_HOME") or os.environ["HOME"]
-            )
-            bootstrap = (
-                'export HOME="$MARE_DOC_SLOT_HOME"; '
-                'cargo() { export HOME="$MARE_DOC_ISOLATED_HOME"; '
-                'unset MARE_DOC_ISOLATED_HOME MARE_DOC_SLOT_HOME; command cargo "$@"; }; '
-                'export -f cargo; exec "$@"'
-            )
-            command = ["bash", "-c", bootstrap, "mare-doc", *command]
         child = relay.spawn(command, env=env)
         if child is not None:
             code = child.wait()
@@ -434,10 +504,19 @@ def _run(command, *, doctest_harness=False, doctest_child=False, cargo_slot=Fals
             if relay.child is not None and relay.child.poll() is None:
                 relay.child.terminate()
                 relay.child.wait()
-            if root is not None and identity is not None:
-                _cleanup(parent, root, identity)
         finally:
-            relay.restore()
+            try:
+                error = None
+                for parent, owned, identity in reversed(roots):
+                    try:
+                        _cleanup(parent, owned, identity)
+                    except (OSError, RuntimeError) as exc:
+                        if error is None:
+                            error = exc
+                if error is not None:
+                    raise error
+            finally:
+                relay.restore()
     return relay.status(code)
 
 
@@ -468,10 +547,9 @@ def _doc_names(output):
         not counts
         or any(int(benches) for _, benches in counts)
         or sum(int(count) for count, _ in counts) != len(names)
-        or len(set(names)) != len(names)
     ):
         raise ValueError("could not enumerate every doctest unambiguously")
-    return set(names)
+    return Counter(names)
 
 
 def _verify_doctest_runtool(cargo, env):
@@ -509,7 +587,6 @@ def _verify_doctest_runtool(cargo, env):
         )
         if result.returncode:
             sys.stdout.buffer.write(result.stdout)
-            sys.stderr.buffer.write(result.stderr)
             print("nextest test home: rustdoc isolation probe failed", file=sys.stderr)
             return result.returncode
         roots = (
@@ -552,55 +629,39 @@ def _run_doctests(args):
     if probe:
         return probe
 
-    metadata = _doc_capture(
-        cargo, ["metadata", "--no-deps", "--format-version", "1", *manifest], env
-    )
-    if metadata.returncode:
-        sys.stderr.buffer.write(metadata.stderr)
-        return metadata.returncode
-    data = json.loads(metadata.stdout)
-    members = set(data["workspace_members"])
-    packages = [
-        p["name"]
-        for p in data["packages"]
-        if p["id"] in members
-        and any(
-            set(target["kind"]) & {"lib", "proc-macro"} and target.get("doctest", False)
-            for target in p["targets"]
-        )
-    ]
-    if not packages:
-        raise ValueError("workspace contains no doctestable library packages")
-    for package in packages:
-        base = ["test", "-p", package, "--doc", *manifest, "--"]
-        listings = []
-        for extra in (["--list"], ["--list", "--ignored"]):
-            result = _doc_capture(cargo, [*base, *extra], env)
-            sys.stdout.buffer.write(result.stdout)
-            sys.stdout.buffer.flush()
-            sys.stderr.buffer.write(result.stderr)
-            if result.returncode:
-                return result.returncode
-            listings.append(_doc_names(result.stdout))
-        all_tests, ignored = listings
-        if not ignored.issubset(all_tests):
-            raise ValueError(f"ignored doctests not present in full list for {package}")
-        result = _doc_capture(cargo, [*base, "--test-threads=1"], env)
+    base = ["test", "--workspace", "--doc", *manifest, "--", "--color=never"]
+
+    def run(extra):
+        result = _doc_capture(cargo, [*base, *extra], env)
         sys.stdout.buffer.write(result.stdout)
         sys.stdout.buffer.flush()
-        sys.stderr.buffer.write(result.stderr)
+        return result
+
+    result = run(["--list"])
+    if result.returncode:
+        return result.returncode
+    all_tests = _doc_names(result.stdout)
+    ignored = Counter()
+    if all_tests:
+        result = run(["--list", "--ignored"])
         if result.returncode:
             return result.returncode
-        summaries = re.findall(
-            rb"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",
-            result.stdout,
-        )
-        if not summaries or tuple(
-            sum(int(row[i]) for row in summaries) for i in range(3)
-        ) != (len(all_tests - ignored), 0, len(ignored)):
-            raise ValueError(
-                f"doctest result count did not match enumeration for {package}"
-            )
+        ignored = _doc_names(result.stdout)
+        if ignored - all_tests:
+            raise ValueError("ignored doctests not present in full workspace list")
+    result = run(["--test-threads=1"])
+    if result.returncode:
+        return result.returncode
+    summaries = re.findall(
+        rb"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",
+        result.stdout,
+    )
+    expected = (sum((all_tests - ignored).values()), 0, sum(ignored.values()))
+    if (
+        not summaries
+        or tuple(sum(int(row[i]) for row in summaries) for i in range(3)) != expected
+    ):
+        raise ValueError("doctest result count did not match workspace enumeration")
     return 0
 
 
@@ -610,25 +671,18 @@ class _DocInterrupted(Exception):
 
 
 def _doc_driver(args):
-    handled = [
-        signal.SIGINT,
-        signal.SIGTERM,
-        signal.SIGBREAK if os.name == "nt" else signal.SIGHUP,
-    ]
     old = {}
 
     def interrupted(signum, _frame):
         raise _DocInterrupted(signum)
 
     try:
-        for sig in handled:
-            old[sig] = signal.signal(sig, interrupted)
+        old = _install_signal_handlers(interrupted)
         return _run_doctests(args)
     except _DocInterrupted as exc:
         return -exc.signum if os.name != "nt" else 128 + exc.signum
     finally:
-        for sig, handler in old.items():
-            signal.signal(sig, handler)
+        _restore_signal_handlers(old)
 
 
 def main():
@@ -637,10 +691,7 @@ def main():
         if args[:1] == ["--doc"]:
             result = _doc_driver(args[1:])
         elif args[:1] == ["--doc-command"]:
-            result = _run(
-                args[1:],
-                cargo_slot=bool(args[1:]) and Path(args[1]).name == "cargo-slot",
-            )
+            result = _run(args[1:])
         elif args[:1] == ["--doc-runtool"]:
             result = _run(args[1:], doctest_harness=True)
         elif os.environ.get("RUSTDOC_DOCTEST_RUN_NB_TEST") and os.environ.get(
