@@ -313,7 +313,7 @@ function M.convert_messages(system, messages, endpoint, opts)
 		elseif m.role == "assistant" then
 			flush_tool_images()
 			local same = m.provider == endpoint
-			local texts, calls, reasoning, thinking = {}, {}, {}, nil
+			local texts, calls, reasoning, thinking, thought_signature = {}, {}, {}, nil, nil
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
 					texts[#texts + 1] = b.text
@@ -338,9 +338,14 @@ function M.convert_messages(system, messages, endpoint, opts)
 						end
 					end
 					calls[#calls + 1] = call
+				elseif b.type == "provider_raw" and same and b.provider == "openai-chat" and type(b.raw) == "table" then
+					thought_signature = b.raw.thought_signature
 				end
 			end
 			local msg = { role = "assistant", content = table.concat(texts) }
+			if type(thought_signature) == "string" and thought_signature ~= "" then
+				msg.thought_signature = thought_signature
+			end
 			if #calls > 0 then
 				msg.tool_calls = calls
 			end
@@ -559,7 +564,7 @@ function M.new_parser(sink, on_error, opts)
 			sink({ type = "thinking_delta", delta = r })
 		end
 		-- OpenRouter-format `reasoning_details` (OpenRouter; Venice in front of Claude, Gemini, GPT):
-		-- Keep entries in arrival order and buffer detail text separately for message-wide replay.
+		-- Keep entries in arrival order for message-wide replay.
 		-- Stream it until a scalar arrives; a later scalar may repeat earlier displayed details,
 		-- but only the scalar is retained for replay when one arrives.
 		if type(delta.reasoning_details) == "table" then
@@ -569,15 +574,15 @@ function M.new_parser(sink, on_error, opts)
 				if fields then
 					append_detail(P.details, d)
 					local shown = d.text or d.summary
-					if type(shown) == "string" and shown ~= "" then
-						P.detail_thinking = P.detail_thinking or {}
-						P.detail_thinking[#P.detail_thinking + 1] = shown
-						if not P.reasoning_field then
-							sink({ type = "thinking_delta", delta = shown })
-						end
+					if type(shown) == "string" and shown ~= "" and not P.reasoning_field then
+						sink({ type = "thinking_delta", delta = shown })
 					end
 				end
 			end
+		end
+		-- The signature can arrive in a final delta without content (Venice Gemini).
+		if not P.thought_signature and type(delta.thought_signature) == "string" and delta.thought_signature ~= "" then
+			P.thought_signature = delta.thought_signature
 		end
 		local gextra = type(delta.extra_content) == "table"
 				and type(delta.extra_content.google) == "table"
@@ -675,11 +680,14 @@ function M.new_parser(sink, on_error, opts)
 			-- magpie fallback.go:3984-4000: 200 stream ending with finish_reason="error" is a failure
 			error({ message = "provider reported finish_reason error", kind = "server", usage = P.usage })
 		end
-		if not P.reasoning_field and P.detail_thinking then
-			local shown = table.concat(P.detail_thinking)
-			P.detail_thinking = nil
-			P.reasoning_field = "reasoning_details"
-			stream.stream_append(P, "thinking", shown)
+		if not P.reasoning_field then
+			for _, detail in ipairs(P.details or {}) do
+				local shown = detail.text or detail.summary
+				if type(shown) == "string" and shown ~= "" then
+					P.reasoning_field = "reasoning_details"
+					stream.stream_append(P, "thinking", shown)
+				end
+			end
 		end
 		local content = {}
 		local details, sigs = nil, {}
@@ -699,6 +707,13 @@ function M.new_parser(sink, on_error, opts)
 		end
 		if P.text ~= "" then
 			content[#content + 1] = { type = "text", text = P.text }
+		end
+		if P.thought_signature then
+			content[#content + 1] = {
+				type = "provider_raw",
+				provider = "openai-chat",
+				raw = { thought_signature = P.thought_signature },
+			}
 		end
 		for _, c in ipairs(P.calls) do
 			if c.name == "" then

@@ -642,6 +642,167 @@ async fn signatures_and_reasoning_go_back_as_the_gateway_sent_them() {
     .await
 }
 
+/// dsh protocol-roundtrip.spec.ts:145-181 checks signatures on the original blocks after replay;
+/// this three-turn Venice recording additionally places a text signature on a contentless tail.
+#[tokio::test]
+async fn venice_text_signature_survives_the_recorded_three_turns() {
+    local(async {
+        let rel = "venice-chat/gemini-preserves-per-call-signatures-through-parallel-tools.json";
+        let cassette = opencode(rel);
+        let response_signature = cassette.interactions[1]
+            .response
+            .body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+            .find_map(|event| event["choices"][0]["delta"]["thought_signature"].as_str().map(str::to_owned))
+            .expect("the second response has a text signature");
+        assert_eq!(response_signature.len(), 628);
+        let recorded: Value = serde_json::from_str(&cassette.interactions[2].request.as_ref().unwrap().body).unwrap();
+        let recorded_assistants: Vec<_> = recorded["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "assistant").collect();
+        assert_eq!(recorded_assistants.len(), 2);
+        assert_eq!(recorded_assistants[1]["thought_signature"].as_str(), Some(response_signature.as_str()));
+
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        env.set_var("OPENROUTER_API_KEY", "test-openrouter");
+        let replay = server.cassette("/gateway", cassette, MatchMode::ResponseOnly);
+        let gateway = json!({ "base_url": format!("{}/gateway", server.base) });
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 0 }, "provider-openai-compat": { "endpoints": { "openrouter": gateway } } } }),
+        )
+        .await;
+        let _: mlua::Value = eval(
+            &h,
+            r#"
+local model = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5-5"))
+local function tool(name) return { name = name, description = name, parameters = { type = "object", properties = {} } } end
+local tools = { tool("lookup_rate"), tool("lookup_weather"), tool("get_weather") }
+local user = { role = "user", content = { { type = "text", text = "go" } } }
+local first = LLM:stream({ model = model, tools = tools, messages = { user } }, function() end)
+local history = { user, first }
+for _, block in ipairs(first.content) do
+  if block.type == "tool_call" then
+    history[#history + 1] = { role = "tool_result", tool_call_id = block.id, tool_name = block.name, content = { { type = "text", text = "{}" } } }
+  end
+end
+local second = LLM:stream({ model = model, tools = tools, messages = history }, function() end)
+history[#history + 1] = second
+history[#history + 1] = { role = "user", content = { { type = "text", text = "again" } } }
+return LLM:stream({ model = model, tools = tools, messages = history }, function() end)
+"#,
+        )
+        .await;
+        h.shutdown().await;
+        replay.assert_done();
+        let sent: Value = serde_json::from_str(&server.requests()[2].body).unwrap();
+        let assistants: Vec<_> = sent["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "assistant").collect();
+        assert_eq!(assistants.len(), 2);
+        assert_eq!(assistants[0]["tool_calls"], recorded_assistants[0]["tool_calls"], "parallel tool signatures stay on their own calls");
+        assert_eq!(assistants[1]["thought_signature"].as_str(), Some(response_signature.as_str()), "text signature on the third request");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn venice_text_signature_only_returns_to_its_source() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let signed = compat_events(&[
+            compat_text("first "),
+            compat_text("answer"),
+            json!({ "choices": [{ "delta": { "thought_signature": "text-signature" } }] }),
+            compat_stop(),
+        ]);
+        let unsigned = compat_events(&[compat_text("unsigned"), compat_stop()]);
+        server.route("/gateway", vec![Resp::sse(signed), Resp::sse(&unsigned), Resp::sse(&unsigned), Resp::sse(&unsigned), Resp::sse(&unsigned)]);
+        server.route("/compat", vec![Resp::sse(unsigned)]);
+        env.set_var("OPENROUTER_API_KEY", "test-openrouter");
+        let gateway = json!({ "base_url": format!("{}/gateway", server.base) });
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 0 }, "provider-openai-compat": { "endpoints": { "openrouter": gateway } } } }),
+        )
+        .await;
+        let _: mlua::Value = eval(
+            &h,
+            r#"
+local original = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5-5"))
+local other_model = assert(LLM:resolve("openrouter/deepseek/deepseek-chat"))
+local foreign = assert(LLM:resolve("deepseek/deepseek-chat"))
+local user = { role = "user", content = { { type = "text", text = "go" } } }
+local function send(model, history)
+  return LLM:stream({ model = model, messages = history }, function() end)
+end
+local signed = send(original, { user })
+local unsigned = send(original, { user, signed, user })
+send(foreign, { user, signed, user })
+send(other_model, { user, signed, user })
+send(original, { user, unsigned, user })
+local wrong_source = { role = "assistant", provider = original.provider, model = original.id,
+  content = { { type = "text", text = "reply" },
+              { type = "provider_raw", provider = "other-wire", raw = { thought_signature = "wrong-source" } } } }
+return send(original, { user, wrong_source, user })
+"#,
+        )
+        .await;
+        h.shutdown().await;
+        let requests = server.requests();
+        let gateway: Vec<_> = requests.iter().filter(|r| r.path.starts_with("/gateway")).map(|r| r.json()).collect();
+        let foreign = requests.iter().find(|r| r.path.starts_with("/compat")).unwrap().json();
+        assert_eq!(gateway.len(), 5);
+        let assistant = |body: &Value| body["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").unwrap().clone();
+        assert_eq!(assistant(&gateway[1])["thought_signature"], "text-signature");
+        for body in [&foreign, &gateway[2], &gateway[3], &gateway[4]] {
+            assert!(assistant(body).get("thought_signature").is_none(), "foreign, mismatched or unsigned history: {body}");
+        }
+    })
+    .await
+}
+
+/// Persist the recorded text response through the real session file and resume it for the next request.
+#[tokio::test]
+async fn venice_text_signature_survives_session_resume() {
+    local(async {
+        let cassette = opencode("venice-chat/gemini-preserves-per-call-signatures-through-parallel-tools.json");
+        let recorded: Value = serde_json::from_str(&cassette.interactions[2].request.as_ref().unwrap().body).unwrap();
+        let signature = recorded["messages"].as_array().unwrap().iter()
+            .find_map(|m| m["thought_signature"].as_str()).unwrap().to_owned();
+        assert_eq!(signature.len(), 628);
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENROUTER_API_KEY", "test-openrouter");
+        let server = MockServer::start().await;
+        server.route("/gateway", vec![
+            Resp::sse(cassette.interactions[1].response.body.clone()),
+            Resp::sse(cassette.interactions[2].response.body.clone()),
+        ]);
+        let config = json!({ "model": "openrouter/anthropic/claude-sonnet-5-5", "plugins": {
+            "llm": { "retries": 0 },
+            "provider-openai-compat": { "endpoints": { "openrouter": { "base_url": format!("{}/gateway", server.base) } } }
+        } });
+        let h = env.host().config(config.clone()).build_exposed().await;
+        let first = h.prompt("start", json!({})).await.unwrap();
+        assert!(first["error"].is_null(), "{first}");
+        let path: String = eval(&h, "return S:info().path").await;
+        h.shutdown().await;
+        let records = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+        assert!(records.iter().any(|r| r.to_string().contains(&signature)), "signature must be written to the session");
+
+        let resumed = env.host().config(config).resume().build_exposed().await;
+        let reply = resumed.prompt("again", json!({})).await.unwrap();
+        assert!(reply["error"].is_null(), "{reply}");
+        resumed.shutdown().await;
+        let sent = server.requests()[1].json();
+        let assistant = sent["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").unwrap();
+        assert_eq!(assistant["thought_signature"].as_str(), Some(signature.as_str()));
+    })
+    .await
+}
+
 /// The assistant message mare sends back on the turn after `first` (a compat stream), and the
 /// decoded first message — on the gateway endpoint (OpenRouter's, at the mock).
 async fn replay_after(first: Vec<Value>) -> (Value, Value) {
