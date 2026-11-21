@@ -30,7 +30,7 @@ fn spawn_rpc_markdown_client(
         }
         false
     }));
-    let init = client.call("initialize", json!({ "protocolVersion": "3.0" }));
+    let init = client.call("initialize", json!({ "protocol_version": "3.0" }));
     let session_id = init["session_id"].as_str().expect("initialize must include session_id").to_string();
     (temp, client, session_id, notifications)
 }

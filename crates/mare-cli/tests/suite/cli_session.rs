@@ -101,8 +101,8 @@ fn cli_session_list_json_matches_rpc_session_list() {
     let mut cmd = mare_cmd();
     cmd.args(["--rpc", "--model", "faux/echo"]).env("MARE_HOME", &s.home).current_dir(&s.work).stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({"capabilities": {}}), |_| Value::Null);
-    assert!(init["result"]["protocolVersion"].is_string(), "{init}");
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {}}), |_| Value::Null);
+    assert!(init["result"]["protocol_version"].is_string(), "{init}");
     let result = rpc.call_raw("session.list", json!({}), |_| Value::Null);
     assert_eq!(Value::Array(cli), result["result"]["data"], "{result}");
 

@@ -419,7 +419,7 @@ async fn web_fetch_rpc_maps_web_fetch_timeout_to_timed_out() {
             }
         };
 
-        let init = rpc_call(1, "initialize", json!({ "capabilities": {} })).await;
+        let init = rpc_call(1, "initialize", json!({ "protocol_version": "3.0", "capabilities": {} })).await;
         assert!(init.get("result").is_some(), "initialize failed: {init}");
 
         let resp = rpc_call(2, "web.fetch", json!({ "url": format!("http://127.0.0.1:{port}/") })).await;
@@ -471,7 +471,7 @@ end }"#,
         .env("MARE_TEST_RELOAD_GATE", home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let _init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let _init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     // a saved session, as the e2e has: `/reload` re-establishes it and the client resumes it
     let owner = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
     let s_start =
@@ -566,7 +566,7 @@ end }"#,
         ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
     ]);
     let mut rpc = crate::common::rpc::RpcClient::spawn(&["--model", "faux/echo", "--yolo", "--rpc"], &env, home.path());
-    let init = rpc.call("initialize", json!({}));
+    let init = rpc.call("initialize", json!({"protocol_version": "3.0"}));
     let sid = init["session_id"].as_str().unwrap().to_string();
     rpc.call("events.subscribe", json!({ "include": ["item/started"] }));
     let started = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "run a long tool" }));

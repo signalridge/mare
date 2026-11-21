@@ -104,7 +104,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 1,
                 "initialize",
                 json!({
-                    "protocolVersion": "3.0",
+                    "protocol_version": "3.0",
                     "capabilities": { "callbacks": true }
                 }),
                 &mut callbacks,
@@ -183,7 +183,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 &mut primary,
                 1,
                 "initialize",
-                json!({ "protocolVersion": "3.0", "capabilities": {} }),
+                json!({ "protocol_version": "3.0", "capabilities": {} }),
                 &mut primary_callbacks,
             )
             .await;
@@ -350,7 +350,7 @@ async fn rpc_render_null_malformed_secret_projection_release_and_disconnect() {
                 &mut cw,
                 1,
                 "initialize",
-                json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }),
+                json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }),
             )
             .await;
             let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();

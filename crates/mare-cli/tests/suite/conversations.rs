@@ -201,14 +201,17 @@ async fn ses_fork_non_switching_snapshot_mid_turn_synthesizes_tools_and_preserve
             end)
             assert(not ok_bad and err_bad.code == "session.unknown_entry", tostring(err_bad))
 
-            -- session.fork { switch = false } also creates a non-switching snapshot.
-            FORK_NOSWITCH = S:fork({
+            -- session.snapshot creates a second non-switching cold snapshot; session.fork no longer accepts switch=false.
+            FORK_NOSWITCH = S:snapshot({
                 session_id = PARENT_ID,
-                switch = false,
                 name = "fork-noswitch",
             })
             assert(FORK_NOSWITCH.session_id ~= PARENT_ID and FORK_NOSWITCH.session_id ~= SNAP.session_id)
-            assert(FORK_NOSWITCH.loaded == false)
+            assert(FORK_NOSWITCH.loaded == false and FORK_NOSWITCH.session_epoch == nil)
+            local ok_old_switch = pcall(function()
+                S:fork({ session_id = PARENT_ID, switch = false })
+            end)
+            assert(not ok_old_switch)
             assert(S:info().id == PARENT_ID)
             "#,
         )
@@ -438,7 +441,7 @@ return {
 
     send(
         &mut input,
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"approvals":true}}}),
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{"approvals":true}}}),
     );
     let sid = loop {
         let m = next("initialize", Duration::from_secs(30));

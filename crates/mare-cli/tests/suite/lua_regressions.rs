@@ -80,7 +80,7 @@ fn run_mare_app_ready(plugin_code: &str, faux_script: Option<Value>) -> Value {
     let stderr_rx = spawn_drain(inner.stderr.take().unwrap());
     let mut rpc = RpcClient::new(BufReader::new(inner.stdout.take().unwrap()), inner.stdin.take().unwrap());
 
-    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     assert!(init.get("result").is_some(), "initialize failed: {init}");
 
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));

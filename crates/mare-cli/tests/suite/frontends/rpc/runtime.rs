@@ -12,7 +12,7 @@ fn rpc_subagent_spawn_list_wait_and_child_events() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let parent_sid = init["result"]["session_id"].as_str().unwrap().to_string();
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in [
@@ -133,7 +133,7 @@ fn rpc_subagent_wait_cancel_does_not_cancel_child_and_reports_errors() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let parent_sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
     // Legacy `agent.*` subagent RPCs must be removed (no dual path).
@@ -256,7 +256,7 @@ fn rpc_jobs_list_read_background_and_kill() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let session_id = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let prompt_start =
         rpc.call_raw("agent.prompt", json!({ "session_id": session_id, "input": "start job" }), |_| json!(null));
@@ -331,7 +331,7 @@ fn rpc_jobs_peer_access_and_error_contracts() {
         &env,
         root.path(),
     );
-    let init = client.call("initialize", json!({ "capabilities": {} }));
+    let init = client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
     let session_id = init["session_id"].as_str().expect("session_id").to_string();
     let p_start = client.call("agent.prompt", json!({ "session_id": session_id, "input": "start job" }));
     client.call("agent.wait", json!({ "session_id": session_id, "turn_id": p_start["turn_id"] }));
@@ -339,7 +339,7 @@ fn rpc_jobs_peer_access_and_error_contracts() {
     // Prefix wildcard `"jobs.*"` grants nothing under exact-name authorization.
     {
         let mut wildcard_peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
-        let w_init = wildcard_peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+        let w_init = wildcard_peer.call("initialize", json!({ "protocol_version": init["protocol_version"] }));
         let w_methods = w_init["result"]["capabilities"]["methods"].as_array().unwrap();
         for op in ["jobs.list", "jobs.read", "jobs.background", "jobs.cancel"] {
             assert!(!w_methods.iter().any(|m| m == op), "`jobs.*` must not grant `{op}`: {w_methods:?}");
@@ -350,7 +350,7 @@ fn rpc_jobs_peer_access_and_error_contracts() {
     client.call("options.set", json!({ "values": { "peer": { "allow": ["jobs.list", "jobs.read"] } } }));
 
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
-    let peer_init = peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    let peer_init = peer.call("initialize", json!({ "protocol_version": init["protocol_version"] }));
     let peer_methods = peer_init["result"]["capabilities"]["methods"].as_array().unwrap();
     assert!(peer_methods.iter().any(|m| m == "jobs.list"), "peer should see jobs.list: {peer_methods:?}");
     assert!(peer_methods.iter().any(|m| m == "jobs.read"), "peer should see jobs.read: {peer_methods:?}");
@@ -447,7 +447,9 @@ fn rpc_command_run_returns_real_outcome() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
+    rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }), |_| {
+        json!(null)
+    });
 
     // Unknown command
     let r = rpc.call_raw("commands.run", json!({ "line": "/nonexistent" }), |_| json!(null));
@@ -533,7 +535,7 @@ fn rpc_envelope_requires_jsonrpc_2_0_and_parse_errors_carry_a_null_id() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    rpc.call_raw("initialize", json!({}), |_| json!(null));
+    rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
 
     rpc.write_raw_line("{not json");
     let parse = rpc.read();
@@ -658,7 +660,9 @@ fn rpc_primary_approval_issues_human_credential_for_protected_arguments() {
     .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init =
-        rpc.call_raw("initialize", json!({"capabilities": {"approvals": true}}), |_| panic!("unexpected callback"));
+        rpc.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"approvals": true}}), |_| {
+            panic!("unexpected callback")
+        });
     assert!(init.get("error").is_none(), "{init}");
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let start_res =
@@ -707,7 +711,7 @@ fn rpc_command_run_context_without_ui_does_not_pollute_stdout() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
 
     for cmd in ["/context", "/context all"] {
@@ -809,7 +813,7 @@ fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
         .stderr(Stdio::piped());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let rpc_stderr = rpc.child.as_mut().unwrap().0.stderr.take().unwrap();
-    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
     assert!(rpc.call_raw("events.subscribe", json!({ "include": ["*"] }), |_| json!(null)).get("error").is_none());
 
@@ -985,7 +989,11 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
         .current_dir(home.path())
         .stderr(Stdio::piped());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    assert!(rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null)).get("error").is_none());
+    assert!(
+        rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null))
+            .get("error")
+            .is_none()
+    );
 
     let boom = rpc.call_raw("err_probe.boom", json!({}), |_| json!(null));
     let boom_str = boom.to_string();

@@ -92,7 +92,7 @@ fn rpc_steer_and_follow_up_keep_images_and_content() {
         "plugins.provider-openai.transport=http",
     ];
     let mut client = RpcClient::spawn(&args, &env, &work);
-    let init = client.call("initialize", json!({ "protocolVersion": "3.0" }));
+    let init = client.call("initialize", json!({ "protocol_version": "3.0" }));
     let sid = init["session_id"].as_str().expect("session_id").to_string();
     assert_eq!(client.call("agent.prompt", json!({ "session_id": sid, "input": "hold turn" }))["status"], "started");
     let _first = req_rx.recv_timeout(Duration::from_secs(15)).unwrap();
@@ -178,7 +178,7 @@ fn rpc_steer_and_follow_up_keep_images_and_content() {
         }
         false
     }));
-    let init2 = rpc.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let init2 = rpc.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
     let sid2 = init2["session_id"].as_str().expect("session_id").to_string();
     rpc.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }));
     assert_eq!(rpc.call("agent.prompt", json!({ "session_id": sid2, "input": "hold abort" }))["status"], "started");
@@ -235,7 +235,7 @@ fn rpc_steer_rejects_invalid_image_before_queueing() {
         ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
     ]);
     let mut rpc = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, tmp.path());
-    let init = rpc.call("initialize", json!({ "capabilities": {} }));
+    let init = rpc.call("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
     let sid = init["session_id"].as_str().expect("session_id").to_string();
     let err =
         rpc.call_err("agent.steer", json!({ "session_id": sid, "input": [{ "type": "image", "mime": "image/png" }] }));

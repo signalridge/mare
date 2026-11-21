@@ -515,8 +515,14 @@ return function(D)
 		if type(opts) ~= "table" or type(opts.session_id) ~= "string" or opts.session_id == "" then
 			lib.fail("invalid_arguments", "session.fork requires { session_id = string }")
 		end
-		if opts.switch ~= nil and type(opts.switch) ~= "boolean" then
-			lib.fail("invalid_arguments", "switch must be a boolean")
+		if opts.expected_epoch ~= nil then
+			if type(opts.expected_epoch) ~= "string" or opts.expected_epoch == "" then
+				lib.fail("invalid_arguments", "expected_epoch must be a non-empty string")
+			end
+			local cur_epoch = ctx.kernel and ctx.kernel:session_epoch() or nil
+			if opts.session_id ~= S.id or cur_epoch ~= opts.expected_epoch then
+				lib.fail("stale_session", "the session changed since expected_epoch was obtained")
+			end
 		end
 		if opts.before_item_id ~= nil and (type(opts.before_item_id) ~= "string" or opts.before_item_id == "") then
 			lib.fail("invalid_arguments", "before_item_id must be a non-empty string")
@@ -526,19 +532,6 @@ return function(D)
 		end
 		if opts.subscribe ~= nil and type(opts.subscribe) ~= "boolean" then
 			lib.fail("invalid_arguments", "subscribe must be a boolean")
-		end
-		if opts.switch == false then
-			return session.snapshot(self_svc, caller, {
-				session_id = opts.session_id,
-				before_item_id = opts.before_item_id,
-				name = opts.name,
-				model = opts.model,
-				effort = opts.effort,
-				request_id = opts.request_id,
-			})
-		end
-		if opts.model ~= nil or opts.effort ~= nil then
-			lib.fail("invalid_arguments", "model/effort overrides require switch = false or session.snapshot")
 		end
 		local req_id = opts.request_id
 		local req_fp
@@ -555,9 +548,6 @@ return function(D)
 			if prev then
 				if prev.fp ~= req_fp then
 					lib.fail("request_id_conflict", "request_id was reused with different parameters")
-				end
-				if S.id == prev.snapshot.session_id then
-					return D.current_session_snapshot()
 				end
 				return prev.snapshot
 			end

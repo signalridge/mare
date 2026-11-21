@@ -82,7 +82,7 @@ pub(super) async fn inbound_message(
     let payload = serde_json::json!({
         "id": id,
         // self-reported by the sender (display only)
-        "from": { "name": name, "pid": pid, "cwd": mp.from.cwd, "sessionId": mp.from.session_id },
+        "from": { "name": name, "pid": pid, "cwd": mp.from.cwd, "session_id": mp.from.session_id },
         "text": mp.text,
         // self-reported, display only
         "policy": mp.policy,
@@ -297,9 +297,9 @@ mod tests {
                 let (cr2, mut cw2) = tokio::io::split(c2);
                 let mut cr2 = BufReader::new(cr2);
 
-                rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"ui":true}}})).await;
+                rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true}}})).await;
                 let _ = read_reply(&mut cr1, 1).await;
-                rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"ui":true}}})).await;
+                rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true}}})).await;
                 let _ = read_reply(&mut cr2, 1).await;
 
                 // Saturate h1's MAX_HELD (32) inbound peer messages without answering ui.select.

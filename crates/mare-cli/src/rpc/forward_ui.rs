@@ -62,7 +62,12 @@ async fn call_ui(
     if ui_unavailable(conn, host) {
         return Err("unavailable");
     }
-    map_call_result(call_with_cancel(conn, session_id, method, params, cancel).await)
+    let cap_rev = conn.cap_revision.get();
+    let res = map_call_result(call_with_cancel(conn, session_id, method, params, cancel).await);
+    if conn.cap_revision.get() != cap_rev || ui_unavailable(conn, host) {
+        return Err("unavailable");
+    }
+    res
 }
 
 fn dismiss_reason(reason: Option<&str>) -> &'static str {

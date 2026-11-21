@@ -32,7 +32,7 @@ async fn rpc_network_approval_requires_an_explicit_affirmative_answer() {
         let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
         let (cr, mut cw) = tokio::io::split(client);
         let mut cr = BufReader::new(cr);
-        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":false},"callbackTimeoutMs":100}})).await;
+        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":false},"callback_timeout_ms":100}})).await;
         loop { if rpc_read(&mut cr).await["id"] == 1 { break; } }
         rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"event":"net/approval","callbacks":["handle"]}})).await;
         loop {
@@ -42,9 +42,9 @@ async fn rpc_network_approval_requires_an_explicit_affirmative_answer() {
         let approver = mare_binding::netauth::approver(host.lua());
         assert_eq!(host.kernel.listener_count("net/approval"), 0);
         assert!(mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", 4000, approver.as_ref()).await.is_err());
-        // A client may reinitialize capabilities; a remote participant in the decision is a voter
+        // A client may update capabilities via connection.set_capabilities; a remote participant in the decision is a voter
         // (`mode = "policy"` on the decision point).
-        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{"callbacks":true},"callbackTimeoutMs":100}})).await;
+        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}})).await;
         loop { if rpc_read(&mut cr).await["id"] == 3 { break; } }
         rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"hooks.subscribe","params":{"event":"net/approval","callbacks":["handle"]}})).await;
         loop {
@@ -85,7 +85,7 @@ async fn rpc_network_approval_requires_an_explicit_affirmative_answer() {
             }
             assert_eq!(vote.await.unwrap().is_ok(), expected == "allow", "case {case}: {expected}");
         }
-        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"initialize","params":{"capabilities":{"callbacks":false}}})).await;
+        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":false,"ui":false,"approvals":false,"elicitation":false}}})).await;
         loop { if rpc_read(&mut cr).await["id"] == 5 { break; } }
         assert!(mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", 4200, approver.as_ref()).await.is_err(),
             "an existing policy listener must fail closed after capability withdrawal");
@@ -124,7 +124,7 @@ async fn rpc_policy_hooks_require_the_callbacks_capability_and_fail_closed_if_wi
                 &mut cw,
                 json!({
                     "jsonrpc":"2.0","id":1,"method":"initialize",
-                    "params":{"capabilities":{"callbacks":false}}
+                    "params":{"protocol_version":"3.0","capabilities":{"callbacks":false}}
                 }),
             )
             .await;
@@ -175,8 +175,8 @@ async fn rpc_policy_hooks_require_the_callbacks_capability_and_fail_closed_if_wi
             rpc_send(
                 &mut cw,
                 json!({
-                    "jsonrpc":"2.0","id":4,"method":"initialize",
-                    "params":{"capabilities":{"callbacks":true}}
+                    "jsonrpc":"2.0","id":4,"method":"connection.set_capabilities",
+                    "params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}
                 }),
             )
             .await;
@@ -206,8 +206,8 @@ async fn rpc_policy_hooks_require_the_callbacks_capability_and_fail_closed_if_wi
             rpc_send(
                 &mut cw,
                 json!({
-                    "jsonrpc":"2.0","id":6,"method":"initialize",
-                    "params":{"capabilities":{"callbacks":false}}
+                    "jsonrpc":"2.0","id":6,"method":"connection.set_capabilities",
+                    "params":{"capabilities":{"callbacks":false,"ui":false,"approvals":false,"elicitation":false}}
                 }),
             )
             .await;
@@ -359,7 +359,7 @@ async fn uninitialized_requests_and_failed_initialize_are_rejected_until_valid_h
             assert_eq!(msg["error"]["code"], codes::METHOD_NOT_FOUND, "{msg}");
 
             for bad_version in ["1.7", "2", "2.invalid", "2.0.1", "", " 2.0"] {
-                let (id, req) = call("initialize", json!({"protocolVersion": bad_version}));
+                let (id, req) = call("initialize", json!({"protocol_version": bad_version}));
                 rpc_send(&mut cw, req).await;
                 let msg = read_reply(&mut cr, id).await;
                 assert_eq!(msg["error"]["data"]["code"], "unsupported_version", "{bad_version}: {msg}");
@@ -372,7 +372,7 @@ async fn uninitialized_requests_and_failed_initialize_are_rejected_until_valid_h
             }
 
             // A valid 3.0 handshake succeeds and unlocks business methods.
-            let (id, req) = call("initialize", json!({"protocolVersion": "3.0"}));
+            let (id, req) = call("initialize", json!({"protocol_version": "3.0"}));
             rpc_send(&mut cw, req).await;
             let msg = read_reply(&mut cr, id).await;
             assert!(msg.get("result").is_some(), "{msg}");
@@ -458,7 +458,11 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}}),
+            )
+            .await;
             loop {
                 if rpc_read(&mut cr).await["id"] == 1 {
                     break;
@@ -597,7 +601,11 @@ async fn rpc_shutdown_delivers_prior_events_and_response_before_closing() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}}),
+            )
+            .await;
             loop {
                 if rpc_read(&mut cr).await["id"] == 1 {
                     break;
@@ -711,7 +719,7 @@ async fn rpc_reconnect_retains_prompt_request_cache_for_session() {
             let (cr1, mut cw1) = tokio::io::split(client1);
             let mut cr1 = BufReader::new(cr1);
 
-            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}})).await;
             let init1 = rpc_read_reply(&mut cr1, 1).await;
             assert!(init1.get("result").is_some(), "{init1}");
 
@@ -746,7 +754,7 @@ async fn rpc_reconnect_retains_prompt_request_cache_for_session() {
             let (cr2, mut cw2) = tokio::io::split(client2);
             let mut cr2 = BufReader::new(cr2);
 
-            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}})).await;
             let init2 = rpc_read_reply(&mut cr2, 1).await;
             assert!(init2.get("result").is_some(), "{init2}");
 
@@ -778,7 +786,7 @@ async fn rpc_reconnect_retains_prompt_request_cache_for_session() {
             let (cr3, mut cw3) = tokio::io::split(client3);
             let mut cr3 = BufReader::new(cr3);
 
-            rpc_send(&mut cw3, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(&mut cw3, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}})).await;
             let _ = rpc_read_reply(&mut cr3, 1).await;
             rpc_send(
                 &mut cw3,
@@ -834,10 +842,10 @@ async fn prompt_receipts_are_isolated_per_host_instance() {
             let (cr2, mut cw2) = tokio::io::split(c2);
             let mut cr2 = BufReader::new(cr2);
 
-            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}})).await;
             let init1 = rpc_read_reply(&mut cr1, 1).await;
             let sid1 = init1["result"]["session_id"].as_str().unwrap_or_default().to_string();
-            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}})).await;
             let init2 = rpc_read_reply(&mut cr2, 1).await;
             let sid2 = init2["result"]["session_id"].as_str().unwrap_or_default().to_string();
             assert!(!sid1.is_empty() && !sid2.is_empty());
@@ -907,7 +915,7 @@ async fn prompt_receipts_scope_and_idempotency_across_session_new_in_single_host
             let (cr, mut cw) = tokio::io::split(c);
             let mut cr = BufReader::new(cr);
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}})).await;
             let init = rpc_read_reply(&mut cr, 1).await;
             let sid_a = init["result"]["session_id"].as_str().unwrap_or_default().to_string();
             assert!(!sid_a.is_empty());
@@ -1026,7 +1034,11 @@ async fn rpc_connection_close_cancels_and_waits_for_inflight_requests() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}}),
+            )
+            .await;
             let _ = rpc_read_reply(&mut cr, 1).await;
 
             // Start a committed `session.create` so the request task stays in flight until `on_new` finishes.
@@ -1077,7 +1089,11 @@ async fn rpc_session_scoped_request_observes_session_cancellation() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}}),
+            )
+            .await;
             let init = rpc_read_reply(&mut cr, 1).await;
             let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
@@ -1199,7 +1215,11 @@ async fn rpc_post_commit_session_switch_completion_continues_after_caller_cancel
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}}),
+            )
+            .await;
             let _ = rpc_read_reply(&mut cr, 1).await;
 
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
@@ -1428,7 +1448,11 @@ async fn rpc_cancel_stops_pre_commit_steer_follow_up_and_busy_prompt_and_complet
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}}),
+            )
+            .await;
             let _ = rpc_read_reply(&mut cr, 1).await;
             // `Lines::next_line` keeps a partial frame if the commit barrier wins `select!`.
             let mut cr = cr.lines();
@@ -1503,7 +1527,11 @@ async fn rpc_cancel_stops_pre_commit_steer_follow_up_and_busy_prompt_and_complet
                 let (cr, mut cw) = tokio::io::split(client);
                 let mut cr = BufReader::new(cr);
 
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}}),
+                )
+                .await;
                 let _ = rpc_read_reply(&mut cr, 1).await;
 
                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":method,"params":params})).await;
@@ -1570,7 +1598,11 @@ async fn rpc_cancel_stops_pre_commit_steer_follow_up_and_busy_prompt_and_complet
                 let (cr, mut cw) = tokio::io::split(client);
                 let mut cr = BufReader::new(cr);
 
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}}),
+                )
+                .await;
                 let _ = rpc_read_reply(&mut cr, 1).await;
 
                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":method,"params":params})).await;
@@ -1705,10 +1737,10 @@ async fn rpc_markdown_isolates_dual_connections_and_cancels_on_disconnect() {
                 std::future::pending(),
             ));
 
-            rpc_send(&mut c1_w, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(&mut c1_w, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}})).await;
             let init1 = rpc_read_reply(&mut c1_r, 1).await;
             let session_id = init1["result"]["session_id"].as_str().unwrap().to_string();
-            rpc_send(&mut c2_w, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(&mut c2_w, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}})).await;
             let _init2 = rpc_read_reply(&mut c2_r, 1).await;
 
             // Wrong session_id is rejected with unknown_session.
@@ -1839,7 +1871,7 @@ async fn rpc_session_deleted_event_clears_prompt_request_cache_for_deleted_sessi
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}})).await;
             assert!(rpc_read_reply(&mut cr, 1).await.get("result").is_some());
 
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
@@ -2001,7 +2033,7 @@ async fn contract_events_drive_hooks_subscribe_and_policy_points() {
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}}),
             )
             .await;
             let _ = rpc_read_reply(&mut cr, 1).await;
@@ -2136,23 +2168,25 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut p_cw,
                 1,
                 "initialize",
-                json!({ "capabilities": { "callbacks": true } }),
+                json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }),
             )
             .await;
             let sid = p_init["result"]["session_id"].as_str().expect("initialize must carry session_id").to_string();
+            let p_epoch = p_init["result"]["session_epoch"].as_str().expect("initialize must carry session_epoch");
             assert!(p_init["result"].get("generation").is_none(), "wire generation must be removed: {p_init}");
-            assert!(p_init["result"].get("session").is_none(), "legacy initialize session must be removed: {p_init}");
+            assert_eq!(p_init["result"]["session"]["session_epoch"], p_epoch, "{p_init}");
+            assert!(p_init["result"]["session"].get("generation").is_none(), "{p_init}");
 
             let s_init = call(
                 &mut s_cr,
                 &mut s_cw,
                 1,
                 "initialize",
-                json!({ "capabilities": { "callbacks": true } }),
+                json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }),
             )
             .await;
             assert!(s_init["result"].get("generation").is_none(), "{s_init}");
-            assert!(s_init["result"].get("session").is_none(), "{s_init}");
+            assert_eq!(s_init["result"]["session"]["session_epoch"], s_init["result"]["session_epoch"], "{s_init}");
 
             // events.subscribe carries session_epoch (no generation); session-targeted methods
             // honor session_id / expected_epoch and reject missing or stale sessions.
@@ -2185,11 +2219,11 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 json!({
                     "input": "stale probe",
                     "session_id": sid,
-                    "expected_session": { "session_id": sid, "session_epoch": "wrong-epoch" }
+                    "expected_epoch": "wrong-epoch"
                 }),
             )
             .await;
-            assert!(stale.get("error").is_some(), "stale expected_session must be rejected: {stale}");
+            assert!(stale.get("error").is_some(), "stale expected_epoch must be rejected: {stale}");
 
             for (idx, (method, params)) in [
                 ("session.list_records", json!({ "kind": "probe", "session_id": "missing-session" })),
@@ -2334,7 +2368,7 @@ async fn hooks_callback_uses_live_session_id_after_session_close_and_switch() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": { "callbacks": true } } })).await;
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": "3.0", "capabilities": { "callbacks": true } } })).await;
             loop {
                 if rpc_read(&mut cr).await["id"] == 1 { break; }
             }
@@ -2370,7 +2404,7 @@ async fn hooks_callback_uses_live_session_id_after_session_close_and_switch() {
             let c2_task = tokio::task::spawn_local(serve(host.clone(), c2_sr, c2_sw, true, std::future::pending()));
             let (c2_cr, mut c2_cw) = tokio::io::split(c2_client);
             let mut c2_cr = BufReader::new(c2_cr);
-            rpc_send(&mut c2_cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+            rpc_send(&mut c2_cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": "3.0" } })).await;
             loop {
                 if rpc_read(&mut c2_cr).await["id"] == 1 { break; }
             }
@@ -2434,7 +2468,11 @@ async fn agent_prompt_and_events_subscribe_accept_snake_case_and_reject_legacy_a
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+            rpc_send(
+                &mut cw,
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": "3.0" } }),
+            )
+            .await;
             let _ = rpc_read_reply(&mut cr, 1).await;
             rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 20, "method": "session.create", "params": {} })).await;
             let created = rpc_read_reply(&mut cr, 20).await;
@@ -2447,7 +2485,7 @@ async fn agent_prompt_and_events_subscribe_accept_snake_case_and_reject_legacy_a
             let sub = rpc_read_reply(&mut cr, 21).await;
             let epoch = sub["result"]["session_epoch"].as_str().unwrap().to_string();
 
-            // Canonical snake_case session_id + expected_session must succeed.
+            // Canonical snake_case session_id + expected_epoch must succeed.
             rpc_send(
                 &mut cw,
                 json!({
@@ -2457,7 +2495,7 @@ async fn agent_prompt_and_events_subscribe_accept_snake_case_and_reject_legacy_a
                     "params": {
                         "input": "ok",
                         "session_id": sid,
-                        "expected_session": { "session_id": sid, "session_epoch": epoch }
+                        "expected_epoch": epoch
                     }
                 }),
             )
@@ -2525,7 +2563,7 @@ async fn hooks_subscribe_rejects_deprecated_priority_and_uses_prepend() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": { "callbacks": true } } })).await;
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": "3.0", "capabilities": { "callbacks": true } } })).await;
             loop {
                 if rpc_read(&mut cr).await["id"] == 1 { break; }
             }
@@ -2586,7 +2624,7 @@ async fn events_subscribe_scope_all_receives_events_across_session_switch() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": "3.0" } })).await;
             loop {
                 if rpc_read(&mut cr).await["id"] == 1 { break; }
             }
@@ -2618,7 +2656,7 @@ async fn events_subscribe_scope_all_receives_events_across_session_switch() {
             let c2_task = tokio::task::spawn_local(serve(host.clone(), c2_sr, c2_sw, true, std::future::pending()));
             let (c2_cr, mut c2_cw) = tokio::io::split(c2_client);
             let mut c2_cr = BufReader::new(c2_cr);
-            rpc_send(&mut c2_cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+            rpc_send(&mut c2_cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": "3.0" } })).await;
             loop {
                 if rpc_read(&mut c2_cr).await["id"] == 1 { break; }
             }
@@ -2662,6 +2700,266 @@ async fn events_subscribe_scope_all_receives_events_across_session_switch() {
             server_task.abort();
             let _ = server_task.await;
             host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_initialize_requires_version_and_exactly_once() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            // Missing, null, numeric, malformed, and incompatible protocol_version fail cleanly without initializing.
+            for (id, params, expected_code, expected_data_code) in [
+                (1, json!({}), -32602, Some("invalid_arguments")),
+                (2, json!({"protocol_version": null}), -32602, Some("invalid_arguments")),
+                (3, json!({"protocol_version": 3}), -32602, Some("invalid_arguments")),
+                (4, json!({"protocol_version": "bad"}), -32000, Some("unsupported_version")),
+                (5, json!({"protocol_version": "2.0"}), -32000, Some("unsupported_version")),
+            ] {
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":id,"method":"initialize","params":params})).await;
+                let msg = loop {
+                    let m = rpc_read(&mut cr).await;
+                    if m["id"] == id { break m; }
+                };
+                assert_eq!(msg["error"]["code"], expected_code, "case {id}: {msg}");
+                if let Some(dc) = expected_data_code {
+                    assert_eq!(msg["error"]["data"]["code"], dc, "case {id}: {msg}");
+                }
+            }
+
+            // Still Uninitialized: other methods are still gated.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"session.list","params":{}})).await;
+            let uninit_msg = loop {
+                let m = rpc_read(&mut cr).await;
+                if m["id"] == 6 { break m; }
+            };
+            assert_eq!(uninit_msg["error"]["code"], -32600, "{uninit_msg}");
+
+            // Exactly one successful initialize transitions to Ready and binds session_epoch.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":7,"method":"initialize","params":{"protocol_version":"3.0"}})).await;
+            let ok_init = loop {
+                let m = rpc_read(&mut cr).await;
+                if m["id"] == 7 { break m; }
+            };
+            assert!(ok_init.get("error").is_none(), "{ok_init}");
+            let init_epoch = ok_init["result"]["session_epoch"].as_str().unwrap_or("");
+            assert!(!init_epoch.is_empty(), "initialize must return session_epoch: {ok_init}");
+            assert_eq!(ok_init["result"]["session"]["session_epoch"], init_epoch, "{ok_init}");
+
+            // Duplicate initialize fails with InvalidRequest (-32600) and cannot rebind capabilities or timeouts.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":8,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}})).await;
+            let dup = loop {
+                let m = rpc_read(&mut cr).await;
+                if m["id"] == 8 { break m; }
+            };
+            assert_eq!(dup["error"]["code"], -32600, "duplicate initialize must fail with InvalidRequest: {dup}");
+
+            // session.create also returns a non-empty session_epoch.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":9,"method":"session.create","params":{}})).await;
+            let created = loop {
+                let m = rpc_read(&mut cr).await;
+                if m["id"] == 9 { break m; }
+            };
+            assert!(!created["result"]["session_epoch"].as_str().unwrap_or("").is_empty(), "{created}");
+
+            drop(cw);
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn epoch_check_survives_await_and_idempotent_retry() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let png: &[u8] = &[
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00,
+                0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00,
+                0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+                0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+            ];
+            std::fs::write(dir.path().join("img.png"), png).unwrap();
+
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "permissions": { "mode": "allow-all" }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let s0 = manager.create_session(opts.clone()).await.unwrap();
+            let rpc = RpcRuntime::new(manager, opts, s0.host.clone(), Some(s0.session_id.clone()), false);
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            async fn call(
+                cr: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+                cw: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+                id: i64,
+                method: &str,
+                params: J,
+            ) -> J {
+                rpc_send(cw, json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await;
+                rpc_read_reply(cr, id).await
+            }
+
+            let init = call(
+                &mut cr,
+                &mut cw,
+                1,
+                "initialize",
+                json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }),
+            )
+            .await;
+            assert!(init.get("error").is_none(), "{init}");
+
+            // Idempotent session.create retry preserves the original session_id + session_epoch.
+            let c1 =
+                call(&mut cr, &mut cw, 2, "session.create", json!({ "name": "idem", "request_id": "idem-c1" })).await;
+            assert!(c1.get("error").is_none(), "{c1}");
+            let s1 = c1["result"]["session_id"].as_str().unwrap().to_string();
+            let e1 = c1["result"]["session_epoch"].as_str().unwrap().to_string();
+            assert!(!e1.is_empty(), "{c1}");
+
+            let c1_retry =
+                call(&mut cr, &mut cw, 3, "session.create", json!({ "name": "idem", "request_id": "idem-c1" })).await;
+            assert_eq!(c1_retry["result"]["session_id"], s1, "{c1_retry}");
+            assert_eq!(c1_retry["result"]["session_epoch"], e1, "{c1_retry}");
+
+            // Persist at least one turn on s1 so session.fork has a source file.
+            let p_init = call(&mut cr, &mut cw, 30, "agent.prompt", json!({ "session_id": s1, "input": "seed" })).await;
+            assert!(p_init.get("error").is_none(), "{p_init}");
+            let p_wait = call(
+                &mut cr,
+                &mut cw,
+                31,
+                "agent.wait",
+                json!({ "session_id": s1, "turn_id": p_init["result"]["turn_id"] }),
+            )
+            .await;
+            assert!(p_wait.get("error").is_none(), "{p_wait}");
+
+            // Idempotent session.fork retry preserves original fork snapshot even across close.
+            let f1 = call(
+                &mut cr,
+                &mut cw,
+                4,
+                "session.fork",
+                json!({ "session_id": s1, "name": "fork1", "expected_epoch": e1, "request_id": "idem-f1" }),
+            )
+            .await;
+            assert!(f1.get("error").is_none(), "{f1}");
+            let f1_id = f1["result"]["session_id"].as_str().unwrap().to_string();
+            let f1_epoch = f1["result"]["session_epoch"].as_str().unwrap().to_string();
+            assert!(!f1_epoch.is_empty(), "{f1}");
+            let f1_close =
+                call(&mut cr, &mut cw, 5, "session.close", json!({ "session_id": f1_id, "expected_epoch": f1_epoch }))
+                    .await;
+            assert!(f1_close.get("error").is_none(), "{f1_close}");
+            let f1_retry = call(
+                &mut cr,
+                &mut cw,
+                6,
+                "session.fork",
+                json!({ "session_id": s1, "name": "fork1", "expected_epoch": e1, "request_id": "idem-f1" }),
+            )
+            .await;
+            assert_eq!(f1_retry["result"]["session_id"], f1_id, "{f1_retry}");
+            assert_eq!(f1_retry["result"]["session_epoch"], f1_epoch, "{f1_retry}");
+
+            // Subscribe a `tool/before` voter on s1 so image attachment in `agent.prompt` suspends at `.await`.
+            let sub = call(
+                &mut cr,
+                &mut cw,
+                7,
+                "hooks.subscribe",
+                json!({ "event": "tool/before", "scope": "session", "session_id": s1, "callbacks": ["handle"] }),
+            )
+            .await;
+            assert!(sub.get("error").is_none(), "{sub}");
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "agent.prompt",
+                    "params": {
+                        "session_id": s1,
+                        "expected_epoch": e1,
+                        "input": [
+                            { "type": "text", "text": "hello" },
+                            { "type": "image", "path": "img.png" }
+                        ]
+                    }
+                }),
+            )
+            .await;
+            let cb_req = loop {
+                let m = rpc_read(&mut cr).await;
+                if m["method"] == "callback.call" {
+                    break m;
+                }
+            };
+
+            // While prompt is suspended at the callback `.await`, close and reload s1 (rotating epoch e1 -> e2).
+            let closed =
+                call(&mut cr, &mut cw, 11, "session.close", json!({ "session_id": s1, "expected_epoch": e1 })).await;
+            assert!(closed.get("error").is_none(), "{closed}");
+            let loaded = call(&mut cr, &mut cw, 12, "session.load", json!({ "session_id": s1 })).await;
+            assert!(loaded.get("error").is_none(), "{loaded}");
+            let e2 = loaded["result"]["session_epoch"].as_str().unwrap();
+            assert_ne!(e2, e1, "reload must rotate session_epoch");
+
+            rpc_send(
+                &mut cw,
+                json!({ "jsonrpc": "2.0", "id": cb_req["id"], "result": { "value": { "decision": "allow" } } }),
+            )
+            .await;
+            let prompt_reply = rpc_read_reply(&mut cr, 10).await;
+            let code = prompt_reply["error"]["data"]["code"].as_str();
+            assert!(
+                matches!(code, Some("stale_session" | "cancelled")),
+                "prompt resuming across close+reload await must fail cleanly: {prompt_reply}"
+            );
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
         })
         .await;
 }

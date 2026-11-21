@@ -9,6 +9,7 @@ end
 local any_object = { type = "object", additionalProperties = true }
 local session_snapshot = object({
 	session_id = { type = "string", description = "Unique session id." },
+	session_epoch = { type = "string", description = "In-memory session epoch when loaded." },
 	name = { type = "string", description = "Optional user-assigned or generated session name." },
 	name_revision = { type = "integer", description = "Monotonic revision of the session name when loaded." },
 	cwd = { type = "string", description = "Working directory of the session." },
@@ -23,6 +24,23 @@ local session_snapshot = object({
 	updated_at = { type = "integer", description = "Last update timestamp in milliseconds." },
 }, { "session_id", "cwd", "loaded", "created_at", "updated_at" })
 session_snapshot.title = "mare.Session"
+local live_session_snapshot = object({
+	session_id = session_snapshot.properties.session_id,
+	session_epoch = session_snapshot.properties.session_epoch,
+	name = session_snapshot.properties.name,
+	name_revision = session_snapshot.properties.name_revision,
+	cwd = session_snapshot.properties.cwd,
+	path = session_snapshot.properties.path,
+	parent_session_id = session_snapshot.properties.parent_session_id,
+	leaf_id = session_snapshot.properties.leaf_id,
+	loaded = session_snapshot.properties.loaded,
+	status = session_snapshot.properties.status,
+	ephemeral = session_snapshot.properties.ephemeral,
+	archived = session_snapshot.properties.archived,
+	created_at = session_snapshot.properties.created_at,
+	updated_at = session_snapshot.properties.updated_at,
+}, { "session_id", "session_epoch", "cwd", "loaded", "created_at", "updated_at" })
+live_session_snapshot.title = "mare.LiveSession"
 local failed_child = object({
 	id = string,
 	path = string,
@@ -350,7 +368,7 @@ return {
 					subscribe = boolean,
 				}),
 				order = { "..." },
-				result = session_snapshot,
+				result = live_session_snapshot,
 			},
 			load = {
 				doc = "Load an existing session by session_id, unique prefix, name, or (for primary) path.",
@@ -362,23 +380,21 @@ return {
 					subscribe = boolean,
 				}),
 				order = { "..." },
-				result = session_snapshot,
+				result = live_session_snapshot,
 			},
 			fork = {
 				doc = "Create a new session forked from an active or saved session (optionally before an item).",
 				expose = "both",
 				params = object({
 					session_id = string,
+					expected_epoch = string,
 					before_item_id = string,
 					name = string,
-					model = string,
-					effort = string,
-					switch = boolean,
 					request_id = string,
 					subscribe = boolean,
 				}, { "session_id" }),
 				order = { "..." },
-				result = session_snapshot,
+				result = live_session_snapshot,
 				errors = { "unknown_entry", "no_history" },
 			},
 			snapshot = {
@@ -386,6 +402,7 @@ return {
 				expose = "both",
 				params = object({
 					session_id = string,
+					expected_epoch = string,
 					before_item_id = string,
 					name = string,
 					model = string,
@@ -399,8 +416,8 @@ return {
 			close = {
 				doc = "Unload the active session runtime and release its lock without exiting the host.",
 				expose = "both",
-				params = object({ session_id = string }, { "session_id" }),
-				order = { "session_id" },
+				params = object({ session_id = string, expected_epoch = string }, { "session_id" }),
+				order = { "session_id", "..." },
 				result = object({}),
 			},
 			rewind = {
@@ -408,12 +425,13 @@ return {
 				expose = "both",
 				params = object({
 					session_id = string,
+					expected_epoch = string,
 					before_item_id = string,
 					summarize = boolean,
 					restore_files = boolean,
 				}),
 				order = { "..." },
-				result = session_snapshot,
+				result = live_session_snapshot,
 				errors = { "unknown_entry" },
 			},
 			list_items = {
@@ -466,7 +484,7 @@ return {
 					expected_revision = integer,
 				}, { "name" }),
 				order = { "name", "..." },
-				result = session_snapshot,
+				result = live_session_snapshot,
 				errors = { "revision_conflict" },
 			},
 			label_item = {

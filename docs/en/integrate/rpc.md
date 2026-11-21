@@ -18,7 +18,7 @@ Print the JSON Schemas for the protocol with:
 mare rpc schema > mare-rpc.schema.json
 ```
 
-The output is a catalog, not a schema for one whole message. Its top-level keys are `envelope`, `methods`, `callbacks`, `notifications`, `clientNotifications`, `errors` and `headless`, plus `protocolVersion`. Entries point at each other with `$ref`, so resolve them against the complete catalog. Field names follow each schema: top-level JSON-RPC/handshake/prompt fields (`protocolVersion`, `callbackTimeoutMs`, `turnId`) use camelCase, while `session_id`, `registration_id`, events and contract service methods use snake_case.
+The output is a catalog, not a schema for one whole message. Its top-level keys are `envelope`, `methods`, `callbacks`, `notifications`, `clientNotifications`, `errors` and `headless`, plus `protocolVersion`. Entries point at each other with `$ref`, so resolve them against the complete catalog. Field names use `snake_case` consistently across all wire payloads (`protocol_version`, `callback_timeout_ms`, `turn_id`, `session_id`, `registration_id`, events, and contract service methods).
 
 ## A minimal client
 
@@ -69,7 +69,7 @@ def call(method, params=None):
 
 
 call("initialize", {
-    "protocolVersion": "3.0",
+    "protocol_version": "3.0",
     "client": {"name": "demo", "version": "0.1"},
     "capabilities": {"approvals": True},
 })
@@ -83,26 +83,26 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 
 ## Handshake
 
-`initialize` must be the first request. Any other request except `shutdown` fails with `-32600` until an `initialize` has succeeded on the connection.
+`initialize` must be the first request and runs at most once per connection. Any other request except `shutdown` fails with `-32600` until an `initialize` has succeeded on the connection. Use `connection.set_capabilities` to change capabilities later on the same connection.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-  "protocolVersion":"3.0",
+  "protocol_version":"3.0",
   "client":{"name":"my-host","version":"1.0"},
   "capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":false},
-  "callbackTimeoutMs":30000,
-  "approvalTimeoutMs":120000}}
+  "callback_timeout_ms":30000,
+  "approval_timeout_ms":120000}}
 ```
 
 | Param | Meaning |
 |---|---|
-| `protocolVersion` | `major.minor`. A malformed value or a different major fails with `unsupported_version`. Omitting it selects the server's current version (see the [RPC reference](../reference/rpc.md)). |
+| `protocol_version` | Required `major.minor`. Missing, null, non-string, malformed, or different major fails with `invalid_arguments` / `unsupported_version` (and lets you retry `initialize`). |
 | `client` | `{name, version?}`, informational. |
 | `capabilities` | The callbacks you answer: `callbacks` (`callback.call` for tools, hooks, services, providers, web and renderers), `ui`, `approvals`, `elicitation`. All default to `false`. mare never sends a callback you did not declare. |
-| `callbackTimeoutMs` | Deadline for ordinary callbacks (ms). Default 30000, clamped to `1..=3600000`. |
-| `approvalTimeoutMs` | Deadline for human approvals. Without it an approval waits with no deadline. |
+| `callback_timeout_ms` | Deadline for ordinary callbacks (ms). Default 30000, clamped to `1..=3600000`. |
+| `approval_timeout_ms` | Deadline for human approvals. Without it an approval waits with no deadline. |
 
-The result has `protocolVersion`, `server` (`{name, version}`), `capabilities`, and (when the process opened a session at startup) `session_id`:
+The result has `protocol_version`, `server` (`{name, version}`), `capabilities`, and (when the process opened a session at startup) `session_id`, `session_epoch`, and `session`:
 
 | Field | Meaning |
 |---|---|
@@ -149,7 +149,7 @@ Minor versions add optional fields, methods and events. Removing or renaming som
    "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}]}}
 ```
 
-Registered tools sit beside the built-ins and return `{ids}`. You need `capabilities.callbacks: true`; mare invokes registered tools through `callback.call` with `callback: "execute"` and `arguments: {name, callId, arguments, idempotencyKey?, cwd?}`, expecting `{content, isError?, terminate?}`. While in flight, stream partial progress with `callback.update {id, partial}` using the `callback.call` JSON-RPC request `id`. Release a registration with `registrations.release {registration_id}` (which returns `{}`); registrations a connection holds are also removed when it disconnects.
+Registered tools sit beside the built-ins and return `{ids}`. You need `capabilities.callbacks: true`; mare invokes registered tools through `callback.call` with `callback: "execute"` and `arguments: {name, call_id, arguments, idempotency_key?, cwd?}`, expecting `{content, isError?, terminate?}`. While in flight, stream partial progress with `callback.update {id, partial}` using the `callback.call` JSON-RPC request `id`. Release a registration with `registrations.release {registration_id}` (which returns `{}`); registrations a connection holds are also removed when it disconnects.
 
 ### Hooks
 
@@ -162,8 +162,8 @@ mare sends these as requests. Answer each with a result or an error.
 | Callback | Params | Result |
 |---|---|---|
 | `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | Declared return value for the registration: for tools `{content, isError?, terminate?}` (when every result of a batch sets `terminate: true`, the run stops unless `agent/turn-stopping` continues); for hooks `null`, `{"next":true}`, or `{"value":...}`; for registered services/providers/web/renderers their declared JSON result |
-| `approval.request` | `{kind: "tool"\|"network", approvalId?, callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?, requestedPermissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
-| `mcp.elicitation` | `{server, requestId?, mode?, message, requestedSchema?, url?, elicitationId?, _meta?}` | `{action, content?}` |
+| `approval.request` | `{kind: "tool"\|"network", approval_id?, call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
+| `mcp.elicitation` | `{server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = cancelled) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (`null` = cancelled) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
@@ -192,7 +192,7 @@ For `waterfall`, reply `{"next":true}` to continue unchanged, `{"next":true,"val
 
 ### Cancellation and timeouts
 
-mare sends `$/cancelRequest {id}` when a callback is no longer active. Dismiss its UI and ignore any later answer. Ordinary callbacks time out after `callbackTimeoutMs`. On a timeout or disconnect:
+mare sends `$/cancelRequest {id}` when a callback is no longer active. Dismiss its UI and ignore any later answer. Ordinary callbacks time out after `callback_timeout_ms`. On a timeout or disconnect:
 
 | Callback class | Result |
 |---|---|
@@ -240,7 +240,7 @@ Every error has `error.data.code`, a name from one vocabulary shared with Lua er
 | `overloaded` | `-32000` | More than 256 requests in flight. |
 | `busy` | `-32000` | A per-connection limit or the peer inbound queue is full. |
 | `unsupported_version` | `-32000` | Unsupported protocol version. |
-| `request_id_conflict` | `-32000` | A `prompt` `requestId` was reused with different content. |
+| `request_id_conflict` | `-32000` | A `prompt` `request_id` was reused with different content. |
 | `unsupported` | `-32000` | Unsupported capability or media input; `data.data.capability` names it. |
 | `timed_out`, `disconnected`, `denied` | `-32000` | Service call timeout, callback disconnect, refusal for this connection. A remote implementation's error without a structured code is `internal`. |
 
@@ -255,7 +255,7 @@ Every error has `error.data.code`, a name from one vocabulary shared with Lua er
 
 ## Peer sockets
 
-Outbound peer clients are constructed in Lua through `mare.peers` (owned by the `peers` plugin contract; idle waiting uses `status/changed`). Each message identifies the session current at send time in `from.sessionId`.
+Outbound peer clients are constructed in Lua through `mare.peers` (owned by the `peers` plugin contract; idle waiting uses `status/changed`). Each message identifies the session current at send time in `from.session_id`.
 
 An interactive session also listens on `<state>/peers/<pid>.sock`, and `--rpc` or headless runs do too when started with `--peer`. Other programs of the same user can talk to it. The socket speaks a least-privilege subset of this protocol:
 
@@ -277,7 +277,7 @@ A peer granted `options.set` may change `model` and `effort` only with the `llm.
 |---|---|---|
 | `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
 | `status.get` | `{}` | The unified status, the same shape as `status/changed`. |
-| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, policy?}` | `{id, status}` |
+| `peer.message` | `{from: {name?, pid?, cwd?, session_id?}, text, queue_only?, policy?}` | `{id, status}` |
 
 What the sender says about itself in `from` and `policy` is shown to the receiving user and never grants anything. An empty `text` fails with `-32602`. A message is held until the receiving user accepts or rejects it, and the answer arrives as a `peer.message_status {id, status}` notification with `delivered` or `rejected`. A delivered message reaches the agent as a follow-up inside a data boundary that marks it as coming from another session.
 
@@ -296,7 +296,7 @@ Protocol `3.0` is a clean break with no `2.x` compatibility shims:
 
 | Area | Removed in 3.0 | Replacement in 3.0 |
 |---|---|---|
-| Handshake | `"protocolVersion": "2.x"`, `capabilities.{tools, hooks, services}` | `"protocolVersion": "3.0"`, `capabilities.callbacks: true` (covers all registered callbacks). `initialize` returns startup session info in `session`. |
+| Handshake | `"protocolVersion": "2.x"`, `capabilities.{tools, hooks, services}` | `"protocol_version": "3.0"`, `capabilities.callbacks: true` (covers all registered callbacks), `connection.set_capabilities`. `initialize` returns startup session info in `session` + `session_epoch`. |
 | Reverse callbacks | `tool.call`, `hook.call`, `hook.notify`, `hooks.next`, `service.call`, `provider.stream`, `web.call`, `message.validate`, `message.render`, `entry.render`, `markdown.transform_call` | Uniform `callback.call {registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` |
 | Streaming progress | `tool.update`, `provider.stream_delta` | Client notification `callback.update {id, partial}` keyed by the active `callback.call` `id` |
 | Registration release | `tools.unregister`, `hooks.unregister`, `services.unregister`, `events.unsubscribe`, `fs.unwatch`, etc., `{removed}` result | Uniform `registrations.release {registration_id}` returning `{}` (`EmptyResult`) |

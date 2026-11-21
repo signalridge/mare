@@ -83,7 +83,8 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "EmptyParams",
-        "type": "object"
+        "type": "object",
+        "additionalProperties": false
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -333,7 +334,7 @@
           "name": {
             "type": "string"
           },
-          "defaultModel": {
+          "default_model": {
             "type": [
               "string",
               "null"
@@ -385,7 +386,7 @@
                   "null"
                 ]
               },
-              "contextWindow": {
+              "context_window": {
                 "type": [
                   "integer",
                   "null"
@@ -393,7 +394,7 @@
                 "format": "uint64",
                 "minimum": 0
               },
-              "maxOutput": {
+              "max_output": {
                 "type": [
                   "integer",
                   "null"
@@ -455,14 +456,14 @@
                 ],
                 "format": "double"
               },
-              "cacheRead": {
+              "cache_read": {
                 "type": [
                   "number",
                   "null"
                 ],
                 "format": "double"
               },
-              "cacheWrite": {
+              "cache_write": {
                 "type": [
                   "number",
                   "null"
@@ -515,13 +516,9 @@
         "title": "InitializeParams",
         "type": "object",
         "properties": {
-          "protocolVersion": {
+          "protocol_version": {
             "description": "Protocol version the host speaks (`major.minor`); the major version must match.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
+            "type": "string"
           },
           "client": {
             "anyOf": [
@@ -544,7 +541,7 @@
               "elicitation": false
             }
           },
-          "callbackTimeoutMs": {
+          "callback_timeout_ms": {
             "description": "Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000).",
             "type": [
               "integer",
@@ -554,7 +551,7 @@
             "minimum": 0,
             "default": null
           },
-          "approvalTimeoutMs": {
+          "approval_timeout_ms": {
             "description": "Optional human approval timeout in milliseconds; absent means wait without a deadline.",
             "type": [
               "integer",
@@ -565,6 +562,10 @@
             "default": null
           }
         },
+        "additionalProperties": false,
+        "required": [
+          "protocol_version"
+        ],
         "$defs": {
           "ClientInfo": {
             "type": "object",
@@ -616,7 +617,7 @@
         "title": "InitializeResult",
         "type": "object",
         "properties": {
-          "protocolVersion": {
+          "protocol_version": {
             "type": "string"
           },
           "server": {
@@ -631,10 +632,20 @@
               "string",
               "null"
             ]
+          },
+          "session_epoch": {
+            "description": "Current in-memory session epoch of the opened initial session, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "Live `mare.Session` snapshot of the opened initial session, if any."
           }
         },
         "required": [
-          "protocolVersion",
+          "protocol_version",
           "server",
           "capabilities"
         ],
@@ -674,6 +685,89 @@
               "callbacks"
             ]
           },
+          "ClientCapabilities": {
+            "type": "object",
+            "properties": {
+              "callbacks": {
+                "description": "host answers `callback.call` for contract callbacks, providers, tools, services, web, and renderers it registers",
+                "type": "boolean",
+                "default": false
+              },
+              "ui": {
+                "description": "host answers `ui.select` / `ui.input` / `ui.confirm` and shows `ui.notify`",
+                "type": "boolean",
+                "default": false
+              },
+              "approvals": {
+                "description": "host answers `approval.request` (tool calls and network hosts that need approval);\nprimary connection only",
+                "type": "boolean",
+                "default": false
+              },
+              "elicitation": {
+                "description": "host answers `mcp.elicitation` (MCP server elicitation requests); primary connection only",
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        }
+      },
+      "access": "peer_default"
+    },
+    "connection.set_capabilities": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SetCapabilitiesParams",
+        "type": "object",
+        "properties": {
+          "capabilities": {
+            "$ref": "#/methods/connection.set_capabilities/params/$defs/StrictClientCapabilities"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "capabilities"
+        ],
+        "$defs": {
+          "StrictClientCapabilities": {
+            "description": "Full capability snapshot for `connection.set_capabilities`: all four known capabilities\nare required booleans; unknown future capability keys are ignored (treated as false).",
+            "type": "object",
+            "properties": {
+              "callbacks": {
+                "type": "boolean"
+              },
+              "ui": {
+                "type": "boolean"
+              },
+              "approvals": {
+                "type": "boolean"
+              },
+              "elicitation": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "callbacks",
+              "ui",
+              "approvals",
+              "elicitation"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SetCapabilitiesResult",
+        "type": "object",
+        "properties": {
+          "capabilities": {
+            "$ref": "#/methods/connection.set_capabilities/result/$defs/ClientCapabilities"
+          }
+        },
+        "required": [
+          "capabilities"
+        ],
+        "$defs": {
           "ClientCapabilities": {
             "type": "object",
             "properties": {
@@ -806,7 +900,8 @@
             "type": "boolean",
             "default": false
           }
-        }
+        },
+        "additionalProperties": false
       },
       "result": {
         "type": "object"
@@ -831,6 +926,7 @@
             "additionalProperties": true
           }
         },
+        "additionalProperties": false,
         "required": [
           "values"
         ]
@@ -861,7 +957,8 @@
             },
             "default": null
           }
-        }
+        },
+        "additionalProperties": false
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1239,7 +1336,8 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "EmptyParams",
-        "type": "object"
+        "type": "object",
+        "additionalProperties": false
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1253,7 +1351,8 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "EmptyParams",
-        "type": "object"
+        "type": "object",
+        "additionalProperties": false
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1587,7 +1686,8 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "EmptyParams",
-        "type": "object"
+        "type": "object",
+        "additionalProperties": false
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1616,7 +1716,8 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "EmptyParams",
-        "type": "object"
+        "type": "object",
+        "additionalProperties": false
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1680,6 +1781,7 @@
             "type": "string"
           }
         },
+        "additionalProperties": false,
         "required": [
           "name"
         ]
@@ -1709,7 +1811,8 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "EmptyParams",
-        "type": "object"
+        "type": "object",
+        "additionalProperties": false
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1739,7 +1842,7 @@
               "type": "string"
             }
           },
-          "deliveryModes": {
+          "delivery_modes": {
             "description": "supported inbound message delivery modes (e.g. `trigger_turn`, `queue_only`)",
             "type": "array",
             "items": {
@@ -1770,13 +1873,13 @@
               "name": null,
               "pid": null,
               "cwd": null,
-              "sessionId": null
+              "session_id": null
             }
           },
           "text": {
             "type": "string"
           },
-          "queueOnly": {
+          "queue_only": {
             "description": "enqueue the message without waking an idle receiver",
             "type": "boolean",
             "default": false
@@ -1785,6 +1888,7 @@
             "description": "the sender's policy as it reports it (display only until identities can be verified)"
           }
         },
+        "additionalProperties": false,
         "required": [
           "text"
         ],
@@ -1816,7 +1920,7 @@
                 ],
                 "default": null
               },
-              "sessionId": {
+              "session_id": {
                 "type": [
                   "string",
                   "null"
@@ -1861,7 +1965,7 @@
               "null"
             ]
           },
-          "selectId": {
+          "select_id": {
             "type": "string"
           },
           "index": {
@@ -1880,7 +1984,7 @@
         },
         "additionalProperties": false,
         "required": [
-          "selectId",
+          "select_id",
           "index"
         ]
       },
@@ -1953,14 +2057,14 @@
                 "minimum": 1,
                 "maximum": 10000
               },
-              "supportsImages": {
+              "supports_images": {
                 "description": "This consumer can display image data. Does not alter native terminal capabilities.",
                 "type": [
                   "boolean",
                   "null"
                 ]
               },
-              "supportsArtifactImages": {
+              "supports_artifact_images": {
                 "description": "This consumer resolves output-backed image references through the same connection.",
                 "type": [
                   "boolean",
@@ -1980,7 +2084,7 @@
           "session_id": {
             "type": "string"
           },
-          "sessionEpoch": {
+          "session_epoch": {
             "type": "string"
           },
           "responder": {
@@ -1998,7 +2102,7 @@
         },
         "required": [
           "session_id",
-          "sessionEpoch",
+          "session_epoch",
           "responder",
           "takeover",
           "snapshot"
@@ -2029,7 +2133,7 @@
                   }
                 ]
               },
-              "editorConfig": {
+              "editor_config": {
                 "anyOf": [
                   {
                     "$ref": "#/methods/ui.attach/result/$defs/UiEditorConfigParams"
@@ -2039,13 +2143,13 @@
                   }
                 ]
               },
-              "editorHint": {
+              "editor_hint": {
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "editorState": {
+              "editor_state": {
                 "$ref": "#/methods/ui.attach/result/$defs/UiEditorStateParams"
               },
               "overlays": {
@@ -2062,7 +2166,7 @@
               }
             },
             "required": [
-              "editorState"
+              "editor_state"
             ]
           },
           "UiWidgetParams": {
@@ -2165,7 +2269,7 @@
                   "null"
                 ]
               },
-              "busyPlaceholder": {
+              "busy_placeholder": {
                 "type": [
                   "string",
                   "null"
@@ -2196,11 +2300,11 @@
                 "format": "uint",
                 "minimum": 0
               },
-              "shellMode": {
+              "shell_mode": {
                 "type": "boolean",
                 "default": false
               },
-              "imageMarkers": {
+              "image_markers": {
                 "type": "array",
                 "items": {
                   "type": "string"
@@ -2212,7 +2316,7 @@
                   "$ref": "#/methods/ui.attach/result/$defs/UiEditorAttachment"
                 }
               },
-              "externalEditorRunning": {
+              "external_editor_running": {
                 "type": "boolean",
                 "default": false
               },
@@ -2240,7 +2344,7 @@
                   "null"
                 ]
               },
-              "mimeType": {
+              "mime_type": {
                 "type": [
                   "string",
                   "null"
@@ -4121,7 +4225,7 @@
       "title": "UiSelectUpdateParams",
       "type": "object",
       "properties": {
-        "selectId": {
+        "select_id": {
           "type": "string"
         },
         "items": {
@@ -4138,7 +4242,7 @@
         }
       },
       "required": [
-        "selectId"
+        "select_id"
       ],
       "$defs": {
         "UiSelectItem": {
@@ -4215,12 +4319,12 @@
       "title": "UiSelectCloseParams",
       "type": "object",
       "properties": {
-        "selectId": {
+        "select_id": {
           "type": "string"
         }
       },
       "required": [
-        "selectId"
+        "select_id"
       ]
     },
     "ui.set_editor": {
@@ -4237,7 +4341,7 @@
         "text": {
           "type": "string"
         },
-        "keepDraft": {
+        "keep_draft": {
           "type": "boolean",
           "default": false
         },
@@ -4292,7 +4396,7 @@
             "null"
           ]
         },
-        "busyPlaceholder": {
+        "busy_placeholder": {
           "type": [
             "string",
             "null"
@@ -4437,11 +4541,11 @@
           "format": "uint",
           "minimum": 0
         },
-        "shellMode": {
+        "shell_mode": {
           "type": "boolean",
           "default": false
         },
-        "imageMarkers": {
+        "image_markers": {
           "type": "array",
           "items": {
             "type": "string"
@@ -4453,7 +4557,7 @@
             "$ref": "#/notifications/ui.editor_state/$defs/UiEditorAttachment"
           }
         },
-        "externalEditorRunning": {
+        "external_editor_running": {
           "type": "boolean",
           "default": false
         },
@@ -4481,7 +4585,7 @@
                 "null"
               ]
             },
-            "mimeType": {
+            "mime_type": {
               "type": [
                 "string",
                 "null"
@@ -4515,7 +4619,7 @@
       "title": "MarkdownPresentation",
       "type": "object",
       "properties": {
-        "documentId": {
+        "document_id": {
           "type": "string"
         },
         "source": {
@@ -4531,7 +4635,7 @@
           "format": "uint64",
           "minimum": 0
         },
-        "sessionId": {
+        "session_id": {
           "type": [
             "string",
             "null"
@@ -4551,7 +4655,7 @@
         "enhanced": {
           "type": "boolean"
         },
-        "supportsArtifactImages": {
+        "supports_artifact_images": {
           "type": "boolean"
         },
         "diagnostic": {
@@ -4563,20 +4667,20 @@
         "node": {
           "description": "Existing Node description. Image bytes become bounded canonical base64 `data`; no paths,\ncallbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend."
         },
-        "expandedNode": {
+        "expanded_node": {
           "description": "Same Markdown document with each enhanced fence followed by its complete source."
         }
       },
       "required": [
-        "documentId",
+        "document_id",
         "source",
         "revision",
         "generation",
         "pending",
         "enhanced",
-        "supportsArtifactImages",
+        "supports_artifact_images",
         "node",
-        "expandedNode"
+        "expanded_node"
       ]
     },
     "peer.message_status": {
@@ -4609,10 +4713,10 @@
       "title": "FsChangedNotification",
       "type": "object",
       "properties": {
-        "watchId": {
+        "watch_id": {
           "type": "string"
         },
-        "changedPaths": {
+        "changed_paths": {
           "type": "array",
           "items": {
             "type": "string"
@@ -4623,8 +4727,8 @@
         }
       },
       "required": [
-        "watchId",
-        "changedPaths"
+        "watch_id",
+        "changed_paths"
       ]
     }
   },
@@ -4755,14 +4859,14 @@
             "description": "\"tool\" or \"network\"",
             "type": "string"
           },
-          "approvalId": {
+          "approval_id": {
             "description": "unique approval lifecycle id (pairs with `approval/requested` and `approval/resolved`)",
             "type": [
               "string",
               "null"
             ]
           },
-          "callId": {
+          "call_id": {
             "description": "tool call id (kind = tool)",
             "type": [
               "string",
@@ -4811,7 +4915,7 @@
               "null"
             ]
           },
-          "sideEffect": {
+          "side_effect": {
             "description": "\"read\" | \"write\" | \"external\"",
             "type": [
               "string",
@@ -4823,10 +4927,10 @@
             "type": "boolean",
             "default": false
           },
-          "proposedAmendment": {
-            "description": "a rule the policy proposes for `allowAmend` (opaque to core)"
+          "proposed_amendment": {
+            "description": "a rule the policy proposes for `allow_amend` (opaque to core)"
           },
-          "requestedPermissions": {
+          "requested_permissions": {
             "description": "Explicit permission increment requested by this tool call (read/write paths, network hosts).",
             "anyOf": [
               {
@@ -4928,7 +5032,7 @@
             "$ref": "#/callbacks/approval.request/result/$defs/PermissionGrantScope"
           },
           "amendment": {
-            "description": "with `allowAmend`: the rule to persist (opaque to core)"
+            "description": "with `allow_amend`: the rule to persist (opaque to core)"
           },
           "reason": {
             "description": "shown to the model when denied",
@@ -5022,7 +5126,7 @@
           "server": {
             "type": "string"
           },
-          "requestId": true,
+          "request_id": true,
           "mode": {
             "type": [
               "string",
@@ -5033,14 +5137,14 @@
             "type": "string",
             "default": ""
           },
-          "requestedSchema": true,
+          "requested_schema": true,
           "url": {
             "type": [
               "string",
               "null"
             ]
           },
-          "elicitationId": {
+          "elicitation_id": {
             "type": [
               "string",
               "null"
@@ -5090,7 +5194,7 @@
               "null"
             ]
           },
-          "selectId": {
+          "select_id": {
             "type": [
               "string",
               "null"
@@ -5100,7 +5204,7 @@
             "type": "string",
             "default": ""
           },
-          "titleRight": true,
+          "title_right": true,
           "body": {
             "description": "Explanatory lines shown above the options (strings or wire `Node` objects).",
             "type": "array",
@@ -5157,7 +5261,7 @@
               "null"
             ]
           },
-          "hasHighlight": {
+          "has_highlight": {
             "type": [
               "boolean",
               "null"
@@ -5499,7 +5603,7 @@
                   "$ref": "#/callbacks/ui.questions/params/$defs/UiQuestionOption"
                 }
               },
-              "multiSelect": {
+              "multi_select": {
                 "type": [
                   "boolean",
                   "null"

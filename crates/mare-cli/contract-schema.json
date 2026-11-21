@@ -25,6 +25,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "type": "object",
@@ -123,21 +126,14 @@
         "effort": {
           "type": "string"
         },
-        "expected_session": {
-          "additionalProperties": false,
-          "properties": {
-            "session_epoch": {
-              "type": "string"
-            },
-            "session_id": {
-              "type": "string"
-            }
+        "tools": {
+          "items": {
+            "type": [
+              "string",
+              "object"
+            ]
           },
-          "required": [
-            "session_id",
-            "session_epoch"
-          ],
-          "type": "object"
+          "type": "array"
         },
         "output_schema": {
           "type": "object"
@@ -148,16 +144,10 @@
         "system": {
           "type": "string"
         },
-        "tools": {
-          "items": {
-            "type": [
-              "string",
-              "object"
-            ]
-          },
-          "type": "array"
-        },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -189,6 +179,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -209,6 +202,9 @@
       "additionalProperties": false,
       "properties": {
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -286,6 +282,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "type": "object",
@@ -318,6 +317,9 @@
       "additionalProperties": false,
       "properties": {
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -411,21 +413,12 @@
         "effort": {
           "type": "string"
         },
-        "expected_session": {
-          "additionalProperties": false,
-          "properties": {
-            "session_epoch": {
-              "type": "string"
-            },
-            "session_id": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "session_id",
-            "session_epoch"
+        "when_busy": {
+          "enum": [
+            "queue",
+            "reject"
           ],
-          "type": "object"
+          "type": "string"
         },
         "input": {
           "items": {
@@ -502,14 +495,10 @@
           },
           "type": "array"
         },
-        "when_busy": {
-          "enum": [
-            "queue",
-            "reject"
-          ],
+        "session_id": {
           "type": "string"
         },
-        "session_id": {
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -615,6 +604,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -710,6 +702,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -795,6 +790,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -946,6 +944,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -973,6 +974,9 @@
           "type": "integer"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -1039,6 +1043,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "type": "object",
@@ -1092,6 +1099,9 @@
       "properties": {
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -1142,6 +1152,9 @@
           "type": "integer"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -1195,6 +1208,9 @@
       "properties": {
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -1244,6 +1260,9 @@
           "type": "integer"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -1609,6 +1628,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "type": "object",
@@ -1896,6 +1918,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -1925,6 +1950,9 @@
           "type": "boolean"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -1956,6 +1984,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -2063,6 +2094,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -2103,6 +2137,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -2616,6 +2653,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -2649,6 +2689,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -3251,6 +3294,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -3879,6 +3925,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -3929,6 +3978,9 @@
     "params": {
       "additionalProperties": false,
       "properties": {
+        "expected_epoch": {
+          "type": "string"
+        },
         "session_id": {
           "type": "string"
         }
@@ -4007,6 +4059,10 @@
           "description": "On-disk JSONL file path when saved.",
           "type": "string"
         },
+        "session_epoch": {
+          "description": "In-memory session epoch when loaded.",
+          "type": "string"
+        },
         "session_id": {
           "description": "Unique session id.",
           "type": "string"
@@ -4026,12 +4082,13 @@
       },
       "required": [
         "session_id",
+        "session_epoch",
         "cwd",
         "loaded",
         "created_at",
         "updated_at"
       ],
-      "title": "mare.Session",
+      "title": "mare.LiveSession",
       "type": "object"
     }
   },
@@ -4063,10 +4120,7 @@
         "before_item_id": {
           "type": "string"
         },
-        "effort": {
-          "type": "string"
-        },
-        "model": {
+        "expected_epoch": {
           "type": "string"
         },
         "name": {
@@ -4079,9 +4133,6 @@
           "type": "string"
         },
         "subscribe": {
-          "type": "boolean"
-        },
-        "switch": {
           "type": "boolean"
         }
       },
@@ -4133,6 +4184,10 @@
           "description": "On-disk JSONL file path when saved.",
           "type": "string"
         },
+        "session_epoch": {
+          "description": "In-memory session epoch when loaded.",
+          "type": "string"
+        },
         "session_id": {
           "description": "Unique session id.",
           "type": "string"
@@ -4152,12 +4207,13 @@
       },
       "required": [
         "session_id",
+        "session_epoch",
         "cwd",
         "loaded",
         "created_at",
         "updated_at"
       ],
-      "title": "mare.Session",
+      "title": "mare.LiveSession",
       "type": "object"
     }
   },
@@ -4216,6 +4272,10 @@
         },
         "path": {
           "description": "On-disk JSONL file path when saved.",
+          "type": "string"
+        },
+        "session_epoch": {
+          "description": "In-memory session epoch when loaded.",
           "type": "string"
         },
         "session_id": {
@@ -4350,6 +4410,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -4447,6 +4510,10 @@
                 "description": "On-disk JSONL file path when saved.",
                 "type": "string"
               },
+              "session_epoch": {
+                "description": "In-memory session epoch when loaded.",
+                "type": "string"
+              },
               "session_id": {
                 "description": "Unique session id.",
                 "type": "string"
@@ -4513,6 +4580,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "type": "object",
@@ -4556,6 +4626,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -4639,6 +4712,10 @@
           "description": "On-disk JSONL file path when saved.",
           "type": "string"
         },
+        "session_epoch": {
+          "description": "In-memory session epoch when loaded.",
+          "type": "string"
+        },
         "session_id": {
           "description": "Unique session id.",
           "type": "string"
@@ -4658,12 +4735,13 @@
       },
       "required": [
         "session_id",
+        "session_epoch",
         "cwd",
         "loaded",
         "created_at",
         "updated_at"
       ],
-      "title": "mare.Session",
+      "title": "mare.LiveSession",
       "type": "object"
     }
   },
@@ -4673,6 +4751,9 @@
       "additionalProperties": false,
       "properties": {
         "before_item_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         },
         "restore_files": {
@@ -4730,6 +4811,10 @@
           "description": "On-disk JSONL file path when saved.",
           "type": "string"
         },
+        "session_epoch": {
+          "description": "In-memory session epoch when loaded.",
+          "type": "string"
+        },
         "session_id": {
           "description": "Unique session id.",
           "type": "string"
@@ -4749,12 +4834,13 @@
       },
       "required": [
         "session_id",
+        "session_epoch",
         "cwd",
         "loaded",
         "created_at",
         "updated_at"
       ],
-      "title": "mare.Session",
+      "title": "mare.LiveSession",
       "type": "object"
     }
   },
@@ -5213,6 +5299,9 @@
         "effort": {
           "type": "string"
         },
+        "expected_epoch": {
+          "type": "string"
+        },
         "model": {
           "type": "string"
         },
@@ -5272,6 +5361,10 @@
         },
         "path": {
           "description": "On-disk JSONL file path when saved.",
+          "type": "string"
+        },
+        "session_epoch": {
+          "description": "In-memory session epoch when loaded.",
           "type": "string"
         },
         "session_id": {
@@ -5538,6 +5631,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -5589,6 +5685,10 @@
           "description": "On-disk JSONL file path when saved.",
           "type": "string"
         },
+        "session_epoch": {
+          "description": "In-memory session epoch when loaded.",
+          "type": "string"
+        },
         "session_id": {
           "description": "Unique session id.",
           "type": "string"
@@ -5608,12 +5708,13 @@
       },
       "required": [
         "session_id",
+        "session_epoch",
         "cwd",
         "loaded",
         "created_at",
         "updated_at"
       ],
-      "title": "mare.Session",
+      "title": "mare.LiveSession",
       "type": "object"
     }
   },
@@ -5626,6 +5727,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -5700,6 +5804,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -5742,6 +5849,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -5841,6 +5951,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -5864,6 +5977,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -5938,6 +6054,9 @@
           "type": "integer"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -6083,6 +6202,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -6156,6 +6278,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -6183,6 +6308,9 @@
           "type": "integer"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -6252,6 +6380,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -6383,6 +6514,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "type": "object",
@@ -6463,6 +6597,9 @@
       "additionalProperties": false,
       "properties": {
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -6590,6 +6727,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -6708,6 +6848,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -6756,6 +6899,9 @@
           "type": "integer"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -6864,6 +7010,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -7504,6 +7653,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "type": "object",
@@ -7551,6 +7703,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -7579,6 +7734,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -7616,6 +7774,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -7640,6 +7801,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -7848,6 +8012,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -7947,6 +8114,9 @@
           "type": "object"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -8128,6 +8298,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -8221,6 +8394,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "type": "object",
@@ -8266,6 +8442,9 @@
           "type": "string"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -8331,6 +8510,9 @@
           "type": "array"
         },
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },
@@ -8455,6 +8637,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
         }
       },
       "required": [
@@ -8532,6 +8717,9 @@
       "additionalProperties": false,
       "properties": {
         "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
           "type": "string"
         }
       },

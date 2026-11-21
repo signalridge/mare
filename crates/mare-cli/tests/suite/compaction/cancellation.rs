@@ -61,7 +61,7 @@ fn cancellation_case(summarize_only: bool) {
         ("MARE_FAUX_SCRIPT".to_owned(), script.to_string_lossy().into_owned()),
     ]);
     let mut rpc = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, home.path());
-    rpc.call("initialize", json!({}));
+    rpc.call("initialize", json!({"protocol_version": "3.0"}));
     rpc.call("events.subscribe", json!({ "include": ["probe/summary-started"] }));
     let session = rpc.call("session.create", json!({}));
     let session_id = session["session_id"].as_str().unwrap().to_owned();

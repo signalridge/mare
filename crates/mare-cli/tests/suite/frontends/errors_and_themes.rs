@@ -148,7 +148,8 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
         assert!(!error.to_string().contains("s3cret"), "{label}: {error}");
     };
 
-    let initialized = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let initialized =
+        client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
     let session = initialized["session_id"].as_str().unwrap().to_string();
     let listed = client
         .call("services.list", json!({}))
@@ -317,7 +318,8 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
         root.path(),
     );
 
-    let initialized = client.call("initialize", json!({ "client": { "name": "themes-rpc" } }));
+    let initialized =
+        client.call("initialize", json!({ "protocol_version": "3.0", "client": { "name": "themes-rpc" } }));
     client.call("events.subscribe", json!({ "include": ["theme/changed"] }));
     assert!(
         initialized["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "theme.select"),
@@ -344,7 +346,7 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
 
     {
         let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
-        let init = peer.call("initialize", json!({ "protocolVersion": initialized["protocolVersion"] }));
+        let init = peer.call("initialize", json!({ "protocol_version": initialized["protocol_version"] }));
         assert!(init.get("error").is_none(), "{init}");
         let logout = peer.call("llm.logout", json!({ "provider": "x" }));
         assert!(logout["error"]["message"].as_str().is_some_and(|m| m.contains("not allowed")), "{logout}");
@@ -369,7 +371,7 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
 
     {
         let mut peer2 = crate::common::rpc::PeerClient::connect(&home, client.pid());
-        let init = peer2.call("initialize", json!({ "protocolVersion": initialized["protocolVersion"] }));
+        let init = peer2.call("initialize", json!({ "protocol_version": initialized["protocol_version"] }));
         assert!(init.get("error").is_none(), "{init}");
         let reg = peer2.call("theme.register", json!({ "definition": { "name": "peer-owned", "palette": {} } }));
         assert!(reg.get("error").is_none(), "{reg}");

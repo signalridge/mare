@@ -422,7 +422,7 @@ async fn proc_service_rpc_isolation_exec_ctx_and_validation_errors() {
             let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
-            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {"callbacks": true}})).await;
+            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"protocol_version": "3.0", "capabilities": {"callbacks": true}})).await;
             assert!(init.get("error").is_none(), "{init}");
 
             let svc_call = call_rpc(

@@ -39,7 +39,7 @@ fn b4_client() -> (crate::common::rpc::RpcClient, tempfile::TempDir) {
         }
         false
     }));
-    client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
     (client, root)
 }
 
@@ -174,7 +174,7 @@ fn rpc_declared_contract_replacement_missing_a_required_method_keeps_the_old_ser
         }
         false
     }));
-    client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
     let methods = ["get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits", "quota_lines"];
     let full: serde_json::Map<String, Value> = methods.iter().map(|&m| (m.to_string(), json!({}))).collect();
     client.call("services.register", json!({ "name": "usage", "methods": full }));
@@ -242,7 +242,7 @@ fn rpc_rate_limits_are_pushed_with_usage_changed() {
         ("OPENAI_API_KEY".to_string(), "test-openai".to_string()),
     ]);
     let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo"], &env, root.path());
-    let init = client.call("initialize", json!({}));
+    let init = client.call("initialize", json!({"protocol_version": "3.0"}));
     let session = init["session_id"].as_str().expect("session_id").to_string();
     client.call("events.subscribe", json!({ "include": ["usage/changed"] }));
     let p = client.call("agent.prompt", json!({ "session_id": session, "input": "rate limit headers" }));
@@ -297,7 +297,8 @@ fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
         }
         false
     }));
-    let initialized = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let initialized =
+        client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
     let session = initialized["session_id"].as_str().expect("session_id").to_string();
     client.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }));
     client.call("events.subscribe", json!({ "include": ["queue/changed", "turn/completed"] }));
@@ -338,7 +339,7 @@ fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
     let follow_id = items[1]["input_id"].as_str().unwrap().to_string();
 
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
-    peer.call("initialize", json!({ "protocolVersion": initialized["protocolVersion"] }));
+    peer.call("initialize", json!({ "protocol_version": initialized["protocol_version"] }));
     let peer_list = peer.call("agent.list_queue", json!({ "session_id": session }));
     assert_eq!(peer_list["result"]["data"].as_array().map(Vec::len), Some(2), "{peer_list}");
     let denied_remove = peer.call("agent.delete_queued", json!({ "session_id": session, "input_id": follow_id }));
@@ -384,7 +385,7 @@ fn status_get_uses_contract_validation_and_peer_default() {
     ]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--yolo", "--model", "faux/echo"], &env, root.path());
-    let init = client.call("initialize", json!({}));
+    let init = client.call("initialize", json!({"protocol_version": "3.0"}));
     assert!(
         init["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "status.get"),
         "primary initialize missing status.get: {init}"
@@ -396,7 +397,7 @@ fn status_get_uses_contract_validation_and_peer_default() {
     assert_eq!(err["data"]["code"], json!("invalid_arguments"), "unexpected param must fail contract schema: {err}");
 
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
-    let peer_init = peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    let peer_init = peer.call("initialize", json!({ "protocol_version": init["protocol_version"] }));
     assert!(
         peer_init["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "status.get"),
         "peer initialize must advertise default status.get: {peer_init}"
@@ -463,7 +464,7 @@ fn rpc_wire_error_preserves_inactive_ctx_and_cordis_inactive_effect() {
     ]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
-    client.call("initialize", json!({}));
+    client.call("initialize", json!({"protocol_version": "3.0"}));
     client.call("wire-inactive.cordis", json!({}));
     std::fs::remove_file(home.join("config/plugins/wire_inactive_victim.lua")).unwrap();
     client.call("commands.run", json!({ "line": "/reload" }));

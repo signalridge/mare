@@ -36,7 +36,7 @@ pub struct CallbackUpdateParams {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderModelCost {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<f64>,
@@ -49,7 +49,7 @@ pub struct ProviderModelCost {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderModelSpec {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,7 +69,7 @@ pub struct ProviderModelSpec {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderRegisterParams {
     pub name: String,
     #[serde(default)]
@@ -79,7 +79,7 @@ pub struct ProviderRegisterParams {
     pub replace: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<crate::RegistrationScopeKind>,
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }
 

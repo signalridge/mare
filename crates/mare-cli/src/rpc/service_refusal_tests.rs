@@ -27,7 +27,9 @@ async fn a_refused_service_registration_leaves_nothing_on_the_connection() {
             let mut a = TestRpc::connect(host.clone());
             let mut b = TestRpc::connect(host.clone());
             for conn in [&mut a, &mut b] {
-                let init = conn.call_id(1, "initialize", json!({"capabilities":{"callbacks":true}})).await;
+                let init = conn
+                    .call_id(1, "initialize", json!({"protocol_version": "3.0", "capabilities":{"callbacks":true}}))
+                    .await;
                 assert!(init.get("error").is_none(), "{init}");
             }
             let forward = json!({

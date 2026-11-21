@@ -55,6 +55,7 @@ async fn setup_c9_rpc(
             "id": 1,
             "method": "initialize",
             "params": {
+                "protocol_version": "3.0",
                 "capabilities": { "ui": ui_cap, "hooks": true }
             }
         }),
@@ -199,7 +200,7 @@ async fn c9_4_and_5_ui_attach_recovers_shell_takes_over_components_and_detaches_
             let task2 = tokio::task::spawn_local(serve_manager(rpc.clone(), sr2, sw2, true, None, std::future::pending()));
             let (cr2, mut cw2) = tokio::io::split(client2);
             let mut cr2 = BufReader::new(cr2);
-            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"ui":false}}})).await;
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{"ui":false}}})).await;
             assert!(read_reply(&mut cr2, 1).await.get("error").is_none());
 
             // Reject invalid takeover name.
@@ -216,7 +217,7 @@ async fn c9_4_and_5_ui_attach_recovers_shell_takes_over_components_and_detaches_
                         "session_id": sid,
                         "responder": true,
                         "takeover": ["working", "widget:*", "editor"],
-                        "viewport": { "width": 120, "height": 42, "supportsImages": true }
+                        "viewport": { "width": 120, "height": 42, "supports_images": true }
                     }
                 }),
             )
@@ -228,8 +229,8 @@ async fn c9_4_and_5_ui_attach_recovers_shell_takes_over_components_and_detaches_
             let snap = &attached["result"]["snapshot"];
             assert_eq!(snap["widgets"][0]["id"], "w_persist", "{snap}");
             assert_eq!(snap["widgets"][0]["node"]["spans"][0], "saved widget", "{snap}");
-            assert_eq!(snap["editorHint"], "draft hint", "{snap}");
-            assert_eq!(snap["editorConfig"]["prompt"], ">>", "{snap}");
+            assert_eq!(snap["editor_hint"], "draft hint", "{snap}");
+            assert_eq!(snap["editor_config"]["prompt"], ">>", "{snap}");
             assert_eq!(snap["working"]["label"], "thinking", "{snap}");
 
             // Triggering working/widget now emits `ui.component.update` to taking-over conn2, not conn1.
@@ -267,7 +268,7 @@ async fn c9_4_and_5_ui_attach_recovers_shell_takes_over_components_and_detaches_
             let ptask = tokio::task::spawn_local(serve_manager(rpc.clone(), psr, psw, false, Some(1234), std::future::pending()));
             let (pcr, mut pcw) = tokio::io::split(p_cli);
             let mut pcr = BufReader::new(pcr);
-            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{}}})).await;
             assert!(read_reply(&mut pcr, 1).await.get("error").is_none());
             rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}})).await;
             let perr = read_reply(&mut pcr, 2).await;
@@ -534,7 +535,7 @@ async fn tdd_peer_cannot_bypass_primary_via_ui_or_keymap() {
             let (pcr, mut pcw) = tokio::io::split(p_cli);
             let mut pcr = BufReader::new(pcr);
 
-            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}))
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{}}}))
                 .await;
             assert!(read_reply(&mut pcr, 1).await.get("error").is_none());
 
@@ -705,7 +706,7 @@ async fn tdd_responder_false_takeover_receives_updates_without_double_delivery()
             let task2 = tokio::task::spawn_local(serve_manager(rpc.clone(), sr2, sw2, true, None, std::future::pending()));
             let (cr2, mut cw2) = tokio::io::split(c2);
             let mut cr2 = BufReader::new(cr2);
-            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"ui":false}}})).await;
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{"ui":false}}})).await;
             assert!(read_reply(&mut cr2, 1).await.get("error").is_none());
 
             rpc_send(
@@ -775,7 +776,7 @@ async fn tdd_ui_detach_preserves_approvals_and_session_close_cancels_ui_and_exte
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"ui":true,"approvals":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{"ui":true,"approvals":true}}}),
             )
             .await;
             assert!(read_reply(&mut cr, 1).await.get("error").is_none());
@@ -871,7 +872,7 @@ async fn c9_legacy_unknown_fields_are_rejected_without_default_session_fallback(
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"ui":false}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{"ui":false}}}),
             )
             .await;
             assert!(read_reply(&mut cr, 1).await.get("error").is_none());

@@ -96,7 +96,7 @@ pub(super) fn spawn_peer_rpc_fixture_with_allow(
     env.insert("MARE_HOME".into(), home.path().display().to_string());
     env.insert("MARE_FAUX_SCRIPT".into(), script.display().to_string());
     let mut rpc = crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--model", "faux/echo"], &env, home.path());
-    let init = rpc.call("initialize", json!({}));
+    let init = rpc.call("initialize", json!({"protocol_version": "3.0"}));
     let session_id = init["session_id"]
         .as_str()
         .or_else(|| init["sessionId"].as_str())
@@ -131,13 +131,23 @@ fn subscribe_with_last_seq_replays_the_missed_events_byte_for_byte_then_goes_liv
 
     let (_home, mut rpc, session_id, sock) = spawn_peer_rpc_fixture(&["one", "two", "three"]);
     let (mut live_r, mut live_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut live_r, &mut live_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut live_r, &mut live_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let (r_live_sub, _) =
         peer_raw_call(&mut live_r, &mut live_w, 2, "events.subscribe", json!({ "session_id": session_id }));
     assert!(r_live_sub.get("error").is_none(), "{r_live_sub}");
 
     let (mut p1_r, mut p1_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut p1_r, &mut p1_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p1_r, &mut p1_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     assert!(
         peer_raw_call(&mut p1_r, &mut p1_w, 2, "events.subscribe", json!({ "session_id": session_id }))
             .0
@@ -163,7 +173,12 @@ fn subscribe_with_last_seq_replays_the_missed_events_byte_for_byte_then_goes_liv
 
     // Reconnect and resume from `last_seq = seq_n`.
     let (mut p2_r, mut p2_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let (sub_reply, pre) = peer_raw_call(
         &mut p2_r,
         &mut p2_w,
@@ -202,7 +217,12 @@ fn last_seq_equal_to_the_tail_goes_live_without_replay() {
 
     let (_home, mut rpc, session_id, sock) = spawn_peer_rpc_fixture(&["one", "two"]);
     let (mut p1_r, mut p1_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut p1_r, &mut p1_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p1_r, &mut p1_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let _ = peer_raw_call(&mut p1_r, &mut p1_w, 2, "events.subscribe", json!({ "session_id": session_id }));
     assert!(rpc_prompt_wait(&mut rpc, &session_id, "one").get("error").is_none());
     let (epoch, tail_seq) = read_raw_until_idle(&mut p1_r);
@@ -210,7 +230,12 @@ fn last_seq_equal_to_the_tail_goes_live_without_replay() {
 
     // Re-subscribe cleanly at `tail_seq`: mode must be "live", zero replay, zero lagged.
     let (mut p2_r, mut p2_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let (sub_reply, pre) = peer_raw_call(
         &mut p2_r,
         &mut p2_w,
@@ -239,7 +264,12 @@ fn last_seq_beyond_the_tail_or_another_epoch_needs_a_baseline() {
 
     let (_home, mut rpc, session_id, sock) = spawn_peer_rpc_fixture(&["one", "two", "three"]);
     let (mut p1_r, mut p1_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut p1_r, &mut p1_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p1_r, &mut p1_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let _ = peer_raw_call(&mut p1_r, &mut p1_w, 2, "events.subscribe", json!({ "session_id": session_id }));
     assert!(rpc_prompt_wait(&mut rpc, &session_id, "one").get("error").is_none());
     let (epoch, tail_seq) = read_raw_until_idle(&mut p1_r);
@@ -247,7 +277,12 @@ fn last_seq_beyond_the_tail_or_another_epoch_needs_a_baseline() {
 
     // Case 1: last_seq beyond the tail -> mode = "baseline" + `snapshot`, then live.
     let (mut p2_r, mut p2_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let (sub_beyond, pre_beyond) = peer_raw_call(
         &mut p2_r,
         &mut p2_w,
@@ -278,7 +313,12 @@ fn last_seq_beyond_the_tail_or_another_epoch_needs_a_baseline() {
 
     // Case 2: mismatched session_epoch -> mode = "baseline" + `snapshot`.
     let (mut p3_r, mut p3_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut p3_r, &mut p3_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p3_r, &mut p3_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let (sub_epoch, pre_epoch) = peer_raw_call(
         &mut p3_r,
         &mut p3_w,
@@ -300,7 +340,12 @@ fn last_seq_beyond_the_tail_or_another_epoch_needs_a_baseline() {
 
     // Case 3: missing `last_seq` on a non-empty log -> mode = "baseline" + `snapshot`.
     let (mut p4_r, mut p4_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut p4_r, &mut p4_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p4_r, &mut p4_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let (sub_missing, pre_missing) =
         peer_raw_call(&mut p4_r, &mut p4_w, 2, "events.subscribe", json!({ "session_id": session_id }));
     assert!(pre_missing.is_empty(), "baseline missing last_seq must not pre-deliver: {pre_missing:?}");
@@ -329,7 +374,7 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
     env.insert("MARE_HOME".into(), home.path().display().to_string());
     env.insert("MARE_FAUX_SCRIPT".into(), script.display().to_string());
     let mut rpc = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env, home.path());
-    let _ = rpc.call("initialize", json!({}));
+    let _ = rpc.call("initialize", json!({"protocol_version": "3.0"}));
 
     // 1. Default `session.create {}` subscribes the connection.
     let s1 = rpc.call("session.create", json!({}));
@@ -409,7 +454,7 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
 
     std::fs::write(&script, json!([{ "text": "resumed opt out" }]).to_string()).unwrap();
     let mut rpc2 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env, home.path());
-    let _ = rpc2.call("initialize", json!({}));
+    let _ = rpc2.call("initialize", json!({"protocol_version": "3.0"}));
     let res_opt = rpc2.call("session.load", json!({ "session_id": f_id, "subscribe": false }));
     assert_eq!(res_opt["session_id"].as_str(), Some(f_id.as_str()), "{res_opt}");
     rpc2.events.clear();
@@ -432,7 +477,9 @@ fn multi_session_subscription_and_replace_keep_sessions_isolated() {
 
     let (_home, mut rpc, s1_id, sock) = spawn_peer_rpc_fixture(&["one", "two", "three"]);
     let (mut pr, mut pw) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({"protocol_version": "3.0"})).0.get("error").is_none()
+    );
 
     // Subscribe to s1, then run turn 1 in s1.
     let (sub_s1, _) = peer_raw_call(&mut pr, &mut pw, 2, "events.subscribe", json!({ "session_id": s1_id }));
@@ -496,7 +543,9 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     //    and omitting `session_id` targets the currently open session rather than initialize's stale id.
     let (_home, mut rpc, s1_id, sock) = spawn_peer_rpc_fixture(&["one", "two"]);
     let (mut pr, mut pw) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({"protocol_version": "3.0"})).0.get("error").is_none()
+    );
 
     assert!(rpc_prompt_wait(&mut rpc, &s1_id, "one").get("error").is_none());
     let s2 = rpc.call("session.create", json!({}));
@@ -529,7 +578,12 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     // 2. Peer with `allow = { "events" }` receives initial stream passively, while `events.subscribe` is denied.
     let (_home2, mut rpc2, s2_id, sock2) = spawn_peer_rpc_fixture_with_allow(&["passive"], r#"{ "events" }"#);
     let (mut p2_r, mut p2_w) = wait_for_peer_raw(&sock2);
-    assert!(peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let (sub_denied, _) = peer_raw_call(&mut p2_r, &mut p2_w, 2, "events.subscribe", json!({}));
     assert!(sub_denied.get("error").is_some(), "allow = events must not grant events.subscribe: {sub_denied}");
     assert!(rpc_prompt_wait(&mut rpc2, &s2_id, "passive").get("error").is_none());
@@ -541,7 +595,12 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     // 3. Peer with no grants (`allow = {}`) cannot call `events.subscribe`.
     let (_home3, mut rpc3, _s3, sock3) = spawn_peer_rpc_fixture_with_allow(&[], r#"{}"#);
     let (mut p3_r, mut p3_w) = wait_for_peer_raw(&sock3);
-    assert!(peer_raw_call(&mut p3_r, &mut p3_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p3_r, &mut p3_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let (denied3, _) = peer_raw_call(&mut p3_r, &mut p3_w, 2, "events.subscribe", json!({}));
     assert!(denied3.get("error").is_some(), "ungranted peer must be rejected: {denied3}");
     let _ = rpc3.call("shutdown", json!({}));
@@ -556,7 +615,7 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     env4.insert("MARE_HOME".into(), home4.path().display().to_string());
     env4.insert("MARE_FAUX_SCRIPT".into(), script4.display().to_string());
     let mut rpc4 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env4, home4.path());
-    let _ = rpc4.call("initialize", json!({}));
+    let _ = rpc4.call("initialize", json!({"protocol_version": "3.0"}));
     let _ = rpc4.call("session.create", json!({ "subscribe": false }));
     let _ = rpc4.call("events.subscribe", json!({ "include": ["turn/completed"] }));
     let s_next = rpc4.call("session.create", json!({}));
@@ -628,12 +687,17 @@ fn rpc_narrow_include_then_widen_and_inflight_concurrent_replay() {
         &env,
         home.path(),
     );
-    let init = rpc.call("initialize", json!({ "capabilities": { "approvals": true } }));
+    let init = rpc.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "approvals": true } }));
     let s1_id = init["session_id"].as_str().unwrap().to_string();
     let sock = home.path().join("state/peers").join(format!("{}.sock", rpc.pid()));
 
     let (mut live_r, mut live_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut live_r, &mut live_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut live_r, &mut live_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     assert!(
         peer_raw_call(&mut live_r, &mut live_w, 2, "events.subscribe", json!({ "session_id": s1_id }))
             .0
@@ -684,7 +748,9 @@ fn rpc_narrow_include_then_widen_and_inflight_concurrent_replay() {
         rpc.dispatch(msg);
     };
     let (mut pr, mut pw) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({"protocol_version": "3.0"})).0.get("error").is_none()
+    );
     let (sub_mid, pre_mid) = peer_raw_call(
         &mut pr,
         &mut pw,
@@ -758,7 +824,12 @@ fn a_reconnecting_client_rebuilds_the_same_prefix_as_a_live_client() {
 
     let (_home, mut rpc, session_id, sock) = spawn_peer_rpc_fixture(&["one", "two", "three"]);
     let (mut live_r, mut live_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut live_r, &mut live_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut live_r, &mut live_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     assert!(
         peer_raw_call(&mut live_r, &mut live_w, 2, "events.subscribe", json!({ "session_id": session_id }))
             .0
@@ -775,7 +846,12 @@ fn a_reconnecting_client_rebuilds_the_same_prefix_as_a_live_client() {
     // Reconnecting client subscribes without prior seq -> gets mode = "baseline" and `snapshot`
     // immediately after the subscribe reply.
     let (mut rc_r, mut rc_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut rc_r, &mut rc_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut rc_r, &mut rc_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let (sub_res, pre) =
         peer_raw_call(&mut rc_r, &mut rc_w, 2, "events.subscribe", json!({ "session_id": session_id }));
     assert!(pre.is_empty(), "snapshot must not precede subscribe reply: {pre:?}");
@@ -865,14 +941,21 @@ fn baseline_is_stale_after_an_epoch_change_or_idle_expiry() {
 
     let (_home, mut rpc, session_id, sock) = spawn_peer_rpc_fixture(&["one", "two"]);
     let (mut p_r, mut p_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut p_r, &mut p_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p_r, &mut p_w, 1, "initialize", json!({"protocol_version": "3.0"})).0.get("error").is_none()
+    );
     let (sub1, _) = peer_raw_call(&mut p_r, &mut p_w, 2, "events.subscribe", json!({ "session_id": session_id }));
     assert!(sub1.get("error").is_none(), "{sub1}");
     let _ = rpc_prompt_wait(&mut rpc, &session_id, "one");
 
     // New subscriber gets a baseline with baseline_id.
     let (mut c1_r, mut c1_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut c1_r, &mut c1_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut c1_r, &mut c1_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let (sub_b1, _) = peer_raw_call(&mut c1_r, &mut c1_w, 2, "events.subscribe", json!({ "session_id": session_id }));
     assert_eq!(sub_b1["result"]["mode"], "baseline", "{sub_b1}");
     let mut line = String::new();
@@ -936,7 +1019,9 @@ fn baseline_read_is_denied_to_ungranted_peer_and_isolated_between_granted_peers(
         spawn_peer_rpc_fixture_with_allow(&["one"], r#"{ "events*", "events.subscribe" }"#);
 
     let (mut pr, mut pw) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({"protocol_version": "3.0"})).0.get("error").is_none()
+    );
     let (denied, _) =
         peer_raw_call(&mut pr, &mut pw, 2, "baseline.read", json!({ "baseline_id": "any", "part": "entries" }));
     assert!(denied.get("error").is_some(), "ungranted peer must be denied baseline.read: {denied}");
@@ -948,8 +1033,18 @@ fn baseline_read_is_denied_to_ungranted_peer_and_isolated_between_granted_peers(
     let (_home2, mut rpc2, s2_id, sock2) = spawn_peer_rpc_fixture(&["one"]);
     let (mut p1_r, mut p1_w) = wait_for_peer_raw(&sock2);
     let (mut p2_r, mut p2_w) = wait_for_peer_raw(&sock2);
-    assert!(peer_raw_call(&mut p1_r, &mut p1_w, 1, "initialize", json!({})).0.get("error").is_none());
-    assert!(peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p1_r, &mut p1_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
+    assert!(
+        peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let (sub1, _) = peer_raw_call(&mut p1_r, &mut p1_w, 2, "events.subscribe", json!({ "session_id": s2_id }));
     assert_eq!(sub1["result"]["mode"], "baseline", "{sub1}");
     let mut line = String::new();

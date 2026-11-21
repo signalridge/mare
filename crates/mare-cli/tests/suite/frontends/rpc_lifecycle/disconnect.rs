@@ -26,7 +26,7 @@ fn rpc_lost_output_aborts_an_active_primary_turn() {
     let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let output = child.0.stdout.take().unwrap();
     let mut c = RpcClient::new(BufReader::new(output), child.0.stdin.take().unwrap());
-    let init = c.call_raw("initialize", json!({}), |_| json!(null));
+    let init = c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.call_raw("events.subscribe", json!({"include":["item/delta"]}), |_| json!(null));
     c.request("agent.prompt", json!({"session_id":sid,"input":"go"}));
@@ -71,7 +71,7 @@ fn rpc_stdin_eof_closes_primary_and_cancels_an_active_turn() {
         .stderr(Stdio::null());
     let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let mut c = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
-    let init = c.call_raw("initialize", json!({}), |_| json!(null));
+    let init = c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.request("agent.prompt", json!({"session_id":sid,"input":"go"}));
     loop {
@@ -146,7 +146,7 @@ fn run_pre_start_rpc_eof_barrier(
     let mut stderr = child.0.stderr.take().unwrap();
 
     let mut c = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
-    let init = c.call_raw("initialize", json!({}), |_| json!(null));
+    let init = c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().unwrap_or("default").to_string();
     c.request(method, build_params(&sid));
 
@@ -326,7 +326,7 @@ fn rpc_stdin_eof_disconnects_while_stdout_remains_open() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({}), |_| json!(null));
+    let init = c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.call_raw("events.subscribe", json!({"include":["item/delta"]}), |_| json!(null));
     c.request("agent.prompt", json!({"session_id":sid,"input":"go"}));
@@ -391,7 +391,7 @@ fn rpc_output_failure_aborts_a_command_started_turn() {
     let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let input = child.0.stdin.take().unwrap();
     let mut c = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), input);
-    c.call_raw("initialize", json!({}), |_| json!(null));
+    c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     c.call_raw("events.subscribe", json!({"include":["item/delta"]}), |_| json!(null));
     c.request("commands.run", json!({"line":"/start-turn"}));
     loop {

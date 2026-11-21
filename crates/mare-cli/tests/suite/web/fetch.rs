@@ -260,7 +260,11 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         .env("MARE_FAUX_SCRIPT", &script)
         .stderr(Stdio::null());
         let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-        let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
+        let init = rpc.call_raw(
+            "initialize",
+            json!({ "protocol_version": "3.0", "capabilities": { "approvals": true } }),
+            |_| json!(null),
+        );
         let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
         // Direct web.fetch RPC in read-only blocks non-public address 127.0.0.1.
@@ -353,7 +357,11 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         .env("MARE_FAUX_SCRIPT", &script)
         .stderr(Stdio::null());
         let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-        let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
+        let init = rpc.call_raw(
+            "initialize",
+            json!({ "protocol_version": "3.0", "capabilities": { "approvals": true } }),
+            |_| json!(null),
+        );
         let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
         // Model tool web_fetch asks approval under untrusted -> deny -> allow.
@@ -478,7 +486,7 @@ async fn web_fetch_rpc_blocks_allowlisted_redirect_to_private_ip_via_proxy() {
             }
         };
 
-        let init = rpc_call(1, "initialize", json!({ "capabilities": {} })).await;
+        let init = rpc_call(1, "initialize", json!({ "protocol_version": "3.0", "capabilities": {} })).await;
         assert!(init.get("result").is_some(), "initialize failed: {init}");
 
         let resp = rpc_call(2, "web.fetch", json!({ "url": format!("http://public.test:{port}/to-rebind") })).await;

@@ -94,6 +94,7 @@ async fn register_tool_on(
             if !conn.caps.borrow().callbacks {
                 return err_result(&lua, "the RPC host does not handle callback.call (capabilities.callbacks)");
             }
+            let cap_rev = conn.cap_revision.get();
             let n = conn.next_id.get();
             let call_id = tctx
                 .as_ref()
@@ -124,9 +125,9 @@ async fn register_tool_on(
                 caller_id: None,
                 arguments: json!({
                     "name": name.clone(),
-                    "callId": call_id,
+                    "call_id": call_id,
                     "arguments": mare_shared::lua::strict_lua_to_json(&lua, args)?,
-                    "idempotencyKey": idempotency_key,
+                    "idempotency_key": idempotency_key,
                     "cwd": cwd,
                 }),
             })
@@ -158,6 +159,9 @@ async fn register_tool_on(
             let Some(v) = res else {
                 return err_result(&lua, &format!("host tool `{name}` did not respond"));
             };
+            if conn.closed.get() || conn.cap_revision.get() != cap_rev || !conn.caps.borrow().callbacks {
+                return err_result(&lua, "this connection no longer answers callback.call");
+            }
             // Drain updates received before the callback.call response so `tool_output` precedes
             // completion, while dropping any updates arriving after completion.
             if let Some(mut guard) = active_guard.take()

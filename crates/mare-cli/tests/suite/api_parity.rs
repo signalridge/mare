@@ -92,6 +92,7 @@ async fn contracts_match_the_rpc_schema_and_the_runtime_catalog() {
 /// The protocol layer (SPEC 5.8.1 part one): these stay Rust types in mare-protocol.
 const PROTOCOL_LAYER: &[&str] = &[
     "initialize",
+    "connection.set_capabilities",
     "shutdown",
     "events.list",
     "events.subscribe",

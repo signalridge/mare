@@ -110,8 +110,10 @@ async fn rpc_fs_watch_enforces_per_conn_limit_and_cleans_up_on_unwatch_and_disco
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
-            assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
+            let init =
+                call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"protocol_version": "3.0", "capabilities": {}}))
+                    .await;
+            assert_eq!(init["result"]["protocol_version"], proto::PROTOCOL_VERSION);
 
             let mut req_id = 2u64;
             let mut watch_ids = Vec::with_capacity(MAX_WATCHES_PER_CONN);

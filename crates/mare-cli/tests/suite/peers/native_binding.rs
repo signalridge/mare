@@ -59,7 +59,7 @@ async fn native_effect_client_sends_current_session_and_closes_on_unload() {
         exec(&host, "assert(mare._native_client:send({text='before switch'}))").await;
         let received: Value = serde_json::from_str(&std::fs::read_to_string(record.path()).unwrap()).unwrap();
         assert_eq!(received["text"], "before switch");
-        assert_eq!(received["from"]["sessionId"], first);
+        assert_eq!(received["from"]["session_id"], first);
         let owned: mlua::AnyUserData = eval(&host, "return mare._native_client").await;
         let owned = owned.borrow::<mare_binding::peer_client::PeerClient>().unwrap().clone();
 
@@ -68,11 +68,11 @@ async fn native_effect_client_sends_current_session_and_closes_on_unload() {
         assert_ne!(first, second);
         let received: Value = serde_json::from_str(&std::fs::read_to_string(record.path()).unwrap()).unwrap();
         assert_eq!(received["text"], "during switch");
-        assert_eq!(received["from"]["sessionId"], second);
+        assert_eq!(received["from"]["session_id"], second);
         exec(&host, "assert(mare._native_client:send({text='after switch'}))").await;
         let received: Value = serde_json::from_str(&std::fs::read_to_string(record.path()).unwrap()).unwrap();
         assert_eq!(received["text"], "after switch");
-        assert_eq!(received["from"]["sessionId"], second);
+        assert_eq!(received["from"]["session_id"], second);
         std::fs::remove_file(&plugin).unwrap();
         host.reload_all().await.unwrap();
         assert!(owned.is_closed(), "effect cleanup must close the retained client");
@@ -116,7 +116,7 @@ async fn hosts_in_one_process_each_stamp_their_own_session() {
         let sent = |text: &str| {
             let received: Value = serde_json::from_str(&std::fs::read_to_string(record.path()).unwrap()).unwrap();
             assert_eq!(received["text"], text);
-            received["from"]["sessionId"].clone()
+            received["from"]["session_id"].clone()
         };
         exec(&a, "assert(CLIENT:send({text='from a'}))").await;
         assert_eq!(sent("from a"), a_id, "A's client names A's session after B started");

@@ -360,7 +360,7 @@ fn rpc_session_metadata_and_transition_parity() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in [
         "session.list",
@@ -435,7 +435,7 @@ fn rpc_session_rewind_summarize_failure_reports_error_with_leaf() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let _ = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let _ = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
     let s1_id = s1["session_id"].as_str().unwrap().to_string();
 
@@ -492,7 +492,7 @@ fn rpc_session_archive_does_not_self_cancel_on_session_changed() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let _ = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let _ = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
 
     let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
     let s1_id = s1["session_id"].as_str().unwrap().to_string();
@@ -551,7 +551,7 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
     let mut cmd = mare_cmd();
     cmd.args(["--rpc", "--model", "faux/echo"]).env("MARE_HOME", home.path()).current_dir(&work).stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let caps = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for removed in ["session.rename", "session.label"] {
         assert!(!caps.iter().any(|m| m == removed), "legacy {removed} still advertised");
@@ -665,7 +665,9 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
         .current_dir(&work)
         .stderr(Stdio::null());
     let mut lock_rpc = RpcClient::spawn_cmd(&mut lock_cmd);
-    assert!(lock_rpc.call_raw("initialize", json!({}), |_| json!(null)).get("error").is_none());
+    assert!(
+        lock_rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null)).get("error").is_none()
+    );
     let locked_arch = rpc.call_raw("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(locked_arch["error"]["data"]["code"], "busy", "{locked_arch}");
     let locked_del = rpc.call_raw("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
@@ -793,7 +795,7 @@ fn b18d_session_lifecycle_create_get_load_fork_close_rewind_contract() {
         .spawn()
         .unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let caps = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for present in ["session.create", "session.get", "session.load", "session.fork", "session.close", "session.rewind"]
     {
@@ -948,4 +950,129 @@ fn b18d_session_lifecycle_create_get_load_fork_close_rewind_contract() {
     let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     drop(rpc);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn live_session_epoch_roundtrips_and_stale_blocks_mutation() {
+    use std::process::Stdio;
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let work = dunce::canonicalize(&work).unwrap();
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"]).env("MARE_HOME", home.path()).current_dir(&work).stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0" }), |_| json!(null));
+    assert!(init.get("error").is_none(), "{init}");
+    let init_epoch = init["result"]["session_epoch"].as_str().unwrap_or("");
+    assert!(!init_epoch.is_empty(), "initialize must include session_epoch: {init}");
+
+    let created = rpc.call_raw("session.create", json!({ "name": "orig" }), |_| json!(null));
+    assert!(created.get("error").is_none(), "{created}");
+    let s1_id = created["result"]["session_id"].as_str().unwrap().to_string();
+    let e1 = created["result"]["session_epoch"].as_str().unwrap_or("").to_string();
+    assert!(!e1.is_empty(), "session.create must return session_epoch: {created}");
+
+    // Stale expected_epoch blocks mutations cleanly with zero side effects.
+    let bad_upd = rpc.call_raw(
+        "session.update",
+        json!({ "session_id": s1_id, "name": "mutated", "expected_epoch": "stale-epoch" }),
+        |_| json!(null),
+    );
+    assert_eq!(bad_upd["error"]["data"]["code"], "stale_session", "{bad_upd}");
+    let got_after_upd = rpc.call_raw("session.get", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(got_after_upd["result"]["name"], "orig", "{got_after_upd}");
+    assert_eq!(got_after_upd["result"]["session_epoch"], e1, "{got_after_upd}");
+
+    let bad_close =
+        rpc.call_raw("session.close", json!({ "session_id": s1_id, "expected_epoch": "stale-epoch" }), |_| json!(null));
+    assert_eq!(bad_close["error"]["data"]["code"], "stale_session", "{bad_close}");
+    assert_eq!(rpc.call_raw("session.get", json!({ "session_id": s1_id }), |_| json!(null))["result"]["loaded"], true);
+
+    let bad_fork = rpc.call_raw(
+        "session.fork",
+        json!({ "session_id": s1_id, "expected_epoch": "stale-epoch", "name": "should-not-exist" }),
+        |_| json!(null),
+    );
+    assert_eq!(bad_fork["error"]["data"]["code"], "stale_session", "{bad_fork}");
+
+    // session.fork { switch = false } is removed in 3.0.
+    let removed_switch = rpc.call_raw("session.fork", json!({ "session_id": s1_id, "switch": false }), |_| json!(null));
+    assert_eq!(removed_switch["error"]["code"], -32602, "{removed_switch}");
+
+    // Run one turn so we can test rewind + agent.prompt expected_epoch checks.
+    let p1 = rpc.call_raw("agent.prompt", json!({ "session_id": s1_id, "input": "hello" }), |_| json!(null));
+    assert!(p1.get("error").is_none(), "{p1}");
+    assert!(
+        rpc.call_raw("agent.wait", json!({ "session_id": s1_id, "turn_id": p1["result"]["turn_id"] }), |_| json!(null))
+            .get("error")
+            .is_none()
+    );
+    let items = rpc.call_raw("session.list_items", json!({ "session_id": s1_id }), |_| json!(null));
+    let first_id = items["result"]["data"]
+        .as_array()
+        .and_then(|arr| arr.iter().find_map(|entry| entry["id"].as_str()))
+        .unwrap_or_else(|| panic!("missing item id in session.list_items: {items}"))
+        .to_string();
+
+    let bad_rewind = rpc.call_raw(
+        "session.rewind",
+        json!({ "session_id": s1_id, "before_item_id": first_id, "expected_epoch": "stale-epoch" }),
+        |_| json!(null),
+    );
+    assert_eq!(bad_rewind["error"]["data"]["code"], "stale_session", "{bad_rewind}");
+
+    let bad_record = rpc.call_raw(
+        "session.add_record",
+        json!({ "session_id": s1_id, "kind": "probe", "data": { "k": 1 }, "expected_epoch": "stale-epoch" }),
+        |_| json!(null),
+    );
+    assert_eq!(bad_record["error"]["data"]["code"], "stale_session", "{bad_record}");
+
+    let s2_created = rpc.call_raw("session.create", json!({ "name": "other" }), |_| json!(null));
+    assert!(s2_created.get("error").is_none(), "{s2_created}");
+    let s2_epoch = s2_created["result"]["session_epoch"].as_str().unwrap_or("").to_string();
+    assert!(!s2_epoch.is_empty(), "{s2_created}");
+    let cross_session = rpc.call_raw(
+        "session.update",
+        json!({ "session_id": s1_id, "name": "cross", "expected_epoch": s2_epoch }),
+        |_| json!(null),
+    );
+    assert_eq!(cross_session["error"]["data"]["code"], "stale_session", "{cross_session}");
+
+    let bad_prompt = rpc.call_raw(
+        "agent.prompt",
+        json!({ "session_id": s1_id, "input": "blocked", "expected_epoch": "stale-epoch" }),
+        |_| json!(null),
+    );
+    assert_eq!(bad_prompt["error"]["data"]["code"], "stale_session", "{bad_prompt}");
+
+    // Closing unloads runtime and clears session_epoch; reloading rotates session_epoch.
+    let ok_close = rpc.call_raw("session.close", json!({ "session_id": s1_id, "expected_epoch": e1 }), |_| json!(null));
+    assert!(ok_close.get("error").is_none(), "{ok_close}");
+    let unloaded = rpc.call_raw("session.get", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(unloaded["result"]["loaded"], false, "{unloaded}");
+    assert!(unloaded["result"].get("session_epoch").is_none(), "{unloaded}");
+
+    let reloaded = rpc.call_raw("session.load", json!({ "session_id": s1_id }), |_| json!(null));
+    assert!(reloaded.get("error").is_none(), "{reloaded}");
+    let e2 = reloaded["result"]["session_epoch"].as_str().unwrap_or("").to_string();
+    assert!(!e2.is_empty() && e2 != e1, "reload must rotate session_epoch (e1={e1}, e2={e2})");
+
+    let old_epoch_upd =
+        rpc.call_raw("session.update", json!({ "session_id": s1_id, "name": "stale", "expected_epoch": e1 }), |_| {
+            json!(null)
+        });
+    assert_eq!(old_epoch_upd["error"]["data"]["code"], "stale_session", "{old_epoch_upd}");
+
+    let new_epoch_upd =
+        rpc.call_raw("session.update", json!({ "session_id": s1_id, "name": "fresh", "expected_epoch": e2 }), |_| {
+            json!(null)
+        });
+    assert!(new_epoch_upd.get("error").is_none(), "{new_epoch_upd}");
+    assert_eq!(new_epoch_upd["result"]["name"], "fresh", "{new_epoch_upd}");
+
+    let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
+    drop(rpc);
 }

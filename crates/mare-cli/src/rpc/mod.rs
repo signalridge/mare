@@ -4,8 +4,8 @@
 //! * host → mare requests are handled concurrently (each in its own local task), so a long
 //!   `prompt {wait: true}` never blocks the responses to mare's own callbacks;
 //! * mare → host callbacks (`callback.call`, `ui.*`) are JSON-RPC requests with ids
-//!   `mare-<n>`; ordinary callbacks time out after `callbackTimeoutMs` (default 30s, max 600s).
-//!   Human approvals have no deadline unless `approvalTimeoutMs` is explicitly set;
+//!   `mare-<n>`; ordinary callbacks time out after `callback_timeout_ms` (default 30s, max 600s).
+//!   Human approvals have no deadline unless `approval_timeout_ms` is explicitly set;
 //! * everything the host registers (tools, hooks, UI forwarding) belongs to one connection ctx
 //!   and is disposed when the connection closes;
 //! * stdout carries protocol messages only — logs go to the log file.
@@ -436,17 +436,18 @@ impl RpcRuntime {
             *self.default_session_id.borrow_mut() = Some(rt.session_id.clone());
         }
         *self.fallback_host.borrow_mut() = Some(rt.host.clone());
-        if let Some(conn) = creator
-            && conn.is_owner()
-        {
-            let _ = apply_initialize_on_session(conn, &rt.session_id, &rt.host).await;
-        }
         let conns: Vec<Rc<Conn>> = self.connections.borrow().values().filter_map(Weak::upgrade).collect();
         for conn in conns {
             let is_creator = creator.is_some_and(|c| c.id == conn.id);
-            if !is_creator
+            let Ok(_permit) = conn.cap_gate.acquire().await else { continue };
+            if !conn.is_ready() || conn.closed.get() {
+                continue;
+            }
+            if is_creator && conn.is_owner() {
+                let caps = conn.caps.borrow().clone();
+                let _ = apply_capabilities_on_session(&conn, &rt.session_id, &rt.host, &caps).await;
+            } else if !is_creator
                 && conn.is_owner()
-                && conn.initialized.get()
                 && conn.caps.borrow().callbacks
                 && let Ok(ctx_id) = conn.ensure_session_ctx(&rt.session_id, &rt.host).await
             {
@@ -467,6 +468,13 @@ impl RpcRuntime {
         }
         self.wake_events();
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HandshakeState {
+    Uninitialized,
+    Initializing,
+    Ready,
 }
 
 #[derive(Default)]
@@ -495,6 +503,8 @@ struct Conn {
     global_registrations: RefCell<GlobalRegistrations>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
+    cap_revision: Cell<u64>,
+    cap_gate: Rc<tokio::sync::Semaphore>,
     timeout: Cell<Duration>,
     /// Human approvals wait indefinitely unless the host explicitly sets a limit.
     approval_timeout: Cell<Option<Duration>>,
@@ -516,8 +526,8 @@ struct Conn {
     ctx_id: u64,
     /// uid of the connection's cordis fiber (`rpc:<ctx_id>`), matching `mare_lib.caller_id`
     fiber_uid: Cell<Option<u64>>,
-    /// true after a successful `initialize` handshake (admission gate for other methods)
-    initialized: Cell<bool>,
+    /// explicit connection handshake state (admission gate for other methods)
+    handshake: Cell<HandshakeState>,
     shutdown_requested: Cell<bool>,
     shutdown: Cell<bool>,
     shutdown_notify: tokio::sync::Notify,
@@ -644,6 +654,10 @@ pub(crate) struct OutLine {
 }
 
 impl Conn {
+    fn is_ready(&self) -> bool {
+        self.handshake.get() == HandshakeState::Ready
+    }
+
     fn is_owner(&self) -> bool {
         self.principal.is_owner()
     }
@@ -1482,14 +1496,14 @@ fn resolve_registration_targets(
     }
 }
 
-async fn apply_initialize_on_session(
+async fn apply_capabilities_on_session(
     conn: &Rc<Conn>,
     session_id: &str,
     host: &Arc<Host>,
+    caps: &proto::ClientCapabilities,
 ) -> Result<(), proto::RpcError> {
     let ctx_id = conn.ensure_session_ctx(session_id, host).await?;
     forward_ui::install_shell_mirror_on(&conn.rpc, session_id, host).map_err(|e| failure(e.into()))?;
-    let caps = conn.caps.borrow().clone();
     let wants_answerer = caps.ui || caps.approvals || caps.elicitation;
     if wants_answerer {
         conn.acquire_answerer(host, session_id);
@@ -1507,6 +1521,157 @@ async fn apply_initialize_on_session(
         host.answerer.release(host.lua(), conn.id, "answerer capabilities withdrawn");
     }
     Ok(())
+}
+
+/// Apply `desired` capabilities across the connection under `conn.cap_gate` (already held by caller).
+/// Immediately enforces `old ∩ new` before awaiting, bumps `cap_revision` on changes, keeps policy
+/// voters active (failing closed to deny when callbacks are withdrawn), and rolls back strictly to
+/// `old ∩ new` on any failure or disconnect — never re-enabling withdrawn capabilities.
+async fn apply_connection_capabilities(
+    conn: &Rc<Conn>,
+    mut desired: proto::ClientCapabilities,
+) -> Result<proto::ClientCapabilities, proto::RpcError> {
+    let is_owner = conn.is_owner();
+    desired.ui &= is_owner;
+    desired.approvals &= is_owner;
+    desired.elicitation &= is_owner;
+
+    let old_caps = conn.caps.borrow().clone();
+    let safe_caps = proto::ClientCapabilities {
+        callbacks: old_caps.callbacks && desired.callbacks,
+        ui: old_caps.ui && desired.ui,
+        approvals: old_caps.approvals && desired.approvals,
+        elicitation: old_caps.elicitation && desired.elicitation,
+    };
+    if desired != old_caps {
+        conn.cap_revision.set(conn.cap_revision.get().wrapping_add(1));
+    }
+
+    // Withdraw before any await so in-flight callbacks/approvals/UI/elicitation fail closed immediately.
+    *conn.caps.borrow_mut() = safe_caps.clone();
+    let withdraw_ui = old_caps.ui && !desired.ui;
+    let withdraw_approvals = old_caps.approvals && !desired.approvals;
+    let withdraw_elicitation = old_caps.elicitation && !desired.elicitation;
+    let withdraw_callbacks = old_caps.callbacks && !desired.callbacks;
+
+    if withdraw_ui {
+        for m in [methods::UI_SELECT, methods::UI_INPUT, methods::UI_CONFIRM, methods::UI_EDITOR, methods::UI_QUESTIONS]
+        {
+            conn.cancel_pending(Some(m), "ui capability withdrawn");
+        }
+    }
+    if withdraw_approvals {
+        conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "approvals capability withdrawn");
+    }
+    if withdraw_elicitation {
+        conn.cancel_pending(Some(methods::MCP_ELICITATION), "elicitation capability withdrawn");
+    }
+    if withdraw_callbacks {
+        conn.cancel_pending_with(
+            Some(methods::CALLBACK_CALL),
+            proto::RpcError::coded("unsupported", "this connection no longer answers callback.call"),
+        );
+        conn.global_registrations.borrow_mut().services.clear();
+    }
+
+    let mut ctx_hosts: Vec<(Arc<Host>, u64)> = conn.all_host_ctxs();
+    for rt in conn.rpc.active_sessions() {
+        if !ctx_hosts.iter().any(|(h, _)| Arc::ptr_eq(h, &rt.host))
+            && let Some(cid) = conn.ctx_id_for_host(&rt.host)
+        {
+            ctx_hosts.push((rt.host.clone(), cid));
+        }
+    }
+    for (h, cid) in &ctx_hosts {
+        if withdraw_ui {
+            h.answerer.restore_ui(h.lua(), conn.id);
+        }
+        if withdraw_approvals {
+            for release in h.answerer.take_approval_voters(conn.id) {
+                if let Err(e) = release.call::<()>(()) {
+                    tracing::warn!("approval voter release: {e}");
+                }
+            }
+        }
+        if withdraw_elicitation
+            && let Some(release) = h.answerer.take_elicitation_release(conn.id)
+            && let Err(e) = release.call::<()>(())
+        {
+            tracing::warn!("elicitation listener release: {e}");
+        }
+        if withdraw_callbacks {
+            h.kernel.set_callback_channel(*cid, None);
+            for id in h.kernel.owner_registrations_matching(*cid, "service:") {
+                let _ = h.kernel.release_registration(*cid, &id).await;
+            }
+        }
+        if !desired.ui && !desired.approvals && !desired.elicitation {
+            h.answerer.release(h.lua(), conn.id, "answerer capabilities withdrawn");
+        }
+    }
+
+    let mut applied: Vec<(String, Arc<Host>)> = Vec::new();
+    let install_result: Result<(), proto::RpcError> = async {
+        if is_owner {
+            let sessions = conn.rpc.active_sessions();
+            if sessions.is_empty() {
+                let anchor = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
+                apply_capabilities_on_session(conn, "", &anchor, &desired).await?;
+                applied.push((String::new(), anchor));
+            } else {
+                for rt in sessions {
+                    if conn.closed.get() {
+                        return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
+                    }
+                    apply_capabilities_on_session(conn, &rt.session_id, &rt.host, &desired).await?;
+                    applied.push((rt.session_id.clone(), rt.host.clone()));
+                }
+            }
+        } else {
+            let mut ctxs: Vec<(String, Arc<Host>, u64)> = conn
+                .session_ctxs
+                .borrow()
+                .iter()
+                .filter_map(|(sid, (w, c))| w.upgrade().map(|h| (sid.clone(), h, *c)))
+                .collect();
+            if let Some((w, c)) = conn.anchor_ctx.borrow().as_ref()
+                && let Some(h) = w.upgrade()
+            {
+                ctxs.push((String::new(), h, *c));
+            }
+            for (sid, h, cid) in ctxs {
+                if conn.closed.get() {
+                    return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
+                }
+                h.kernel.set_callback_channel(cid, desired.callbacks.then(|| services::callback_channel(conn, &sid)));
+            }
+        }
+        if conn.closed.get() {
+            return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = install_result {
+        if safe_caps != old_caps || desired != safe_caps {
+            conn.cap_revision.set(conn.cap_revision.get().wrapping_add(1));
+        }
+        *conn.caps.borrow_mut() = safe_caps.clone();
+        if is_owner {
+            for (sid, h) in applied {
+                let _ = apply_capabilities_on_session(conn, &sid, &h, &safe_caps).await;
+            }
+        } else {
+            for (h, cid) in conn.all_host_ctxs() {
+                h.kernel.set_callback_channel(cid, safe_caps.callbacks.then(|| services::callback_channel(conn, "")));
+            }
+        }
+        return Err(err);
+    }
+
+    *conn.caps.borrow_mut() = desired.clone();
+    Ok(desired)
 }
 
 async fn inject_global_registrations_on(conn: &Rc<Conn>, rt: &Rc<SessionRuntime>) {
@@ -1583,6 +1748,23 @@ mod contract_schema_tests {
         let snap: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
         assert!(snap == now, "contract RPC schema changed — review, then UPDATE_SCHEMA=1");
+        let methods = now.as_object().expect("contract methods map");
+        for m in ["session.create", "session.load", "session.fork", "session.rewind", "session.update"] {
+            let res = &methods[m]["result"];
+            let req: Vec<&str> =
+                res["required"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
+            assert!(req.contains(&"session_epoch"), "{m} must require session_epoch in result schema: {res}");
+        }
+        let fork_props = methods["session.fork"]["params"]["properties"].as_object().unwrap();
+        for removed in ["switch", "model", "effort"] {
+            assert!(!fork_props.contains_key(removed), "session.fork must omit {removed}: {fork_props:?}");
+        }
+        for (name, spec) in methods {
+            if let Some(props) = spec["params"]["properties"].as_object() {
+                assert!(!props.contains_key("expected_session"), "{name} must not expose expected_session");
+                assert!(!props.contains_key("generation"), "{name} must not expose generation");
+            }
+        }
         // the full catalog builds: no contract method collides with a protocol method
         super::schema_text().unwrap();
     }

@@ -18,7 +18,7 @@ fn spawn_pkg_rpc(home: &Path, extra_args: &[&str], extra_env: &[(&str, String)])
         env.insert((*k).to_string(), v.clone());
     }
     let mut client = RpcClient::spawn(&args, &env, home);
-    let init = client.call("initialize", json!({ "protocolVersion": "3.0" }));
+    let init = client.call("initialize", json!({ "protocol_version": "3.0" }));
     assert!(init.get("server").is_some(), "{init}");
     client
 }
@@ -378,7 +378,7 @@ fn rpc_pkg_peer_access_requires_grant() {
 
     let env = BTreeMap::from([("MARE_HOME".to_string(), home.path().to_string_lossy().into_owned())]);
     let mut primary = RpcClient::spawn(&["--rpc", "--peer", "--no-session"], &env, home.path());
-    let initialized = primary.call("initialize", json!({ "protocolVersion": "3.0" }));
+    let initialized = primary.call("initialize", json!({ "protocol_version": "3.0" }));
     let advertised = initialized["capabilities"]["methods"].as_array().unwrap();
     for m in ["pkg.list", "pkg.install", "pkg.update", "pkg.uninstall"] {
         assert!(advertised.iter().any(|x| x == m), "{m} not advertised to primary in {initialized}");
@@ -386,7 +386,7 @@ fn rpc_pkg_peer_access_requires_grant() {
 
     {
         let mut peer = PeerClient::connect(home.path(), primary.pid());
-        let peer_init = peer.call("initialize", json!({ "protocolVersion": "3.0" }));
+        let peer_init = peer.call("initialize", json!({ "protocol_version": "3.0" }));
         let peer_methods = peer_init["result"]["capabilities"]["methods"].as_array().unwrap();
         assert!(!peer_methods.iter().any(|x| x == "pkg.list"), "{peer_init}");
 
@@ -404,11 +404,11 @@ fn rpc_pkg_peer_access_requires_grant() {
     )
     .unwrap();
     let mut granted_primary = RpcClient::spawn(&["--rpc", "--peer", "--no-session"], &env, home.path());
-    let _ = granted_primary.call("initialize", json!({ "protocolVersion": "3.0" }));
+    let _ = granted_primary.call("initialize", json!({ "protocol_version": "3.0" }));
 
     {
         let mut peer = PeerClient::connect(home.path(), granted_primary.pid());
-        let peer_init = peer.call("initialize", json!({ "protocolVersion": "3.0" }));
+        let peer_init = peer.call("initialize", json!({ "protocol_version": "3.0" }));
         let peer_methods = peer_init["result"]["capabilities"]["methods"].as_array().unwrap();
         assert!(peer_methods.iter().any(|x| x == "pkg.list"), "{peer_init}");
         for m in ["pkg.install", "pkg.update", "pkg.uninstall"] {

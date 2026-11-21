@@ -3,6 +3,23 @@
 
 ---@class mare.Session
 ---@field session_id string
+---@field session_epoch? string
+---@field name? string
+---@field name_revision? integer
+---@field cwd string
+---@field path? string
+---@field parent_session_id? string
+---@field leaf_id? string
+---@field loaded boolean
+---@field status? "idle"|"busy"
+---@field ephemeral? boolean
+---@field archived? boolean
+---@field created_at integer
+---@field updated_at integer
+
+---@class mare.LiveSession
+---@field session_id string
+---@field session_epoch string
 ---@field name? string
 ---@field name_revision? integer
 ---@field cwd string

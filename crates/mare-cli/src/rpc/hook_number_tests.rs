@@ -30,7 +30,7 @@ async fn rpc_hook_return_numbers_are_exact_or_refused() {
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-                    "params":{"capabilities":{"callbacks":true},"callbackTimeoutMs":5000}}),
+                    "params":{"protocol_version": "3.0", "capabilities":{"callbacks":true},"callback_timeout_ms":5000}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}

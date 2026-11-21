@@ -43,7 +43,7 @@ async fn rpc_primary_image_permissions_read_rule_and_symlink() {
                 .as_str()
                 .unwrap()
                 .to_string();
-            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
             let no_perms = call_rpc(
                 &mut cw,
                 &mut cr,
@@ -87,7 +87,7 @@ async fn rpc_primary_image_permissions_read_rule_and_symlink() {
                 .as_str()
                 .unwrap()
                 .to_string();
-            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
             let forbidden = call_rpc(
                 &mut cw,
                 &mut cr,
@@ -137,7 +137,7 @@ async fn rpc_primary_image_permissions_read_rule_and_symlink() {
                 .as_str()
                 .unwrap()
                 .to_string();
-            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
             let ok_res = call_rpc(
                 &mut cw,
                 &mut cr,
@@ -253,7 +253,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 .as_str()
                 .unwrap()
                 .to_string();
-            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
             let no_adj = call_rpc(
                 &mut cw,
                 &mut cr,
@@ -295,7 +295,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 .as_str()
                 .unwrap()
                 .to_string();
-            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
             let rel_ok = call_rpc(
                 &mut cw,
                 &mut cr,
@@ -357,7 +357,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 .as_str()
                 .unwrap()
                 .to_string();
-            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
             let blocked = call_rpc(
                 &mut cw,
                 &mut cr,
@@ -446,7 +446,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 .as_str()
                 .unwrap()
                 .to_string();
-            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
 
             let missing_dotdot = call_rpc(
                 &mut cw,
@@ -575,7 +575,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 .as_str()
                 .unwrap()
                 .to_string();
-            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
 
             let rpc_no_perms_start = call_rpc(
                 &mut cw,

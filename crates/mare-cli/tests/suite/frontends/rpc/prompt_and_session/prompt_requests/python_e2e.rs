@@ -63,7 +63,7 @@ fn rpc_python_client_end_to_end() {
         assert_eq!(err["code"], -32600, "{method}: {err}");
     }
     for bad_version in ["1.7", "2", "2.invalid", "2.0.1", "", " 2.0"] {
-        let err = c.call_err("initialize", json!({ "protocolVersion": bad_version }));
+        let err = c.call_err("initialize", json!({ "protocol_version": bad_version }));
         assert_eq!(err["data"]["code"], "unsupported_version", "{bad_version}: {err}");
         for (method, params) in &pre_init_calls[..3] {
             let after = c.call_err(method, params.clone());
@@ -74,15 +74,15 @@ fn rpc_python_client_end_to_end() {
     let init = c.call(
         "initialize",
         json!({
-            "protocolVersion": "3.0",
+            "protocol_version": "3.0",
             "client": { "name": "rpc_client.rs" },
             "capabilities": { "callbacks": true, "ui": true },
-            "callbackTimeoutMs": 10000,
+            "callback_timeout_ms": 10000,
         }),
     );
     let sid = init["session_id"].as_str().unwrap().to_string();
     let methods = init["capabilities"]["methods"].as_array().unwrap();
-    assert!(init["protocolVersion"].as_str().unwrap().starts_with("3."), "{init}");
+    assert!(init["protocol_version"].as_str().unwrap().starts_with("3."), "{init}");
     assert!(methods.iter().any(|m| m == "agent.prompt"), "{init}");
     for m in ["realtime.start", "realtime.append", "realtime.stop"] {
         assert!(!methods.iter().any(|v| v == m), "unexpected {m}: {init}");
@@ -323,7 +323,7 @@ fn rpc_python_client_end_to_end() {
     let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &work);
     let init = c.call(
         "initialize",
-        json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true }, "callbackTimeoutMs": 60000 }),
+        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 60000 }),
     );
     c.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }));
     let sid = init["session_id"].as_str().unwrap().to_string();
@@ -353,7 +353,7 @@ fn rpc_python_client_end_to_end() {
     let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &work);
     let init = c.call(
         "initialize",
-        json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true, "approvals": true } }),
+        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true, "approvals": true } }),
     );
     let sid = init["session_id"].as_str().unwrap().to_string();
     assert_eq!(init["capabilities"]["callbacks"]["approvals"], true, "{init}");
@@ -406,7 +406,7 @@ fn rpc_python_client_end_to_end() {
     std::fs::write(&script, serde_json::to_string(&turns).unwrap()).unwrap();
     let mut c =
         RpcClient::spawn(&["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"], &env, &work);
-    let init = c.call("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "approvals": true } }));
+    let init = c.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "approvals": true } }));
     let sid = init["session_id"].as_str().unwrap().to_string();
     let gd = grant_dir_str.clone();
     c.on_approval =
@@ -414,7 +414,7 @@ fn rpc_python_client_end_to_end() {
     let started = c.call("agent.prompt", json!({ "session_id": sid, "input": "write report" }));
     c.call("agent.wait", json!({ "session_id": sid, "turn_id": started["turn_id"] }));
     assert_eq!(c.approvals.len(), 1, "{:?}", c.approvals);
-    assert_eq!(c.approvals[0]["requestedPermissions"]["network"], true, "{:?}", c.approvals);
+    assert_eq!(c.approvals[0]["requested_permissions"]["network"], true, "{:?}", c.approvals);
     assert_eq!(c.approvals[0]["scope"], "session", "{:?}", c.approvals);
     assert_eq!(std::fs::read_to_string(grant_dir.join("report")).unwrap(), "ok");
     c.shutdown_and_wait();
@@ -505,7 +505,7 @@ fn rpc_python_client_end_to_end() {
             base_args.push("--no-session");
         }
         let mut c = RpcClient::spawn(&base_args, &rpc_env, work);
-        let init = c.call("initialize", json!({ "protocolVersion": "3.0" }));
+        let init = c.call("initialize", json!({ "protocol_version": "3.0" }));
         let sid = init["session_id"].as_str().unwrap().to_string();
         let started = c.call("agent.prompt", json!({ "session_id": sid, "input": "first turn" }));
         assert_eq!(started["status"], "started", "{started}");
@@ -543,7 +543,7 @@ fn rpc_python_client_end_to_end() {
             let mut cont_args = base_args.clone();
             cont_args.push("--continue");
             c = RpcClient::spawn(&cont_args, &rpc_env, work);
-            c.call("initialize", json!({ "protocolVersion": "3.0" }));
+            c.call("initialize", json!({ "protocol_version": "3.0" }));
             assert!(c.call("commands.run", json!({ "line": "/continue" })).is_object());
             let (_, retry) = req_rx.recv_timeout(Duration::from_secs(15)).unwrap();
             assert!(retry.to_string().contains("first turn"), "{retry}");
@@ -581,7 +581,7 @@ fn rpc_python_client_end_to_end() {
             let mut cont_args = base_args.clone();
             cont_args.push("--continue");
             let mut c2 = RpcClient::spawn(&cont_args, &rpc_env, work);
-            let init2 = c2.call("initialize", json!({ "protocolVersion": "3.0" }));
+            let init2 = c2.call("initialize", json!({ "protocol_version": "3.0" }));
             let sid2 = init2["session_id"].as_str().unwrap().to_string();
             let completed = c2.call("agent.prompt", json!({ "session_id": sid2, "input": "fresh turn" }));
             assert_eq!(completed["status"], "started", "{completed}");
@@ -630,10 +630,10 @@ fn rpc_python_client_end_to_end() {
         let init = c.call(
             "initialize",
             json!({
-                "protocolVersion": "3.0",
+                "protocol_version": "3.0",
                 "client": { "name": "rpc_client.rs" },
                 "capabilities": { "callbacks": true },
-                "callbackTimeoutMs": 10000,
+                "callback_timeout_ms": 10000,
             }),
         );
         let sid = init["session_id"].as_str().unwrap().to_string();
@@ -743,7 +743,7 @@ mare.config_sensitive("plugins.probe.private_value")
         .unwrap();
         let opt_env = BTreeMap::from([("MARE_HOME".to_string(), home.path().display().to_string())]);
         let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &opt_env, &work);
-        let init = c.call("initialize", json!({ "protocolVersion": "3.0" }));
+        let init = c.call("initialize", json!({ "protocol_version": "3.0" }));
         assert!(init["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "config.describe"), "{init}");
         let sentinels = [
             "PY_RAW_TOKEN_1234567890abcdef",
@@ -818,7 +818,10 @@ mare.config_sensitive("plugins.probe.private_value")
             ("MARE_FAUX_SCRIPT".to_string(), s.display().to_string()),
         ]);
         let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &rpc_env, &work);
-        let init = c.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 10000 }));
+        let init = c.call(
+            "initialize",
+            json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 10000 }),
+        );
         let sid = init["session_id"].as_str().unwrap().to_string();
         c.call(
             "tools.register",

@@ -49,7 +49,7 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
             let peer_task = tokio::task::spawn_local(serve(host.clone(), psr, psw, false, std::future::pending()));
             let (pcr, mut pcw) = tokio::io::split(p_client);
             let mut pcr = BufReader::new(pcr);
-            let _ = call_rpc(&mut pcw, &mut pcr, 0, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut pcw, &mut pcr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
 
             let peer_prompt = call_rpc(
                 &mut pcw,
@@ -73,7 +73,7 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
                 json!({
                     "session_id": sid,
                     "when_busy": "reject",
-                    "expected_session": {"session_id": sid, "session_epoch": session_epoch},
+                    "expected_epoch": session_epoch,
                     "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": "allowed.png"}]
                 }),
             )
@@ -153,7 +153,7 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
             let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
-            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
 
             let deny_secret = call_rpc(
                 &mut cw,
@@ -178,7 +178,7 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
                 json!({
                     "session_id": sid,
                     "when_busy": "reject",
-                    "expected_session": {"session_id": sid, "session_epoch": session_epoch},
+                    "expected_epoch": session_epoch,
                     "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": outside_img}]
                 }),
             )
@@ -291,7 +291,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
             let peer_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, false, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
-            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
 
             // 1. session.transition is internal Lua-only (`expose = "lua"`), not exposed over RPC:
             // peer must be rejected with METHOD_NOT_FOUND even when `peer.allow` includes `session.transition`.
@@ -397,7 +397,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                 let g_task = tokio::task::spawn_local(serve(gate_host.clone(), gsr, gsw, false, std::future::pending()));
                 let (gcr, mut gcw) = tokio::io::split(gc);
                 let mut gcr = BufReader::new(gcr);
-                let init = call_rpc(&mut gcw, &mut gcr, 0, "initialize", json!({"capabilities": {}})).await;
+                let init = call_rpc(&mut gcw, &mut gcr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
                 let parent_sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
                 let fifo_open_path = fifo_path.clone();
@@ -465,7 +465,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                 let b_task = tokio::task::spawn_local(serve(bare_host.clone(), bsr, bsw, false, std::future::pending()));
                 let (bcr, mut bcw) = tokio::io::split(bc);
                 let mut bcr = BufReader::new(bcr);
-                let binit = call_rpc(&mut bcw, &mut bcr, 0, "initialize", json!({"capabilities": {}})).await;
+                let binit = call_rpc(&mut bcw, &mut bcr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
                 let bare_sid = binit["result"]["session_id"].as_str().unwrap().to_string();
                 for (req_id, method, params) in [
                     (1, "subagent.start", json!({"session_id": bare_sid, "prompt": "denied"})),
@@ -550,7 +550,9 @@ async fn sf_default_closed_options_contracts_and_protocol_sweep() {
             let owner_task = tokio::task::spawn_local(serve(host.clone(), osr, osw, true, std::future::pending()));
             let (ocr, mut ocw) = tokio::io::split(oc);
             let mut ocr = BufReader::new(ocr);
-            let _ = call_rpc(&mut ocw, &mut ocr, 0, "initialize", json!({"capabilities": {}})).await;
+            let _ =
+                call_rpc(&mut ocw, &mut ocr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}}))
+                    .await;
             let primary_services = call_rpc(&mut ocw, &mut ocr, 1, "services.list", json!({})).await;
             assert!(primary_services["error"].is_null(), "{primary_services}");
             let mut owner_ops = Vec::new();
@@ -575,7 +577,9 @@ async fn sf_default_closed_options_contracts_and_protocol_sweep() {
             let peer_task = tokio::task::spawn_local(serve(host.clone(), psr, psw, false, std::future::pending()));
             let (pcr, mut pcw) = tokio::io::split(pc);
             let mut pcr = BufReader::new(pcr);
-            let p_init = call_rpc(&mut pcw, &mut pcr, 0, "initialize", json!({"capabilities": {}})).await;
+            let p_init =
+                call_rpc(&mut pcw, &mut pcr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}}))
+                    .await;
             let p_methods: std::collections::BTreeSet<String> = p_init["result"]["capabilities"]["methods"]
                 .as_array()
                 .unwrap()
@@ -668,7 +672,9 @@ async fn sf_default_closed_options_contracts_and_protocol_sweep() {
             let b_task = tokio::task::spawn_local(serve(bare_host.clone(), bsr, bsw, false, std::future::pending()));
             let (bcr, mut bcw) = tokio::io::split(bc);
             let mut bcr = BufReader::new(bcr);
-            let b_init = call_rpc(&mut bcw, &mut bcr, 0, "initialize", json!({"capabilities": {}})).await;
+            let b_init =
+                call_rpc(&mut bcw, &mut bcr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": {}}))
+                    .await;
             let b_methods: std::collections::BTreeSet<String> = b_init["result"]["capabilities"]["methods"]
                 .as_array()
                 .unwrap()
@@ -735,7 +741,7 @@ async fn explicit_peer_allow_cannot_grant_primary_mutations() {
                 let owner_task = tokio::task::spawn_local(serve(host.clone(), osr, osw, true, std::future::pending()));
                 let (ocr, mut ocw) = tokio::io::split(owner);
                 let mut ocr = BufReader::new(ocr);
-                let owner_init = call_rpc(&mut ocw, &mut ocr, 0, "initialize", json!({"capabilities":{"services":true}})).await;
+                let owner_init = call_rpc(&mut ocw, &mut ocr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities":{"services":true}})).await;
                 let owner_methods = owner_init["result"]["capabilities"]["methods"].as_array().unwrap();
                 assert!(owner_methods.iter().any(|m| m.as_str() == Some(method)), "{method} missing from owner: {owner_init}");
                 let (client, server) = tokio::io::duplex(65536);
@@ -743,7 +749,7 @@ async fn explicit_peer_allow_cannot_grant_primary_mutations() {
                 let task = tokio::task::spawn_local(serve(host.clone(), sr, sw, false, std::future::pending()));
                 let (cr, mut cw) = tokio::io::split(client);
                 let mut cr = BufReader::new(cr);
-                let init = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities":{"services":true}})).await;
+                let init = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities":{"services":true}})).await;
                 let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
                 assert!(!methods.iter().any(|m| m.as_str() == Some(method)), "{method} advertised: {init}");
                 let denied = call_rpc(&mut cw, &mut cr, 1, method, params).await;

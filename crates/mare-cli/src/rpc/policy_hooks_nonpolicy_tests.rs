@@ -15,7 +15,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-                    "params":{"capabilities":{"callbacks":true},"callbackTimeoutMs":25}}),
+                    "params":{"protocol_version":"3.0","capabilities":{"callbacks":true},"callback_timeout_ms":25}}),
             )
             .await;
             loop {
@@ -253,7 +253,7 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
@@ -279,10 +279,10 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
                 }
             }
 
-            // Re-initialize with capabilities.callbacks = false.
+            // Revoke capabilities.callbacks via connection.set_capabilities.
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":5,"method":"initialize","params":{"capabilities":{"callbacks":false}}}),
+                json!({"jsonrpc":"2.0","id":5,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":false,"ui":false,"approvals":false,"elicitation":false}}}),
             )
             .await;
             loop {
@@ -368,7 +368,7 @@ async fn revoked_hooks_capability_fails_real_tool_result_path() {
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
@@ -385,10 +385,10 @@ async fn revoked_hooks_capability_fails_real_tool_result_path() {
             .await;
             while rpc_read(&mut cr).await["id"] != 2 {}
 
-            // Revoke callbacks capability via re-initialize.
+            // Revoke callbacks capability via connection.set_capabilities.
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{"callbacks":false}}}),
+                json!({"jsonrpc":"2.0","id":3,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":false,"ui":false,"approvals":false,"elicitation":false}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 3 {}
@@ -504,7 +504,7 @@ async fn remote_tool_result_hook_projects_run_cancel_token_on_defer_tool_call() 
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
@@ -599,7 +599,7 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
@@ -737,7 +737,7 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}

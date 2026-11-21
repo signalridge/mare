@@ -16,7 +16,10 @@ fn remote_hooks_attach_to_asynchronous_events_only() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
+    let init =
+        rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }), |_| {
+            json!(null)
+        });
     assert!(init.get("error").is_none(), "{init}");
     let subscribe = |rpc: &mut RpcClient, event: &str| {
         rpc.call_raw("hooks.subscribe", json!({ "event": event, "callbacks": ["handle"] }), |_| json!(null))
@@ -48,7 +51,10 @@ fn request_build_requires_an_explicit_waterfall_reply() {
             .current_dir(home.path())
             .stderr(Stdio::null());
         let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-        let init = rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true}}), |_| json!(null));
+        let init =
+            rpc.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities":{"callbacks":true}}), |_| {
+                json!(null)
+            });
         assert!(init["error"].is_null(), "{init}");
         let sid = init["result"]["session_id"].as_str().unwrap().to_string();
         let sub =

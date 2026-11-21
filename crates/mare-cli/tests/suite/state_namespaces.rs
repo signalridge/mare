@@ -140,7 +140,7 @@ fn namespace_rpc_headless_and_restart_preserve_exact_json() {
             .current_dir(home.path())
             .stderr(Stdio::null());
         let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-        rpc.call_raw("initialize", json!({}), |_| json!(null));
+        rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
         rpc
     };
     let mut rpc = launch();

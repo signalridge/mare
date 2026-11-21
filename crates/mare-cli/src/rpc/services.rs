@@ -208,14 +208,24 @@ async fn call_session_lifecycle(
     let may_list = permits_on(conn, anchor, "session", "list");
     let unrestricted = permits_on(conn, anchor, "session", "update");
     let project_cwd = canonical_dir(&conn.rpc.base_opts.borrow().cwd);
+    if let Some(spec) = anchor.kernel.service_method("session", method) {
+        let mut shaped = arguments.clone();
+        mare_shared::schema::shape_empty(&mut shaped, &spec.wire_params());
+        let schema =
+            mare_shared::schema::Schema::compile_contract(spec.wire_params()).map_err(|e| failure("internal", e))?;
+        schema.validate(&shaped).map_err(|e| invalid(&e))?;
+    }
     match method {
         "create" => {
             let cwd = opt_str("cwd")?;
             let name = opt_str("name")?;
             let fp = json!({ "cwd": cwd, "name": name });
             if let Some((prev_sid, prev_snap)) = lookup_session_op_receipt(conn, "create", req_id.as_deref(), &fp)? {
-                if let Ok(rt) = conn.rpc.manager.session(&prev_sid) {
-                    return finish_opened_session(conn, &rt, true, subscribe).await;
+                if let Ok(rt) = conn.rpc.manager.session(&prev_sid)
+                    && prev_snap.get("session_epoch").and_then(J::as_str)
+                        == Some(rt.host.kernel.event_log().session_identity().1.as_str())
+                {
+                    return finish_opened_session_with_snap(conn, &rt, true, subscribe, Some(prev_snap)).await;
                 }
                 return Ok(prev_snap);
             }
@@ -336,79 +346,37 @@ async fn call_session_lifecycle(
         }
         "fork" => {
             let sid = opt_str("session_id")?.ok_or_else(|| invalid("session_id is required"))?;
+            let expected_epoch = opt_str("expected_epoch")?;
+            if let Some(ref exp) = expected_epoch
+                && exp.trim().is_empty()
+            {
+                return Err(invalid("expected_epoch must not be empty"));
+            }
             let before_item_id = opt_str("before_item_id")?;
             let name = opt_str("name")?;
-            let model = opt_str("model")?;
-            let effort = opt_str("effort")?;
-            let make_default = match obj.get("switch") {
-                Some(v) => v.as_bool().ok_or_else(|| invalid("switch must be a boolean"))?,
-                None => true,
-            };
             let fp = json!({
                 "session_id": sid,
                 "before_item_id": before_item_id,
                 "name": name,
-                "model": model,
-                "effort": effort,
-                "switch": make_default,
             });
             if let Some((prev_sid, prev_snap)) = lookup_session_op_receipt(conn, "fork", req_id.as_deref(), &fp)? {
-                if make_default && let Ok(rt) = conn.rpc.manager.session(&prev_sid) {
-                    return finish_opened_session(conn, &rt, true, subscribe).await;
+                if let Ok(rt) = conn.rpc.manager.session(&prev_sid)
+                    && prev_snap.get("session_epoch").and_then(J::as_str)
+                        == Some(rt.host.kernel.event_log().session_identity().1.as_str())
+                {
+                    return finish_opened_session_with_snap(conn, &rt, true, subscribe, Some(prev_snap)).await;
                 }
                 return Ok(prev_snap);
             }
-            if !make_default {
-                let mut snapshot_args = json!({ "session_id": sid });
-                if let Some(m) = snapshot_args.as_object_mut() {
-                    if let Some(v) = before_item_id {
-                        m.insert("before_item_id".into(), J::String(v));
-                    }
-                    if let Some(v) = name {
-                        m.insert("name".into(), J::String(v));
-                    }
-                    if let Some(v) = model {
-                        m.insert("model".into(), J::String(v));
-                    }
-                    if let Some(v) = effort {
-                        m.insert("effort".into(), J::String(v));
-                    }
-                    if let Some(ref v) = req_id {
-                        m.insert("request_id".into(), J::String(v.clone()));
-                    }
-                }
-                let (target_host, ctx_sid) = match find_session_runtime(conn, &sid).await {
-                    Ok(source_rt) => (source_rt.host.clone(), source_rt.session_id.clone()),
-                    Err(_) => {
-                        let fallback_sid = conn
-                            .rpc
-                            .default_session_id
-                            .borrow()
-                            .clone()
-                            .or_else(|| conn.rpc.active_sessions().into_iter().next().map(|r| r.session_id.clone()))
-                            .unwrap_or_default();
-                        (anchor.clone(), fallback_sid)
-                    }
+            let source_rt = find_session_runtime(conn, &sid).await.ok();
+            if let Some(ref exp) = expected_epoch {
+                let Some(ref rt) = source_rt else {
+                    return Err(failure("stale_session", "the session changed since expected_epoch was obtained"));
                 };
-                let ctx_id = conn.ensure_session_ctx(&ctx_sid, &target_host).await?;
-                let confined = target_host.kernel.service_method("session", "snapshot").is_some_and(|s| s.confined);
-                let snap = invoke_export_on(
-                    &target_host,
-                    ctx_id,
-                    "session",
-                    "snapshot",
-                    snapshot_args,
-                    confined,
-                    request_cancel(),
-                )
-                .await
-                .map_err(error)?;
-                let snap_sid = snap.get("session_id").and_then(J::as_str).unwrap_or_default().to_owned();
-                store_session_op_receipt(conn, "fork", req_id, fp, &snap_sid, &snap);
-                return Ok(snap);
-            }
-            if model.is_some() || effort.is_some() {
-                return Err(invalid("model/effort overrides require switch = false or session.snapshot"));
+                let identity = SessionIdentity::current_for_runtime(rt).await;
+                if identity.session_epoch != *exp {
+                    return Err(failure("stale_session", "the session changed since expected_epoch was obtained"));
+                }
             }
             let mut opts = conn.rpc.clone_clean_session_opts(None, Some(false))?;
             if let Some(args) = opts.args.as_object_mut() {
@@ -420,11 +388,11 @@ async fn call_session_lifecycle(
                     args.insert("name".into(), J::String(n.clone()));
                 }
             }
-            let rt = match find_session_runtime(conn, &sid).await {
-                Ok(source_rt) => {
+            let rt = match source_rt {
+                Some(source_rt) => {
                     conn.rpc.manager.fork_session(&source_rt.session_id, opts).await.map_err(session_error_to_rpc)?
                 }
-                Err(_) => {
+                None => {
                     let resolved_path = resolve_session(anchor, &sid, conn.is_owner(), false)
                         .await
                         .map_err(|e| map_selector_err(may_list, e))?;
@@ -448,6 +416,19 @@ async fn call_session_lifecycle(
             let sid = opt_str("session_id")?.ok_or_else(|| invalid("session_id is required"))?;
             if sid.trim().is_empty() {
                 return Err(invalid("session_id must not be empty"));
+            }
+            let expected_epoch = opt_str("expected_epoch")?;
+            if let Some(ref exp) = expected_epoch {
+                if exp.trim().is_empty() {
+                    return Err(invalid("expected_epoch must not be empty"));
+                }
+                match require_session_target(conn, &sid, Some(exp)).await {
+                    Ok(_) => {}
+                    Err(e) if e.error_code() == Some("unknown_session") => {
+                        return Err(failure("stale_session", "the session changed since expected_epoch was obtained"));
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             let _report = conn.rpc.manager.close_session(&sid).await.map_err(session_error_to_rpc)?;
             conn.rpc.on_session_closed(&sid);
@@ -521,6 +502,30 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
     match spec.scope {
         mare_kernel::contracts::Scope::Host => {
+            let expected_epoch = if service == "session" && matches!(method, "rewind" | "snapshot") {
+                match object.remove("expected_epoch") {
+                    Some(J::String(s)) if !s.trim().is_empty() => Some(s),
+                    Some(_) => return Err(invalid("expected_epoch must be a non-empty string")),
+                    None => None,
+                }
+            } else {
+                None
+            };
+            if let Some(ref exp) = expected_epoch {
+                let named_sid = object.get("session_id").and_then(J::as_str);
+                if let Some(sid) = named_sid
+                    && sid.trim().is_empty()
+                {
+                    return Err(invalid("session_id must not be empty"));
+                }
+                match resolve_session_target(conn, named_sid, Some(exp)).await {
+                    Ok(_) => {}
+                    Err(e) if e.error_code() == Some("unknown_session") && named_sid.is_some() => {
+                        return Err(failure("stale_session", "the session changed since expected_epoch was obtained"));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
             let cancel = if service == "session" && matches!(method, "create" | "load" | "fork" | "close" | "rewind") {
                 let req = request_cancel();
                 if req.is_cancelled() {
@@ -531,13 +536,19 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             } else {
                 request_cancel()
             };
-            let target_host = if service == "session" && method == "get" {
-                named_rt.as_ref().map(|rt| &rt.host).unwrap_or(&anchor)
+            let default_rt = (service == "session" && method == "rewind" && named_rt.is_none())
+                .then(|| conn.rpc.default_session().ok())
+                .flatten();
+            let target_host = if (service == "session" && matches!(method, "get" | "rewind" | "snapshot"))
+                || (service == "hooks" && method == "subscribe")
+            {
+                named_rt.as_ref().or(default_rt.as_ref()).map(|rt| &rt.host).unwrap_or(&anchor)
             } else {
                 &anchor
             };
             let sid = named_rt
                 .as_ref()
+                .or(default_rt.as_ref())
                 .map(|rt| rt.session_id.clone())
                 .or_else(|| conn.rpc.default_session_id.borrow().clone())
                 .or_else(|| conn.rpc.active_sessions().into_iter().next().map(|rt| rt.session_id.clone()))
@@ -562,6 +573,20 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 .await
                 .map_err(error)?;
             if service == "session"
+                && method == "get"
+                && !conn.rpc.single_host
+                && let Some(obj) = out.as_object_mut()
+                && let Some(row_sid) = obj.get("session_id").and_then(J::as_str).map(str::to_owned)
+            {
+                if let Ok(rt) = conn.rpc.manager.session(&row_sid) {
+                    obj.insert("loaded".into(), J::Bool(true));
+                    obj.insert("session_epoch".into(), J::String(rt.host.kernel.event_log().session_identity().1));
+                } else {
+                    obj.insert("loaded".into(), J::Bool(false));
+                    obj.remove("session_epoch");
+                }
+            }
+            if service == "session"
                 && method == "list"
                 && !conn.rpc.single_host
                 && let Some(rows) = out.get_mut("data").and_then(J::as_array_mut)
@@ -570,7 +595,16 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                     if let Some(obj) = row.as_object_mut()
                         && let Some(row_sid) = obj.get("session_id").and_then(J::as_str).map(str::to_owned)
                     {
-                        obj.insert("loaded".into(), J::Bool(conn.rpc.manager.session(&row_sid).is_ok()));
+                        if let Ok(rt) = conn.rpc.manager.session(&row_sid) {
+                            obj.insert("loaded".into(), J::Bool(true));
+                            obj.insert(
+                                "session_epoch".into(),
+                                J::String(rt.host.kernel.event_log().session_identity().1),
+                            );
+                        } else {
+                            obj.insert("loaded".into(), J::Bool(false));
+                            obj.remove("session_epoch");
+                        }
                     }
                 }
                 if let Some(want) = loaded_filter {
@@ -609,10 +643,15 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 .and_then(J::as_str)
                 .ok_or_else(|| invalid("session_id is required"))?
                 .to_owned();
+            let expected_epoch = match object.remove("expected_epoch") {
+                Some(J::String(s)) if !s.trim().is_empty() => Some(s),
+                Some(_) => return Err(invalid("expected_epoch must be a non-empty string")),
+                None => None,
+            };
             let (rt, instance) = {
                 let cancel_tok = conn.rpc.manager.session(&named).ok().map(|rt| rt.host.session_cancel_token());
                 mare_shared::cancel::or_cancel_both(
-                    require_session_target(conn, &named, None),
+                    require_session_target(conn, &named, expected_epoch.as_deref()),
                     &request_cancel(),
                     cancel_tok.as_ref(),
                 )
@@ -680,9 +719,26 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 }
             }
             let allow_poisoned = rt.host.kernel.allows_when_poisoned(service, method);
+            let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
+            // Re-verify session identity after async admission / image reads, then hold the session.
+            if !conn.rpc.single_host
+                && !find_session_runtime(conn, &named).await.is_ok_and(|cur| Arc::ptr_eq(&cur.host, &rt.host))
+            {
+                return Err(failure(
+                    "stale_session",
+                    format!("session `{named}` changed before `{service}.{method}` ran"),
+                ));
+            }
             let hold = SessionHold::take_on(&rt.host, allow_poisoned)?;
             let before = (instance.id, instance.session_epoch);
-            let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
+            let cur = open_session(&rt.host).await;
+            if cur.as_ref() != Some(&before) || rt.host.session_cancel_token().is_cancelled() {
+                drop(hold);
+                return Err(failure(
+                    "stale_session",
+                    format!("session `{named}` changed before `{service}.{method}` ran"),
+                ));
+            }
             let session_cancel = rt.host.session_cancel_token();
             let call = invoke_export_on(&rt.host, ctx_id, service, method, arguments, spec.confined, request_cancel());
             let scoped = CALL_SESSION.scope(named.clone(), CALL_CONN.scope(Rc::downgrade(conn), call));
@@ -837,12 +893,16 @@ impl RemoteMethod {
         if self.cancel.is_cancelled() || !connection.caps.borrow().callbacks {
             return Err(mlua::Error::external(E::Unavailable));
         }
+        let cap_rev = connection.cap_revision.get();
         let session_id = match CALL_SESSION.try_with(Clone::clone) {
             Ok(id) => Some(id),
             Err(_) if self.session_scoped => Some(self.session_id.clone()),
             Err(_) => None,
         };
         let turn_id = connection.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
+        if connection.closed.get() || connection.cap_revision.get() != cap_rev || !connection.caps.borrow().callbacks {
+            return Err(mlua::Error::external(E::Unavailable));
+        }
         let params = serde_json::to_value(proto::CallbackCallParams {
             registration_id: self.registration.clone(),
             callback: self.method.clone(),
@@ -864,7 +924,11 @@ impl RemoteMethod {
         if caller_cancel.is_cancelled() {
             return Err(mlua::Error::external(E::CallerDisposed));
         }
-        if self.cancel.is_cancelled() || !connection.caps.borrow().callbacks {
+        if self.cancel.is_cancelled()
+            || connection.closed.get()
+            || connection.cap_revision.get() != cap_rev
+            || !connection.caps.borrow().callbacks
+        {
             return Err(mlua::Error::external(E::Unavailable));
         }
         self.response.validate(&json!({"value":value})).map_err(|error| mlua::Error::external(E::Result(error)))?;
@@ -1233,12 +1297,13 @@ impl mare_kernel::CallbackChannel for ConnCallbacks {
             let Some(conn) = conn.upgrade() else {
                 return Err(mare_kernel::ServiceCallError::CallbackDisconnected);
             };
-            if !conn.caps.borrow().callbacks {
+            if !conn.caps.borrow().callbacks || conn.closed.get() {
                 return Err(mare_kernel::ServiceCallError::coded(
                     "unsupported",
                     "this connection no longer answers callback.call",
                 ));
             }
+            let cap_rev = conn.cap_revision.get();
             let host = weak_host.upgrade().unwrap_or_else(|| conn.host.clone());
             let session_id = match CALL_SESSION.try_with(Clone::clone) {
                 Ok(id) => Some(id),
@@ -1249,6 +1314,12 @@ impl mare_kernel::CallbackChannel for ConnCallbacks {
                 },
             };
             let turn_id = host.state().await.get("turn_id").and_then(J::as_str).map(str::to_owned);
+            if conn.closed.get() || conn.cap_revision.get() != cap_rev || !conn.caps.borrow().callbacks {
+                return Err(mare_kernel::ServiceCallError::coded(
+                    "unsupported",
+                    "this connection no longer answers callback.call",
+                ));
+            }
             let params = serde_json::to_value(proto::CallbackCallParams {
                 registration_id,
                 callback,
@@ -1259,7 +1330,15 @@ impl mare_kernel::CallbackChannel for ConnCallbacks {
                 arguments,
             })
             .map_err(|error| mare_kernel::ServiceCallError::Result(error.to_string()))?;
-            conn.call_result_with_updates(methods::CALLBACK_CALL, params, Some(conn.timeout.get()), update).await
+            let out =
+                conn.call_result_with_updates(methods::CALLBACK_CALL, params, Some(conn.timeout.get()), update).await?;
+            if conn.closed.get() || conn.cap_revision.get() != cap_rev || !conn.caps.borrow().callbacks {
+                return Err(mare_kernel::ServiceCallError::coded(
+                    "unsupported",
+                    "this connection no longer answers callback.call",
+                ));
+            }
+            Ok(out)
         })
     }
 }

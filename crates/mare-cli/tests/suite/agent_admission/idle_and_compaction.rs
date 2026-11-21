@@ -173,7 +173,7 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     assert!(init["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "agent.prompt"));
     let info = rpc.call_raw("session.create", json!({}), |_| json!(null));
     let owner = &info["result"];
@@ -187,7 +187,7 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
             "session_id": sid,
             "input": "old",
             "when_busy": "reject",
-            "expected_session": { "session_id": sid, "session_epoch": "old" }
+            "expected_epoch": "old"
         }),
         |_| json!(null),
     );
@@ -202,7 +202,7 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
             "session_id": sid,
             "input": "bad opt",
             "when_busy": "reject",
-            "expected_session": { "session_id": sid, "session_epoch": epoch },
+            "expected_epoch": epoch,
             "turn_id": "forged"
         }),
         |_| json!(null),
@@ -212,7 +212,7 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
         "session_id": sid,
         "input": "start",
         "when_busy": "reject",
-        "expected_session": { "session_id": sid, "session_epoch": epoch },
+        "expected_epoch": epoch,
         "source": "rpc-test",
         "system": "be brief"
     });
@@ -613,7 +613,7 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     // Every message is kept until asked for: a reply or event that arrives while another reply is
     // awaited is never dropped (b11 ADMIT #2: `call`/`wait` discarded them and the test could hang).
     let mut inbox = Inbox::default();
-    let id = rpc.request("initialize", json!({}));
+    let id = rpc.request("initialize", json!({"protocol_version": "3.0"}));
     inbox.reply(&mut lines, id);
     let id = rpc.request("session.create", json!({}));
     let info = inbox.reply(&mut lines, id);
@@ -671,7 +671,7 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
             "session_id": sid,
             "input": "during compact",
             "when_busy": "reject",
-            "expected_session": { "session_id": sid, "session_epoch": epoch }
+            "expected_epoch": epoch
         }),
     );
     let try_during_compact = inbox.reply(&mut lines, id);

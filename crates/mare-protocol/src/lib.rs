@@ -5,7 +5,7 @@
 //! is generated from them ([`schema`]); a snapshot test fails when the protocol changes
 //! silently. Versioning: [`PROTOCOL_VERSION`] is `major.minor`; only backward-compatible changes
 //! (new optional fields, new methods/events) bump the minor version — removals or renames need a
-//! new major version. Field names are camelCase on the wire.
+//! new major version. Field names are snake_case on the wire.
 //!
 //! Directions:
 //! * host → mare requests: [`methods`] (`initialize`, `session.*`, `prompt`, …)
@@ -88,7 +88,7 @@ pub const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
-/// Maximum timeout accepted for `initialize.callbackTimeoutMs` (aligned with `3_600_000`ms / 1h host & Codex cap).
+/// Maximum timeout accepted for `initialize.callback_timeout_ms` (aligned with `3_600_000`ms / 1h host & Codex cap).
 pub const MAX_CALLBACK_TIMEOUT_MS: u64 = 3_600_000;
 
 pub const JSONRPC: &str = "2.0";
@@ -335,6 +335,7 @@ impl Message {
 /// Method names (host → mare requests).
 pub mod methods {
     pub const INITIALIZE: &str = "initialize";
+    pub const CONNECTION_SET_CAPABILITIES: &str = "connection.set_capabilities";
     pub const SERVICES_LIST: &str = "services.list";
     pub const SERVICES_REGISTER: &str = "services.register";
     /// Release one registration returned to this connection (`{registration_id}`).
@@ -414,11 +415,10 @@ pub mod methods {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct InitializeParams {
     /// Protocol version the host speaks (`major.minor`); the major version must match.
-    #[serde(default)]
-    pub protocol_version: Option<String>,
+    pub protocol_version: String,
     #[serde(default)]
     pub client: Option<ClientInfo>,
     /// Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply).
@@ -433,15 +433,13 @@ pub struct InitializeParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct ClientInfo {
     pub name: String,
     #[serde(default)]
     pub version: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ClientCapabilities {
     /// host answers `callback.call` for contract callbacks, providers, tools, services, web, and renderers it registers
     #[serde(default)]
@@ -458,27 +456,57 @@ pub struct ClientCapabilities {
     pub elicitation: bool,
 }
 
+/// Full capability snapshot for `connection.set_capabilities`: all four known capabilities
+/// are required booleans; unknown future capability keys are ignored (treated as false).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StrictClientCapabilities {
+    pub callbacks: bool,
+    pub ui: bool,
+    pub approvals: bool,
+    pub elicitation: bool,
+}
+
+impl From<StrictClientCapabilities> for ClientCapabilities {
+    fn from(c: StrictClientCapabilities) -> Self {
+        Self { callbacks: c.callbacks, ui: c.ui, approvals: c.approvals, elicitation: c.elicitation }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetCapabilitiesParams {
+    pub capabilities: StrictClientCapabilities,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SetCapabilitiesResult {
+    pub capabilities: ClientCapabilities,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct InitializeResult {
     pub protocol_version: String,
     pub server: ServerInfo,
     pub capabilities: ServerCapabilities,
     /// The session this process opened at start, if any: session-scoped contract methods take
     /// it as `session_id` (there is no implicit current session on the wire).
-    #[serde(rename = "session_id", default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Current in-memory session epoch of the opened initial session, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_epoch: Option<String>,
+    /// Live `mare.Session` snapshot of the opened initial session, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct ServerInfo {
     pub name: String,
     pub version: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct ServerCapabilities {
     /// host → mare methods implemented by this server
     pub methods: Vec<String>,
@@ -498,9 +526,9 @@ pub enum RegistrationScopeKind {
 
 /// Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct SessionTargetParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }
 
@@ -536,7 +564,7 @@ pub struct WorkspaceSetTrustParams {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct EmptyParams {}
 
 // ---------------------------------------------------------------------------
@@ -560,7 +588,6 @@ pub struct RegistrationResult {
 
 /// `peer.info` result.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct PeerInfo {
     pub name: String,
     pub pid: u32,
@@ -577,7 +604,6 @@ pub struct PeerInfo {
 /// The sender of a `peer.message` as it describes itself — shown to the receiving user (with
 /// whether the session registry knows the name), never grounds for allowing anything.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct PeerRef {
     #[serde(default)]
     pub name: Option<String>,
@@ -596,7 +622,7 @@ pub struct PeerRef {
 /// allowing anything. Always held until the receiving user confirms (SPEC §5.11); a plugin can
 /// take it over via the `peer/inbound` event. Never an approval.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct PeerMessageParams {
     #[serde(default)]
     pub from: PeerRef,
@@ -611,7 +637,6 @@ pub struct PeerMessageParams {
 
 /// `peer.message` result.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct PeerMessageResult {
     /// id of this message (repeated in `peer.message_status`)
     pub id: String,
@@ -623,7 +648,6 @@ pub struct PeerMessageResult {
 /// `peer.message_status` notification (mare → peer): the receiving user's decision on a held
 /// message.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct PeerMessageStatus {
     pub id: String,
     /// "delivered" | "rejected"
@@ -752,7 +776,7 @@ pub enum WebKind {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct WebProvidersParams {
     pub kind: WebKind,
 }
@@ -776,9 +800,8 @@ pub struct CancelRequestParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiSelectParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub select_id: Option<String>,
@@ -812,7 +835,6 @@ pub struct UiSelectParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiSelectTab {
     pub name: String,
     pub items: Vec<UiSelectItem>,
@@ -822,7 +844,6 @@ pub struct UiSelectTab {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiSelectKey {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -830,7 +851,6 @@ pub struct UiSelectKey {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiSelectItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -850,7 +870,6 @@ pub struct UiSelectItem {
 
 /// 0-based index/tab, optional action key and filter text, or null index when cancelled/interrupted
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiSelectResult {
     #[serde(default)]
     pub index: Option<usize>,
@@ -866,7 +885,6 @@ pub struct UiSelectResult {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiSelectUpdateParams {
     pub select_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -876,15 +894,14 @@ pub struct UiSelectUpdateParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiSelectCloseParams {
     pub select_id: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct UiSelectHighlightParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub select_id: String,
     /// 0-based item index
@@ -895,16 +912,14 @@ pub struct UiSelectHighlightParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiSelectHighlightResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiInputParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default)]
     pub title: String,
@@ -917,7 +932,6 @@ pub struct UiInputParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiInputResult {
     /// null when cancelled
     #[serde(default)]
@@ -928,9 +942,8 @@ pub struct UiInputResult {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiConfirmParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub prompt: String,
     #[serde(default)]
@@ -938,7 +951,6 @@ pub struct UiConfirmParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiConfirmResult {
     /// true/false when answered; null when cancelled or interrupted
     #[serde(default)]
@@ -949,9 +961,8 @@ pub struct UiConfirmResult {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiNotifyParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub text: String,
     /// info | success | warning | error
@@ -960,9 +971,8 @@ pub struct UiNotifyParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiEditorParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default)]
     pub title: String,
@@ -971,7 +981,6 @@ pub struct UiEditorParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiEditorResult {
     /// null when cancelled
     #[serde(default)]
@@ -982,9 +991,8 @@ pub struct UiEditorResult {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiSetEditorParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub text: String,
     #[serde(default)]
@@ -994,17 +1002,15 @@ pub struct UiSetEditorParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiEditorHintParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub text: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiEditorConfigParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
@@ -1017,9 +1023,8 @@ pub struct UiEditorConfigParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiWidgetParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub id: String,
     pub slot: String,
@@ -1030,9 +1035,8 @@ pub struct UiWidgetParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiStatusParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub id: String,
     pub align: String,
@@ -1045,9 +1049,8 @@ pub struct UiStatusParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiOverlayParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1058,9 +1061,7 @@ pub struct UiOverlayParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiComponentUpdateParams {
-    #[serde(rename = "session_id")]
     pub session_id: String,
     pub component: String,
     #[serde(default)]
@@ -1068,7 +1069,7 @@ pub struct UiComponentUpdateParams {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct UiViewport {
     #[schemars(range(min = 1, max = 10000))]
     pub width: Option<u16>,
@@ -1112,9 +1113,9 @@ pub fn validate_takeovers(raw: &[String]) -> std::result::Result<Vec<String>, St
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct UiAttachParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub responder: Option<bool>,
@@ -1125,9 +1126,7 @@ pub struct UiAttachParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiAttachResult {
-    #[serde(rename = "session_id")]
     pub session_id: String,
     pub session_epoch: String,
     pub responder: bool,
@@ -1136,21 +1135,18 @@ pub struct UiAttachResult {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct UiDetachParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiDetachResult {
-    #[serde(rename = "session_id")]
     pub session_id: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiWorkingSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -1161,7 +1157,6 @@ pub struct UiWorkingSnapshot {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiEditorAttachment {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1175,9 +1170,8 @@ pub struct UiEditorAttachment {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiEditorStateParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub text: String,
     pub cursor: usize,
@@ -1193,7 +1187,6 @@ pub struct UiEditorStateParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiShellSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub widgets: Vec<UiWidgetParams>,
@@ -1213,7 +1206,6 @@ pub struct UiShellSnapshot {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiQuestionOption {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1223,7 +1215,6 @@ pub struct UiQuestionOption {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiQuestionItem {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1237,9 +1228,8 @@ pub struct UiQuestionItem {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiQuestionsParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -1247,7 +1237,6 @@ pub struct UiQuestionsParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiQuestionAnswer {
     #[serde(default)]
     pub selected: Vec<String>,
@@ -1258,7 +1247,6 @@ pub struct UiQuestionAnswer {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct UiQuestionsResult {
     #[serde(default)]
     pub answers: std::collections::HashMap<String, UiQuestionAnswer>,
@@ -1357,7 +1345,6 @@ impl PermissionGrantScope {
 /// `approval.request` (mare → host): a tool call or a network host needs approval.
 /// No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct ApprovalRequestParams {
     /// "tool" or "network"
     pub kind: String,
@@ -1392,7 +1379,7 @@ pub struct ApprovalRequestParams {
     /// runs outside the local sandbox (MCP / RPC-host tools)
     #[serde(default)]
     pub unconfined: bool,
-    /// a rule the policy proposes for `allowAmend` (opaque to core)
+    /// a rule the policy proposes for `allow_amend` (opaque to core)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposed_amendment: Option<Value>,
     /// Explicit permission increment requested by this tool call (read/write paths, network hosts).
@@ -1414,7 +1401,7 @@ where
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ApprovalRequestResult {
     pub decision: ApprovalDecision,
     /// Optional structured subset of the requested read/write/network increment.
@@ -1425,7 +1412,7 @@ pub struct ApprovalRequestResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     #[schemars(with = "PermissionGrantScope")]
     pub scope: Option<PermissionGrantScope>,
-    /// with `allowAmend`: the rule to persist (opaque to core)
+    /// with `allow_amend`: the rule to persist (opaque to core)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amendment: Option<Value>,
     /// shown to the model when denied
@@ -1434,7 +1421,6 @@ pub struct ApprovalRequestResult {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct ModelsListResult {
     /// `{ref, name?, provider, context_window?, ...}` per model
     pub models: Vec<Value>,

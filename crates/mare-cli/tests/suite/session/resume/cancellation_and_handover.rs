@@ -1190,7 +1190,11 @@ fn cli_continue_and_resume_with_fork_session_succeed_without_resume_error() {
         .unwrap();
     let mut s_out = BufReader::new(seed.stdout.take().unwrap());
     let mut s_in = seed.stdin.take().unwrap();
-    assert!(rpc_call(&mut s_out, &mut s_in, 1, "initialize", json!({ "capabilities": {} })).get("error").is_none());
+    assert!(
+        rpc_call(&mut s_out, &mut s_in, 1, "initialize", json!({ "protocol_version": "3.0", "capabilities": {} }))
+            .get("error")
+            .is_none()
+    );
     let orig_sid = rpc_call(&mut s_out, &mut s_in, 2, "state.get", json!({}))["result"]["session_id"]
         .as_str()
         .unwrap()
@@ -1230,7 +1234,11 @@ fn cli_continue_and_resume_with_fork_session_succeed_without_resume_error() {
             .unwrap();
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let mut stdin = child.stdin.take().unwrap();
-        assert!(rpc_call(&mut out, &mut stdin, 1, "initialize", json!({ "capabilities": {} })).get("error").is_none());
+        assert!(
+            rpc_call(&mut out, &mut stdin, 1, "initialize", json!({ "protocol_version": "3.0", "capabilities": {} }))
+                .get("error")
+                .is_none()
+        );
         let st = rpc_call(&mut out, &mut stdin, 2, "state.get", json!({}))["result"].clone();
         let forked_sid = st["session_id"].as_str().unwrap().to_string();
         assert_ne!(forked_sid, orig_sid, "{label} --fork-session must create a new session: {st}");

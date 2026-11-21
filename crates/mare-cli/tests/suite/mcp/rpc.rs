@@ -40,7 +40,7 @@ fn rpc_mcp_methods_cover_servers_list_connect_reconnect_resources_read_prompts_g
     let mut cmd = mare_cmd();
     cmd.args(["--rpc", "--no-session"]).env("MARE_HOME", home.path()).current_dir(home.path()).stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let methods: Vec<&str> =
         init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
     for m in [
@@ -136,8 +136,11 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
     // Enable capabilities.elicitation without capabilities.ui: both form and url route via mcp.elicitation.
-    let init =
-        rpc.call_raw("initialize", json!({"capabilities":{"elicitation":true,"approvals":true}}), |_| json!(null));
+    let init = rpc.call_raw(
+        "initialize",
+        json!({"protocol_version": "3.0", "capabilities":{"elicitation":true,"approvals":true}}),
+        |_| json!(null),
+    );
     assert_eq!(init["result"]["capabilities"]["callbacks"]["elicitation"], true, "{init}");
     let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
@@ -161,7 +164,7 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
     assert_eq!(form_reqs[0]["server"], "human");
     assert_eq!(form_reqs[0]["mode"], "form");
     assert_eq!(form_reqs[0]["message"], "Your name?");
-    assert_eq!(form_reqs[0]["requestedSchema"]["required"][0], "name");
+    assert_eq!(form_reqs[0]["requested_schema"]["required"][0], "name");
 
     // 2. URL mode elicitation -> decline
     let mut url_reqs = vec![];
@@ -182,7 +185,7 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
     assert_eq!(url_reqs.len(), 1);
     assert_eq!(url_reqs[0]["mode"], "url");
     assert_eq!(url_reqs[0]["url"], "https://example.test/auth");
-    assert_eq!(url_reqs[0]["elicitationId"], "elicit-url-1");
+    assert_eq!(url_reqs[0]["elicitation_id"], "elicit-url-1");
 
     // 3. Abort while mcp.elicitation is pending sends $/cancelRequest for its request id
     let p_id = rpc.request("agent.prompt", json!({"session_id": sid, "input": "slow"}));
@@ -295,10 +298,10 @@ mare.plugin("mcp", {{ servers = {{
         &env,
         root.path(),
     );
-    let init = client.call("initialize", json!({ "capabilities": {} }));
+    let init = client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
 
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
-    let peer_init = peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    let peer_init = peer.call("initialize", json!({ "protocol_version": init["protocol_version"] }));
     let peer_methods = peer_init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in [
         "mcp.list_servers",

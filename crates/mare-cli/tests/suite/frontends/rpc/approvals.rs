@@ -39,7 +39,7 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
     };
     send(
         &mut input,
-        json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"capabilities":{"approvals":true}, "callbackTimeoutMs":30}}),
+        json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocol_version": "3.0", "capabilities":{"approvals":true}, "callback_timeout_ms":30}}),
     );
     let sid = loop {
         let m = next("initialize response", Duration::from_secs(30));
@@ -152,7 +152,7 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
     };
     send(
         &mut input,
-        json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"capabilities":{"approvals":true}, "approvalTimeoutMs":40}}),
+        json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocol_version": "3.0", "capabilities":{"approvals":true}, "approval_timeout_ms":40}}),
     );
     let sid = loop {
         let m = next("initialize response", Duration::from_secs(30));
@@ -222,7 +222,9 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
     .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init =
-        rpc.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected callback"));
+        rpc.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities":{"approvals":true}}), |_| {
+            panic!("unexpected callback")
+        });
     assert!(init.get("error").is_none(), "{init}");
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let options =
@@ -297,9 +299,11 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({"capabilities": {"approvals": true, "callbacks": true}}), |_| {
-        panic!("unexpected callback")
-    });
+    let init = rpc.call_raw(
+        "initialize",
+        json!({"protocol_version": "3.0", "capabilities": {"approvals": true, "callbacks": true}}),
+        |_| panic!("unexpected callback"),
+    );
     assert!(init.get("error").is_none(), "{init}");
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let reg = rpc.call_raw(
@@ -340,8 +344,8 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
                     Some("handle") => json!({"value": {"decision": "ask", "reason": "needs approval"}}),
                     Some("execute") => {
                         let args = &m["params"]["arguments"];
-                        tool_call_id = args["callId"].as_str().map(str::to_string);
-                        tool_idempotency_key = args["idempotencyKey"].as_str().map(str::to_string);
+                        tool_call_id = args["call_id"].as_str().map(str::to_string);
+                        tool_idempotency_key = args["idempotency_key"].as_str().map(str::to_string);
                         tool_cwd = args["cwd"].as_str().map(str::to_string);
                         tool_transport_id = m.get("id").cloned();
                         json!({"content": "from-host"})
@@ -349,7 +353,7 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
                     other => panic!("unexpected callback {other:?}: {m}"),
                 },
                 "approval.request" => {
-                    approval_call_id = m["params"]["callId"].as_str().map(str::to_string);
+                    approval_call_id = m["params"]["call_id"].as_str().map(str::to_string);
                     json!({"decision": "allow"})
                 }
                 other => panic!("unexpected callback {other}: {m}"),
@@ -429,7 +433,7 @@ fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
     };
     send(
         &mut input,
-        json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"capabilities":{"approvals":true}}}),
+        json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocol_version": "3.0", "capabilities":{"approvals":true}}}),
     );
     let sid = loop {
         let m = next("initialize response", Duration::from_secs(30));
@@ -468,8 +472,8 @@ fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
                 requested_data.is_some(),
                 "approval/requested must precede the approval.request callback (order={order:?})"
             );
-            ask_call_id = m["params"]["callId"].as_str().map(str::to_string);
-            ask_approval_id = m["params"]["approvalId"].as_str().map(str::to_string);
+            ask_call_id = m["params"]["call_id"].as_str().map(str::to_string);
+            ask_approval_id = m["params"]["approval_id"].as_str().map(str::to_string);
             // Answer late (after observing requested -> callback).
             send(&mut input, json!({"jsonrpc":"2.0", "id":m["id"], "result":{"decision":"allow"}}));
         }

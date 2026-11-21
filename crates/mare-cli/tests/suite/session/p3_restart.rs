@@ -95,7 +95,7 @@ return {{
         .current_dir(&cwd)
         .stderr(Stdio::null());
     let mut rpc1 = RpcClient::spawn_cmd(&mut cmd1);
-    let init1 = rpc1.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init1 = rpc1.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let init_sid = init1["result"]["session_id"].as_str().unwrap().to_string();
 
     let t_started =
@@ -179,7 +179,7 @@ return {{
         .current_dir(&cwd)
         .stderr(Stdio::null());
     let mut rpc2 = RpcClient::spawn_cmd(&mut cmd2);
-    rpc2.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    rpc2.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
 
     let state2 = rpc2.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state2["result"]["session_id"], old_id, "{state2}");

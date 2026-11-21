@@ -101,12 +101,15 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
         .stderr(std::process::Stdio::null());
 
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
+    let init =
+        rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }), |_| {
+            json!(null)
+        });
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
 
     // Unauthorized peer is denied on all message.* RPC methods without peer.allow.
     let mut peer = crate::common::rpc::PeerClient::connect(tmp.path(), rpc.pid());
-    peer.call("initialize", json!({ "protocolVersion": init["result"]["protocolVersion"] }));
+    peer.call("initialize", json!({ "protocol_version": init["result"]["protocol_version"] }));
     for (m, p) in [
         ("message.list_types", json!({})),
         ("message.register_type", json!({ "type": "peer/card" })),

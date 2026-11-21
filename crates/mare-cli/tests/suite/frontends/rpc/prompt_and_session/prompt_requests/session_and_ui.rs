@@ -15,7 +15,7 @@ fn rpc_prompt_fails_while_startup_is_blocked() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let refused = c.call_raw(
         "agent.prompt",
         json!({ "session_id": init["result"]["session_id"].as_str().unwrap_or("blocked"), "input": "hi" }),
@@ -51,8 +51,8 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    assert!(init["result"]["protocolVersion"].is_string(), "{init}");
+    let init = c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
+    assert!(init["result"]["protocol_version"].is_string(), "{init}");
     let new = c.call_raw("session.create", json!({}), |_| json!(null));
     assert_eq!(new["result"]["session_id"], "stub-2", "{new}");
     let list = c.call_raw("session.list", json!({}), |_| json!(null));
@@ -90,7 +90,7 @@ fn rpc_select_forwards_string_and_list_bodies() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    c.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |_| json!(null));
     let mut bodies = Vec::new();
     let r = c.call_raw("commands.run", json!({"line": "/select-body"}), |m| {
         if m["method"] == "ui.select" {
@@ -114,7 +114,7 @@ fn rpc_compact_run_replaces_compact_and_returns_structured_status() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     assert!(methods.iter().any(|v| v == "compact.run"), "missing compact.run in methods");
     assert!(!methods.iter().any(|v| v == "compact"), "legacy compact method must be gone");

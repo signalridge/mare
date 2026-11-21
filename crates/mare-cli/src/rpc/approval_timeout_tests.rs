@@ -41,7 +41,7 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
                 .as_str()
                 .unwrap()
                 .to_string();
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"approvals":true},"callbackTimeoutMs":30}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{"approvals":true},"callback_timeout_ms":30}})).await;
             while rpc_read(&mut cr).await["id"] != 1 {}
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"go"}})).await;
             let ask = loop {

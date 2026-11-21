@@ -25,7 +25,7 @@ async fn open_test_conn(
     let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, primary, std::future::pending()));
     let (cr, mut cw) = tokio::io::split(client);
     let mut cr = BufReader::new(cr);
-    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}})).await;
     let (init, _) = read_reply_and_pre(&mut cr, 1).await;
     assert!(init.get("error").is_none(), "{init}");
     let sid =
@@ -294,7 +294,7 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
             let st2 = tokio::task::spawn_local(serve(host.clone(), sr2, sw2, false, std::future::pending()));
             let (cr2, mut cw2) = tokio::io::split(c2);
             let mut cr2 = BufReader::new(cr2);
-            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}})).await;
             let (init2, _) = read_reply_and_pre(&mut cr2, 1).await;
             let session_id = init2["result"]["session_id"]
                 .as_str()

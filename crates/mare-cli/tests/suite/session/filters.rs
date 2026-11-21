@@ -22,7 +22,7 @@ fn invalid_history_filters_return_invalid_arguments_over_rpc() {
         .env("MARE_FAUX_SCRIPT", &script)
         .stderr(Stdio::inherit());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
 
     let valid = rpc.call_raw("session.search", json!({ "query": "needle" }), |_| json!(null));
     let cases = [

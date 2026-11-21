@@ -92,7 +92,7 @@ fn rpc_tool_result_satisfies_typed_schema_and_id_correspondence() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({}), |_| json!(null));
+    let init = c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().unwrap().to_string();
     c.call_raw("events.subscribe", json!({"include": ["item/completed"]}), |_| json!(null));
 
@@ -206,7 +206,7 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
             .current_dir(home.path())
             .stderr(Stdio::null());
         let mut c = RpcClient::spawn_cmd(&mut cmd);
-        let init = c.call_raw("initialize", json!({}), |_| json!(null));
+        let init = c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
         let sid = init["result"]["session_id"].as_str().unwrap().to_string();
         c.call_raw("events.subscribe", json!({"include": ["item/completed"]}), |_| json!(null));
         let started = c.call_raw("agent.prompt", json!({"session_id": sid, "input": "go"}), |_| json!(null));

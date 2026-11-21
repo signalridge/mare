@@ -222,7 +222,7 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
     // Invalid schema is rejected with INVALID_PARAMS (-32602).
@@ -301,7 +301,7 @@ fn rpc_prompt_rejects_output_schema_when_busy() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c2 = RpcClient::spawn_cmd(&mut cmd);
-    let init2 = c2.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init2 = c2.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let sid2 = init2["result"]["session_id"].as_str().unwrap().to_string();
     let first = c2.call_raw("agent.prompt", json!({ "session_id": sid2, "input": "first" }), |_| json!(null));
     assert_eq!(first["result"]["status"], "started", "{first}");
@@ -576,7 +576,10 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
+    let init =
+        c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }), |_| {
+            json!(null)
+        });
     let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
     // Extreme negative exponent in output_schema (raw JSON literal) must not panic the RPC task

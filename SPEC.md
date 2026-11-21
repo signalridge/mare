@@ -1416,9 +1416,10 @@ end
 
 | 方法 | 作用 |
 |---|---|
-| `initialize` | 握手：交换协议版本和能力列表；宿主声明自己支持哪些回调（工具、hook、界面） |
-| `session.new` / `session.resume` / `session.fork` / `session.list` | 会话管理 |
-| `agent.prompt` / `agent.continue` | 发送一条消息或继续回合（支持多模态 `ContentPart[]`）；返回 `turn_id` / `input_id`。可选 `request_id` 做幂等（同指纹重放返回第一次答复且 `duplicate: true`，同 id 不同载荷报 `request_id_conflict`）；可选 `expected_session { session_id, session_epoch }` 防切会话并发误投递；可选 `output_schema` 校验最终回答 |
+| `initialize` | 握手：交换协议版本和能力列表（`protocol_version` 必填，每连接限一次）；宿主声明自己支持哪些回调（工具、hook、界面） |
+| `connection.set_capabilities` | 显式替换当前连接的全部客户端回调能力快照（`callbacks` / `ui` / `approvals` / `elicitation` 均为必填布尔值） |
+| `session.create` / `session.load` / `session.fork` / `session.list` | 会话管理 |
+| `agent.prompt` / `agent.continue` | 发送一条消息或继续回合（支持多模态 `ContentPart[]`）；返回 `turn_id` / `input_id`。可选 `request_id` 做幂等（同指纹重放返回第一次答复且 `duplicate: true`，同 id 不同载荷报 `request_id_conflict`）；可选 `session_id` + `expected_epoch` 防切会话/重载并发误投递；可选 `output_schema` 校验最终回答 |
 | `agent.list_messages` / `session.entries` / `models.list` | 读取当前对话（支持 `cursor` / `limit` 分页）、会话条目、可用模型 |
 | `agent.steer` / `agent.cancel` / `agent.list_queue` / `agent.update_queued` / `agent.delete_queued` | 插话、取消或 halt（`mode = "cancel" | "halt"`）、队列管理；入队先持久化后确认；`agent.cancel` 幂等返回 `{ turn_id?, removed }`；队列项使用 `input_id` |
 | `options.get` / `options.set` | 读写选项（相当于 `mare.o.xxx`），包括模型 |
@@ -1435,10 +1436,10 @@ end
 |---|---|---|
 | `tools.register`（宿主调用）加 `tool.call`（mare 回调） | 宿主用自己的语言定义工具：先注册名字、描述和 schema，模型调用时 mare 转发给宿主执行、等结果。无法解析的回包成为工具错误，不能变成空成功。和内置工具完全平等 | Claude Agent SDK 的自定义工具 |
 | `hooks.subscribe`（宿主调用）加 `hook.call`（mare 回调） | 远端登记安全投票者（`hooks.subscribe { mode = "policy" }`，成为 `policy` 服务的投票者）要求 `initialize.capabilities.hooks = true`：未声明时拒绝登记，撤回能力时它已登记的投票者一律按拒绝处理；观察类 hook 不受此限。宿主订阅公开事件清单上且声明允许远端参与的事件（第 5.8.3 节第四部分：远端只挂在异步分发上），mare 按插件内核同样规则等待宿主的结果；安全投票（`tool/before` 等）是 `mode = "policy"` 的订阅，登记为 `policy` 服务的投票者 | Claude Agent SDK 的 hooks |
-| `approval.request`（mare 回调） | 工具调用或网络主机需要审批时发给宿主（宿主在 `initialize` 声明 `capabilities.approvals`，只限主连接）：带调用 id、工具、命令或 diff、主机、工作目录、理由；宿主回答上面五种决定之一；默认等到回答，不设期限；回合取消、连接断开或 `shutdown` 时立即结束等待并按拒绝处理，无效回答也按拒绝处理；`initialize.approvalTimeoutMs` 可以另设期限 | Codex 的 `item/*/requestApproval`、dsh 的 `approval/request` |
+| `approval.request`（mare 回调） | 工具调用或网络主机需要审批时发给宿主（宿主在 `initialize` / `connection.set_capabilities` 声明 `capabilities.approvals`，只限主连接）：带调用 id、工具、命令或 diff、主机、工作目录、理由；宿主回答上面五种决定之一；默认等到回答，不设期限；回合取消、连接断开或 `shutdown` 时立即结束等待并按拒绝处理，无效回答也按拒绝处理；`initialize.approval_timeout_ms` 可以另设期限 | Codex 的 `item/*/requestApproval`、dsh 的 `approval/request` |
 | `ui.select` / `ui.input` / `ui.confirm` / `ui.notify`（mare 回调） | 插件或 agent 需要交互时，转发给宿主显示 | pi 的 `rpc-extension-ui`、Kimi 的 reverse-rpc |
 
-- 宿主工具、hook、界面回调有超时（默认 30 秒，`callbackTimeoutMs`）；人工审批另按上表处理。宿主没响应、或者没有声明支持某种回调时，**按第 3.6 节第三部分的分类处理**：宿主工具返回错误；观察类 hook（`emit`）记日志并忽略；**所有远端安全投票者（`policy.voter` 的契约回调，以决定点为准，不按事件名判断）和 `approval.request` 按拒绝处理**；其他远端 hook 视为不干预（`parallel` / `serial` 里算该监听者失败、异步 `waterfall` 里算放行）；界面类调用取消。mare 不再等待某个回调时发送 `$/cancelRequest {id}`，迟到的回答丢弃；
+- 宿主工具、hook、界面回调有超时（默认 30 秒，`callback_timeout_ms`）；人工审批另按上表处理。宿主没响应、或者没有声明支持某种回调时，**按第 3.6 节第三部分的分类处理**：宿主工具返回错误；观察类 hook（`emit`）记日志并忽略；**所有远端安全投票者（`policy.voter` 的契约回调，以决定点为准，不按事件名判断）和 `approval.request` 按拒绝处理**；其他远端 hook 视为不干预（`parallel` / `serial` 里算该监听者失败、异步 `waterfall` 里算放行）；界面类调用取消。mare 不再等待某个回调时发送 `$/cancelRequest {id}`，迟到的回答丢弃；
 - 宿主注册的工具和 hook 归属于这次 RPC 连接，断开时自动撤销（复用插件内核的 ctx 和 dispose）。
 - **主连接输出失败**（stdout 写入或 flush 出错）：取消本宿主当前回合（按 `turn_id` 条件取消），清理全部待回复的反向请求；不跟踪回合属于哪条连接。peer 断开只撤销它自己的注册和待回复请求，不取消回合（Codex `app-server/src/request_processors/thread_processor.rs:3021-3034`：连接关闭只移除订阅）。
 - **扩展点**（第 1 节的要求）：宿主工具、宿主 hook（含 `policy` 模式）、宿主 UI 都是插件内核的普通注册，和内置插件平等；`approval.request` 的回答里不认识的 `decision` 会被拒收并按 `deny` 处理，多余字段忽略；事件流只发 `expose = both` 的事件；含鉴权信息或原始请求的 `provider/*` 事件，以及带进程句柄或可执行模型映射的 `jobs/internal-changed`、`llm/model-changed`，声明为 `expose = spi`，只给进程内监听器，RPC 的 `events.subscribe` 和 `hooks.subscribe` 都收不到（第 5.8.3 节）。内核不按插件名或事件名判断私密性。
@@ -1446,7 +1447,7 @@ end
 **四、协议定义和兼容**
 
 - 照 Codex 的 `app-server-protocol`：协议的所有类型集中在一个 crate 里（`mare-protocol`），从 Rust 类型自动导出 JSON Schema；
-- 协议版本为 `major.minor`，当前值以 `mare rpc schema` 的 `protocolVersion` 为准；`initialize` 显式声明版本，服务端拒绝不同主版本；未声明版本按当前契约处理。新增字段和方法不升主版本，删除或者改名必须升主版本。第 5.8.1 节的统一重构完成时升到 3.0，一次改完，不留别名；
+- 协议版本为 `major.minor`，当前值以 `mare rpc schema` 的 `protocolVersion` 为准；**每条连接恰好一个成功的初始化，请求里的 `protocol_version` 必填**，失败可修正后重试，不同连接各自初始化；服务端拒绝缺失、非字符串、格式非法或不同主版本，不做遗漏版本兼容推断。**线上全部协议字段统一使用 `snake_case`**（不保留 `protocolVersion`、`callbackTimeoutMs` 等 camelCase 别名）。新增字段和方法不升主版本，删除或者改名必须升主版本。第 5.8.1 节的统一重构完成时升到 3.0，一次改完，不留别名；
 - schema 做快照测试，协议被悄悄改动时测试失败；
 - `mare rpc schema` 打印当前协议的 JSON Schema，其他语言可以照着写客户端，或者自动生成。
 
@@ -1855,7 +1856,7 @@ end
   - **socket 和目录**：socket 权限 0600，所在目录 0700；目录已经存在但是符号链接、或者属于别的用户时拒绝启动；chmod 失败就不监听（照 Codex 的 `uds/src/lib.rs:100-133`、Claude Code 2.1.232 对共享目录的加固；不学 jcode `server.rs:2410` 忽略 chmod 结果）；写登记文件之前同样检查目录（0700、属于当前用户、不是符号链接），不满足就不写；
   - **接受连接时只核对 uid**：Linux 用 `SO_PEERCRED`、macOS 用 `getpeereid`（tokio 的 `UnixStream::peer_cred`），uid 不一致就断开；Windows 的命名管道属主设为当前用户的 SID，DACL 只允许这个 SID 和 SYSTEM 连接（拒绝远程客户端；不用 `OW`：以管理员身份提权运行时对象的默认属主是 Administrators 组，`OW` 会放进所有提权的管理员进程、却挡住同一用户没提权的进程，而 token 里的用户 SID 提权与否都一样，对应 Unix 核对的 uid），连接方 pid 用 `GetNamedPipeClientProcessId` 取（照 Codex `windows-sandbox-rs/src/elevated/runner_pipe.rs:120`），和 Unix 一样用来核对 `from.pid`。**客户端也核对服务端**：管道名是全局的，别的本机用户可以抢先建同名管道（抢占），会话退出后的空档里 `mare peer send` 可能连到冒充者；所以连上之后检查管道属主必须是当前用户的 SID（只有本用户或带 SeRestorePrivilege 的管理员能建出属主是它的对象），否则拒绝并说明原因（Codex `tui/src/ide_context/windows_pipe.rs:263` 用服务端进程 token 的用户做同样的检查；我们查属主，因为没提权的客户端打不开提权服务端的 token）。Unix 的 socket 在 0700 目录里，不需要这一步。**管道名随机**（128 位），不从 socket 路径推出来，别的用户没法提前占住：名字写进 socket 路径上的端点文件（私有 DACL，原子替换），客户端（`mare peer send`、`mare.peers.list()` 的 `socket`、`mare.net.unix`）从这里读名字；单实例锁放在旁边的 `<路径>.lock`，端点文件因此一直可读，对应 Unix 上能直接按路径找到的 socket；建管道时名字已被占（`ERROR_ACCESS_DENIED` / `ERROR_PIPE_BUSY`）就换一个随机名重试，最多 8 次，都被占时本会话不监听，并明确提示（TUI 里一条警告，其他模式写 stderr），不会悄悄失效；旧版 mare 会锁住整个端点文件（读时 `ERROR_LOCK_VIOLATION`），新客户端这时退回旧的按路径哈希的名字，旧客户端连不上新会话（只是升级过程中新旧版本同时运行的那段时间）；**不再进一步确认对方是不是 mare 程序**：同一个用户的任何进程都能伪装成已登记的会话，而每条外来消息默认都要用户确认（见下面的“安全”），身份校验换不来额外的安全；
 - **socket 连接是次级连接**：socket 上的连接不接管会话的 UI 回调（`callbacks.ui = false`），弹窗、选择、确认仍然由会话自己的界面处理。对这种连接发 `shutdown`，只断开这一条连接，不退出对方会话，免得任意一个 peer 都能关掉别人的 TUI。连接断开时，它注册过的东西全部撤销；
-- **协议细节**：方法 `peer.info`、`status.get`、`peer.message`（返回 `{ id, status = held | delivered | handled }`，扣住的消息之后通知发送方）、`events.subscribe`（默认 peer 仅限显式 `include = ["status/changed"]`，用于观察状态变化与空闲）；交给 agent 时用数据边界包起来、来源属性和正文统一转义 `& < > " '`，来源不再插入边界外的说明文字，走普通的排队消息（支持 `queueOnly`），开头的 `/` 不会被当成命令执行；方法不在默认集合时返回 `-32601`；其余错误码和大小限制见 `docs/rpc.md`；
+失真与控制。方法 `peer.info`、`status.get`、`peer.message`（返回 `{ id, status = held | delivered | handled }`，扣住的消息之后通知发送方）、`events.subscribe`（默认 peer 仅限显式 `include = ["status/changed"]`，用于观察状态变化与空闲）；交给 agent 时用数据边界包起来、来源属性和正文统一转义 `& < > " '`，来源不再插入边界外的说明文字，走普通的排队消息（支持 `queue_only`），开头的 `/` 不会被当成命令执行；方法不在默认集合时返回 `-32601`；其余错误码和大小限制见 `docs/rpc.md`；
 - **开关**：TUI 会话默认登记；headless 和 `--rpc` 模式加 `--peer` 才登记。`mare.o.peer = false` 关闭，`mare.o.peer = { name = "..." }` 自定义名字；Lua 侧有 `mare.peers.list()`、`mare.peers.self()`、`mare.peers.dir()`、`mare.peers.publish()`、`mare.peers.connect(target, opts)`；
 - **本机逐行传输**：连接读写可并发；`read_line({timeout_ms=false})` 显式无期限等待（默认仍为 5 秒）；读超时或取消保留已读半帧，下一次读取继续。EOF 半帧报 `incomplete frame`，非法 UTF-8 报错，超长帧终止后续读取；`close` 唤醒等待并释放连接，重复 `close` 安全；
 - **`mare.net.unix` 增加监听**：`mare.net.unix.listen(path, handler)`，作为服务端接受连接；

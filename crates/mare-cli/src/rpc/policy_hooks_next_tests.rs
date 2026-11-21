@@ -45,16 +45,22 @@ async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
     let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
     let (pr, mut pw) = tokio::io::split(peer);
     let mut pr = BufReader::new(pr);
-    let init =
-        request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities": {"callbacks": true}})).await;
+    let init = request(
+        &mut pr,
+        &mut pw,
+        "init",
+        methods::INITIALIZE,
+        json!({"protocol_version": proto::PROTOCOL_VERSION, "capabilities": {"callbacks": true}}),
+    )
+    .await;
     assert!(init["error"].is_null(), "{init}");
     let peer_denied = request(
         &mut pr,
         &mut pw,
         "peer-register",
         methods::PROVIDERS_REGISTER,
-        json!({"name":"hostprov", "defaultModel":"m1", "replace":replace_first,
-            "models":[{"id":"m1","name":"Host Model 1","contextWindow":128000,"maxOutput":4096}]}),
+        json!({"name":"hostprov", "default_model":"m1", "replace":replace_first,
+            "models":[{"id":"m1","name":"Host Model 1","context_window":128000,"max_output":4096}]}),
     )
     .await;
     assert_eq!(
@@ -65,9 +71,14 @@ async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
     drop((pr, pw));
     tokio::time::timeout(Duration::from_secs(10), peer_task).await.unwrap().unwrap();
 
-    let p_init =
-        request(&mut cr, &mut cw, "init-providers", methods::INITIALIZE, json!({"capabilities": {"callbacks": true}}))
-            .await;
+    let p_init = request(
+        &mut cr,
+        &mut cw,
+        "init-providers",
+        methods::CONNECTION_SET_CAPABILITIES,
+        json!({"capabilities": {"callbacks": true, "ui": false, "approvals": false, "elicitation": false}}),
+    )
+    .await;
     assert!(p_init["error"].is_null(), "{p_init}");
     host.lua().load("WEAK_PROVIDERS = setmetatable({}, {__mode='v'})").exec().unwrap();
     for (index, model) in ["m1", "m2"].into_iter().enumerate() {
@@ -76,8 +87,8 @@ async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
             &mut cw,
             if index == 0 { "register" } else { "replace" },
             methods::PROVIDERS_REGISTER,
-            json!({"name":"hostprov", "defaultModel":model, "replace":replace_first || index != 0,
-                "models":[{"id":model,"name":"Host Model 1","contextWindow":128000,"maxOutput":4096}]}),
+            json!({"name":"hostprov", "default_model":model, "replace":replace_first || index != 0,
+                "models":[{"id":model,"name":"Host Model 1","context_window":128000,"max_output":4096}]}),
         )
         .await;
         assert!(reg["error"].is_null(), "primary provider registration: {reg}");
@@ -113,16 +124,22 @@ async fn rpc_primary_provider_disconnect_does_not_retain_its_table() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
-            let init = request(&mut cr, &mut cw, "init-providers", methods::INITIALIZE,
-                json!({"capabilities": {"callbacks": true}})).await;
+            let init = request(
+                &mut cr,
+                &mut cw,
+                "init-providers",
+                methods::CONNECTION_SET_CAPABILITIES,
+                json!({"capabilities": {"callbacks": true, "ui": false, "approvals": false, "elicitation": false}}),
+            )
+            .await;
             assert!(init["error"].is_null(), "{init}");
             let effect_count = || -> i64 {
                 host.lua().load("local rpc = rb_ctx:get('rpc'); for _, c in pairs(rpc.contexts) do return #c.fiber._disposables:values() end").eval().unwrap()
             };
             let before = effect_count();
             let reg = request(&mut cr, &mut cw, "register", methods::PROVIDERS_REGISTER,
-                json!({"name":"hostprov", "defaultModel":"m1", "models":[{"id":"m1", "name":"Host Model 1",
-                    "contextWindow":128000, "maxOutput":4096}]})).await;
+                json!({"name":"hostprov", "default_model":"m1", "models":[{"id":"m1", "name":"Host Model 1",
+                    "context_window":128000, "max_output":4096}]})).await;
             assert!(reg["error"].is_null(), "{reg}");
             host.lua().load("WEAK_PROVIDER = setmetatable({rb_llm:provider('hostprov')}, {__mode='v'}); assert(WEAK_PROVIDER[1] ~= nil, 'provider was not captured')").exec().unwrap();
             assert_eq!(effect_count(), before + 1, "provider effect does not belong to the connection");
@@ -159,9 +176,14 @@ async fn rpc_revoked_voter_reply_stays_denied_after_capability_is_restored() {
             let call = next_hook_call(&mut cr).await;
             assert_eq!(call["params"]["arguments"]["mode"], "policy", "{call}");
             for (id, callbacks) in [("revoke-voter", false), ("restore-voter", true)] {
-                let response =
-                    request(&mut cr, &mut cw, id, methods::INITIALIZE, json!({"capabilities":{"callbacks":callbacks}}))
-                        .await;
+                let response = request(
+                    &mut cr,
+                    &mut cw,
+                    id,
+                    methods::CONNECTION_SET_CAPABILITIES,
+                    json!({"capabilities":{"callbacks":callbacks,"ui":false,"approvals":false,"elicitation":false}}),
+                )
+                .await;
                 assert!(response["error"].is_null(), "{response}");
             }
             rpc_send(
@@ -264,8 +286,14 @@ async fn primary_waterfall_revoked_in_flight() {
     let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
     let (pr, mut pw) = tokio::io::split(peer);
     let mut pr = BufReader::new(pr);
-    let p_init =
-        request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities":{"callbacks":true}})).await;
+    let p_init = request(
+        &mut pr,
+        &mut pw,
+        "init",
+        methods::INITIALIZE,
+        json!({"protocol_version": proto::PROTOCOL_VERSION, "capabilities":{"callbacks":true}}),
+    )
+    .await;
     assert!(p_init["error"].is_null(), "{p_init}");
     let p_sub = request(
         &mut pr,
@@ -297,8 +325,14 @@ async fn primary_waterfall_revoked_in_flight() {
     });
     let call = next_hook_call(&mut cr).await;
     for (id, callbacks) in [("revoke", false), ("restore", true)] {
-        let response =
-            request(&mut cr, &mut cw, id, methods::INITIALIZE, json!({"capabilities":{"callbacks":callbacks}})).await;
+        let response = request(
+            &mut cr,
+            &mut cw,
+            id,
+            methods::CONNECTION_SET_CAPABILITIES,
+            json!({"capabilities":{"callbacks":callbacks,"ui":false,"approvals":false,"elicitation":false}}),
+        )
+        .await;
         assert!(response["error"].is_null(), "{response}");
     }
     rpc_send(
@@ -364,6 +398,74 @@ async fn restricted_context_cannot_register_a_voter_directly_or_through_the_rpc_
                     "#{i}: not the permission refusal: {why}"
                 );
             }
+            finish(host, server).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_callback_revocation_cannot_turn_policy_allow() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            let voters_before = host.kernel.voter_count("tool/before");
+            let sub = request(
+                &mut cr,
+                &mut cw,
+                "sub-policy",
+                "hooks.subscribe",
+                json!({"event": "tool/before", "callbacks": ["handle"]}),
+            )
+            .await;
+            assert!(sub["error"].is_null(), "{sub}");
+            assert_eq!(host.kernel.voter_count("tool/before"), voters_before + 1);
+
+            let revoke = request(
+                &mut cr,
+                &mut cw,
+                "revoke-cb",
+                methods::CONNECTION_SET_CAPABILITIES,
+                json!({"capabilities": {"callbacks": false, "ui": false, "approvals": false, "elicitation": false}}),
+            )
+            .await;
+            assert!(revoke["error"].is_null(), "{revoke}");
+            // Voter remains active to enforce fail-closed deny rather than dropping to allow/abstain.
+            assert_eq!(host.kernel.voter_count("tool/before"), voters_before + 1);
+
+            let decision: Table = host
+                .lua()
+                .load("return rb_ctx:get('policy'):decide('tool/before', { {} })")
+                .eval_async()
+                .await
+                .unwrap();
+            assert_eq!(
+                decision.get::<String>("decision").unwrap(),
+                "deny",
+                "revoked callback must fail closed to deny, never allow/abstain"
+            );
+
+            // Restoring callbacks re-enables the existing voter cleanly with no duplicate registration.
+            let restore = request(
+                &mut cr,
+                &mut cw,
+                "restore-cb",
+                methods::CONNECTION_SET_CAPABILITIES,
+                json!({"capabilities": {"callbacks": true, "ui": false, "approvals": false, "elicitation": false}}),
+            )
+            .await;
+            assert!(restore["error"].is_null(), "{restore}");
+            assert_eq!(host.kernel.voter_count("tool/before"), voters_before + 1);
+
+            let lua = host.lua().clone();
+            let allowed_vote = tokio::task::spawn_local(async move {
+                lua.load("return rb_ctx:get('policy'):decide('tool/before', { {} })").eval_async::<Table>().await
+            });
+            let call = next_hook_call(&mut cr).await;
+            rpc_send(&mut cw, json!({"jsonrpc": "2.0", "id": call["id"], "result": {"value": {"decision": "allow"}}}))
+                .await;
+            let allowed = allowed_vote.await.unwrap().unwrap();
+            assert_eq!(allowed.get::<String>("decision").unwrap(), "allow");
             finish(host, server).await;
         })
         .await;

@@ -130,6 +130,9 @@ return function(D)
 			created_at = math.floor(tonumber(opts.created_at) or 0),
 			updated_at = math.floor(tonumber(opts.updated_at) or tonumber(opts.created_at) or 0),
 		}
+		if snap.loaded and type(opts.session_epoch) == "string" and opts.session_epoch ~= "" then
+			snap.session_epoch = opts.session_epoch
+		end
 		if type(opts.name) == "string" then
 			snap.name = opts.name
 		end
@@ -172,6 +175,7 @@ return function(D)
 		local created = tonumber(S.created) or mare.task.now()
 		return D.session_snapshot({
 			session_id = S.id,
+			session_epoch = (ctx.kernel and ctx.kernel:session_epoch()) or nil,
 			name = S.name,
 			name_revision = S.name_revision or 0,
 			cwd = S.cwd or mare.cwd,

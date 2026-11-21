@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct MarkdownPresentation {
     pub document_id: String,
     pub source: String,
@@ -11,7 +10,7 @@ pub struct MarkdownPresentation {
     pub generation: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    #[serde(default, rename = "session_epoch", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_epoch: Option<String>,
     pub pending: usize,
     pub enhanced: bool,

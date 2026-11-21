@@ -119,7 +119,7 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
             crt.block_on(async move {
                 let mut line = String::new();
 
-                cw.write_all(br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#)
+                cw.write_all(br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{}}}"#)
                     .await
                     .unwrap();
                 cw.write_all(b"\n").await.unwrap();

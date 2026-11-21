@@ -304,7 +304,7 @@ fn rpc_frontends_receive_status_changes_in_order() {
         .stderr(std::process::Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init =
-        rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "client": { "name": "test" } }), |_| json!(null));
+        rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "client": { "name": "test" } }), |_| json!(null));
     assert!(init["error"].is_null(), "{init}");
     let sid = init["result"]["session_id"].as_str().unwrap().to_string();
     let id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": "go" }));

@@ -489,7 +489,7 @@ async fn rpc_with_a_connected_ui_never_requests_extras_questions() {
         .stderr(std::process::Stdio::piped());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let mut requests = Vec::new();
-    let init = rpc.call_raw("initialize", json!({"capabilities": {"ui": true}}), |m| {
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |m| {
         requests.push(m["method"].as_str().unwrap_or_default().to_string());
         json!(null)
     });

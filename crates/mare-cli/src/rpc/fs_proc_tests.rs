@@ -90,7 +90,8 @@ async fn open_rpc_session(
     let task = tokio::task::spawn_local(serve(host.clone(), sr, sw, primary, std::future::pending()));
     let (cr, mut cw) = tokio::io::split(client);
     let mut cr = BufReader::new(cr);
-    let init = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": caps})).await;
+    let init =
+        call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"protocol_version": "3.0", "capabilities": caps})).await;
     (cw, cr, task, init)
 }
 

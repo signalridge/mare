@@ -141,11 +141,24 @@ pub(super) async fn handle_ui_attach(conn: &Rc<Conn>, p: &Option<J>) -> Result<J
     }
 
     if wants_responder {
+        let _permit = conn
+            .cap_gate
+            .acquire()
+            .await
+            .map_err(|_| proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"))?;
         let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
+        if !conn.caps.borrow().ui {
+            conn.cap_revision.set(conn.cap_revision.get().wrapping_add(1));
+        }
         conn.caps.borrow_mut().ui = true;
         conn.acquire_answerer(&rt.host, &rt.session_id);
         forward_ui::forward_ui_on(conn, &rt.session_id, &rt.host, ctx_id).map_err(|e| failure(e.into()))?;
     } else if ap.responder == Some(false) {
+        let _permit = conn
+            .cap_gate
+            .acquire()
+            .await
+            .map_err(|_| proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"))?;
         release_ui_responder_for_session(conn, &rt.session_id, &rt.host, "ui responder released");
     }
 

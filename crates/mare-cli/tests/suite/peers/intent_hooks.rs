@@ -69,7 +69,11 @@ fn the_primary_votes_on_write_and_edit_intents_and_a_peer_may_not() {
         assert_eq!(std::fs::read_to_string(work.join(file)).ok().as_deref(), before, "{point}: the file is unchanged");
     }
 
-    let r = s.primary.call_raw("initialize", json!({ "capabilities": { "callbacks": false } }), |_| json!(null));
+    let r = s.primary.call_raw(
+        "connection.set_capabilities",
+        json!({ "capabilities": { "callbacks": false, "ui": false, "approvals": false, "elicitation": false } }),
+        |_| json!(null),
+    );
     assert!(r["error"].is_null(), "{r}");
     let (calls, results) = turn_denied(&mut s);
     assert!(calls.is_empty(), "a revoked voter is still called: {calls:?}");

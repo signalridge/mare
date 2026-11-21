@@ -122,16 +122,6 @@ fn normalize_assistant_message(mut value: J, provider_name: &str, model_id: Opti
         if !obj.contains_key("content") {
             obj.insert("content".into(), J::Array(vec![]));
         }
-        if !obj.contains_key("stop_reason")
-            && let Some(sr) = obj.remove("stopReason")
-        {
-            obj.insert("stop_reason".into(), sr);
-        }
-        if !obj.contains_key("error_kind")
-            && let Some(ek) = obj.remove("errorKind")
-        {
-            obj.insert("error_kind".into(), ek);
-        }
     }
     value
 }
@@ -230,6 +220,7 @@ async fn install_provider_on(
             if reg_cancel.is_cancelled() || !conn.caps.borrow().callbacks || conn.closed.get() {
                 return Err(mlua::Error::runtime("provider registration is no longer active"));
             }
+            let cap_rev = conn.cap_revision.get();
             let req_cancel = req
                 .get::<Option<AnyUserData>>("cancel")
                 .ok()
@@ -274,7 +265,7 @@ async fn install_provider_on(
                 caller_id: None,
                 arguments: json!({
                     "provider": prov_name.clone(),
-                    "streamId": stream_id,
+                    "stream_id": stream_id,
                     "request": request_json,
                 }),
             })
@@ -295,6 +286,13 @@ async fn install_provider_on(
             };
 
             let value = result.map_err(mlua::Error::external)?;
+            if reg_cancel.is_cancelled()
+                || conn.closed.get()
+                || conn.cap_revision.get() != cap_rev
+                || !conn.caps.borrow().callbacks
+            {
+                return Err(mlua::Error::runtime("provider registration is no longer active"));
+            }
             if let Some(g) = guard {
                 g.finish().await;
             }

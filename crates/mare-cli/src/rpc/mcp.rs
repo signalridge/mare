@@ -38,6 +38,7 @@ pub(super) fn set_elicitation_on(
             if !conn.is_answerer_on(&host) || !conn.caps.borrow().elicitation {
                 return Ok(Value::Nil);
             }
+            let cap_rev = conn.cap_revision.get();
             let payload = args.front().cloned().map(|v| lua_to_json(&lua, v)).transpose()?.unwrap_or(J::Null);
             let cancel = args.get(1).and_then(|v| match v {
                 Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
@@ -72,6 +73,12 @@ pub(super) fn set_elicitation_on(
             };
             let answer = if cancelled {
                 json!({ "action": "cancel" })
+            } else if conn.closed.get()
+                || conn.cap_revision.get() != cap_rev
+                || !conn.is_answerer_on(&host)
+                || !conn.caps.borrow().elicitation
+            {
+                json!({ "action": "decline" })
             } else if let Some(v) = result {
                 match serde_json::from_value::<proto::McpElicitationResult>(v) {
                     Ok(r) => {
@@ -115,7 +122,13 @@ mod tests {
                 let host = test_host(dir.path()).await;
                 let mut rpc = TestRpc::connect_peer(host.clone(), None);
 
-                let init = rpc.call_id(1, "initialize", json!({ "capabilities": { "elicitation": true } })).await;
+                let init = rpc
+                    .call_id(
+                        1,
+                        "initialize",
+                        json!({ "protocol_version": "3.0", "capabilities": { "elicitation": true } }),
+                    )
+                    .await;
                 assert_eq!(init["result"]["capabilities"]["callbacks"]["elicitation"], false, "{init}");
 
                 for (id, method) in [

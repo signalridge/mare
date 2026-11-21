@@ -6,7 +6,6 @@ use serde_json::Value;
 
 /// `mcp.elicitation` (mare → host): an MCP server requested user input or URL confirmation.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct McpElicitationParams {
     pub server: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,7 +43,7 @@ impl McpElicitationAction {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct McpElicitationResult {
     pub action: McpElicitationAction,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -8,9 +8,9 @@ use serde_json::Value;
 
 /// Read effective option values (matching `mare.o.<name>`). Sensitive fields (`config_sensitive`, `providers` keys/headers/query, credentials) are always redacted like `/config`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct OptionsGetParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// option names or dotted paths (default: all)
     #[serde(default)]
@@ -21,9 +21,9 @@ pub struct OptionsGetParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct OptionsSetParams {
-    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`)
     pub values: serde_json::Map<String, Value>,
@@ -31,7 +31,7 @@ pub struct OptionsSetParams {
 
 /// Return redacted config metadata, provenance, and redacted warnings.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct ConfigDescribeParams {
     /// option names or dotted paths (default: all)
     #[serde(default)]
@@ -39,7 +39,6 @@ pub struct ConfigDescribeParams {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct OptionSource {
     pub layer: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,7 +46,6 @@ pub struct OptionSource {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct OptionDescriptor {
     /// effective value (redacted for sensitive fields; `null` when unset)
     #[serde(default)]
@@ -70,7 +68,6 @@ pub struct OptionDescriptor {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct ConfigDescribeResult {
     pub options: BTreeMap<String, OptionDescriptor>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

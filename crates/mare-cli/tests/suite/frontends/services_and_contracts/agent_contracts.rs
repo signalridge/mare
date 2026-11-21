@@ -27,7 +27,7 @@ fn agent_steer_and_cancel_contracts_enforce_turn_states_idempotency_and_peers() 
         }
         false
     }));
-    let init = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let init = client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
     let session = init["session_id"].as_str().expect("session_id").to_string();
     client.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }));
     client.call("events.subscribe", json!({ "include": ["turn/*", "queue/changed"] }));
@@ -138,7 +138,7 @@ fn agent_steer_and_cancel_contracts_enforce_turn_states_idempotency_and_peers() 
 
     // First test peer denied when ungranted, then granted.
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
-    peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    peer.call("initialize", json!({ "protocol_version": init["protocol_version"] }));
     let denied = peer.call("agent.steer", json!({ "session_id": session, "input": "peer denied" }));
     assert_eq!(denied["error"]["data"]["code"], "denied", "{denied}");
 
@@ -247,7 +247,7 @@ async fn agent_cancel_interrupts_when_poisoned_or_reloading_via_direct_or_servic
             }
         }
 
-        send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+        send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocol_version": "3.0"} })).await;
         let init = recv_id(&mut cr, 1).await;
         let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
 
@@ -397,7 +397,7 @@ fn agent_continue_executes_retained_steer_after_cancel_without_clearing_queue() 
         false
     }));
 
-    let init = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let init = client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
     let session = init["session_id"].as_str().expect("session_id").to_string();
     client.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }));
     client.call("events.subscribe", json!({ "include": ["turn/*", "queue/changed"] }));
@@ -517,7 +517,7 @@ async fn agent_continue_cancel_during_agent_start_hook_does_not_stick_busy() {
             }
         }
 
-        send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+        send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocol_version": "3.0"} })).await;
         let init = recv_id(&mut cr, 1).await;
         let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
 
@@ -571,7 +571,7 @@ fn rpc_and_peer_reject_spi_methods_and_internal_fields_on_steer_and_continue() {
 
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--yolo", "--model", "faux/echo"], &env, &work);
-    let init = client.call("initialize", json!({}));
+    let init = client.call("initialize", json!({"protocol_version": "3.0"}));
     let session = init["session_id"].as_str().expect("session_id").to_string();
 
     let spi_names = ["submit", "steer_input", "resume", "rewrite_queued", "messages"];
@@ -600,7 +600,7 @@ fn rpc_and_peer_reject_spi_methods_and_internal_fields_on_steer_and_continue() {
         ] } } }),
     );
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
-    peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    peer.call("initialize", json!({ "protocol_version": init["protocol_version"] }));
 
     for name in spi_names {
         let wire_method = format!("agent.{name}");

@@ -435,3 +435,62 @@ fn ui_params_reject_or_ignore_legacy_session_id_alias() {
         None
     );
 }
+
+#[test]
+fn schema_requires_protocol_and_live_session_epoch() {
+    let cat = schema();
+    let init = &cat["methods"][methods::INITIALIZE];
+    let init_params = &init["params"];
+    let req: Vec<&str> = init_params["required"]
+        .as_array()
+        .expect("initialize params required")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(req.contains(&"protocol_version"), "initialize must require protocol_version: {init_params}");
+    assert_eq!(init_params["additionalProperties"], false, "initialize params must deny unknown fields: {init_params}");
+    assert!(init_params["properties"].get("protocol_version").is_some(), "{init_params}");
+    assert!(init_params["properties"].get("protocolVersion").is_none(), "{init_params}");
+    assert!(init_params["properties"].get("callback_timeout_ms").is_some(), "{init_params}");
+    assert!(init_params["properties"].get("approval_timeout_ms").is_some(), "{init_params}");
+
+    assert!(serde_json::from_value::<InitializeParams>(serde_json::json!({})).is_err());
+    assert!(serde_json::from_value::<InitializeParams>(serde_json::json!({ "protocol_version": null })).is_err());
+    assert!(
+        serde_json::from_value::<InitializeParams>(serde_json::json!({ "protocol_version": "3.0", "sessionId": "s1" }))
+            .is_err()
+    );
+
+    let set_caps = cat["methods"]
+        .get("connection.set_capabilities")
+        .expect("connection.set_capabilities must be in protocol schema");
+    assert_eq!(set_caps["params"]["additionalProperties"], false, "{set_caps}");
+    let caps_ref = set_caps["params"]["properties"]["capabilities"]["$ref"]
+        .as_str()
+        .and_then(|r| r.rsplit('/').next())
+        .map(|name| &set_caps["params"]["$defs"][name])
+        .unwrap_or(&set_caps["params"]["properties"]["capabilities"]);
+    let caps_req: Vec<&str> = caps_ref["required"]
+        .as_array()
+        .expect("StrictClientCapabilities must require all four booleans")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    for key in ["callbacks", "ui", "approvals", "elicitation"] {
+        assert!(caps_req.contains(&key), "connection.set_capabilities missing required {key}: {caps_ref}");
+    }
+
+    let init_res = &init["result"];
+    assert!(init_res["properties"].get("session_id").is_some(), "{init_res}");
+    assert!(init_res["properties"].get("session_epoch").is_some(), "{init_res}");
+    assert!(init_res["properties"].get("session").is_some(), "{init_res}");
+    assert!(init_res["properties"].get("protocol_version").is_some(), "{init_res}");
+    assert!(init_res["properties"].get("protocolVersion").is_none(), "{init_res}");
+
+    let peer_msg = &cat["methods"][methods::PEER_MESSAGE]["params"];
+    assert!(peer_msg["properties"].get("queue_only").is_some(), "{peer_msg}");
+    assert!(peer_msg["properties"].get("queueOnly").is_none(), "{peer_msg}");
+    let peer_info = &cat["methods"][methods::PEER_INFO]["result"];
+    assert!(peer_info["properties"].get("delivery_modes").is_some(), "{peer_info}");
+    assert!(peer_info["properties"].get("deliveryModes").is_none(), "{peer_info}");
+}

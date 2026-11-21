@@ -48,7 +48,7 @@ fn rpc_openai_provider(client: &mut crate::common::rpc::RpcClient) -> Value {
 fn rpc_login_without_a_ui_or_key_is_refused_with_needs_ui() {
     let root = tempfile::tempdir().unwrap();
     let mut client = rpc_login_client(root.path());
-    client.call("initialize", json!({}));
+    client.call("initialize", json!({"protocol_version": "3.0"}));
 
     let error = client.call_err("llm.login", json!({ "provider": "openai", "method": "api_key" }));
     assert_eq!(error["data"]["code"], "llm.needs_ui", "{error}");
@@ -63,7 +63,7 @@ fn rpc_login_without_a_ui_or_key_is_refused_with_needs_ui() {
 fn rpc_empty_openai_api_key_is_not_configured_and_login_needs_ui() {
     let root = tempfile::tempdir().unwrap();
     let mut client = rpc_login_client_with_key(root.path(), Some(""));
-    client.call("initialize", json!({}));
+    client.call("initialize", json!({"protocol_version": "3.0"}));
 
     assert_eq!(rpc_openai_provider(&mut client)["logged_in"], false, "an empty key counts as configured");
     let error = client.call_err("llm.login", json!({ "provider": "openai", "method": "api_key" }));
@@ -89,7 +89,7 @@ fn rpc_login_prompts_for_the_key_through_ui_input() {
         }
         false
     }));
-    client.call("initialize", json!({ "capabilities": { "ui": true } }));
+    client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "ui": true } }));
 
     assert_eq!(client.call("llm.login", json!({ "provider": "openai", "method": "api_key" })), json!({}));
     let prompts = prompts.lock().unwrap();
@@ -130,7 +130,7 @@ fn rpc_login_cancelled_in_the_ui_leaves_no_credential() {
         }
         false
     }));
-    client.call("initialize", json!({ "capabilities": { "ui": true } }));
+    client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "ui": true } }));
 
     let error = client.call_err("llm.login", json!({ "provider": "openai", "method": "api_key" }));
     assert_eq!(error["data"]["code"], "llm.login_failed", "{error}");
@@ -509,7 +509,7 @@ fn c11_get_model_by_ref_over_real_rpc() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let session = init["result"]["session_id"].clone();
     assert!(session.is_string(), "{init}");
     let get = |rpc: &mut RpcClient, params: Value| {
@@ -595,7 +595,7 @@ fn c11_headless_login_and_usage_over_real_rpc() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let session = init["result"]["session_id"].clone();
     assert!(session.is_string(), "{init}");
 
@@ -652,7 +652,7 @@ fn c11_headless_login_and_usage_over_real_rpc() {
                 }
             }
         };
-        let init = call("initialize", json!({})).await;
+        let init = call("initialize", json!({"protocol_version": "3.0"})).await;
         let sid = init["result"]["session_id"].clone();
         let usage = call("usage.get", json!({ "session_id": sid })).await;
         assert!(usage["error"].is_null(), "{usage}");

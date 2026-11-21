@@ -293,6 +293,15 @@ return function(D)
 				lib.fail("unknown_session", ("session `%s` is not open in this process"):format(opts.session_id))
 			end
 		end
+		if opts.expected_epoch ~= nil then
+			if type(opts.expected_epoch) ~= "string" or opts.expected_epoch == "" then
+				lib.fail("invalid_arguments", "expected_epoch must be a non-empty string")
+			end
+			local cur_epoch = ctx.kernel and ctx.kernel:session_epoch() or nil
+			if cur_epoch ~= opts.expected_epoch then
+				lib.fail("stale_session", "the session changed since expected_epoch was obtained")
+			end
+		end
 		local before_item_id = opts.before_item_id
 		if before_item_id ~= nil and (type(before_item_id) ~= "string" or before_item_id == "") then
 			lib.fail("invalid_arguments", "before_item_id must be a non-empty string")

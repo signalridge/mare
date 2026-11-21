@@ -271,7 +271,7 @@ fn rpc_commands(home: &std::path::Path, work: &std::path::Path, args: &[&str]) -
         .current_dir(work)
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    rpc.call_raw("initialize", json!({}), |_| json!(null));
+    rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let list = rpc.call_raw("commands.list", json!({}), |_| json!(null));
     let names = list["result"]["data"]
         .as_array()
@@ -918,7 +918,7 @@ fn clean_mode_rpc_options_set_and_get_share_config_table() {
         &rpc_env,
         &env_rpc.cwd,
     );
-    rpc.call("initialize", json!({}));
+    rpc.call("initialize", json!({"protocol_version": "3.0"}));
     rpc.call("options.set", json!({ "values": { "prompt": ">>" } }));
     let got = rpc.call("options.get", json!({}));
     assert_eq!(got["prompt"], json!(">>"), "clean rpc options.get must see options.set write: {got}");

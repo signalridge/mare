@@ -6,7 +6,6 @@ use serde_json::Value;
 
 /// Registered extension CLI flag descriptor (`flags.list`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct FlagEntry {
     pub name: String,
     #[serde(rename = "type")]
@@ -23,21 +22,19 @@ pub struct FlagEntry {
 
 /// `flags.list` result.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct FlagsListResult {
     pub flags: Vec<FlagEntry>,
 }
 
 /// `flags.get` params.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct FlagsGetParams {
     pub name: String,
 }
 
 /// `flags.get` result.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct FlagsGetResult {
     pub name: String,
     pub registered: bool,

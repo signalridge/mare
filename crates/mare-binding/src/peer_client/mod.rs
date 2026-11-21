@@ -146,7 +146,13 @@ impl PeerClient {
             .map_err(|e| ClientError::new("unavailable", e))?;
         let mut client = Self::from_connection(conn, path.to_string(), session);
         let handshake = async {
-            client.request("initialize", json!({"capabilities": {"ui": false}}), &opts).await?;
+            client
+                .request(
+                    "initialize",
+                    json!({"protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {"ui": false}}),
+                    &opts,
+                )
+                .await?;
             let info = client.request("peer.info", json!({}), &opts).await?;
             if info["pid"] != entry["pid"] || info["name"] != entry["name"] {
                 return Err(ClientError::new(
@@ -240,7 +246,9 @@ impl PeerClient {
             return Err(ClientError::new("invalid_params", "Message text must not be empty"));
         }
         if queue_only
-            && !self.info["deliveryModes"].as_array().is_some_and(|modes| modes.iter().any(|mode| mode == "queue_only"))
+            && !self.info["delivery_modes"]
+                .as_array()
+                .is_some_and(|modes| modes.iter().any(|mode| mode == "queue_only"))
         {
             return Err(ClientError::new("unsupported", "Peer does not advertise queue_only delivery"));
         }
@@ -248,9 +256,9 @@ impl PeerClient {
             return Err(ClientError::new("capacity", "Close this client and rediscover before sending more messages"));
         }
         let me = crate::peers::self_entry().unwrap_or(json!({}));
-        let mut params = json!({"text": text, "from": {"name": me.get("name"), "pid": std::process::id(), "sessionId": self.session.get(), "cwd": std::env::current_dir().ok().map(|p| p.to_string_lossy().to_string())}});
+        let mut params = json!({"text": text, "from": {"name": me.get("name"), "pid": std::process::id(), "session_id": self.session.get(), "cwd": std::env::current_dir().ok().map(|p| p.to_string_lossy().to_string())}});
         if queue_only {
-            params["queueOnly"] = json!(true);
+            params["queue_only"] = json!(true);
         }
         let result = self.request("peer.message", params, &opts).await?;
         let id = result["id"]
@@ -491,7 +499,6 @@ impl Inner {
                     return Err(ClientError::new("protocol_error", "Peer changed a terminal delivery receipt"));
                 }
                 #[derive(Deserialize, Serialize)]
-                #[serde(rename_all = "camelCase")]
                 struct MessageStatusReceipt {
                     id: String,
                     status: String,

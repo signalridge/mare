@@ -135,7 +135,9 @@ async fn rpc_prompt_session_hold_blocks_concurrent_session_switch() {
             let _guard = HOST_LOCK.lock().await;
             let (mut rig, entered, release) = start_race_rig(json!([{ "text": "ran once" }]), 1).await;
             let mut seen = Events::default();
-            let init = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "init", "initialize", json!({})).await;
+            let init =
+                call_req(&mut rig.cr, &mut rig.cw, &mut seen, "init", "initialize", json!({"protocol_version": "3.0"}))
+                    .await;
             assert!(init["error"].is_null(), "{init}");
             call_req(
                 &mut rig.cr,
@@ -209,7 +211,7 @@ async fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
             rig.host.kernel.host_voter(&ctx, owner, "session/commit-ready", voter, mare_kernel::HostVoter::default()).unwrap();
 
             let mut seen = Events::default();
-            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "init", "initialize", json!({})).await;
+            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "init", "initialize", json!({"protocol_version": "3.0"})).await;
             call_req(
                 &mut rig.cr,
                 &mut rig.cw,

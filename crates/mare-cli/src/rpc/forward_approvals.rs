@@ -84,6 +84,7 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, c
                 if !conn.is_answerer_on(&host) || !conn.caps.borrow().approvals {
                     return unavailable("RPC host withdrew capabilities.approvals");
                 }
+                let cap_rev = conn.cap_revision.get();
                 let args = mare_kernel::strip_event_envelope(args);
                 if kind != "tool" && args.len() > 1 {
                     return vote("deny", Some(format!("{kind} approval accepts at most 1 arguments")), None);
@@ -191,7 +192,11 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, c
                 if !flushed || cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
                     return unavailable("RPC host: no answer to approval.request");
                 }
-                if !conn.is_answerer_on(&host) || !conn.caps.borrow().approvals {
+                if conn.closed.get()
+                    || conn.cap_revision.get() != cap_rev
+                    || !conn.is_answerer_on(&host)
+                    || !conn.caps.borrow().approvals
+                {
                     return unavailable("RPC host withdrew capabilities.approvals");
                 }
                 let request = conn.call_with_timeout_for_session(
@@ -209,6 +214,13 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, c
                 } else {
                     request.await
                 };
+                if conn.closed.get()
+                    || conn.cap_revision.get() != cap_rev
+                    || !conn.is_answerer_on(&host)
+                    || !conn.caps.borrow().approvals
+                {
+                    return unavailable("RPC host withdrew capabilities.approvals");
+                }
                 let Some(v) = result else {
                     return unavailable("RPC host: no answer to approval.request");
                 };
