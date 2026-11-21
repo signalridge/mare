@@ -1,16 +1,30 @@
-//! `prompt` and `prompt.try` RPC handlers: session/epoch admission, receipt caching,
-//! idempotent pending deduplication, and `agent/commit` listener management.
+//! Prompt submission (`prompt` and `prompt.try`), idempotency deduplication, and turn lifecycle.
 
 use mare_host::session_state::{PendingPrompt, prompt_content_fingerprint};
 use mare_protocol::PROMPT_REQUEST_ID_MAX_BYTES;
 
 use super::dispatch::rpc_err;
-use super::failure as internal;
 use super::input_media::{build_input_opts, build_ordered_input};
 use super::*;
 
-pub(super) async fn prompt_try(conn: &Rc<Conn>, host: &Arc<Host>, p: &Option<J>) -> Result<J, proto::RpcError> {
-    let invalid = |msg: String| rpc_err(proto::ErrorCode::InvalidArguments, msg);
+#[cfg(test)]
+type PromptSpawnedHook = Box<dyn Fn(&tokio_util::sync::CancellationToken) + Send + Sync>;
+
+/// Runs right after the `prompt` task is spawned and before it is first polled.
+#[cfg(test)]
+pub(super) static TEST_PROMPT_SPAWNED_HOOK: std::sync::Mutex<Option<PromptSpawnedHook>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn run_test_prompt_spawned_hook(cancel: &tokio_util::sync::CancellationToken) {
+    let hook = TEST_PROMPT_SPAWNED_HOOK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(f) = hook.as_ref() {
+        f(cancel);
+    }
+}
+
+pub(super) async fn handle_prompt_try(conn: &Rc<Conn>, host: &Arc<Host>, p: &Option<J>) -> Result<J, proto::RpcError> {
+    let invalid = |e: String| rpc_err(proto::ErrorCode::InvalidArguments, e);
+    let internal = super::failure;
     let pp: proto::TryPromptParams = params_req(p).map_err(invalid)?;
     if pp.expected_epoch.as_deref().is_some_and(|e| e.trim().is_empty()) {
         return Err(invalid("expected_epoch must not be empty".into()));
@@ -53,8 +67,9 @@ pub(super) async fn prompt_try(conn: &Rc<Conn>, host: &Arc<Host>, p: &Option<J>)
     .await
 }
 
-pub(super) async fn prompt(conn: &Rc<Conn>, host: &Arc<Host>, p: &Option<J>) -> Result<J, proto::RpcError> {
-    let invalid = |msg: String| rpc_err(proto::ErrorCode::InvalidArguments, msg);
+pub(super) async fn handle_prompt(conn: &Rc<Conn>, host: &Arc<Host>, p: &Option<J>) -> Result<J, proto::RpcError> {
+    let invalid = |e: String| rpc_err(proto::ErrorCode::InvalidArguments, e);
+    let internal = super::failure;
     let cancel = super::request_cancel();
     let session_cancel = host.session_cancel_token();
     let pp: proto::PromptParams = params_req(p).map_err(invalid)?;
@@ -97,7 +112,7 @@ pub(super) async fn prompt(conn: &Rc<Conn>, host: &Arc<Host>, p: &Option<J>) -> 
     }
     // a blocked startup (`-c` / `--resume` found no session) refuses prompts instead of
     // holding them or running them in a silent new session (SPEC §3.3, §5.3.2); the
-    // block lifts with `session.new` / `session.resume`
+    // block lifts with `session.create` / `session.load`
     let resume_err =
         mare_shared::cancel::or_cancel_both(crate::headless::resume_error(host), &cancel, Some(&session_cancel))
             .await
@@ -122,7 +137,7 @@ pub(super) async fn prompt(conn: &Rc<Conn>, host: &Arc<Host>, p: &Option<J>) -> 
     // idempotency (SPEC §5.8): the same `requestId` in the same session returns the first
     // answer's turn instead of starting another turn
     // the session (id + generation) the idempotency record is keyed to; the agent admits
-    // the prompt only into that same session (`expected_session`), so a `session.new`
+    // the prompt only into that same session (`expected_session`), so a `session.create`
     // racing ahead of admission can't run it in one session and record it in another
     let mut expected_session: Option<J> = None;
     let pending_key = match pp.request_id.as_deref() {
@@ -383,7 +398,7 @@ pub(super) async fn prompt(conn: &Rc<Conn>, host: &Arc<Host>, p: &Option<J>) -> 
         let _ = tx.send(out);
     });
     #[cfg(test)]
-    super::dispatch::run_test_prompt_spawned_hook(&cancel);
+    run_test_prompt_spawned_hook(&cancel);
     tokio::select! {
         biased;
         res = &mut rx => res.unwrap_or_else(|_| Err(rpc_err(proto::ErrorCode::Internal, "prompt task dropped"))),

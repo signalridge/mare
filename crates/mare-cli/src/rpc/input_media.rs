@@ -1,8 +1,13 @@
-//! Prompt / steer / follow-up attachment loading, permissions enforcement on image paths,
-//! ordered content assembly, and queued input dispatch.
+//! Media/attachment policy checks and ordered prompt/queue input assembly.
 
-use super::dispatch::{link_cancel, rpc_err, unsupported};
+use super::dispatch::{link_cancel, rpc_err};
 use super::*;
+
+pub(super) const MAX_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
+
+pub(super) fn unsupported(capability: &str, message: impl Into<String>) -> proto::RpcError {
+    proto::RpcError::coded("unsupported", message).with_data(json!({ "capability": capability }))
+}
 
 fn reject_media(kind: proto::MediaKind, entry: &str) -> proto::RpcError {
     match kind {
@@ -16,8 +21,6 @@ fn reject_media(kind: proto::MediaKind, entry: &str) -> proto::RpcError {
         ),
     }
 }
-
-const MAX_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
 
 fn effective_verdict_policy(
     host: &Host,
@@ -237,7 +240,7 @@ fn mention_block(path: &str, name: Option<&str>, mime: Option<&str>) -> J {
     block
 }
 
-/// Ordered text, attachments & content parts -> (ordered content blocks, image blocks).
+/// Ordered text, attachments & content parts → (ordered content blocks, image blocks).
 /// File paths become typed `mention` reference blocks (path, name, mime) without reading disk
 /// contents; image paths are policy-checked and size-capped; video/audio inputs are rejected
 /// with a structured unsupported error when no capable backend/model exists.

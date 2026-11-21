@@ -14,6 +14,7 @@
 "crates/mare-binding/src/crashguard.rs" = 3
 "crates/mare-binding/src/fileindex.rs" = 1
 "crates/mare-binding/src/fs/lua_api.rs" = 7
+"crates/mare-binding/src/fs/watch.rs" = 3
 "crates/mare-binding/src/http_authorized.rs" = 2
 "crates/mare-binding/src/image.rs" = 3
 "crates/mare-binding/src/job.rs" = 3
@@ -57,12 +58,14 @@
 "crates/mare-cli/src/main.rs" = 2
 "crates/mare-cli/src/peer.rs" = 3
 "crates/mare-cli/src/plain.rs" = 3
-"crates/mare-cli/src/rpc/dispatch.rs" = 4
-"crates/mare-cli/src/rpc/fs_rpc.rs" = 3
+"crates/mare-cli/src/rpc/dispatch.rs" = 1
 "crates/mare-cli/src/rpc/host_tools.rs" = 1
 "crates/mare-cli/src/rpc/inbound.rs" = 1
+"crates/mare-cli/src/rpc/input_media.rs" = 2
+"crates/mare-cli/src/rpc/prompt_dispatch.rs" = 1
 "crates/mare-cli/src/rpc/providers.rs" = 1
-"crates/mare-cli/src/rpc/serve.rs" = 3
+"crates/mare-cli/src/rpc/serve.rs" = 2
+"crates/mare-cli/src/rpc/stream_pump.rs" = 1
 "crates/mare-cli/src/session_addr.rs" = 2
 "crates/mare-cli/src/session_cmd.rs" = 1
 "crates/mare-host/src/agent/runtime.rs" = 2
@@ -74,6 +77,7 @@
 "crates/mare-host/src/manager.rs" = 4
 "crates/mare-host/src/plugins/packages.rs" = 2
 "crates/mare-host/src/reload.rs" = 1
+"crates/mare-kernel/src/dispatch/service_rpc.rs" = 1
 "crates/mare-kernel/src/lua_env/cordis_host.rs" = 1
 "crates/mare-pkg/src/git.rs" = 1
 "crates/mare-plugin/src/pkg_binding.rs" = 8
@@ -200,7 +204,6 @@
 "crates/mare-cli/src/peer.rs" = 1
 "crates/mare-cli/src/plain.rs" = 2
 "crates/mare-cli/src/rpc/dispatch.rs" = 1
-"crates/mare-cli/src/rpc/peer_client.rs" = 2
 "crates/mare-cli/src/rpc/serve.rs" = 4
 "crates/mare-cli/src/signals.rs" = 4
 "crates/mare-host/src/agent_registry.rs" = 2

@@ -111,11 +111,6 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
         let (crate::rpc::rpc_harness::TestRpc { server: server_task, mut cr, mut cw, .. }, shutdown_tx) =
             crate::rpc::rpc_harness::TestRpc::connect_with_shutdown(host.clone(), true);
 
-        let resolve_host = host.clone();
-        let resolve_task = tokio::task::spawn_local(async move {
-            crate::session_addr::resolve_session(&resolve_host, "isolated-target", true, false).await
-        });
-
         // Drive the client from a separate OS thread with bounded timeouts so a blocked
         // single-threaded server LocalSet fails promptly instead of hanging.
         let client_thread = std::thread::spawn(move || {
@@ -133,26 +128,8 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
                     .expect("initialize timeout")
                     .unwrap();
 
-                entered_rx
-                    .recv_timeout(std::time::Duration::from_secs(5))
-                    .expect("resolve_session did not enter index work");
-
-                // While index work is held, options.get must still respond.
-                cw.write_all(br#"{"jsonrpc":"2.0","id":3,"method":"options.get","params":{}}"#).await.unwrap();
-                cw.write_all(b"\n").await.unwrap();
-                cw.flush().await.unwrap();
-
-                line.clear();
-                tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
-                    .await
-                    .expect("options.get blocked while index work was held")
-                    .unwrap();
-                let opt_resp: J = serde_json::from_str(&line).unwrap();
-                assert_eq!(opt_resp["id"], 3, "{opt_resp}");
-                assert!(opt_resp["result"].is_object(), "{opt_resp}");
-
-                // Release index work, then load the isolated session via `session.load`.
-                release_tx.send(()).unwrap();
+                // Start session.load; it must enter spawn_blocking(load_index_for_query)
+                // against the isolated session root.
                 cw.write_all(
                     br#"{"jsonrpc":"2.0","id":2,"method":"session.load","params":{"session_id":"isolated-target"}}"#,
                 )
@@ -160,6 +137,28 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
                 .unwrap();
                 cw.write_all(b"\n").await.unwrap();
                 cw.flush().await.unwrap();
+
+                entered_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("session.load did not enter index work");
+
+                // While session.load's index work is held, options.get must still respond.
+                cw.write_all(br#"{"jsonrpc":"2.0","id":3,"method":"options.get","params":{}}"#).await.unwrap();
+                cw.write_all(b"\n").await.unwrap();
+                cw.flush().await.unwrap();
+
+                line.clear();
+                tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
+                    .await
+                    .expect("options.get blocked while session.load index work was held")
+                    .unwrap();
+                let opt_resp: J = serde_json::from_str(&line).unwrap();
+                assert_eq!(opt_resp["id"], 3, "{opt_resp}");
+                assert!(opt_resp["result"].is_object(), "{opt_resp}");
+
+                // Release session.load and verify it actually indexed and resolved the
+                // isolated session (skipping any session/switch-complete event notifications).
+                release_tx.send(()).unwrap();
                 let res_resp: J = loop {
                     line.clear();
                     tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
@@ -178,10 +177,10 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
 
         // Poll until the client OS thread finishes so the LocalSet drives the server.
         while !client_thread.is_finished() {
+            // sleep-ok: poll OS client thread completion while LocalSet drives the server
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         client_thread.join().unwrap();
-        assert_eq!(resolve_task.await.unwrap().unwrap(), iso_path.to_string_lossy());
         assert!(isolated_sessions.join(mare_store::index::DB_NAME).is_file());
         let _ = shutdown_tx.send(());
         server_task.await.unwrap();

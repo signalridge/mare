@@ -177,94 +177,12 @@ pub(super) async fn serve_inner<R, W>(
         inflight: Cell::new(0),
         inflight_notify: tokio::sync::Notify::new(),
         principal,
-        session_id: RefCell::new(None),
         peer_pid,
+        session_id: RefCell::new(None),
     });
     // the cordis tree: this connection is a fiber of the rpc host plugin (remote hooks hang on it)
     super::tree_hooks::connect(&conn).await;
-    // `ui/markdown-changed` is PROCESS_ONLY (carries internal `owner` fiber uid) so it bypasses taps;
-    // deliver it only to the connection fiber that owns the document, projecting secrets on exit.
-    if let Ok(ctx) = super::tree_hooks::connection_table(&conn) {
-        let md_conn = Rc::downgrade(&conn);
-        if let Ok(listener) = conn.host.lua().create_function(move |lua, payload: mlua::Value| {
-            let Some(conn) = md_conn.upgrade() else {
-                return Ok(());
-            };
-            let Ok(ev_json) = mare_shared::lua::lua_to_json(lua, payload) else {
-                return Ok(());
-            };
-            if conn.fiber_uid.get().is_some_and(|uid| ev_json.get("owner").and_then(J::as_u64) == Some(uid))
-                && let Some(presentation) = ev_json.get("presentation")
-            {
-                let mut projected = presentation.clone();
-                if let Ok(projector) = mare_binding::projection::JsonProjector::from_lua(lua) {
-                    projector.project_json(&mut projected);
-                }
-                conn.notify(methods::MARKDOWN_CHANGED, projected);
-            }
-            Ok(())
-        }) && let Err(error) =
-            conn.host.kernel.host_on(&ctx, conn.ctx_id, "ui/markdown-changed", listener, mare_kernel::HostOn::default())
-        {
-            tracing::warn!("rpc markdown-changed listener: {error}");
-        }
-        let fs_conn = Rc::downgrade(&conn);
-        if let Ok(fs_listener) = conn.host.lua().create_function(move |lua, payload: mlua::Value| {
-            let Some(conn) = fs_conn.upgrade() else {
-                return Ok(());
-            };
-            let Ok(ev_json) = mare_shared::lua::lua_to_json(lua, payload) else {
-                return Ok(());
-            };
-            if conn.fiber_uid.get().is_some_and(|uid| ev_json.get("owner").and_then(J::as_u64) == Some(uid))
-                && let Some(watch_id) = ev_json.get("watch_id").and_then(J::as_str)
-            {
-                let changed_paths: Vec<String> = ev_json
-                    .get("changed_paths")
-                    .and_then(J::as_array)
-                    .map(|arr| arr.iter().filter_map(J::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                let truncated = ev_json.get("truncated").and_then(J::as_bool).unwrap_or(false);
-                let note = proto::FsChangedNotification { watch_id: watch_id.to_string(), changed_paths, truncated };
-                conn.notify(methods::FS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
-            }
-            Ok(())
-        }) && let Err(error) =
-            conn.host.kernel.host_on(&ctx, conn.ctx_id, "fs/watch-event", fs_listener, mare_kernel::HostOn::default())
-        {
-            tracing::warn!("rpc fs-changed listener: {error}");
-        }
-        let del_host = Arc::downgrade(&conn.host);
-        let del_conn = Rc::downgrade(&conn);
-        if let Ok(on_deleted) = conn.host.lua().create_function(move |lua, payload: mlua::Value| {
-            if let Ok(ev) = mare_shared::lua::lua_to_json(lua, payload)
-                && let Some(sid) = ev.get("session_id").and_then(J::as_str)
-            {
-                if let Some(host) = del_host.upgrade() {
-                    host.prompt_receipts.remove_session(sid);
-                }
-                if let Some(conn) = del_conn.upgrade() {
-                    if conn.session_id.borrow().as_deref() == Some(sid) {
-                        *conn.session_id.borrow_mut() = None;
-                    }
-                    if conn
-                        .subscriptions
-                        .borrow_mut()
-                        .remove(&mare_kernel::SessionTarget::Exact(sid.to_string()))
-                        .is_some()
-                    {
-                        conn.host.kernel.taps_changed();
-                    }
-                }
-            }
-            Ok(())
-        }) && let Err(error) =
-            conn.host.kernel.host_on(&ctx, conn.ctx_id, "session/deleted", on_deleted, mare_kernel::HostOn::default())
-        {
-            tracing::warn!("rpc session/deleted listener: {error}");
-        }
-    }
-
+    super::stream_pump::attach_connection_listeners(&conn);
     let events = super::stream_pump::spawn_event_pump(&conn, &host, event_barriers);
 
     let mut reader = BufReader::new(reader);

@@ -49,7 +49,7 @@ mod input_media;
 mod mcp;
 mod options;
 mod packages;
-mod prompt_cache;
+mod prompt_dispatch;
 mod providers;
 #[cfg(test)]
 #[path = "rpc_harness_tests.rs"]
@@ -204,7 +204,7 @@ struct Conn {
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
     /// LOCAL_PEERPID), when the platform reports one
     peer_pid: Option<u32>,
-    /// current session id tracked by request handlers (`initialize`, `session.new`, `session.resume`)
+    /// current session id tracked by request handlers (`initialize`, `session.create`, `session.load`)
     session_id: RefCell<Option<String>>,
 }
 
@@ -741,7 +741,11 @@ impl SessionIdentity {
     pub(super) async fn current(host: &Host) -> Option<Self> {
         let (ev_id, ev_epoch) = host.kernel.event_log().session_identity();
         let info = call_service(host, "session", "info", vec![]).await.ok();
-        let info_id = info.as_ref().and_then(|v| v.get("id")).and_then(J::as_str).filter(|s| !s.is_empty());
+        let info_id = info
+            .as_ref()
+            .and_then(|v| v.get("session_id").or_else(|| v.get("id")))
+            .and_then(J::as_str)
+            .filter(|s| !s.is_empty());
         let id = info_id.map(str::to_string).or(ev_id)?;
         let generation = info.as_ref().and_then(|v| v.get("generation")).and_then(J::as_str).map(str::to_string);
         Some(Self { id, session_epoch: ev_epoch, generation })

@@ -1,5 +1,5 @@
-//! Host → mare requests: one `handle` match over every method (with attachments, prompt
-//! dedup and session lookup).
+//! Host → mare requests: one `handle` match over every method, delegating input media,
+//! prompt admission, and stream subscriptions to dedicated submodules.
 
 use super::access::{has_method, protocol_methods};
 use super::forward_approvals::set_approvals;
@@ -8,12 +8,17 @@ use super::host_tools::register_tools_batch;
 use super::inbound::inbound_message;
 use super::input_media::dispatch_queue_input;
 use super::options::{config_describe, options_get, options_set};
-use super::prompt_cache;
+use super::prompt_dispatch::{handle_prompt, handle_prompt_try};
+use super::stream_pump::{handle_events_subscribe, maybe_finish_session_switch};
 use super::*;
+
+#[cfg(test)]
+use super::prompt_dispatch::TEST_PROMPT_SPAWNED_HOOK;
 
 pub(super) fn rpc_err(code: proto::ErrorCode, message: impl Into<String>) -> proto::RpcError {
     proto::RpcError::core(code, message)
 }
+
 pub(super) struct AbortLink(Option<tokio::task::AbortHandle>);
 
 impl Drop for AbortLink {
@@ -40,87 +45,6 @@ pub(super) fn link_cancel(
         c.cancel();
     });
     (combined, AbortLink(Some(handle.abort_handle())))
-}
-
-pub(super) fn unsupported(capability: &str, message: impl Into<String>) -> proto::RpcError {
-    proto::RpcError::coded("unsupported", message).with_data(json!({ "capability": capability }))
-}
-
-fn track_active_session(conn: &Conn, info: &J) {
-    if let Some(id) = info.get("session_id").or_else(|| info.get("id")).and_then(J::as_str) {
-        *conn.session_id.borrow_mut() = Some(id.to_string());
-    }
-}
-
-fn finish_session_switch(
-    conn: &Rc<Conn>,
-    host: &Arc<Host>,
-    info: &J,
-    subscribe: Option<bool>,
-    activations: &mut Vec<PendingActivation>,
-) {
-    track_active_session(conn, info);
-    if subscribe != Some(false) && access::events_stream_allowed(conn) {
-        let target: mare_kernel::SessionTarget = conn.session_id.borrow().clone().into();
-        let (_, cur_epoch) = host.kernel.event_log().session_identity();
-        let filter = conn.default_filter.borrow().clone();
-        match conn.open_subscription(target, Some(&cur_epoch), Some(0), false, filter, false) {
-            Ok((_, _, _, activation)) => activations.push(activation),
-            Err(e) => tracing::warn!("baseline subscribe on session switch failed: {}", e.message()),
-        }
-    }
-}
-
-fn maybe_finish_session_switch(
-    conn: &Rc<Conn>,
-    host: &Arc<Host>,
-    service: &str,
-    operation: &str,
-    arguments: Option<&J>,
-    value: &J,
-    activations: &mut Vec<PendingActivation>,
-) {
-    if service == "session" && matches!(operation, "create" | "load" | "fork") {
-        let subscribe = arguments.and_then(|a| a.get("subscribe")).and_then(J::as_bool);
-        finish_session_switch(conn, host, value, subscribe, activations);
-    }
-}
-
-fn handle_events_subscribe(
-    conn: &Rc<Conn>,
-    host: &Arc<Host>,
-    ep: proto::EventsSubscribeParams,
-    activations: &mut Vec<PendingActivation>,
-) -> Result<proto::EventsSubscribeResult, proto::RpcError> {
-    access::check_events_subscribe(conn, ep.include.as_deref(), &ep.exclude.clone().unwrap_or_default())?;
-    let current_open = host.kernel.event_log().session_identity().0;
-    if let Some(ref requested) = ep.session_id
-        && current_open.as_deref() != Some(requested.as_str())
-    {
-        return Err(proto::RpcError::coded(
-            "unknown_session",
-            format!("session `{requested}` is not open in this process"),
-        ));
-    }
-
-    let filter_only = ep.session_id.is_none() && ep.session_epoch.is_none() && ep.last_seq.is_none();
-    let new_filter = EventFilter { include: ep.include, exclude: ep.exclude.unwrap_or_default() };
-    let target: mare_kernel::SessionTarget = ep.session_id.or(current_open).into();
-
-    if filter_only && conn.subscriptions.borrow().contains_key(&target) {
-        let (cur_epoch, cur_tail) = host.kernel.event_log().session_tail(&target);
-        activations.push(PendingActivation::Filter { target, filter: new_filter });
-        return Ok(proto::EventsSubscribeResult {
-            mode: proto::SubscribeMode::Live,
-            session_epoch: cur_epoch,
-            seq: cur_tail + 1,
-        });
-    }
-
-    let (mode, session_epoch, seq, activation) =
-        conn.open_subscription(target, ep.session_epoch.as_deref(), ep.last_seq, filter_only, new_filter, filter_only)?;
-    activations.push(activation);
-    Ok(proto::EventsSubscribeResult { mode, session_epoch, seq })
 }
 
 /// Handle one host → mare request and return any stream cursor activations to install after sending the reply.
@@ -258,7 +182,7 @@ async fn handle(
             // Admit subsequent pipelined requests before the best-effort session lookup awaits.
             conn.initialized.set(true);
             if let Ok(info) = call_service(host, "session", "info", vec![]).await {
-                track_active_session(conn, &info);
+                super::stream_pump::track_active_session(conn, &info);
             }
             let mut methods: Vec<String> =
                 protocol_methods().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
@@ -287,8 +211,8 @@ async fn handle(
             target.set_workspace_trust(wp.trusted, wp.save.unwrap_or(true)).await.map_err(internal)?;
             Ok(json!({}))
         }
-        methods::PROMPT_TRY => prompt_cache::prompt_try(conn, host, p).await,
-        methods::PROMPT => prompt_cache::prompt(conn, host, p).await,
+        methods::PROMPT_TRY => handle_prompt_try(conn, host, p).await,
+        methods::PROMPT => handle_prompt(conn, host, p).await,
         methods::STEER => dispatch_queue_input(conn, host, p, true).await,
         methods::FOLLOW_UP => dispatch_queue_input(conn, host, p, false).await,
         methods::ABORT => {
@@ -433,21 +357,6 @@ async fn handle(
             Ok(serde_json::to_value(proto::UiSelectHighlightResult { preview }).unwrap_or(J::Null))
         }
         other => Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{other}`"))),
-    }
-}
-
-#[cfg(test)]
-type PromptSpawnedHook = Box<dyn Fn(&tokio_util::sync::CancellationToken) + Send + Sync>;
-
-/// Runs right after the `prompt` task is spawned and before it is first polled.
-#[cfg(test)]
-static TEST_PROMPT_SPAWNED_HOOK: std::sync::Mutex<Option<PromptSpawnedHook>> = std::sync::Mutex::new(None);
-
-#[cfg(test)]
-pub(super) fn run_test_prompt_spawned_hook(cancel: &tokio_util::sync::CancellationToken) {
-    let hook = TEST_PROMPT_SPAWNED_HOOK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(f) = hook.as_ref() {
-        f(cancel);
     }
 }
 

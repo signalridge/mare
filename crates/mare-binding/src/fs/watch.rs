@@ -145,9 +145,11 @@ fn diff_snapshots(prev: &BTreeMap<PathBuf, EntryMeta>, next: &BTreeMap<PathBuf, 
 /// Start a policy-filtered polling watch on `raw_path`, returning a Lua handle `{ truncated, stop }`.
 pub(super) async fn start_watch(lua: &Lua, cwd: &Path, raw_path: &str, on_change: Function) -> mlua::Result<Table> {
     let path = resolve(cwd, raw_path);
+    crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
     let policy = active_policy(lua);
     check_policy(policy.as_ref(), "read", &path, cwd).map_err(mlua::Error::runtime)?;
     let physical = ossandbox::resolve(&path);
+    crate::exec_ctx::check(lua, "read", &physical.to_string_lossy())?;
     check_policy(policy.as_ref(), "read", &physical, cwd).map_err(mlua::Error::runtime)?;
 
     let watch_target = physical.clone();
