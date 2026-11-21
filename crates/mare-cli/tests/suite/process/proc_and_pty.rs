@@ -218,6 +218,194 @@ async fn an_interrupt_is_sigint_before_the_hard_stop() {
     .await
 }
 
+// A headless tool creates a real process group with a signal-aware process and a
+// stubborn descendant. The socket is the readiness/interrupt barrier; the pid
+// file lets the guard clean up even if an assertion fails before that barrier.
+// Adapted from dsh subagent-acp/tests/subagent-acp.spec.ts:813-854,908-945
+// (armed-signal readiness and cleanup) and Codex unified_exec.rs:2556-2573.
+#[cfg(unix)]
+struct HeadlessTreeGuard {
+    child: tokio::process::Child,
+    group_file: std::path::PathBuf,
+    group: Option<i32>,
+    armed: bool,
+}
+
+#[cfg(unix)]
+impl Drop for HeadlessTreeGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let group = self.group.or_else(|| std::fs::read_to_string(&self.group_file).ok()?.trim().parse().ok());
+        if let Some(group) = group.filter(|group| *group > 1 && *group != unsafe { libc::getpgrp() }) {
+            // SAFETY: the fixture records its own process group, never the test runner's.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+        let _ = self.child.start_kill();
+    }
+}
+
+#[cfg(unix)]
+async fn headless_interrupt_tree(force: bool) {
+    use std::process::Stdio;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    use tokio::net::UnixListener;
+    use tokio::time::timeout;
+
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("tree.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let group_file = home.path().join("tree.pgid");
+    std::fs::write(
+        home.path().join("tree.py"),
+        r#"import os, signal, socket
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect('tree.sock')
+with open('tree.pgid', 'w') as f:
+    f.write(str(os.getpgrp()))
+r, w = os.pipe()
+child = os.fork()
+if child == 0:
+    os.close(r)
+    s.close()
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.write(w, b'R')
+    os.close(w)
+    while True:
+        signal.pause()
+os.close(w)
+signal.signal(signal.SIGINT, lambda *_: s.sendall(b'interrupt\n'))
+signal.signal(signal.SIGTERM, lambda *_: s.sendall(b'terminate\n'))
+assert os.read(r, 1) == b'R'
+os.close(r)
+s.sendall(('ready %d %d %d\n' % (os.getpid(), child, os.getpgrp())).encode())
+while True:
+    signal.pause()
+"#,
+    )
+    .unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(
+        &script,
+        serde_json::json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "exec python3 tree.py" } }] },
+            { "text": "done" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut command = tokio::process::Command::from(mare_cmd());
+    command
+        .args(["-p", "--json", "--model", "faux/echo", "--no-session", "--no-plugins", "--yolo", "run it"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if force {
+        // The direct process path has a documented INT grace, so the second
+        // signal is sent while the first cancellation is still in progress.
+        command.args(["--set", "plugins.jobs.enabled=false", "--set", "plugins.tools.shell_session=fresh"]);
+    }
+    let child = command.spawn().unwrap();
+    let mut guard = HeadlessTreeGuard { child, group_file, group: None, armed: true };
+    let mut stdout = guard.child.stdout.take().unwrap();
+    let output = tokio::spawn(async move {
+        let mut text = String::new();
+        stdout.read_to_string(&mut text).await.unwrap();
+        text
+    });
+    let mut stderr = BufReader::new(guard.child.stderr.take().unwrap());
+    let (stream, _) = timeout(Duration::from_secs(60), listener.accept()).await.expect("tool did not connect").unwrap();
+    let mut stream = BufReader::new(stream);
+    let mut ready = String::new();
+    timeout(Duration::from_secs(60), stream.read_line(&mut ready)).await.expect("tool did not become ready").unwrap();
+    let parts: Vec<_> = ready.split_whitespace().collect();
+    assert_eq!(parts.len(), 4, "invalid readiness record: {ready:?}");
+    assert_eq!(parts[0], "ready");
+    let root: u32 = parts[1].parse().unwrap();
+    let descendant: u32 = parts[2].parse().unwrap();
+    let group: i32 = parts[3].parse().unwrap();
+    assert!(group > 1 && group != unsafe { libc::getpgrp() }, "fixture must have its own process group");
+    guard.group = Some(group);
+    assert!(pid_alive(root) && pid_alive(descendant), "both tool processes must be running before SIGINT");
+    assert!(mare_binding::platform::tree_alive(Some(group as u32)), "the tool process group must be live");
+
+    let mare_pid = guard.child.id().unwrap() as i32;
+    // SAFETY: this is the isolated mare child created above.
+    assert_eq!(unsafe { libc::kill(mare_pid, libc::SIGINT) }, 0);
+    let mut diagnostics = String::new();
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let mut line = String::new();
+            assert_ne!(stderr.read_line(&mut line).await.unwrap(), 0, "headless exited before acknowledging SIGINT");
+            diagnostics.push_str(&line);
+            if line.contains("cancelling the turn") {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("headless did not acknowledge the first SIGINT");
+
+    if force {
+        let mut interrupted = String::new();
+        timeout(Duration::from_secs(30), stream.read_line(&mut interrupted))
+            .await
+            .expect("tool did not receive its interrupt")
+            .unwrap();
+        assert_eq!(interrupted, "interrupt\n", "first cancellation must reach the tool");
+        assert!(guard.child.try_wait().unwrap().is_none(), "first SIGINT must leave time for cleanup");
+        assert!(pid_alive(root) && pid_alive(descendant), "second SIGINT must exercise a live process tree");
+        // SAFETY: the same isolated mare child is still running.
+        assert_eq!(unsafe { libc::kill(mare_pid, libc::SIGINT) }, 0);
+    }
+
+    let deadline = if force { Duration::from_secs(3) } else { Duration::from_secs(15) };
+    let status = timeout(deadline, guard.child.wait()).await.expect("headless did not exit after SIGINT").unwrap();
+    assert_eq!(status.code(), Some(130), "headless interrupt exit: {status}; {diagnostics}");
+    let output = timeout(Duration::from_secs(10), output).await.expect("headless stdout remained open").unwrap();
+    if force {
+        let mut tail = String::new();
+        timeout(Duration::from_secs(10), stream.read_to_string(&mut tail))
+            .await
+            .expect("tool socket remained open")
+            .unwrap();
+        assert!(tail.is_empty(), "graceful termination reached the tool before forced exit: {tail:?}");
+    } else {
+        let settled: serde_json::Value =
+            serde_json::from_str(output.lines().last().expect("no headless output")).unwrap();
+        assert_eq!(settled["type"], "settled", "headless must finish the cancelled turn: {output}");
+        assert_eq!(settled["data"]["reason"], "interrupted", "{settled}");
+        assert_eq!(settled["data"]["exit_code"], 130, "{settled}");
+    }
+    wait_until(WAIT_SECS, "headless tool and descendant exit", || async move {
+        !pid_alive(root) && !pid_alive(descendant) && !mare_binding::platform::tree_alive(Some(group as u32))
+    })
+    .await;
+    guard.armed = false;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn headless_first_sigint_cancels_the_tool_and_reaps_its_process_tree() {
+    headless_interrupt_tree(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn headless_second_sigint_forces_exit_and_reaps_the_live_process_tree() {
+    headless_interrupt_tree(true).await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn stopping_a_pty_sends_the_interrupt_character_first() {
