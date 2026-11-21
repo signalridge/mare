@@ -1122,7 +1122,8 @@ async fn c9_interaction_interrupt_session_switch_and_tui_print_projection() {
         let env = TestEnv::new().await;
         let h = env.host().user_plugins().no_session().build().await;
         expose(&h);
-        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|name| (name == "ui/print").then_some(true)));
+        let mut cursor =
+            h.kernel.event_log().open_cursor(std::sync::Arc::new(|name| (name == "ui/print").then_some(true)));
         let ok: bool = eval(
             &h,
             r##"
@@ -1190,6 +1191,10 @@ async fn c9_interaction_interrupt_session_switch_and_tui_print_projection() {
             }
         }
         assert_eq!(wire_prints.len(), 1);
+        let payload = &wire_prints[0].payload;
+        assert!(!payload.to_string().contains("TUI_PRINT_SECRET_77"), "{payload}");
+        assert!(payload["text"].as_str().unwrap().contains("[[mare-value:"));
+        assert!(payload["lines"][0].as_str().unwrap().contains("[[mare-value:"));
         assert!(wire_prints[0].wire_json.contains("[[mare-value:"));
         assert!(!wire_prints[0].wire_json.contains("TUI_PRINT_SECRET_77"), "{}", wire_prints[0].wire_json);
         h.shutdown().await;
