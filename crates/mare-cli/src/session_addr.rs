@@ -93,15 +93,24 @@ struct SessionCandidate {
 pub(crate) struct SelectorError {
     pub(crate) detail: String,
     pub(crate) redacted: String,
+    not_found: bool,
 }
 
 impl SelectorError {
     fn same(message: String) -> Self {
-        Self { detail: message.clone(), redacted: message }
+        Self { detail: message.clone(), redacted: message, not_found: false }
+    }
+
+    fn not_found(message: String) -> Self {
+        Self { detail: message.clone(), redacted: message, not_found: true }
     }
 
     fn scoped(detail: String, redacted: String) -> Self {
-        Self { detail, redacted }
+        Self { detail, redacted, not_found: false }
+    }
+
+    pub(crate) fn is_not_found(&self) -> bool {
+        self.not_found
     }
 
     pub(crate) fn for_caller(&self, can_list: bool) -> &str {
@@ -166,7 +175,7 @@ where
     }
 
     match hits.len() {
-        0 => Err(SelectorError::same(format!("no session matches `{s}`")).into()),
+        0 => Err(SelectorError::not_found(format!("no session matches `{s}`")).into()),
         1 => {
             let hit = hits.into_iter().next().expect("len == 1");
             check_archived(&hit.id, hit.id == s, hit.archived, include_archived)?;
@@ -291,7 +300,7 @@ pub(crate) async fn resolve_session(host: &Host, s: &str, allow_path: bool, incl
         };
         match resolve_session_from_service_entries(&entries, s, include_archived) {
             Ok(path) => return Ok(path),
-            Err(e) if e.downcast_ref::<SelectorError>().is_some_and(|se| se.detail.contains("no session matches")) => {
+            Err(e) if e.downcast_ref::<SelectorError>().is_some_and(SelectorError::is_not_found) => {
                 // Newly written sibling session files may not yet be reconciled into the index; fall back to `load_index_for_query`.
             }
             Err(e) => return Err(e),

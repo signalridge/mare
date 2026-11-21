@@ -257,17 +257,11 @@ pub(crate) fn apply_clean_cli(lua: &mlua::Lua, mare: &Table, cli: &serde_json::V
     }
     set_preset_cleared(lua, false);
     let sources: Table = mare.get("_sources")?;
-    // Keep pre-M2 `load_init = false` `_sources` untouched outside `plugins.*` and `effort` so
-    // clean/test hosts do not tag `opts.config.model` as CLI-requested during session branch restoration.
-    if cli.get("plugins").is_some() || cli.get("effort").is_some() {
-        let mut subset = serde_json::Map::new();
-        if let Some(plugins) = cli.get("plugins") {
-            subset.insert("plugins".into(), plugins.clone());
-        }
-        if let Some(effort) = cli.get("effort") {
-            subset.insert("effort".into(), effort.clone());
-        }
-        record_cli_leaves(lua, &sources, &serde_json::Value::Object(subset))?;
+    // Keep pre-M2 `load_init = false` `_sources` untouched outside `plugins.*` so clean/test
+    // hosts do not tag `opts.config.model` or `opts.config.effort` as CLI-requested.
+    if let Some(plugins) = cli.get("plugins") {
+        let only_plugins = serde_json::json!({ "plugins": plugins });
+        record_cli_leaves(lua, &sources, &only_plugins)?;
     }
     let check: Function = mare.get("_check_config")?;
     let out = check_layer(lua, &check, cli, "cli")?;

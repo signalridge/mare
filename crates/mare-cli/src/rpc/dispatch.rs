@@ -151,12 +151,17 @@ async fn handle(
                     }
                 }
             } else {
-                let ctxs: Vec<(String, Arc<Host>, u64)> = conn
+                let mut ctxs: Vec<(String, Arc<Host>, u64)> = conn
                     .session_ctxs
                     .borrow()
                     .iter()
                     .filter_map(|(sid, (w, c))| w.upgrade().map(|h| (sid.clone(), h, *c)))
                     .collect();
+                if let Some((w, c)) = conn.anchor_ctx.borrow().as_ref()
+                    && let Some(h) = w.upgrade()
+                {
+                    ctxs.push((String::new(), h, *c));
+                }
                 for (sid, h, cid) in ctxs {
                     h.kernel
                         .set_callback_channel(cid, callbacks_enabled.then(|| services::callback_channel(conn, &sid)));
@@ -179,9 +184,7 @@ async fn handle(
                     proto::RpcError::coded("unsupported", "this connection no longer answers callback.call"),
                 );
                 conn.global_registrations.borrow_mut().services.clear();
-                let ctxs: Vec<(Arc<Host>, u64)> =
-                    conn.session_ctxs.borrow().values().filter_map(|(w, c)| w.upgrade().map(|h| (h, *c))).collect();
-                for (h, cid) in ctxs {
+                for (h, cid) in conn.all_host_ctxs() {
                     for id in h.kernel.owner_registrations_matching(cid, "service:") {
                         let _ = h.kernel.release_registration(cid, &id).await;
                     }
@@ -270,7 +273,7 @@ async fn handle(
             let (rt, _) = resolve_session_target(conn, sp.session_id.as_deref(), None).await?;
             let sync_base = conn.is_owner()
                 && (sp.session_id.is_none()
-                    || conn.rpc.default_session_id.borrow().as_deref() == Some(rt.session_id.as_str()));
+                    || conn.rpc.default_session_id.borrow().as_deref().is_none_or(|d| d == rt.session_id.as_str()));
             options_set(conn, &rt, sp.values, sync_base).await?;
             Ok(ok())
         }

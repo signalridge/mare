@@ -339,58 +339,62 @@ return function(D)
 	end
 	D.read_validated_fork_snapshot = read_validated_fork_snapshot
 
-	function D.hydrate_verified_fork_images(source, verified_images)
-		if type(verified_images) ~= "table" or not (source and source.entries) then
+	local function each_message_image_block(entries, fn)
+		if type(entries) ~= "table" then
 			return
 		end
-		for _, observed in pairs(source.entries) do
-			if observed.type == "message" and observed.message and type(observed.message.content) == "table" then
-				for _, block in ipairs(observed.message.content) do
-					if type(block) == "table" and block.type == "image" and block.attachment then
-						local data = verified_images[block.attachment]
-						if type(data) == "string" and data ~= "" then
-							hydrate_verified_image_block(
-								block,
-								data,
-								block.mime,
-								"Cannot fork safely: verified attachment digest mismatch"
-							)
-						end
+		for id, entry in pairs(entries) do
+			if entry.type == "message" and entry.message and type(entry.message.content) == "table" then
+				for idx, block in ipairs(entry.message.content) do
+					if type(block) == "table" and block.type == "image" then
+						fn(id, entry, idx, block)
 					end
 				end
 			end
 		end
 	end
 
+	function D.hydrate_verified_fork_images(source, verified_images)
+		if type(verified_images) ~= "table" or not (source and source.entries) then
+			return
+		end
+		each_message_image_block(source.entries, function(_, _, _, block)
+			if block.attachment then
+				local data = verified_images[block.attachment]
+				if type(data) == "string" and data ~= "" then
+					hydrate_verified_image_block(
+						block,
+						data,
+						block.mime,
+						"Cannot fork safely: verified attachment digest mismatch"
+					)
+				end
+			end
+		end)
+	end
+
 	local function reuse_memory_images(source)
 		if S.readonly or source.id ~= S.id then
 			return
 		end
-		for id, observed in pairs(source.entries) do
+		each_message_image_block(source.entries, function(id, _, idx, block)
 			local memory = S.entries[id]
-			if
-				observed.type == "message"
-				and observed.message
-				and memory
+			local cached = memory
 				and memory.type == "message"
 				and memory.message
+				and memory.message.content
+				and memory.message.content[idx]
+			if
+				block.attachment
+				and cached
+				and cached.type == "image"
+				and type(cached.data) == "string"
+				and cached.data ~= ""
+				and not cached.attachment
 			then
-				for i, block in ipairs(observed.message.content or {}) do
-					local cached = memory.message.content and memory.message.content[i]
-					if
-						block.type == "image"
-						and block.attachment
-						and cached
-						and cached.type == "image"
-						and type(cached.data) == "string"
-						and cached.data ~= ""
-						and not cached.attachment
-					then
-						hydrate_verified_image_block(block, cached.data, cached.mime)
-					end
-				end
+				hydrate_verified_image_block(block, cached.data, cached.mime)
 			end
-		end
+		end)
 	end
 
 	local function prepare_fork_source()
@@ -406,24 +410,14 @@ return function(D)
 		end
 		local images = {}
 		if not S.readonly then
-			for _, memory in pairs(S.entries) do
-				if memory.type == "message" and memory.message and type(memory.message.content) == "table" then
-					for _, cached in ipairs(memory.message.content) do
-						if
-							type(cached) == "table"
-							and cached.type == "image"
-							and type(cached.data) == "string"
-							and cached.data ~= ""
-							and not cached.attachment
-						then
-							local ok, name = pcall(verified_attachment_name, cached.data, cached.mime)
-							if ok and name then
-								images[name] = cached.data
-							end
-						end
+			each_message_image_block(S.entries, function(_, _, _, cached)
+				if type(cached.data) == "string" and cached.data ~= "" and not cached.attachment then
+					local ok, name = pcall(verified_attachment_name, cached.data, cached.mime)
+					if ok and name then
+						images[name] = cached.data
 					end
 				end
-			end
+			end)
 		end
 		return S.path, images
 	end

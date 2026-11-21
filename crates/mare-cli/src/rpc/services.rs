@@ -110,6 +110,17 @@ async fn invoke_export_on(
     slot.borrow_mut().take().unwrap_or_else(|| Err(mare_kernel::ServiceCallError::Cancelled))
 }
 
+fn canonical_dir(path: &std::path::Path) -> std::path::PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn map_selector_err(may_list: bool, e: anyhow::Error) -> proto::RpcError {
+    match e.downcast_ref::<SelectorError>() {
+        Some(err) => failure("invalid_arguments", err.for_caller(may_list)),
+        None => super::failure(e),
+    }
+}
+
 fn lookup_session_op_receipt(
     conn: &Conn,
     op: &str,
@@ -129,11 +140,18 @@ fn lookup_session_op_receipt(
     Ok(Some((prev_sid, prev_snap)))
 }
 
-async fn finish_opened_session(
+fn store_session_op_receipt(conn: &Conn, op: &str, req_id: Option<String>, fp: J, sid: &str, snap: &J) {
+    if let Some(rid) = req_id {
+        conn.rpc.session_op_receipts.borrow_mut().insert((op.to_owned(), rid), (fp, sid.to_owned(), snap.clone()));
+    }
+}
+
+async fn finish_opened_session_with_snap(
     conn: &Rc<Conn>,
     rt: &Rc<SessionRuntime>,
     make_default: bool,
     subscribe: Option<bool>,
+    existing_snap: Option<J>,
 ) -> Result<J, proto::RpcError> {
     if subscribe == Some(false) {
         conn.suppressed_subscriptions.borrow_mut().insert(rt.session_id.clone());
@@ -141,12 +159,24 @@ async fn finish_opened_session(
         conn.suppressed_subscriptions.borrow_mut().remove(&rt.session_id);
     }
     conn.rpc.on_session_opened(rt, Some(conn), make_default).await;
-    mare_shared::authority::act_for(
-        None,
-        call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())]),
-    )
-    .await
-    .map_err(super::failure)
+    match existing_snap {
+        Some(snap) => Ok(snap),
+        None => mare_shared::authority::act_for(
+            None,
+            call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())]),
+        )
+        .await
+        .map_err(super::failure),
+    }
+}
+
+async fn finish_opened_session(
+    conn: &Rc<Conn>,
+    rt: &Rc<SessionRuntime>,
+    make_default: bool,
+    subscribe: Option<bool>,
+) -> Result<J, proto::RpcError> {
+    finish_opened_session_with_snap(conn, rt, make_default, subscribe, None).await
 }
 
 async fn call_session_lifecycle(
@@ -175,6 +205,8 @@ async fn call_session_lifecycle(
         None => None,
     };
     let may_list = permits_on(conn, anchor, "session", "list");
+    let unrestricted = permits_on(conn, anchor, "session", "update");
+    let project_cwd = canonical_dir(&conn.rpc.base_opts.borrow().cwd);
     match method {
         "create" => {
             let cwd = opt_str("cwd")?;
@@ -186,6 +218,19 @@ async fn call_session_lifecycle(
                 }
                 return Ok(prev_snap);
             }
+            if let Some(ref raw_cwd) = cwd {
+                if raw_cwd.trim().is_empty() {
+                    return Err(invalid("cwd must not be empty"));
+                }
+                let path = std::path::PathBuf::from(raw_cwd);
+                let resolved = if path.is_absolute() { path } else { project_cwd.join(path) };
+                if !unrestricted && canonical_dir(&resolved) != project_cwd {
+                    return Err(failure(
+                        "denied",
+                        "restricted callers cannot create sessions outside the current project",
+                    ));
+                }
+            }
             let mut opts = conn.rpc.clone_clean_session_opts(cwd.as_deref(), None)?;
             if let Some(args) = opts.args.as_object_mut()
                 && let Some(ref n) = name
@@ -193,28 +238,43 @@ async fn call_session_lifecycle(
                 args.insert("name".into(), J::String(n.clone()));
             }
             let rt = conn.rpc.manager.create_session(opts).await.map_err(session_error_to_rpc)?;
+            let defaults = conn.rpc.runtime_defaults.borrow().clone();
+            if let Some(model) = defaults.model
+                && let Err(e) = mare_shared::authority::act_for(
+                    None,
+                    call_service(&rt.host, "llm", "set_model", vec![model, json!({ "save": false })]),
+                )
+                .await
+            {
+                tracing::warn!("applying runtime default model to new session `{}` failed: {e}", rt.session_id);
+            }
+            if let Some(effort) = defaults.effort
+                && let Err(e) = mare_shared::authority::act_for(
+                    None,
+                    call_service(&rt.host, "llm", "set_effort", vec![effort, json!({ "save": false })]),
+                )
+                .await
+            {
+                tracing::warn!("applying runtime default effort to new session `{}` failed: {e}", rt.session_id);
+            }
+            let snap_pre = mare_shared::authority::act_for(
+                None,
+                call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())]),
+            )
+            .await
+            .map_err(super::failure)?;
             let target = mare_kernel::SessionTarget::Exact(rt.session_id.clone());
             if rt.host.kernel.event_log().session_tail(&target).1 == 0 {
                 let mut payload = json!({ "id": rt.session_id, "reason": "new" });
-                if let Ok(info) = mare_shared::authority::act_for(
-                    None,
-                    call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())]),
-                )
-                .await
-                    && let Some(path) = info.get("path").and_then(J::as_str)
+                if let Some(path) = snap_pre.get("path").and_then(J::as_str)
                     && let Some(obj) = payload.as_object_mut()
                 {
                     obj.insert("path".into(), J::String(path.to_owned()));
                 }
                 let _ = rt.host.kernel.event_log().admit_json("session/changed", payload).await;
             }
-            let snap = finish_opened_session(conn, &rt, true, subscribe).await?;
-            if let Some(rid) = req_id {
-                conn.rpc
-                    .session_op_receipts
-                    .borrow_mut()
-                    .insert(("create".to_owned(), rid), (fp, rt.session_id.clone(), snap.clone()));
-            }
+            let snap = finish_opened_session_with_snap(conn, &rt, true, subscribe, Some(snap_pre)).await?;
+            store_session_op_receipt(conn, "create", req_id, fp, &rt.session_id, &snap);
             Ok(snap)
         }
         "load" => {
@@ -235,20 +295,30 @@ async fn call_session_lifecycle(
                     return Err(invalid("`session_id` or `path` is required"));
                 }
             };
+            let ensure_load_in_project = |target_cwd: Option<&std::path::Path>| -> Result<(), proto::RpcError> {
+                if unrestricted {
+                    return Ok(());
+                }
+                match target_cwd {
+                    Some(dir) if canonical_dir(dir) == project_cwd => Ok(()),
+                    _ => Err(invalid(&format!("no session matches `{selector}`"))),
+                }
+            };
             if !by_path && let Ok(rt) = conn.rpc.manager.session(&selector) {
+                ensure_load_in_project(Some(&rt.host.cwd))?;
                 return finish_opened_session(conn, &rt, true, subscribe).await;
             }
-            let resolved_path = resolve_session(anchor, &selector, conn.is_owner(), false).await.map_err(|e| {
-                match e.downcast_ref::<SelectorError>() {
-                    Some(err) => failure("invalid_arguments", err.for_caller(may_list)),
-                    None => super::failure(e),
-                }
-            })?;
-            let header_sid = mare_store::read_header(std::path::Path::new(&resolved_path))
-                .and_then(|v| v.get("id").and_then(J::as_str).map(str::to_owned));
+            let resolved_path = resolve_session(anchor, &selector, conn.is_owner(), false)
+                .await
+                .map_err(|e| map_selector_err(may_list, e))?;
+            let header = mare_store::read_header(std::path::Path::new(&resolved_path));
+            let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(std::path::Path::new);
+            ensure_load_in_project(header_cwd)?;
+            let header_sid = header.as_ref().and_then(|v| v.get("id")).and_then(J::as_str).map(str::to_owned);
             if let Some(ref existing_id) = header_sid
                 && let Ok(rt) = conn.rpc.manager.session(existing_id)
             {
+                ensure_load_in_project(Some(&rt.host.cwd))?;
                 return finish_opened_session(conn, &rt, true, subscribe).await;
             }
             let mut opts = conn.rpc.clone_clean_session_opts(None, Some(false))?;
@@ -282,10 +352,62 @@ async fn call_session_lifecycle(
                 "switch": make_default,
             });
             if let Some((prev_sid, prev_snap)) = lookup_session_op_receipt(conn, "fork", req_id.as_deref(), &fp)? {
-                if let Ok(rt) = conn.rpc.manager.session(&prev_sid) {
-                    return finish_opened_session(conn, &rt, make_default, subscribe).await;
+                if make_default && let Ok(rt) = conn.rpc.manager.session(&prev_sid) {
+                    return finish_opened_session(conn, &rt, true, subscribe).await;
                 }
                 return Ok(prev_snap);
+            }
+            if !make_default {
+                let mut snapshot_args = json!({ "session_id": sid });
+                if let Some(m) = snapshot_args.as_object_mut() {
+                    if let Some(v) = before_item_id {
+                        m.insert("before_item_id".into(), J::String(v));
+                    }
+                    if let Some(v) = name {
+                        m.insert("name".into(), J::String(v));
+                    }
+                    if let Some(v) = model {
+                        m.insert("model".into(), J::String(v));
+                    }
+                    if let Some(v) = effort {
+                        m.insert("effort".into(), J::String(v));
+                    }
+                    if let Some(ref v) = req_id {
+                        m.insert("request_id".into(), J::String(v.clone()));
+                    }
+                }
+                let (target_host, ctx_sid) = match find_session_runtime(conn, &sid).await {
+                    Ok(source_rt) => (source_rt.host.clone(), source_rt.session_id.clone()),
+                    Err(_) => {
+                        let fallback_sid = conn
+                            .rpc
+                            .default_session_id
+                            .borrow()
+                            .clone()
+                            .or_else(|| conn.rpc.active_sessions().into_iter().next().map(|r| r.session_id.clone()))
+                            .unwrap_or_default();
+                        (anchor.clone(), fallback_sid)
+                    }
+                };
+                let ctx_id = conn.ensure_session_ctx(&ctx_sid, &target_host).await?;
+                let confined = target_host.kernel.service_method("session", "snapshot").is_some_and(|s| s.confined);
+                let snap = invoke_export_on(
+                    &target_host,
+                    ctx_id,
+                    "session",
+                    "snapshot",
+                    snapshot_args,
+                    confined,
+                    request_cancel(),
+                )
+                .await
+                .map_err(error)?;
+                let snap_sid = snap.get("session_id").and_then(J::as_str).unwrap_or_default().to_owned();
+                store_session_op_receipt(conn, "fork", req_id, fp, &snap_sid, &snap);
+                return Ok(snap);
+            }
+            if model.is_some() || effort.is_some() {
+                return Err(invalid("model/effort overrides require switch = false or session.snapshot"));
             }
             let mut opts = conn.rpc.clone_clean_session_opts(None, Some(false))?;
             if let Some(args) = opts.args.as_object_mut() {
@@ -296,25 +418,15 @@ async fn call_session_lifecycle(
                 if let Some(ref n) = name {
                     args.insert("name".into(), J::String(n.clone()));
                 }
-                if let Some(ref m) = model {
-                    args.insert("model".into(), J::String(m.clone()));
-                }
-                if let Some(ref e) = effort {
-                    args.insert("thinking".into(), J::String(e.clone()));
-                }
             }
             let rt = match find_session_runtime(conn, &sid).await {
                 Ok(source_rt) => {
                     conn.rpc.manager.fork_session(&source_rt.session_id, opts).await.map_err(session_error_to_rpc)?
                 }
                 Err(_) => {
-                    let resolved_path =
-                        resolve_session(anchor, &sid, conn.is_owner(), false).await.map_err(|e| match e
-                            .downcast_ref::<SelectorError>()
-                        {
-                            Some(err) => failure("invalid_arguments", err.for_caller(may_list)),
-                            None => super::failure(e),
-                        })?;
+                    let resolved_path = resolve_session(anchor, &sid, conn.is_owner(), false)
+                        .await
+                        .map_err(|e| map_selector_err(may_list, e))?;
                     if let Some(args) = opts.args.as_object_mut() {
                         args.insert("resume".into(), J::String(resolved_path));
                     }
@@ -327,13 +439,8 @@ async fn call_session_lifecycle(
                 let code = if err.contains("entry is absent") { "session.unknown_entry" } else { "invalid_arguments" };
                 return Err(failure(code, err));
             }
-            let snap = finish_opened_session(conn, &rt, make_default, subscribe).await?;
-            if let Some(rid) = req_id {
-                conn.rpc
-                    .session_op_receipts
-                    .borrow_mut()
-                    .insert(("fork".to_owned(), rid), (fp, rt.session_id.clone(), snap.clone()));
-            }
+            let snap = finish_opened_session(conn, &rt, true, subscribe).await?;
+            store_session_op_receipt(conn, "fork", req_id, fp, &rt.session_id, &snap);
             Ok(snap)
         }
         "close" => {
@@ -417,6 +524,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 .as_ref()
                 .map(|rt| rt.session_id.clone())
                 .or_else(|| conn.rpc.default_session_id.borrow().clone())
+                .or_else(|| conn.rpc.active_sessions().into_iter().next().map(|rt| rt.session_id.clone()))
                 .unwrap_or_default();
             let loaded_filter = if service == "session" && method == "list" && !conn.rpc.single_host {
                 match object.get("loaded").and_then(J::as_bool) {
@@ -546,9 +654,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
                 globals.providers.retain(|(gid, _)| gid != &request.registration_id);
                 globals.services.retain(|(gid, _)| gid != &request.registration_id);
             }
-            let targets: Vec<(Arc<Host>, u64)> =
-                conn.session_ctxs.borrow().values().filter_map(|(w, cid)| w.upgrade().map(|h| (h, *cid))).collect();
-            for (host, ctx_id) in targets {
+            for (host, ctx_id) in conn.all_host_ctxs() {
                 let _ = host.kernel.release_registration(ctx_id, &request.registration_id).await.map_err(error)?;
             }
             Ok(serde_json::to_value(proto::services::ReleaseResult {}).unwrap_or_else(|_| json!({})))

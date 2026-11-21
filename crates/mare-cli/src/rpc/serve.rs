@@ -186,6 +186,7 @@ pub(super) async fn serve_inner<R, W>(
         conn_cancel: tokio_util::sync::CancellationToken::new(),
         requests: RefCell::new(HashMap::new()),
         session_ctxs: RefCell::new(HashMap::new()),
+        anchor_ctx: RefCell::new(None),
         global_registrations: RefCell::new(GlobalRegistrations::default()),
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
@@ -222,8 +223,8 @@ pub(super) async fn serve_inner<R, W>(
     if !is_owner
         && super::access::events_stream_allowed(&conn)
         && let Ok(rt) = rpc.default_session()
+        && let Ok(ctx_id) = conn.ensure_session_ctx(&rt.session_id, &rt.host).await
     {
-        let ctx_id = conn.ctx_id_for_host(&rt.host).unwrap_or(conn.ctx_id);
         let filter = conn.default_filter.borrow().clone();
         if let Ok((_, _, _, activation)) =
             conn.open_subscription_on(&rt.session_id, &rt.host, ctx_id, None, None, true, filter, false, false)
@@ -468,7 +469,7 @@ pub(super) async fn serve_inner<R, W>(
     // Withdraw registrations/hooks and dispose each session's kernel ctx before waking any
     // pending reverse RPCs (`callback.call`, UI prompts), so callers observing the cancel cannot
     // race ahead of registration cleanup.
-    let ctx_entries: Vec<(SyncWeak<Host>, u64)> = conn.session_ctxs.borrow_mut().drain().map(|(_, v)| v).collect();
+    let ctx_entries = conn.drain_all_ctxs();
     let mut deferred_callback_tokens = Vec::new();
     for (weak_h, ctx_id) in ctx_entries {
         if let Some(h) = weak_h.upgrade() {

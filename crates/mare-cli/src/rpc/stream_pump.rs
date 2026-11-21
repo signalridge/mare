@@ -113,11 +113,13 @@ fn forward_record(ev_conn: &Rc<Conn>, rec: mare_kernel::CursorRecord) -> bool {
     }
 }
 
-fn reconcile_session_cursors(conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare_kernel::EventCursor)>) {
+fn sync_session_tracking(
+    conn: &Rc<Conn>,
+    tracking: &mut HashMap<String, (Arc<Host>, mare_kernel::EventCursor)>,
+) -> Vec<Rc<SessionRuntime>> {
     let active = conn.rpc.active_sessions();
     let active_ids: std::collections::HashSet<&str> = active.iter().map(|r| r.session_id.as_str()).collect();
     tracking.retain(|sid, _| active_ids.contains(sid.as_str()));
-    let mut new_subs: Vec<(String, SubscriptionSlot, Arc<Host>)> = Vec::new();
     for rt in &active {
         if !tracking.contains_key(&rt.session_id) {
             let cur = rt.host.kernel.open_scoped_cursor(
@@ -127,12 +129,42 @@ fn reconcile_session_cursors(conn: &Rc<Conn>, tracking: &mut HashMap<String, (Ar
             );
             tracking.insert(rt.session_id.clone(), (rt.host.clone(), cur));
         }
+    }
+    let mut failures = conn.tracking_failures.borrow_mut();
+    *failures = tracking.iter().map(|(sid, (_, cur))| (sid.clone(), cur.failure())).collect();
+    active
+}
+
+fn activate_new_default_subs(conn: &Rc<Conn>, new_subs: Vec<(String, SubscriptionSlot, Arc<Host>)>) {
+    if new_subs.is_empty() {
+        return;
+    }
+    let mut hosts = Vec::new();
+    {
+        let mut subs = conn.subscriptions.borrow_mut();
+        for (sid, slot, h) in new_subs {
+            subs.entry(sid).or_insert(slot);
+            hosts.push(h);
+        }
+    }
+    for h in hosts {
+        h.kernel.taps_changed();
+    }
+}
+
+fn reconcile_session_cursors_initial(
+    conn: &Rc<Conn>,
+    tracking: &mut HashMap<String, (Arc<Host>, mare_kernel::EventCursor)>,
+) {
+    let active = sync_session_tracking(conn, tracking);
+    let mut new_subs: Vec<(String, SubscriptionSlot, Arc<Host>)> = Vec::new();
+    for rt in &active {
         if conn.default_subscribe_all.get()
             && access::events_stream_allowed(conn)
             && !conn.subscriptions.borrow().contains_key(&rt.session_id)
             && !conn.suppressed_subscriptions.borrow().contains(&rt.session_id)
+            && let Some(ctx_id) = conn.ctx_id_for_host(&rt.host)
         {
-            let ctx_id = conn.ctx_id_for_host(&rt.host).unwrap_or(conn.ctx_id);
             let filter = conn.default_filter.borrow().clone();
             if let Ok((_, _, _, PendingActivation::Cursor { session_id, slot, .. })) =
                 conn.open_subscription_on(&rt.session_id, &rt.host, ctx_id, None, None, true, filter, false, false)
@@ -141,23 +173,31 @@ fn reconcile_session_cursors(conn: &Rc<Conn>, tracking: &mut HashMap<String, (Ar
             }
         }
     }
-    {
-        let mut failures = conn.tracking_failures.borrow_mut();
-        *failures = tracking.iter().map(|(sid, (_, cur))| (sid.clone(), cur.failure())).collect();
-    }
-    if !new_subs.is_empty() {
-        let mut hosts = Vec::new();
+    activate_new_default_subs(conn, new_subs);
+}
+
+async fn reconcile_session_cursors(
+    conn: &Rc<Conn>,
+    tracking: &mut HashMap<String, (Arc<Host>, mare_kernel::EventCursor)>,
+) {
+    let active = sync_session_tracking(conn, tracking);
+    let mut new_subs: Vec<(String, SubscriptionSlot, Arc<Host>)> = Vec::new();
+    for rt in &active {
+        if conn.default_subscribe_all.get()
+            && access::events_stream_allowed(conn)
+            && !conn.subscriptions.borrow().contains_key(&rt.session_id)
+            && !conn.suppressed_subscriptions.borrow().contains(&rt.session_id)
+            && let Ok(ctx_id) = conn.ensure_session_ctx(&rt.session_id, &rt.host).await
         {
-            let mut subs = conn.subscriptions.borrow_mut();
-            for (sid, slot, h) in new_subs {
-                subs.entry(sid).or_insert(slot);
-                hosts.push(h);
+            let filter = conn.default_filter.borrow().clone();
+            if let Ok((_, _, _, PendingActivation::Cursor { session_id, slot, .. })) =
+                conn.open_subscription_on(&rt.session_id, &rt.host, ctx_id, None, None, true, filter, false, false)
+            {
+                new_subs.push((session_id, *slot, rt.host.clone()));
             }
         }
-        for h in hosts {
-            h.kernel.taps_changed();
-        }
     }
+    activate_new_default_subs(conn, new_subs);
 }
 
 fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare_kernel::EventCursor)>) -> bool {
@@ -288,12 +328,13 @@ pub(super) fn spawn_event_pump(
     mut event_barriers: mpsc::Receiver<oneshot::Sender<()>>,
 ) -> tokio::task::JoinHandle<()> {
     let mut tracking: HashMap<String, (Arc<Host>, mare_kernel::EventCursor)> = HashMap::new();
-    reconcile_session_cursors(conn, &mut tracking);
+    reconcile_session_cursors_initial(conn, &mut tracking);
 
     let ev_conn = conn.clone();
     let sub_wake = conn.sub_wake.clone();
     let mut wake_rx = conn.rpc.event_wake.subscribe();
     tokio::task::spawn_local(async move {
+        reconcile_session_cursors(&ev_conn, &mut tracking).await;
         loop {
             let notified = sub_wake.notified();
             tokio::pin!(notified);
@@ -309,10 +350,10 @@ pub(super) fn spawn_event_pump(
                         break;
                     }
                     let _ = wake_rx.borrow_and_update();
-                    reconcile_session_cursors(&ev_conn, &mut tracking);
+                    reconcile_session_cursors(&ev_conn, &mut tracking).await;
                 }
                 barrier = event_barriers.recv() => {
-                    reconcile_session_cursors(&ev_conn, &mut tracking);
+                    reconcile_session_cursors(&ev_conn, &mut tracking).await;
                     if !drain_all(&ev_conn, &mut tracking) {
                         return;
                     }
@@ -351,21 +392,51 @@ async fn finish_session_switch(
     if access::events_stream_allowed(conn)
         && let Ok(rt) = conn.rpc.manager.session(sid)
     {
-        let ctx_id = conn.ctx_id_for_host(&rt.host).unwrap_or(conn.ctx_id);
-        let (_, cur_epoch) = rt.host.kernel.event_log().session_identity();
-        let filter = conn.default_filter.borrow().clone();
-        match conn.open_subscription_on(sid, &rt.host, ctx_id, Some(&cur_epoch), Some(0), false, filter, false, false) {
-            Ok((_, _, _, activation)) => activations.push(activation),
-            Err(e) => tracing::warn!("baseline subscribe on session switch failed: {}", e.message()),
+        match conn.ensure_session_ctx(sid, &rt.host).await {
+            Ok(ctx_id) => {
+                let (_, cur_epoch) = rt.host.kernel.event_log().session_identity();
+                let filter = conn.default_filter.borrow().clone();
+                match conn.open_subscription_on(
+                    sid,
+                    &rt.host,
+                    ctx_id,
+                    Some(&cur_epoch),
+                    Some(0),
+                    false,
+                    filter,
+                    false,
+                    false,
+                ) {
+                    Ok((_, _, _, activation)) => activations.push(activation),
+                    Err(e) => tracing::warn!("baseline subscribe on session switch failed: {}", e.message()),
+                }
+            }
+            Err(e) => tracing::warn!("baseline subscribe session ctx init failed: {}", e.message()),
         }
     } else if conn.rpc.single_host && access::events_stream_allowed(conn) {
         let host = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
-        let ctx_id = conn.ctx_id_for_host(&host).unwrap_or(conn.ctx_id);
-        let (_, cur_epoch) = host.kernel.event_log().session_identity();
-        let filter = conn.default_filter.borrow().clone();
-        match conn.open_subscription_on(sid, &host, ctx_id, Some(&cur_epoch), Some(0), false, filter, false, false) {
-            Ok((_, _, _, activation)) => activations.push(activation),
-            Err(e) => tracing::warn!("baseline subscribe on single-host session switch failed: {}", e.message()),
+        match conn.ensure_session_ctx(sid, &host).await {
+            Ok(ctx_id) => {
+                let (_, cur_epoch) = host.kernel.event_log().session_identity();
+                let filter = conn.default_filter.borrow().clone();
+                match conn.open_subscription_on(
+                    sid,
+                    &host,
+                    ctx_id,
+                    Some(&cur_epoch),
+                    Some(0),
+                    false,
+                    filter,
+                    false,
+                    false,
+                ) {
+                    Ok((_, _, _, activation)) => activations.push(activation),
+                    Err(e) => {
+                        tracing::warn!("baseline subscribe on single-host session switch failed: {}", e.message())
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("baseline subscribe single-host ctx init failed: {}", e.message()),
         }
     }
 }

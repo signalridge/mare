@@ -159,11 +159,20 @@ impl Principal {
 pub(super) type SessionOpReceipt = (J, String, J);
 pub(super) type SessionOpReceiptMap = RefCell<HashMap<(String, String), SessionOpReceipt>>;
 
+/// Runtime LLM defaults applied only when spawning brand-new sessions via `session.create`
+/// without polluting CLI-layer `base_opts.config` (`options.set` must remain overridable).
+#[derive(Clone, Debug, Default)]
+pub(super) struct RuntimeLlmDefaults {
+    pub model: Option<J>,
+    pub effort: Option<J>,
+}
+
 /// Process-level multi-session RPC coordinator holding [`HostManager`], active connections, and
 /// `Scope::All` injection notifications across all loaded [`SessionRuntime`]s.
 pub struct RpcRuntime {
     pub manager: Rc<HostManager>,
     pub(super) base_opts: RefCell<HostOptions>,
+    pub(super) runtime_defaults: RefCell<RuntimeLlmDefaults>,
     pub(super) fallback_host: RefCell<Option<Arc<Host>>>,
     pub(super) default_session_id: RefCell<Option<String>>,
     connections: RefCell<HashMap<mare_host::ConnId, Weak<Conn>>>,
@@ -194,6 +203,7 @@ impl RpcRuntime {
         Rc::new(Self {
             manager,
             base_opts: RefCell::new(base_opts),
+            runtime_defaults: RefCell::new(RuntimeLlmDefaults::default()),
             fallback_host: RefCell::new(Some(anchor_host)),
             default_session_id: RefCell::new(default_session_id),
             connections: RefCell::new(HashMap::new()),
@@ -246,6 +256,7 @@ impl RpcRuntime {
         Rc::new(Self {
             manager,
             base_opts: RefCell::new(base_opts),
+            runtime_defaults: RefCell::new(RuntimeLlmDefaults::default()),
             fallback_host: RefCell::new(Some(host.clone())),
             default_session_id: RefCell::new(sid),
             connections: RefCell::new(HashMap::new()),
@@ -401,6 +412,8 @@ struct Conn {
     requests: RefCell<HashMap<RequestId, tokio_util::sync::CancellationToken>>,
     /// Per-session Kernel owner contexts (`session_id -> (weak Host, ctx_id)`).
     session_ctxs: RefCell<HashMap<String, (SyncWeak<Host>, u64)>>,
+    /// Host-level fallback Kernel context used only when zero sessions are loaded.
+    anchor_ctx: RefCell<Option<(SyncWeak<Host>, u64)>>,
     global_registrations: RefCell<GlobalRegistrations>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
@@ -555,9 +568,49 @@ impl Conn {
             .borrow()
             .values()
             .find_map(|(w, cid)| w.upgrade().filter(|h| std::ptr::eq(Arc::as_ptr(h), host)).map(|_| *cid))
+            .or_else(|| {
+                self.anchor_ctx
+                    .borrow()
+                    .as_ref()
+                    .and_then(|(w, cid)| w.upgrade().filter(|h| std::ptr::eq(Arc::as_ptr(h), host)).map(|_| *cid))
+            })
+    }
+
+    pub(super) fn all_host_ctxs(&self) -> Vec<(Arc<Host>, u64)> {
+        let mut out: Vec<(Arc<Host>, u64)> =
+            self.session_ctxs.borrow().values().filter_map(|(w, c)| w.upgrade().map(|h| (h, *c))).collect();
+        if let Some((w, c)) = self.anchor_ctx.borrow().as_ref()
+            && let Some(h) = w.upgrade()
+        {
+            out.push((h, *c));
+        }
+        out
+    }
+
+    pub(super) fn drain_all_ctxs(&self) -> Vec<(SyncWeak<Host>, u64)> {
+        let mut out: Vec<(SyncWeak<Host>, u64)> = self.session_ctxs.borrow_mut().drain().map(|(_, v)| v).collect();
+        if let Some(entry) = self.anchor_ctx.borrow_mut().take() {
+            out.push(entry);
+        }
+        out
     }
 
     async fn ensure_session_ctx(self: &Rc<Self>, session_id: &str, host: &Arc<Host>) -> Result<u64, proto::RpcError> {
+        if session_id.is_empty() {
+            if let Some((weak, cid)) = self.anchor_ctx.borrow().as_ref().cloned()
+                && weak.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host))
+            {
+                return Ok(cid);
+            }
+            let ctx_id = host.kernel.open_owner("<root>", "root").map_err(|e| failure(e.into()))?;
+            tree_hooks::connect_host(self, "", host, ctx_id).await;
+            stream_pump::attach_connection_listeners_on(self, "", host, ctx_id);
+            if self.caps.borrow().callbacks {
+                host.kernel.set_callback_channel(ctx_id, Some(services::callback_channel(self, "")));
+            }
+            *self.anchor_ctx.borrow_mut() = Some((Arc::downgrade(host), ctx_id));
+            return Ok(ctx_id);
+        }
         if let Some((weak, cid)) = self.session_ctxs.borrow().get(session_id).cloned()
             && weak.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host))
         {

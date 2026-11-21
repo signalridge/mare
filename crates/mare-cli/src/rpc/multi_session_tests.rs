@@ -890,6 +890,22 @@ async fn tdd_fork_with_persisted_image_hydrates_verified_attachment_and_preserve
                 .await;
             assert!(read_reply(&mut cr, 4).await.get("error").is_none());
 
+            // After closing source `s1`, `fork_id` must still retain the image block and answer follow-up prompts.
+            let fk_host = rpc.manager.session(&fork_id).unwrap().host.clone();
+            let fk_msgs = call_service(&fk_host, "agent", "messages", vec![]).await.unwrap();
+            let fk_msgs_str = serde_json::to_string(&fk_msgs).unwrap();
+            assert!(
+                fk_msgs_str.contains(png_b64) || fk_msgs_str.contains("image"),
+                "fork_id must retain hydrated image after source closes: {fk_msgs}"
+            );
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":41,"method":"prompt","params":{"session_id":fork_id,"text":"follow up on fork","wait":true}}),
+            )
+            .await;
+            let fk_p = read_reply(&mut cr, 41).await;
+            assert!(fk_p.get("error").is_none(), "follow-up prompt on fork_id failed: {fk_p}");
+
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.load","params":{"path":unbound_src}}))
                 .await;
             let loaded = read_reply(&mut cr, 5).await;
@@ -1087,6 +1103,419 @@ async fn tdd_apply_initialize_on_session_on_revoke_is_session_isolated() {
             drop(cw1);
             drop(cr1);
             tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_options_set_runtime_effort_remains_overridable_on_created_and_forked_sessions() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+
+            // Seed one turn on s1 so fork works.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"session_id":s1,"text":"seed","wait":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+
+            // Runtime options.set sets effort="high" on s1.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"options.set","params":{"session_id":s1,"values":{"effort":"high"}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+
+            // Created s2 inherits "high", but MUST remain overridable to "low" (never locked as CLI layer).
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"session.create","params":{}})).await;
+            let s2 = read_reply(&mut cr, 4).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":5,"method":"options.set","params":{"session_id":s2,"values":{"effort":"low"}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 5).await.get("error").is_none());
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":6,"method":"options.get","params":{"session_id":s2,"keys":["effort"]}}),
+            )
+            .await;
+            let g2 = read_reply(&mut cr, 6).await;
+            assert_eq!(g2["result"]["effort"], "low", "created session effort must not be locked at CLI layer: {g2}");
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":7,"method":"prompt","params":{"session_id":s2,"text":"after effort override","wait":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 7).await.get("error").is_none());
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":8,"method":"options.get","params":{"session_id":s2,"keys":["effort"]}}),
+            )
+            .await;
+            assert_eq!(read_reply(&mut cr, 8).await["result"]["effort"], "low");
+
+            // Forked fk inherits from s1 and MUST also remain overridable to "low".
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":9,"method":"session.fork","params":{"session_id":s1}}))
+                .await;
+            let fk = read_reply(&mut cr, 9).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":10,"method":"options.set","params":{"session_id":fk,"values":{"effort":"low"}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 10).await.get("error").is_none());
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":11,"method":"options.get","params":{"session_id":fk,"keys":["effort"]}}),
+            )
+            .await;
+            let gfk = read_reply(&mut cr, 11).await;
+            assert_eq!(gfk["result"]["effort"], "low", "forked session effort must not be locked at CLI layer: {gfk}");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_options_set_model_with_load_init_does_not_override_loaded_session_model() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("config")).unwrap();
+            std::fs::write(
+                home.path().join("config/init.lua"),
+                "mare.setup({ model = 'faux/echo', plugins = { permissions = { enabled = false } } })\n",
+            )
+            .unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({}),
+                load_init: true,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let s1 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), false);
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+
+            // Create and persist historical session s_hist with faux/echo, then close it.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
+            let s_hist = read_reply(&mut cr, 2).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"session_id":s_hist,"text":"keep echo","wait":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"session.close","params":{"session_id":s_hist}}))
+                .await;
+            assert!(read_reply(&mut cr, 4).await.get("error").is_none());
+
+            // Switch runtime default model on active s1 via options.set.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":5,"method":"options.set","params":{"session_id":s1,"values":{"model":"faux/echo2"}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 5).await.get("error").is_none());
+
+            // Loading historical session s_hist under load_init=true MUST restore its own faux/echo model!
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"session.load","params":{"session_id":s_hist}}))
+                .await;
+            let load_hist = read_reply(&mut cr, 6).await;
+            assert!(load_hist.get("error").is_none(), "session.load s_hist failed: {load_hist}");
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":7,"method":"options.get","params":{"session_id":s_hist,"keys":["model"]}}),
+            )
+            .await;
+            let gh = read_reply(&mut cr, 7).await;
+            assert_eq!(gh["result"]["model"], "faux/echo", "session.load must preserve loaded model under load_init=true: {gh}");
+
+            // Newly created blank session MUST inherit runtime default model faux/echo2.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":8,"method":"session.create","params":{}})).await;
+            let s_new = read_reply(&mut cr, 8).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":9,"method":"options.get","params":{"session_id":s_new,"keys":["model"]}}),
+            )
+            .await;
+            let gn = read_reply(&mut cr, 9).await;
+            assert_eq!(gn["result"]["model"], "faux/echo2", "session.create must use runtime default model: {gn}");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+            drop(host_guard);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_peer_session_create_and_load_enforce_project_boundary() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc_with(
+                json!({
+                    "model": "faux/echo",
+                    "peer": { "allow": ["session.create", "session.load", "session.list"] },
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                json!({}),
+                true,
+            )
+            .await;
+            let dir2 = tempfile::tempdir().unwrap();
+            // Primary creates & persists a session in dir2 (another project).
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let other_sid = read_reply(&mut cr, 2).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"session_id":other_sid,"text":"other proj","wait":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+
+            // Persist a same-project session on s1 as well, so we verify same-project load still works.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"prompt","params":{"session_id":s1,"text":"same proj","wait":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 4).await.get("error").is_none());
+
+            let (p_client, p_server) = tokio::io::duplex(65536);
+            let (psr, psw) = tokio::io::split(p_server);
+            let peer_task = tokio::task::spawn_local(super::serve::serve_peer_manager(rpc.clone(), psr, psw, None));
+            let (pcr, mut pcw) = tokio::io::split(p_client);
+            let mut pcr = BufReader::new(pcr);
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            assert!(read_reply(&mut pcr, 1).await.get("error").is_none());
+
+            // Cross-project session.create MUST be denied for restricted peer.
+            rpc_send(
+                &mut pcw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let p_create = read_reply(&mut pcr, 2).await;
+            assert_eq!(p_create["error"]["data"]["code"], "denied", "cross-project create must be denied: {p_create}");
+
+            // Cross-project session.load (while active) MUST be refused.
+            rpc_send(
+                &mut pcw,
+                json!({"jsonrpc":"2.0","id":3,"method":"session.load","params":{"session_id":other_sid}}),
+            )
+            .await;
+            let p_load_live = read_reply(&mut pcr, 3).await;
+            assert!(p_load_live.get("error").is_some(), "cross-project live load must fail: {p_load_live}");
+
+            // Close other_sid so it sits only on disk, then verify cross-project session.load STILL fails!
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.close","params":{"session_id":other_sid}}))
+                .await;
+            assert!(read_reply(&mut cr, 5).await.get("error").is_none());
+            rpc_send(
+                &mut pcw,
+                json!({"jsonrpc":"2.0","id":4,"method":"session.load","params":{"session_id":other_sid}}),
+            )
+            .await;
+            let p_load_disk = read_reply(&mut pcr, 4).await;
+            assert!(p_load_disk.get("error").is_some(), "cross-project disk load must fail: {p_load_disk}");
+
+            // Same-project session.create & session.load remain allowed for the peer.
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":5,"method":"session.create","params":{}})).await;
+            assert!(read_reply(&mut pcr, 5).await.get("error").is_none());
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":6,"method":"session.load","params":{"session_id":s1}}))
+                .await;
+            assert!(read_reply(&mut pcr, 6).await.get("error").is_none());
+
+            drop(pcw);
+            drop(pcr);
+            tokio::time::timeout(Duration::from_secs(5), peer_task).await.unwrap().unwrap();
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_session_fork_switch_false_uses_snapshot_with_model_effort_overrides_and_switch_true_refuses() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"session_id":s1,"text":"turn 1","wait":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+
+            // switch = false delegates to snapshot, carries model/effort overrides, returns loaded=false,
+            // and MUST NOT spawn an active SessionRuntime.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "session.fork",
+                    "params": { "session_id": s1, "switch": false, "model": "faux/echo", "effort": "high" }
+                }),
+            )
+            .await;
+            let snap_rep = read_reply(&mut cr, 3).await;
+            assert!(snap_rep.get("error").is_none(), "fork switch=false failed: {snap_rep}");
+            assert_eq!(snap_rep["result"]["loaded"], false, "{snap_rep}");
+            let snap_sid = snap_rep["result"]["session_id"].as_str().unwrap().to_string();
+            assert!(rpc.manager.session(&snap_sid).is_err(), "switch=false must not leak an active runtime");
+
+            // Loading that snapshot confirms effort override was persisted.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"session.load","params":{"session_id":snap_sid}}))
+                .await;
+            assert!(read_reply(&mut cr, 4).await.get("error").is_none());
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":5,"method":"options.get","params":{"session_id":snap_sid,"keys":["model","effort"]}}),
+            )
+            .await;
+            let opts = read_reply(&mut cr, 5).await;
+            assert_eq!(opts["result"]["model"], "faux/echo", "{opts}");
+            assert_eq!(opts["result"]["effort"], "high", "{opts}");
+
+            // Also verify model override with switch=false -> faux/echo2.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 51,
+                    "method": "session.fork",
+                    "params": { "session_id": s1, "switch": false, "model": "faux/echo2" }
+                }),
+            )
+            .await;
+            let snap2_rep = read_reply(&mut cr, 51).await;
+            assert!(snap2_rep.get("error").is_none(), "fork switch=false model=echo2 failed: {snap2_rep}");
+            assert_eq!(snap2_rep["result"]["loaded"], false, "{snap2_rep}");
+            let snap2_sid = snap2_rep["result"]["session_id"].as_str().unwrap().to_string();
+            assert!(rpc.manager.session(&snap2_sid).is_err());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":52,"method":"session.load","params":{"session_id":snap2_sid}}))
+                .await;
+            assert!(read_reply(&mut cr, 52).await.get("error").is_none());
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":53,"method":"options.get","params":{"session_id":snap2_sid,"keys":["model"]}}),
+            )
+            .await;
+            assert_eq!(read_reply(&mut cr, 53).await["result"]["model"], "faux/echo2");
+
+            // switch = true (or default) with model/effort MUST fail with invalid_arguments.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "session.fork",
+                    "params": { "session_id": s1, "switch": true, "model": "faux/echo2" }
+                }),
+            )
+            .await;
+            let bad = read_reply(&mut cr, 6).await;
+            assert_eq!(bad["error"]["data"]["code"], "invalid_arguments", "switch=true+model must refuse: {bad}");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_terminal_routes_to_target_session_isolates_handles_and_cleans_up_on_close() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+            std::fs::write(dir1.path().join("marker1.txt"), "m1").unwrap();
+            std::fs::write(dir2.path().join("marker2.txt"), "m2").unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2 = read_reply(&mut cr, 2).await["result"]["session_id"].as_str().unwrap().to_string();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"terminal.create","params":{"session_id":s1,"cmd":"sh","args":["-c","pwd; ls marker1.txt; sleep 30"]}}),
+            )
+            .await;
+            let t1_rep = read_reply(&mut cr, 3).await;
+            assert!(t1_rep.get("error").is_none(), "{t1_rep}");
+            let t1 = t1_rep["result"]["terminal_id"].as_str().unwrap().to_string();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"terminal.create","params":{"session_id":s2,"cmd":"sh","args":["-c","pwd; ls marker2.txt; sleep 30"]}}),
+            )
+            .await;
+            let t2_rep = read_reply(&mut cr, 4).await;
+            assert!(t2_rep.get("error").is_none(), "{t2_rep}");
+            let t2 = t2_rep["result"]["terminal_id"].as_str().unwrap().to_string();
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"terminal.list","params":{"session_id":s1}})).await;
+            let l1 = read_reply(&mut cr, 5).await;
+            assert_eq!(l1["result"]["data"].as_array().unwrap().len(), 1, "{l1}");
+            assert_eq!(l1["result"]["data"][0]["terminal_id"], t1, "{l1}");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"terminal.list","params":{"session_id":s2}})).await;
+            let l2 = read_reply(&mut cr, 6).await;
+            assert_eq!(l2["result"]["data"].as_array().unwrap().len(), 1, "{l2}");
+            assert_eq!(l2["result"]["data"][0]["terminal_id"], t2, "{l2}");
+
+            // Closing s1 cleans up s1's terminal without disturbing s2's terminal.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":7,"method":"session.close","params":{"session_id":s1}})).await;
+            assert!(read_reply(&mut cr, 7).await.get("error").is_none());
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":8,"method":"terminal.list","params":{"session_id":s2}})).await;
+            let l2_after = read_reply(&mut cr, 8).await;
+            assert_eq!(l2_after["result"]["data"].as_array().unwrap().len(), 1, "{l2_after}");
+            assert_eq!(l2_after["result"]["data"][0]["terminal_id"], t2, "{l2_after}");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;

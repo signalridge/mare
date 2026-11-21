@@ -314,16 +314,20 @@ pub(super) async fn options_set(
         return Err(e);
     }
     if sync_base {
+        {
+            let mut defaults = conn.rpc.runtime_defaults.borrow_mut();
+            if let Some(v) = values.get("model") {
+                defaults.model = (!v.is_null()).then(|| v.clone());
+            }
+            if let Some(v) = values.get("effort") {
+                defaults.effort = (!v.is_null()).then(|| v.clone());
+            }
+        }
         let mut base = conn.rpc.base_opts.borrow_mut();
         if !base.config.is_object() {
             base.config = json!({});
         }
         if let Some(root) = base.config.as_object_mut() {
-            for key in ["model", "effort"] {
-                if let Some(v) = values.get(key) {
-                    apply_base_config_leaf(root, key, v.clone());
-                }
-            }
             for (k, v) in &generic {
                 apply_base_config_leaf(root, k, v.clone());
             }
