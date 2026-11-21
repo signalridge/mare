@@ -494,7 +494,7 @@ async fn terminate_tool_preserves_stopping_and_follow_up_across_step_ready() {
             end)
             local starts = 0
             local restarted_tx, restarted_rx = mare.task.channel()
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 starts = starts + 1
                 if starts > 1 then restarted_tx:send(true) end
             end)

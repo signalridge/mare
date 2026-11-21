@@ -13,7 +13,16 @@ local function reset_shell(s, stop)
 	local old = s.pshell
 	s.pshell = nil
 	if old and stop ~= false then
+		s.stopping = s.stopping or {}
+		s.stopping[old.h] = true
 		pcall(old.h.stop, old.h, type(stop) == "table" and stop or { grace_ms = 500 })
+		s.stopping[old.h] = nil
+	end
+	if stop == nil and s.stopping then
+		for h in pairs(s.stopping) do
+			s.stopping[h] = nil
+			pcall(h.kill, h, "KILL")
+		end
 	end
 end
 

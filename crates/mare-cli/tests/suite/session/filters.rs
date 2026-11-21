@@ -1,9 +1,9 @@
 //! RPC filter error coverage, following dsh tool-session-query.spec.ts:356-384.
 
-use std::io::BufReader;
 use std::process::Stdio;
 
 use super::*;
+use crate::common::rpc::RpcClient;
 
 #[test]
 fn invalid_history_filters_return_invalid_arguments_over_rpc() {
@@ -16,19 +16,15 @@ fn invalid_history_filters_return_invalid_arguments_over_rpc() {
     let script = dir.path().join("faux.json");
     std::fs::write(&script, "[]").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
         .env("MARE_HOME", &home)
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    let mut rpc = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+        .stderr(Stdio::inherit());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
-    let valid = rpc.call("session.search", json!({ "query": "needle" }), |_| json!(null));
+    let valid = rpc.call_raw("session.search", json!({ "query": "needle" }), |_| json!(null));
     let cases = [
         (
             "missing timezone",
@@ -53,9 +49,8 @@ fn invalid_history_filters_return_invalid_arguments_over_rpc() {
         ),
     ];
     let replies: Vec<_> =
-        cases.into_iter().map(|(name, method, params)| (name, rpc.call(method, params, |_| json!(null)))).collect();
-    rpc.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+        cases.into_iter().map(|(name, method, params)| (name, rpc.call_raw(method, params, |_| json!(null)))).collect();
+    rpc.shutdown_and_wait();
 
     assert!(valid["result"].is_object(), "valid search should reach the provider: {valid}");
     for (name, reply) in replies {

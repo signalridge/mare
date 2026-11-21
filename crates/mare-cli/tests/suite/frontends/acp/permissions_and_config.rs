@@ -636,8 +636,14 @@ fn acp_fallback_projects_permission_requests_and_error_responses() {
                         models = {{ {{ id = "visible", name = "{MODEL_SEC}" }} }},
                         stream = function() error("not invoked") end,
                     }})
-                    ctx:on("agent/start", function()
-                        ctx.bus:emit("agent/stream", {{ type = "text_delta", delta = "{EVENT_SEC}" }})
+                    ctx:on("turn/started", function(ev)
+                        ctx.bus:emit("item/delta", {{
+                            turn_id = ev.turn_id,
+                            item_id = "probe-item-1",
+                            kind = "text",
+                            delta = "{EVENT_SEC}",
+                            offset = 0,
+                        }})
                     end)
                     ctx.tools:register("custom_probe", {{
                         description = "direct tool/approval-host probe",
@@ -716,7 +722,6 @@ fn acp_fallback_projects_permission_requests_and_error_responses() {
     assert!(!prompt_err.contains(ERR_SEC), "ACP prompt error leaked plaintext: {prompt_err}");
     assert!(prompt_err.contains("[[mare-value:"), "expected projected ACP prompt error: {prompt_err}");
 
-    rpc.kill_and_wait();
     let notifications: Vec<Value> = rpc.into_messages().collect();
     assert!(
         notifications.iter().any(|m| { m["method"] == "session/update" && m.to_string().contains("[[mare-value:") }),

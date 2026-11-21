@@ -14,12 +14,12 @@ async fn al1_queue_only_keeps_idle_inbox_idle_after_wakeup_events() {
             &h,
             r#"
             local starts = 0
-            C.cordis:on("agent/start", function() starts = starts + 1 end)
+            C.cordis:on("turn/started", function() starts = starts + 1 end)
             local submitted = A:submit("peer-queue-only", { queue_only = true })
             assert(submitted.status == "queued")
             mare.task.yield()
             mare.task.yield()
-            C.cordis:get("bus"):emit("compact/after", { reason = "manual", ok = true })
+            C.cordis:get("bus"):emit("compact/completed", { reason = "manual", changed = false, tokens_before = 0, tokens_after = 0 })
             mare.task.yield()
             mare.task.yield()
             return starts, mare.json.encode(A:list_queue().data)
@@ -64,7 +64,7 @@ async fn al1_queue_only_during_cancel_does_not_wake_a_new_turn() {
                 end,
             })
             local starts = 0
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 starts = starts + 1
                 if starts > 1 then restarted_tx:send(true) end
             end)
@@ -122,10 +122,10 @@ async fn al1_prompt_when_busy_queue_during_cancel_persists_before_ack_and_wakes_
 
             local turn_starts = 0
             local turn2_done_tx, turn2_done_rx = mare.task.channel()
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 turn_starts = turn_starts + 1
             end)
-            C.cordis:on("agent/end", function(ev)
+            C.cordis:on("turn/completed", function(ev)
                 if turn_starts >= 2 then
                     turn2_done_tx:send(ev)
                 end
@@ -200,10 +200,10 @@ async fn al1_steer_during_cancel_routes_to_next_turn_and_wakes_after_unwind() {
 
             local turn_starts = 0
             local turn2_done_tx, turn2_done_rx = mare.task.channel()
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 turn_starts = turn_starts + 1
             end)
-            C.cordis:on("agent/end", function(ev)
+            C.cordis:on("turn/completed", function(ev)
                 if turn_starts >= 2 then
                     turn2_done_tx:send(ev)
                 end
@@ -266,7 +266,7 @@ async fn al1_cancel_clear_queue_false_keeps_existing_input_idle() {
             })
 
             local turn_starts = 0
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 turn_starts = turn_starts + 1
             end)
 
@@ -310,7 +310,7 @@ async fn al1_turn_stopping_hook_inserting_steer_rechecks_and_runs_next_step() {
             r#"
             local steps = 0
             local injected = false
-            C.cordis:on("agent/turn-start", function()
+            C.cordis:on("step/started", function()
                 steps = steps + 1
             end)
             C.cordis:on("agent/turn-stopping", function()
@@ -370,7 +370,7 @@ async fn al1_turn_ending_from_session_switch_never_wakes_next_session() {
             local turn_starts = 0
             local switched = false
             local switched_tx, switched_rx = mare.task.channel()
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 turn_starts = turn_starts + 1
             end)
             C.cordis:on("agent/settled", function()
@@ -454,7 +454,7 @@ async fn al1_crash_recovery_preserves_unconsumed_inbox_without_auto_starting_tur
             &h2,
             r#"
             local starts = 0
-            C.cordis:on("agent/turn-start", function()
+            C.cordis:on("step/started", function()
                 starts = starts + 1
             end)
             mare.task.yield()
@@ -502,7 +502,7 @@ async fn al1_queue_persistence_failure_refuses_ack_and_starts_no_turn() {
             })
 
             local turn_starts = 0
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 turn_starts = turn_starts + 1
             end)
 
@@ -580,10 +580,10 @@ async fn al1_compacting_defers_wakeup_until_compact_after_same_session() {
 
             local turn_starts = 0
             local turn2_done_tx, turn2_done_rx = mare.task.channel()
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 turn_starts = turn_starts + 1
             end)
-            C.cordis:on("agent/end", function(ev)
+            C.cordis:on("turn/completed", function(ev)
                 if turn_starts >= 2 then
                     turn2_done_tx:send(ev)
                 end
@@ -602,7 +602,7 @@ async fn al1_compacting_defers_wakeup_until_compact_after_same_session() {
             local during_compact = turn_starts
 
             mare.g.fake_busy = false
-            C.cordis:get("bus"):emit("compact/after", { reason = "manual", ok = true, tokens_before = 10, tokens_after = 5 })
+            C.cordis:get("bus"):emit("compact/completed", { reason = "manual", changed = true, tokens_before = 10, tokens_after = 5 })
             local _, ev2 = mare.task.select(
                 function() return turn2_done_rx:recv() end,
                 function() mare.task.sleep(4000); return { error = "timeout waiting for Turn 2" } end
@@ -613,7 +613,7 @@ async fn al1_compacting_defers_wakeup_until_compact_after_same_session() {
         )
         .await;
         assert_eq!(starts_while_compacting, 1, "Turn 2 must wait while compacting is active");
-        assert_eq!(starts_after_compact, 2, "Turn 2 must wake once compact/after fires");
+        assert_eq!(starts_after_compact, 2, "Turn 2 must wake once compact/completed fires");
         assert!(msgs_json.contains("wait-for-compact"), "{msgs_json}");
         assert!(msgs_json.contains("after-compact-reply"), "{msgs_json}");
         h.shutdown().await;
@@ -654,7 +654,7 @@ async fn al1_dispose_unload_while_unwinding_never_wakes_new_turn() {
             })
 
             _G._al1_turn_starts = 0
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 _G._al1_turn_starts = _G._al1_turn_starts + 1
                 if _G._al1_turn_starts > 1 then restarted_tx:send(true) end
             end)
@@ -702,7 +702,7 @@ async fn al1_dispose_unload_while_unwinding_never_wakes_new_turn() {
         )
         .await;
         assert_eq!(starts, 1, "disposing the old agent must not start another turn");
-        assert!(!restarted, "no new agent/start may occur after the reload");
+        assert!(!restarted, "no new turn/started may occur after the reload");
         assert!(queued.contains("queued-before-reload"), "queue must survive the reload: {queued}");
         h.shutdown().await;
     })
@@ -729,7 +729,7 @@ fn al1_rpc_queued_prompt_during_cancel_and_turn_stopping_steer() {
                     desc = "hold ignoring turn cancel until /al1-release runs",
                     parameters = { type = "object", properties = {} },
                     execute = function()
-                        ctx:get("bus"):emit("agent/notice", { level = "info", text = "AL1_HOLD_ENTERED" })
+                        ctx:get("bus"):emit("notice", { level = "info", text = "AL1_HOLD_ENTERED" })
                         rel_rx:recv()
                         return { content = { { type = "text", text = "released" } } }
                     end,
@@ -742,7 +742,7 @@ fn al1_rpc_queued_prompt_during_cancel_and_turn_stopping_steer() {
                 })
                 local first_turn = nil
                 local steered = false
-                ctx:on("agent/turn-start", function(ev)
+                ctx:on("step/started", function(ev)
                     first_turn = first_turn or ev.turn_id
                 end)
                 ctx:on("agent/turn-stopping", function(ev)
@@ -775,12 +775,12 @@ fn al1_rpc_queued_prompt_during_cancel_and_turn_stopping_steer() {
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env_map, &env.cwd);
     let init = client.call("initialize", json!({}));
     let session = init["session_id"].as_str().expect("session_id").to_string();
-    client.call("events.subscribe", json!({ "include": ["agent/*"] }));
+    client.call("events.subscribe", json!({ "include": ["turn/*", "notice"] }));
 
     let t1 = client.call("agent.prompt", json!({ "session_id": session, "input": "turn1" }));
     assert_eq!(t1["status"], "started", "{t1}");
     loop {
-        let ev = client.wait_event("agent/notice");
+        let ev = client.wait_event("notice");
         if ev["data"]["text"].as_str().is_some_and(|t| t.contains("AL1_HOLD_ENTERED")) {
             break;
         }
@@ -804,13 +804,13 @@ fn al1_rpc_queued_prompt_during_cancel_and_turn_stopping_steer() {
     // Wait for woken Turn 2 to finish both step1 and the steer inserted during agent/turn-stopping.
     let mut ended_turn2 = None;
     for _ in 0..30 {
-        let ev = client.wait_event("agent/end");
+        let ev = client.wait_event("turn/completed");
         if ev["data"]["turn_id"] != t1["turn_id"] {
             ended_turn2 = Some(ev);
             break;
         }
     }
-    let ended_turn2 = ended_turn2.expect("Turn 2 agent/end after cancel");
+    let ended_turn2 = ended_turn2.expect("Turn 2 turn/completed after cancel");
     assert_eq!(ended_turn2["data"]["text"], "rpc-turn2-after-stop-hook-steer", "{ended_turn2}");
     let msgs = client.call("agent.list_messages", json!({ "session_id": session }));
     assert!(msgs.to_string().contains("rpc-queued-during-cancel"), "{msgs}");
@@ -847,7 +847,7 @@ async fn al1_remove_queued_during_cancel_suppresses_turn2_wakeup() {
             })
 
             local turn_starts = 0
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 turn_starts = turn_starts + 1
             end)
 
@@ -936,7 +936,7 @@ async fn al1_queued_during_aborted_session_switch_wakes_on_switch_complete() {
             ch.abort_entered_tx = abort_entered_tx
             ch.abort_release_rx = abort_release_rx
 
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 turn_starts = turn_starts + 1
             end)
             C.cordis:on("agent/settled", function()
@@ -948,7 +948,7 @@ async fn al1_queued_during_aborted_session_switch_wakes_on_switch_complete() {
                     end)
                 end
             end)
-            C.cordis:on("agent/end", function(ev)
+            C.cordis:on("turn/completed", function(ev)
                 if turn_starts >= 2 then
                     turn2_done_tx:send(ev)
                 end

@@ -54,7 +54,7 @@ fn install_child_probe(env: &TestEnv) {
         r#"return { name = "permission-ceiling-probe", inject = { "bus", "agent", "permissions" },
           apply = function(ctx)
             if mare.mode ~= "child" then return end
-            ctx:on("agent/start", function()
+            ctx:on("turn/started", function()
               ctx.bus:emit("probe/permission-inheritance", {
                 ceiling = mare.args.permission_ceiling, permission = mare.args.permission,
                 preset = ctx.permissions:preset() })
