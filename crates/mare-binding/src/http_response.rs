@@ -98,29 +98,27 @@ async fn next_watched<S: Stream + Unpin>(this: &Response, s: &mut S) -> mlua::Re
     }
     let mut next = s.next();
     loop {
-        let idle_wait = match this.idle {
-            Some(idle) => {
-                let since = this.last_activity.lock().map(|l| l.elapsed()).unwrap_or_default();
-                if since >= idle {
-                    return Err(rt_err(format!("{TRANSPORT}stream idle for {}s", idle.as_secs())));
-                }
-                Some(idle - since)
-            }
-            None => None,
-        };
-        let deadline_wait = match this.deadline {
-            Some(dl) => match dl.checked_duration_since(tokio::time::Instant::now()) {
-                Some(rem) if !rem.is_zero() => Some(rem),
-                _ => return Err(rt_err(format!("{TRANSPORT}request timed out"))),
-            },
-            None => None,
-        };
-        let wait_dur = match (idle_wait, deadline_wait) {
-            (Some(a), Some(b)) => a.min(b),
-            (Some(a), None) | (None, Some(a)) => a,
+        if this.close_token.is_cancelled() {
+            return Err(rt_err("aborted"));
+        }
+        let now = tokio::time::Instant::now();
+        let idle_deadline = this.idle.map(|idle| {
+            this.last_activity.lock().map(|last| tokio::time::Instant::from_std(*last)).unwrap_or(now) + idle
+        });
+        let (next_deadline, idle_timeout) = match (idle_deadline, this.deadline) {
+            (Some(idle), Some(deadline)) if deadline < idle => (deadline, None),
+            (Some(idle), _) => (idle, this.idle),
+            (None, Some(deadline)) => (deadline, None),
             (None, None) => unreachable!("checked above"),
         };
-        let wait = tokio::time::sleep(wait_dur);
+        if next_deadline <= now {
+            return if let Some(idle) = idle_timeout {
+                Err(rt_err(format!("{TRANSPORT}stream idle for {}s", idle.as_secs())))
+            } else {
+                Err(rt_err(format!("{TRANSPORT}request timed out")))
+            };
+        }
+        let wait = tokio::time::sleep_until(next_deadline);
         tokio::select! {
             biased;
             _ = this.close_token.cancelled() => return Err(rt_err("aborted")),

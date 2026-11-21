@@ -39,7 +39,7 @@ const QUERY_KEY_PATTERN: &str = r"(?:[a-z0-9_-]*(?:key|token|secret|password|aut
 
 // A decoded form key can itself contain query delimiters. Preserve the query rule's behavior
 // for those keys too, including a key followed by an embedded `=` and a value.
-static FORM_QUERY_KEY: LazyLock<Regex> = LazyLock::new(|| {
+static QUERY_KEY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r#"(?i)(?:\A|[?&]){QUERY_KEY_PATTERN}(?:\z|=(?:\z|[^&#\s"']))"#))
         .expect("form query key pattern")
 });
@@ -104,12 +104,17 @@ fn sensitive_fragment(k: &str) -> bool {
     REDACTED_FRAGMENTS.iter().any(|f| n.contains(f))
 }
 
+/// Whether a decoded URL query key identifies a credential or AWS signing parameter.
+pub fn sensitive_query_key(k: &str) -> bool {
+    k.to_ascii_lowercase().starts_with("x-amz-") || QUERY_KEY.is_match(k)
+}
+
 /// Whether a URL-encoded form field name is credential-like.
 pub fn sensitive_form_key(k: &str) -> bool {
     if matches!(k, "subject_token_type" | "requested_token_type") {
         return false;
     }
-    sensitive_key(k, true) || sensitive_fragment(k) || FORM_QUERY_KEY.is_match(k)
+    sensitive_key(k, true) || sensitive_fragment(k) || sensitive_query_key(k)
 }
 
 /// Redact a JSON value: sensitive keys lose their values, strings go through [`redact_str`].

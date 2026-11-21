@@ -26,15 +26,12 @@ use std::time::Instant;
 use base64::Engine as _;
 use bytes::Bytes;
 use futures_util::Stream;
+use mare_shared::redact::REDACTED;
 use serde_json::{Value, json};
 
 type ByteStream = Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>;
 
 const REQUEST_HEADERS: &[&str] = &["content-type", "accept", "anthropic-version", "anthropic-beta", "openai-beta"];
-const SECRET_QUERY: &[&str] =
-    &["key", "api_key", "api-key", "apikey", "token", "access_token", "signature", "sig", "code"];
-const REDACTED: &str = "[REDACTED]";
-
 /// The cassette path, when recording is on.
 fn target() -> Option<std::path::PathBuf> {
     if !cfg!(any(debug_assertions, test)) {
@@ -213,8 +210,7 @@ fn redact_url(url: &str) -> String {
         let pairs: Vec<(String, String)> = u
             .query_pairs()
             .map(|(k, v)| {
-                let secret = SECRET_QUERY.contains(&k.to_ascii_lowercase().as_str())
-                    || k.to_ascii_lowercase().starts_with("x-amz-");
+                let secret = mare_shared::redact::sensitive_query_key(&k);
                 (k.into_owned(), if secret { REDACTED.to_string() } else { v.into_owned() })
             })
             .collect();
@@ -225,7 +221,7 @@ fn redact_url(url: &str) -> String {
 
 /// A body with credentials removed (`mare_shared::redact`): credential-named JSON and form fields,
 /// and token shapes in strings or other text.
-/// Returns the body unchanged (formatting kept) when nothing was redacted, and whether anything was.
+/// Keeps unredacted formatting, escaping raw invalid UTF-8 bytes for JSON, and reports redactions.
 fn redact_body(body: &[u8], content_type: Option<&str>) -> (String, bool) {
     use mare_shared::redact::{redact_json, redact_str, sensitive_form_key};
     let text = String::from_utf8_lossy(body).into_owned();
@@ -233,19 +229,29 @@ fn redact_body(body: &[u8], content_type: Option<&str>) -> (String, bool) {
         ct.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/x-www-form-urlencoded")
     }) {
         let mut changed = false;
-        let mut form = url::form_urlencoded::Serializer::new(String::new());
-        for (key, value) in url::form_urlencoded::parse(body) {
+        let mut form = String::with_capacity(body.len());
+        for (index, field) in body.split(|byte| *byte == b'&').enumerate() {
+            if index > 0 {
+                form.push('&');
+            }
+            let Some((key, value)) = url::form_urlencoded::parse(field).next() else { continue };
             let redacted_key = redact_str(&key);
             let redacted_value = if sensitive_form_key(&key) || redacted_key != key.as_ref() {
                 REDACTED.to_string()
             } else {
                 redact_str(&value)
             };
-            changed |= redacted_key != key.as_ref() || redacted_value != value.as_ref();
-            form.append_pair(&redacted_key, &redacted_value);
+            if redacted_key != key.as_ref() || redacted_value != value.as_ref() {
+                changed = true;
+                let mut field = url::form_urlencoded::Serializer::new(String::new());
+                field.append_pair(&redacted_key, &redacted_value);
+                form.push_str(&field.finish());
+            } else {
+                append_form_segment(&mut form, field);
+            }
         }
-        if changed {
-            return (form.finish(), true);
+        if changed || std::str::from_utf8(body).is_err() {
+            return (form, changed);
         }
     }
     if let Ok(v) = serde_json::from_str::<Value>(&text)
@@ -257,6 +263,26 @@ fn redact_body(body: &[u8], content_type: Option<&str>) -> (String, bool) {
     let r = redact_str(&text);
     let changed = r != text;
     (r, changed)
+}
+
+/// Keep valid original bytes verbatim; escape invalid UTF-8 so JSON can store the form losslessly.
+fn append_form_segment(out: &mut String, mut segment: &[u8]) {
+    while !segment.is_empty() {
+        match std::str::from_utf8(segment) {
+            Ok(valid) => {
+                out.push_str(valid);
+                break;
+            }
+            Err(error) => {
+                let valid_len = error.valid_up_to();
+                out.push_str(std::str::from_utf8(&segment[..valid_len]).expect("valid UTF-8 prefix"));
+                segment = &segment[valid_len..];
+                let invalid_len = error.error_len().unwrap_or(segment.len());
+                out.extend(url::form_urlencoded::byte_serialize(&segment[..invalid_len]));
+                segment = &segment[invalid_len..];
+            }
+        }
+    }
 }
 
 /// Secrets left in `text`: known key shapes and credential-like environment values
@@ -537,3 +563,59 @@ fn append(path: &std::path::Path, interaction: Value, phase: Option<String>) -> 
 #[cfg(test)]
 #[path = "http_record_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod followup_tests {
+    use super::*;
+
+    #[test]
+    fn form_redaction_preserves_unmodified_encoded_fields() {
+        let form = b"name=Andr%E9&spelling=%41+%42&flag&&code=SECRET";
+        let (redacted, changed) = redact_body(form, Some("application/x-www-form-urlencoded; charset=iso-8859-1"));
+        assert!(changed);
+        assert_eq!(redacted, "name=Andr%E9&spelling=%41+%42&flag&&code=%5BREDACTED%5D");
+    }
+
+    #[test]
+    fn form_redaction_preserves_non_utf8_bytes_as_form_escapes() {
+        let (redacted, changed) = redact_body(b"name=Andr\xe9&code=SECRET", Some("application/x-www-form-urlencoded"));
+        assert!(changed);
+        assert_eq!(redacted, "name=Andr%E9&code=%5BREDACTED%5D");
+        assert_eq!(
+            redact_body(b"name=Andr\xe9", Some("application/x-www-form-urlencoded")),
+            ("name=Andr%E9".into(), false)
+        );
+    }
+
+    #[test]
+    fn form_redaction_hides_credentials_but_preserves_oauth_type_fields() {
+        // Codex rmcp-client/src/ema_exchange_tests.rs:251-257 sends all three OAuth fields.
+        let form = concat!(
+            "subject_token=SECRET&subject_token_type=urn%3Aietf%3Arefresh_token",
+            "&requested_token_type=urn%3Aietf%3Aid-jag&x-amz-Credential=CRED&sig=SIG&signature=SIGNATURE"
+        );
+        let (redacted, changed) = redact_body(form.as_bytes(), Some("application/x-www-form-urlencoded"));
+        assert!(changed);
+        let fields = url::form_urlencoded::parse(redacted.as_bytes()).into_owned().collect::<BTreeMap<_, _>>();
+        for key in ["subject_token", "x-amz-Credential", "sig", "signature"] {
+            assert_eq!(fields[key], REDACTED, "{key}: {redacted}");
+        }
+        assert_eq!(fields["subject_token_type"], "urn:ietf:refresh_token");
+        assert_eq!(fields["requested_token_type"], "urn:ietf:id-jag");
+    }
+
+    #[test]
+    fn query_redaction_hides_credentials_but_preserves_oauth_type_fields() {
+        let url = redact_url(concat!(
+            "https://example.test/?subject_token=SECRET&subject_token_type=urn%3Aietf%3Arefresh_token",
+            "&requested_token_type=urn%3Aietf%3Aid-jag&x-amz-Credential=CRED&sig=SIG&signature=SIGNATURE"
+        ));
+        let parsed = url::Url::parse(&url).unwrap();
+        let fields = parsed.query_pairs().into_owned().collect::<BTreeMap<_, _>>();
+        for key in ["subject_token", "x-amz-Credential", "sig", "signature"] {
+            assert_eq!(fields[key], REDACTED, "{key}: {url}");
+        }
+        assert_eq!(fields["subject_token_type"], "urn:ietf:refresh_token");
+        assert_eq!(fields["requested_token_type"], "urn:ietf:id-jag");
+    }
+}

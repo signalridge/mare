@@ -1,5 +1,41 @@
 use super::*;
 
+// dsh fetch-http.spec.ts:441 checks the reason for a timeout during body reads; Kimi
+// host.test.ts:82 checks a quiet byte stream. Both clocks here are set in the past, with no sleeps.
+#[tokio::test]
+async fn http_watched_reports_the_first_expired_timeout_and_prioritizes_cancel() {
+    async fn read_error(total_secs: u64, idle_secs: u64, cancelled: bool) -> String {
+        let last = std::time::Instant::now() - Duration::from_secs(30);
+        let token = CancellationToken::new();
+        if cancelled {
+            token.cancel();
+        }
+        let response = Response {
+            status: 200,
+            url: "http://example.test/".into(),
+            headers: vec![],
+            body: AsyncMutex::new(Some(Box::pin(futures_util::stream::pending()))),
+            sse: AsyncMutex::new(None),
+            close_token: token,
+            bad_utf8: Default::default(),
+            caps: SseCaps { line: sse::DEFAULT_CAP, event: sse::DEFAULT_CAP },
+            idle: Some(Duration::from_secs(idle_secs)),
+            deadline: Some(tokio::time::Instant::from_std(last + Duration::from_secs(total_secs))),
+            last_activity: std::sync::Arc::new(std::sync::Mutex::new(last)),
+        };
+        let lua = Lua::new();
+        lua.globals().set("response", response).unwrap();
+        lua.load("return response:read()").eval_async::<Value>().await.unwrap_err().to_string()
+    }
+
+    let total_first = read_error(1, 2, false).await;
+    assert!(total_first.contains("transport: request timed out"), "{total_first}");
+    let idle_first = read_error(2, 1, false).await;
+    assert!(idle_first.contains("transport: stream idle"), "{idle_first}");
+    let cancelled = read_error(1, 2, true).await;
+    assert!(cancelled.contains("aborted"), "{cancelled}");
+}
+
 #[test]
 fn retry_after_reads_ms_seconds_and_http_dates() {
     let h = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
