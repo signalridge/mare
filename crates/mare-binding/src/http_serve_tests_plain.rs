@@ -184,6 +184,8 @@ async fn non_loopback_bound_addr_rejected() {
     local
         .run_until(async {
             let lua = setup_lua();
+            let token_dir = tempfile::tempdir().unwrap();
+            let token_path = token_dir.path().join("token");
             let opts: mlua::Table = lua
                 .load(
                     r#"
@@ -195,13 +197,20 @@ async fn non_loopback_bound_addr_rejected() {
                 )
                 .eval()
                 .unwrap();
-            let mv = super::serve_with_binder(lua.clone(), opts, |_host, _port| async move {
-                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let non_loopback: SocketAddr = "192.0.2.1:8080".parse().unwrap();
-                Ok((listener, non_loopback))
-            })
+            let mv = super::super::serve_with_binder_and_hooks(
+                lua.clone(),
+                opts,
+                |_host, _port| async move {
+                    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let non_loopback: SocketAddr = "192.0.2.1:8080".parse().unwrap();
+                    Ok((listener, non_loopback))
+                },
+                token_path.clone(),
+                None,
+            )
             .await
             .unwrap();
+            assert!(token_path.is_file(), "the default token is still created in the isolated directory");
             let vals: Vec<mlua::Value> = mv.into_iter().collect();
             assert_eq!(vals.len(), 2);
             assert!(matches!(vals[0], mlua::Value::Nil));
@@ -212,6 +221,28 @@ async fn non_loopback_bound_addr_rejected() {
             assert!(err.contains("non-loopback address 192.0.2.1"), "unexpected err: {err}");
         })
         .await;
+}
+
+#[cfg(unix)]
+#[test]
+fn non_loopback_test_isolates_default_token_from_home() {
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "http_serve::tests::plain::non_loopback_bound_addr_rejected", "--nocapture"])
+        .env("HOME", home.path())
+        .env_remove("MARE_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "child test failed: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"), "child test did not run");
+    let state = home.path().join(".local/state/mare");
+    assert!(!state.exists(), "test wrote to the default HOME state directory: {}", state.display());
 }
 
 #[tokio::test]
