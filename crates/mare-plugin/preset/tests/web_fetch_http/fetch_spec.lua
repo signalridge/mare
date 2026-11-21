@@ -238,7 +238,7 @@ describe("web-fetch-http", function()
 			},
 		}
 		plugin.apply(ctx, config())
-		expect.eq(registered.id, "http-text")
+		expect.eq(registered.provider_id, "http-text")
 		expect.eq(type(registered.fetch), "function")
 		for _, redirect in ipairs({ "manual", "follow", "same-origin" }) do
 			plugin.apply(ctx, config({ redirect = redirect }))

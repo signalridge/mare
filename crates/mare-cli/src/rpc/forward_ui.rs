@@ -62,18 +62,25 @@ async fn call_ui(
     map_call_result(call_with_cancel(conn, method, params, cancel).await)
 }
 
+fn dismiss_reason(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("interrupted") => "interrupted",
+        _ => "cancelled",
+    }
+}
+
 async fn rpc_text_prompt(
     conn: Option<Rc<Conn>>,
     method: &str,
     params: J,
     cancel: Option<tokio_util::sync::CancellationToken>,
-    parse: fn(J) -> Option<String>,
+    parse: fn(J) -> (Option<String>, Option<String>),
 ) -> (Option<String>, Option<String>) {
     match call_ui(conn.as_ref(), method, params, cancel.as_ref()).await {
         Err(reason) => (None, Some(reason.to_string())),
         Ok(v) => match parse(v) {
-            Some(text) => (Some(text), None),
-            None => (None, Some("cancelled".to_string())),
+            (Some(text), _) => (Some(text), None),
+            (None, reason) => (None, Some(dismiss_reason(reason.as_deref()).to_string())),
         },
     }
 }
@@ -221,6 +228,23 @@ fn make_select_handle(
     Ok(handle)
 }
 
+const FORWARDED_UI_KEYS: &[&str] = &[
+    "select",
+    "input",
+    "confirm",
+    "notify",
+    "connected",
+    "can_respond",
+    "editor",
+    "questions",
+    "print",
+    "set_editor",
+    "editor_hint",
+    "editor_config",
+    "set_widget",
+    "set_status",
+];
+
 /// Forward mare.ui.* to the host (restored on disconnect or answerer revocation).
 pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     if conn.host.answerer.has_saved_ui(conn.id) {
@@ -228,23 +252,8 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     }
     let lua = conn.host.lua();
     let ui: Table = lua.globals().get::<Table>("mare")?.get("ui")?;
-    let mut saved = Vec::with_capacity(14);
-    for k in [
-        "select",
-        "input",
-        "confirm",
-        "notify",
-        "connected",
-        "can_respond",
-        "editor",
-        "questions",
-        "print",
-        "set_editor",
-        "editor_hint",
-        "editor_config",
-        "set_widget",
-        "set_status",
-    ] {
+    let mut saved = Vec::with_capacity(FORWARDED_UI_KEYS.len());
+    for &k in FORWARDED_UI_KEYS {
         saved.push((k, ui.get::<Value>(k)?));
     }
     conn.host.answerer.set_saved_ui(conn.id, saved);
@@ -368,7 +377,8 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 };
                 let r: proto::UiSelectResult = serde_json::from_value(v).unwrap_or_default();
                 if r.index.is_none() && r.key.is_none() {
-                    return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None));
+                    let reason = dismiss_reason(r.reason.as_deref());
+                    return Ok((None, Some(Value::String(lua.create_string(reason)?)), None, None));
                 }
                 Ok((r.index.map(|i| i + 1), r.tab.map(|t| Value::Integer((t + 1) as i64)), r.key, r.filter))
             }
@@ -393,7 +403,12 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     methods::UI_INPUT,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel,
-                    |v| serde_json::from_value::<proto::UiInputResult>(v).ok().and_then(|r| r.text),
+                    |v| {
+                        serde_json::from_value::<proto::UiInputResult>(v)
+                            .ok()
+                            .map(|r| (r.text, r.reason))
+                            .unwrap_or((None, None))
+                    },
                 )
                 .await)
             }
@@ -416,7 +431,12 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     methods::UI_EDITOR,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel,
-                    |v| serde_json::from_value::<proto::UiEditorResult>(v).ok().and_then(|r| r.text),
+                    |v| {
+                        serde_json::from_value::<proto::UiEditorResult>(v)
+                            .ok()
+                            .map(|r| (r.text, r.reason))
+                            .unwrap_or((None, None))
+                    },
                 )
                 .await)
             }
@@ -528,7 +548,10 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     Err(reason) => return Ok((Value::Nil, Some(reason.to_string()))),
                 };
                 let r: proto::UiConfirmResult = serde_json::from_value(v).unwrap_or_default();
-                Ok((Value::Boolean(r.confirmed), None))
+                match r.confirmed {
+                    Some(b) if r.reason.as_deref() != Some("interrupted") => Ok((Value::Boolean(b), None)),
+                    _ => Ok((Value::Nil, Some(dismiss_reason(r.reason.as_deref()).to_string()))),
+                }
             }
         })?,
     )?;
@@ -663,4 +686,90 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     )?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mare_shared::ui::UiCmd;
+
+    /// Classification of every core `UiCmd` for RPC / external frontend boundaries.
+    /// Exhaustive match intentionally has no wildcard so adding a `UiCmd` forces an explicit decision.
+    #[derive(Debug, PartialEq, Eq)]
+    enum RpcUiBoundary {
+        SessionProjection(&'static str),
+        RpcRequest(&'static str),
+        RpcNotification(&'static str),
+        LocalTuiOnly,
+    }
+
+    fn classify_ui_cmd(cmd: &UiCmd) -> RpcUiBoundary {
+        match cmd {
+            UiCmd::BlockPush { .. }
+            | UiCmd::BlockUpdate { .. }
+            | UiCmd::BlockFinish { .. }
+            | UiCmd::BlockRemove { .. } => RpcUiBoundary::SessionProjection("item/*"),
+            UiCmd::Widget { .. } => RpcUiBoundary::RpcNotification(methods::UI_WIDGET),
+            UiCmd::Status { .. } => RpcUiBoundary::RpcNotification(methods::UI_STATUS),
+            UiCmd::Working { .. } => RpcUiBoundary::SessionProjection("status/changed"),
+            UiCmd::Notify { .. } => RpcUiBoundary::RpcNotification(methods::UI_NOTIFY),
+            UiCmd::Select { .. } => RpcUiBoundary::RpcRequest(methods::UI_SELECT),
+            UiCmd::SelectUpdate { .. } => RpcUiBoundary::RpcNotification(methods::UI_SELECT_UPDATE),
+            UiCmd::SelectPreview { .. } => RpcUiBoundary::RpcRequest(methods::UI_SELECT_HIGHLIGHT),
+            UiCmd::Input { .. } => RpcUiBoundary::RpcRequest(methods::UI_INPUT),
+            UiCmd::CancelModal { .. } => RpcUiBoundary::RpcNotification(methods::UI_SELECT_CLOSE),
+            UiCmd::SetEditor { .. } => RpcUiBoundary::RpcNotification(methods::UI_SET_EDITOR),
+            UiCmd::EditorConfig { .. } => RpcUiBoundary::RpcNotification(methods::UI_EDITOR_CONFIG),
+            UiCmd::EditorHint { .. } => RpcUiBoundary::RpcNotification(methods::UI_EDITOR_HINT),
+            UiCmd::Print { .. } => RpcUiBoundary::SessionProjection("ui/print"),
+            UiCmd::Overlay { .. }
+            | UiCmd::TranscriptView { .. }
+            | UiCmd::TranscriptClose { .. }
+            | UiCmd::Flag { .. }
+            | UiCmd::SetBindings { .. }
+            | UiCmd::SetContext { .. }
+            | UiCmd::SetContextActive { .. }
+            | UiCmd::EditorOp(_)
+            | UiCmd::SyncEditorChanged
+            | UiCmd::CompletionSourceRemoved { .. }
+            | UiCmd::ThemeChanged
+            | UiCmd::ColorMode(_)
+            | UiCmd::NotifyOs { .. }
+            | UiCmd::Title { .. }
+            | UiCmd::Clear
+            | UiCmd::Exit
+            | UiCmd::ExitForce
+            | UiCmd::ExitGuard { .. }
+            | UiCmd::Layout(_) => RpcUiBoundary::LocalTuiOnly,
+        }
+    }
+
+    #[test]
+    fn rpc_ui_cmd_exhaustive_guard_and_forwarded_keys() {
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        assert_eq!(
+            classify_ui_cmd(&UiCmd::Input {
+                title: "t".into(),
+                placeholder: String::new(),
+                default: String::new(),
+                secret: false,
+                reply: tx,
+                modal_id: 1,
+            }),
+            RpcUiBoundary::RpcRequest(methods::UI_INPUT)
+        );
+        assert_eq!(
+            classify_ui_cmd(&UiCmd::Print { node: mare_shared::ui::Node::Empty }),
+            RpcUiBoundary::SessionProjection("ui/print")
+        );
+        assert_eq!(classify_ui_cmd(&UiCmd::ThemeChanged), RpcUiBoundary::LocalTuiOnly);
+        assert!(FORWARDED_UI_KEYS.contains(&"confirm"));
+        assert!(FORWARDED_UI_KEYS.contains(&"questions"));
+        assert!(FORWARDED_UI_KEYS.contains(&"select"));
+        assert!(FORWARDED_UI_KEYS.contains(&"input"));
+        assert!(FORWARDED_UI_KEYS.contains(&"editor"));
+        assert_eq!(dismiss_reason(Some("interrupted")), "interrupted");
+        assert_eq!(dismiss_reason(Some("cancelled")), "cancelled");
+        assert_eq!(dismiss_reason(None), "cancelled");
+    }
 }

@@ -238,6 +238,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         let cap_json: String = eval(&host, &by_ref("probe/ready-model")).await;
         let cap: Value = serde_json::from_str(&cap_json).unwrap();
         assert_eq!(cap["ref"], "probe/ready-model");
+        assert_eq!(cap["model_id"], "ready-model");
         assert_eq!(cap["available"], true);
         assert_eq!(cap["ready"], true);
         assert_eq!(cap["reasoning"], true);
@@ -321,20 +322,22 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
             -- through the Lua proxy, as plugins call it (the contract checks the options)
             local P = C.cordis:get("llm")
             P:set_model("probe/m1", { target = "global" })
-            P:set_effort("high", { persistence = "global" })
+            P:set_effort("high", { target = "global" })
+            P:set_effort("low", { target = "session", scope_name = "plan" })
+            assert(P:scoped_effort("plan") == "low")
 
             -- Invalid targets / conflicting flags must fail.
             local ok, err = pcall(P.set_model, P, "probe/m2", { target = "invalid" })
             assert(not ok and err.code == "invalid_arguments", tostring(err))
             assert(not pcall(P.set_model, P, "probe/m2", { target = "session", save = true }))
-            assert(not pcall(P.set_effort, P, "low", { persistence = "invalid" }))
-            assert(not pcall(P.set_effort, P, "low", { persistence = "session", save = true }))
+            assert(not pcall(P.set_effort, P, "low", { target = "invalid" }))
+            assert(not pcall(P.set_effort, P, "low", { target = "session", save = true }))
             assert(not pcall(P.set_model, P, "probe/m2", { restoring = true }), "restoration flags are spi only")
 
             -- Session-scoped model & effort through the contract do not overwrite state.json defaults.
             local m_res = C.cordis:get("llm"):set_model("probe/m2", { target = "session" })
-            assert(m_res.ref == "probe/m2" and m_res.provider == "probe")
-            assert(next(C.cordis:get("llm"):set_effort("low", { persistence = "session" })) == nil)
+            assert(m_res.ref == "probe/m2" and m_res.model_id == "m2" and m_res.provider == "probe")
+            assert(next(C.cordis:get("llm"):set_effort("low", { target = "session" })) == nil)
             assert(LLM:effort() == "low")
             assert(C.cordis:get("llm"):get_model().ref == "probe/m2")
             "#,
@@ -354,13 +357,13 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
         assert_eq!(state_m2_effort, None);
         assert_eq!(current_ref, "probe/m2");
 
-        // Global scope updates state.json.
+        // Global target updates state.json.
         exec(
             &host,
             r#"
             local m_res = C.cordis:get("llm"):set_model("probe/m2", { target = "global" })
             assert(m_res.ref == "probe/m2")
-            C.cordis:get("llm"):set_effort("low", { persistence = "global" })
+            C.cordis:get("llm"):set_effort("low", { target = "global" })
             assert(LLM:effort() == "low")
             "#,
         )
@@ -514,6 +517,7 @@ fn c11_get_model_by_ref_over_real_rpc() {
         r["result"].clone()
     };
     let ready = get(&mut rpc, json!({ "session_id": session, "ref": "probe/ready-model" }));
+    assert_eq!(ready["model_id"], "ready-model", "{ready}");
     let param = |d: &Value, id: &str| {
         d["parameters"].as_array().unwrap().iter().find(|p| p["parameter_id"] == id).unwrap().clone()
     };
@@ -521,8 +525,8 @@ fn c11_get_model_by_ref_over_real_rpc() {
     assert_eq!(param(&ready, "verbosity")["cycleable"], false, "{ready}");
     let hidden = get(&mut rpc, json!({ "session_id": session, "ref": "probe/secret-model" }));
     assert_eq!(
-        (hidden["ref"].clone(), hidden["reasoning"].clone()),
-        (json!("probe/secret-model"), json!(true)),
+        (hidden["ref"].clone(), hidden["model_id"].clone(), hidden["reasoning"].clone()),
+        (json!("probe/secret-model"), json!("secret-model"), json!(true)),
         "{hidden}"
     );
     let unlisted = get(&mut rpc, json!({ "session_id": session, "ref": "probe/unlisted-1" }));
@@ -533,7 +537,7 @@ fn c11_get_model_by_ref_over_real_rpc() {
     assert!(!refs.contains(&"probe/secret-model") && !refs.contains(&"probe/unlisted-1"), "{refs:?}");
     let unknown =
         rpc.call_raw("llm.get_model", json!({ "session_id": session, "ref": "nowhere/missing" }), |_| json!(null));
-    assert!(unknown["error"].is_object(), "{unknown}");
+    assert_eq!(unknown["error"]["data"]["code"], "llm.unknown_model", "{unknown}");
     assert_eq!(get(&mut rpc, json!({ "session_id": session }))["ref"], "probe/ready-model", "selection unchanged");
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown["error"].is_null(), "{shutdown}");

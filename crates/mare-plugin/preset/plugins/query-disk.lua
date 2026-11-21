@@ -5,6 +5,15 @@ return {
 	-- the session service is followed below
 	inject = { "query" },
 	apply = function(ctx)
+		local function with_coverage(result, live)
+			-- The storage primitive currently returns `cursor`; query providers expose `next_cursor`.
+			if result.cursor ~= nil then
+				result.next_cursor = result.cursor
+				result.cursor = nil
+			end
+			result.coverage = { persisted = true, live = live }
+			return result
+		end
 		local function source(execute)
 			return function(args, opts)
 				if args.step_bound then
@@ -21,9 +30,7 @@ return {
 						)
 					end
 				end
-				local result = execute(args, opts)
-				result.coverage = { persisted = true, live = false }
-				return result
+				return with_coverage(execute(args, opts), false)
 			end
 		end
 		ctx.query:register("persisted-sessions", {
@@ -50,9 +57,7 @@ return {
 					if snap then
 						call_opts.live_sessions = { snap }
 					end
-					local result = execute(args, call_opts)
-					result.coverage = { persisted = true, live = snap ~= nil }
-					return result
+					return with_coverage(execute(args, call_opts), snap ~= nil)
 				end
 			end
 			-- through the follower: the registration is its effect, withdrawn with the session

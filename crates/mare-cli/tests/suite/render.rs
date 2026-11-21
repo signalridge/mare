@@ -649,11 +649,11 @@ async fn v5_theme_merge_order_diagnostics_namespace_and_live_ambiwidth() {
             mare.task.sleep(20)
             assert(mare.text.width("•") == 1, "live terminal.ambiwidth=single should restore width")
 
-            -- Imperative theme.override / theme.register must reject reserved unknown Mare* and bad colors strictly.
+            -- Imperative theme.register_override / theme.register must reject reserved unknown Mare* and bad colors strictly.
             local ok_mare = pcall(function() th:register_override("bad-mare", { MareNopeStrict = { fg = "#123456" } }) end)
-            assert(not ok_mare, "th:override must error on unknown Mare* style")
+            assert(not ok_mare, "th:register_override must error on unknown Mare* style")
             local ok_col = pcall(function() th:register_override("bad-col", { CustomBadgeStrict = { fg = "not-a-color" } }) end)
-            assert(not ok_col, "th:override must error on invalid color")
+            assert(not ok_col, "th:register_override must error on invalid color")
 
             -- Hook mare.log to capture theme diagnostic warnings on runtime theme update.
             local orig_log = mare.log

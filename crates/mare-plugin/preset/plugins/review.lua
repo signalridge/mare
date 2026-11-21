@@ -72,11 +72,13 @@ return {
 		-- a mare.Service (SPEC 3.2, CK-3)
 		require("mare_lib").service(ctx, "review", review)
 
-		if cfg.key and cfg.key ~= "" then
-			ctx.ui:key(cfg.key, function()
-				ctx:spawn(viewer)
-			end, "review changes: mare's edits per turn, or git unstaged / staged / last commit")
-		end
+		ctx.ui:action("review.viewer", function()
+			ctx:spawn(viewer)
+		end, {
+			desc = "review changes: mare's edits per turn, or git unstaged / staged / last commit",
+			contexts = { "editor" },
+			keys = (cfg.key and cfg.key ~= "") and { editor = cfg.key } or nil,
+		})
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("review", {

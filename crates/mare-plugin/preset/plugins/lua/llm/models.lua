@@ -607,7 +607,7 @@ return function(D)
 	--- select_effort(effort, opts?): provider plumbing (spi) behind set_effort; also takes
 	--- `checked` for history restoration
 	function llm.select_effort(self, caller, e, opts)
-		local save = resolve_save(opts, "persistence", "effort persistence")
+		local save = resolve_save(opts, "target", "effort target")
 		local m = self:current(caller)
 		if not m then
 			lib.fail("llm.no_effort", "no model selected")
@@ -620,7 +620,7 @@ return function(D)
 		if not valid then
 			lib.fail("llm.unknown_effort", "unknown effort: " .. tostring(e))
 		end
-		local scope = opts and opts.scope
+		local scope = opts and opts.scope_name
 		if scope ~= nil then
 			if type(scope) ~= "string" or scope == "" then
 				lib.fail("invalid_arguments", "effort scope must be a non-empty string")
@@ -649,8 +649,8 @@ return function(D)
 	--- set_effort(effort, opts?): the public setter (RPC `llm.set_effort`)
 	function llm.set_effort(self, caller, e, opts)
 		self:select_effort(caller, e, opts and {
-			persistence = opts.persistence,
-			scope = opts.scope,
+			target = opts.target,
+			scope_name = opts.scope_name,
 			also_global = opts.also_global,
 			save = opts.save,
 		})
@@ -877,6 +877,9 @@ return function(D)
 	function llm.get_model(self, caller, ref)
 		local descriptor, err = self:capabilities(caller, ref)
 		if not descriptor then
+			if type(err) == "string" and err:match("^unknown model:") then
+				lib.fail("llm.unknown_model", err)
+			end
 			error(err, 0)
 		end
 		return descriptor

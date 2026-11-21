@@ -544,9 +544,9 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `also_global` | `boolean` |  |  |
 | `effort` | `string` | 是 |  |
-| `persistence` | `"session" \| "global"` |  |  |
 | `save` | `boolean` |  |  |
-| `scope` | `string` |  |  |
+| `scope_name` | `string` |  |  |
+| `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | 是 |  |
 
 结果: `object`
@@ -1862,7 +1862,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `string` | 是 |  |
+| `provider_id` | `string` | 是 |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"fetch"[]` | 是 |  |
 
@@ -1876,7 +1876,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `string` | 是 |  |
+| `provider_id` | `string` | 是 |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"search"[]` | 是 |  |
 
@@ -1893,13 +1893,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `queries` | `string[]` | 是 |  |
 | `timeout_ms` | `integer` |  |  |
 
-结果:
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `content` | `string` |  |  |
-| `data` | `{ published_at?: string, snippet?: string, summary?: string, title?: string, url: string }[]` | 是 |  |
-| `truncated` | `boolean` |  |  |
+结果: `mare.WebSearchResult`
 
 ### workspace
 

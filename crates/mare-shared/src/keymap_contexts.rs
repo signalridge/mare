@@ -46,7 +46,6 @@ pub const CORE_ACTIONS: &[CoreAction] = &[
     act("newline", "insert a newline", &["editor"]),
     act("external-editor", "edit the input in $EDITOR", &["editor"]),
     act("paste-image", "paste an image from the clipboard", &["editor"]),
-    act("background", "move the running command to the background", &["editor"]),
     essential_act("editor.submit", "send the input", &["editor"]),
     act("text.newline", "new line", &["text"]),
     act("text.left", "one character left", &["text"]),

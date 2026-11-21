@@ -240,7 +240,7 @@ Defined in `types/mare/services/llm.gen.lua`, `types/mare/services/llm.lua`.
 | `ctx.llm:list_providers()` | Providers and their masked login state; never a secret value. |
 | `ctx.llm:login(provider, opts)` | Run a provider's login. Without key the flow is interactive and needs a connected UI; Lua callers may pass their own say/ask/choose functions. |
 | `ctx.llm:logout(provider)` | Remove every stored credential of a provider (revoked first where possible); kept lists the environment and config sources that cannot be removed here. |
-| `ctx.llm:set_effort(effort, opts)` | Set the reasoning effort of the current model. persistence session\|global (default global) decides whether it is remembered; scope names an override scope; also_global updates the unscoped value as well. |
+| `ctx.llm:set_effort(effort, opts)` | Set the reasoning effort of the current model. target session\|global (default global) decides whether it is remembered; scope_name names an override scope; also_global updates the unscoped value as well. |
 | `ctx.llm:set_model(ref, opts)` | Select a model after admitting its context budget; target session keeps the default, global (the default) also saves it. A compaction error keeps the old selection. |
 | `ctx.llm:reset_session_model()` | Required lifecycle fallback for a session model that cannot be restored. |
 | `ctx.llm:reset_session_effort()` | Required lifecycle fallback for a session effort that cannot be restored. |
@@ -420,7 +420,7 @@ Defined in `types/mare/services/query.gen.lua`.
 |---|---|
 | `ctx.query:call(operation, arguments, opts)` | Run an in-process query operation inside an ephemeral-read-only sandbox (no active outer execution context is required; an active one preserves its cwd). Lua callers may pass `cancel`, a function returning their cancel token. |
 | `ctx.query:providers()` | Registered query providers and the operations they serve, sorted by name. |
-| `ctx.query:register(name, def)` | Register capability operations owned by this caller; removed automatically on disposal. |
+| `ctx.query:register(name, def)` | Register capability operations owned by this caller; removed automatically on disposal. Paginated results return next_cursor; subsequent requests receive cursor. |
 | `ctx.query:supports(operation)` | Whether a registered in-process provider serves this operation. |
 
 ## ctx.review
@@ -601,8 +601,7 @@ Defined in `types/mare/presentations.lua`, `types/mare/services/session.lua`, `t
 | `ctx.ui:widget(id, def)` | `render(width, max_height)`: max_height = rows the widget area may currently use. |
 | `ctx.ui:status(id, def)` |  |
 | `ctx.ui:invalidate(id)` |  |
-| `ctx.ui:key(key, fn, desc)` |  |
-| `ctx.ui:action(name, fn, opts)` | A named key action (`mare.keymap.action`), removed when the plugin is disposed. |
+| `ctx.ui:action(name, fn, opts)` | A named key action (`mare.keymap.action`), with optional default `keys`, removed when the plugin is disposed. |
 | `ctx.ui:context(name, opts)` | A plugin-scoped keymap subcontext (`mare.keymap.context`), removed when the plugin is disposed. |
 | `ctx.ui:card(spec)` | Emit a durable, reflowable titled markdown card in the transcript. When `spec.persist` is true, confirms owner-bound durable `session:record` persistence (`sync = true`) before pushing UI blocks or emitting `"ui/card"`; returns `nil, err` on failure. |
 | `ctx.ui:renderer(kind, r)` | A renderer (`mare.ui.renderer`), removed when the plugin is disposed. |
@@ -674,7 +673,7 @@ Defined in `types/mare/services/web.gen.lua`.
 | | |
 |---|---|
 | `ctx.web:fetch(url, opts)` | Fetch a URL using the currently selected fetch backend under active sandbox limits. |
-| `ctx.web:list_providers(kind)` | Registered web backends of `kind` sorted by id, each marked `selected` when active. |
+| `ctx.web:list_providers(kind)` | Registered web backends of `kind` sorted by provider_id, each marked `selected` when active. |
 | `ctx.web:register_fetch(opts)` | Register a fetch backend owned by the caller; removed on release or disconnect. |
 | `ctx.web:register_search(opts)` | Register a search backend owned by the caller; removed on release or disconnect. |
 | `ctx.web:search(queries, opts)` | Search the web using the currently selected search backend under active sandbox limits. |
@@ -965,7 +964,7 @@ Defined in `types/mare/pkg.lua`.
 | `mare.pkg.run(action, name, opts)` |  |
 | `mare.pkg.install(name, opts)` | Install missing declared packages (`sync`). |
 | `mare.pkg.update(name, opts)` | Update declared packages to their newest allowed revision (`upgrade`). |
-| `mare.pkg.remove(name, opts)` | Remove disabled or undeclared package checkouts (`clean`). |
+| `mare.pkg.uninstall(name, opts)` | Remove disabled or undeclared package checkouts (`clean`). |
 | `mare.pkg.manifest(name)` | Read `mare-pkg.toml` for an installed, enabled package. |
 | `mare.pkg.extras()` | The extras catalog with `enabled` / `recommended` for this project (LazyVim extras). |
 | `mare.pkg.doctor()` | `mare doctor` checks: git and its version, the lock, plugin names defined twice. |

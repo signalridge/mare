@@ -29,9 +29,9 @@ function M:login(provider, opts) end
 ---@return {kept: string[], removed: string[], warnings: string[]}
 function M:logout(provider) end
 
---- Set the reasoning effort of the current model. persistence session|global (default global) decides whether it is remembered; scope names an override scope; also_global updates the unscoped value as well.
+--- Set the reasoning effort of the current model. target session|global (default global) decides whether it is remembered; scope_name names an override scope; also_global updates the unscoped value as well.
 ---@param effort string
----@param opts? {also_global?: boolean, persistence?: "session"|"global", save?: boolean, scope?: string}
+---@param opts? {also_global?: boolean, save?: boolean, scope_name?: string, target?: "session"|"global"}
 ---@return table
 function M:set_effort(effort, opts) end
 

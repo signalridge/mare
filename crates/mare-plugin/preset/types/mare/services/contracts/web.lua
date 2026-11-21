@@ -20,6 +20,7 @@ local web_search_result = list_of(web_source, {
 	content = string,
 	truncated = boolean,
 })
+web_search_result.title = "mare.WebSearchResult"
 local web_fetch_result = object({
 	requested_url = string,
 	url = string,
@@ -53,9 +54,9 @@ return {
 				access = "peer",
 				registration = true,
 				params = object({
-					id = { type = "string", minLength = 1, maxLength = 64 },
+					provider_id = { type = "string", minLength = 1, maxLength = 64 },
 					unconfined = boolean,
-				}, { "id" }),
+				}, { "provider_id" }),
 				order = { "..." },
 				callbacks = {
 					search = {
@@ -73,9 +74,9 @@ return {
 				access = "peer",
 				registration = true,
 				params = object({
-					id = { type = "string", minLength = 1, maxLength = 64 },
+					provider_id = { type = "string", minLength = 1, maxLength = 64 },
 					unconfined = boolean,
-				}, { "id" }),
+				}, { "provider_id" }),
 				order = { "..." },
 				callbacks = {
 					fetch = {
@@ -88,7 +89,7 @@ return {
 				},
 			},
 			list_providers = {
-				doc = "Registered web backends of `kind` sorted by id, each marked `selected` when active.",
+				doc = "Registered web backends of `kind` sorted by provider_id, each marked `selected` when active.",
 				expose = "both",
 				access = "peer",
 				params = object({ kind = web_kind }, { "kind" }),

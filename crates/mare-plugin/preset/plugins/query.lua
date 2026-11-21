@@ -164,7 +164,10 @@ return {
 			end
 			assert(type(result) == "table", "query provider returned a non-table result")
 			result = table.copy(result)
-			local next_cursor = result.next_cursor or result.cursor
+			if result.cursor ~= nil then
+				lib.fail("invalid_result", "query providers must return next_cursor, not cursor")
+			end
+			local next_cursor = result.next_cursor
 			if next_cursor then
 				result.next_cursor = mare.json.encode({
 					operation = operation,

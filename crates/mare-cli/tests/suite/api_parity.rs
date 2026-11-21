@@ -1683,7 +1683,7 @@ fn contract_vocabulary_and_shape_invariants() {
     const EXEMPT_BOOL_RESULT: &[&str] = &[];
     const EXEMPT_NEXT_CURSOR: &[&str] = &[];
     const EXEMPT_LIST_DATA: &[&str] = &["session.search", "session.search_items"];
-    const EXEMPT_ID_OR_HANDLE: &[&str] = &["web.register_fetch", "web.register_search"];
+    const EXEMPT_ID_OR_HANDLE: &[&str] = &[];
     const EXEMPT_NON_STRING_CURSOR: &[&str] = &[];
     const EXEMPT_METHOD_VERB: &[&str] = &[
         "session.add_record",

@@ -22,14 +22,15 @@ return function(run, request, call, limit)
 		for _ = 1, #queries do
 			local result = assert(rx:recv(), "WEB_QUERY_CHANNEL_CLOSED")
 			assert(result.ok, result.value)
-			assert(
-				type(result.value) == "table"
-					and (type(result.value.data) == "table" or type(result.value.sources) == "table"),
-				"WEB_INVALID_RESULT"
-			)
-			results[result.index] = result.value
+			local items = type(result.value) == "table" and result.value.data or nil
+			assert(type(items) == "table", "WEB_INVALID_RESULT")
+			results[result.index] = {
+				data = items,
+				content = result.value.content,
+				truncated = result.value.truncated,
+			}
 		end
-		local sources, urls, answers = mare.json.array({}), {}, {}
+		local data, urls, answers = mare.json.array({}), {}, {}
 		local rank, truncated = 1, false
 		for i, result in ipairs(results) do
 			if result.content and result.content ~= "" then
@@ -40,17 +41,16 @@ return function(run, request, call, limit)
 		while true do
 			local found = false
 			for _, result in ipairs(results) do
-				local rows = type(result.data) == "table" and result.data or result.sources
-				local source = rows[rank]
+				local source = result.data[rank]
 				if source then
 					found = true
 					assert(type(source.url) == "string", "WEB_INVALID_RESULT: source URL required")
 					if not urls[source.url] then
-						if #sources >= limit then
+						if #data >= limit then
 							truncated = true
 						else
 							urls[source.url] = true
-							sources[#sources + 1] = source
+							data[#data + 1] = source
 						end
 					end
 				end
@@ -60,7 +60,7 @@ return function(run, request, call, limit)
 			end
 			rank = rank + 1
 		end
-		return { data = sources, content = table.concat(answers, "\n\n"), truncated = truncated }
+		return { data = data, content = table.concat(answers, "\n\n"), truncated = truncated }
 	end
 	local winner, result = mare.task.select(table.unpack(branches))
 	assert(winner == #branches, "WEB_ABORTED")

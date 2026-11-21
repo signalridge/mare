@@ -944,7 +944,7 @@ pub struct UiSelectItem {
     pub lines: Vec<String>,
 }
 
-/// 0-based index/tab, optional action key and filter text, or null index when cancelled
+/// 0-based index/tab, optional action key and filter text, or null index when cancelled/interrupted
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSelectResult {
@@ -956,6 +956,9 @@ pub struct UiSelectResult {
     pub key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
+    /// Dismissal reason when cancelled (`"cancelled"` | `"interrupted"`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1013,6 +1016,9 @@ pub struct UiInputResult {
     /// null when cancelled
     #[serde(default)]
     pub text: Option<String>,
+    /// Dismissal reason when cancelled (`"cancelled"` | `"interrupted"`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1026,7 +1032,12 @@ pub struct UiConfirmParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiConfirmResult {
-    pub confirmed: bool,
+    /// true/false when answered; null when cancelled or interrupted
+    #[serde(default)]
+    pub confirmed: Option<bool>,
+    /// Dismissal reason when cancelled (`"cancelled"` | `"interrupted"`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1053,6 +1064,9 @@ pub struct UiEditorResult {
     /// null when cancelled
     #[serde(default)]
     pub text: Option<String>,
+    /// Dismissal reason when cancelled (`"cancelled"` | `"interrupted"`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1158,6 +1172,8 @@ pub struct UiQuestionsResult {
     pub answers: std::collections::HashMap<String, UiQuestionAnswer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }

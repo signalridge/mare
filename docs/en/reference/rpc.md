@@ -544,9 +544,9 @@ Result:
 |---|---|---|---|
 | `also_global` | `boolean` |  |  |
 | `effort` | `string` | yes |  |
-| `persistence` | `"session" \| "global"` |  |  |
 | `save` | `boolean` |  |  |
-| `scope` | `string` |  |  |
+| `scope_name` | `string` |  |  |
+| `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | yes |  |
 
 Result: `object`
@@ -1862,7 +1862,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` | yes |  |
+| `provider_id` | `string` | yes |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"fetch"[]` | yes |  |
 
@@ -1876,7 +1876,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` | yes |  |
+| `provider_id` | `string` | yes |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"search"[]` | yes |  |
 
@@ -1893,13 +1893,7 @@ Result:
 | `queries` | `string[]` | yes |  |
 | `timeout_ms` | `integer` |  |  |
 
-Result:
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `content` | `string` |  |  |
-| `data` | `{ published_at?: string, snippet?: string, summary?: string, title?: string, url: string }[]` | yes |  |
-| `truncated` | `boolean` |  |  |
+Result: `mare.WebSearchResult`
 
 ### workspace
 

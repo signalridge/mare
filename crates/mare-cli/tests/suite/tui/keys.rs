@@ -1328,3 +1328,145 @@ async fn modal_input_multiline_paste_over_selection_and_left_does_not_panic() {
     })
     .await
 }
+
+/// SPEC §6.6 & M9-U7: plugin actions declare default keys (`opts.keys`) owned by the plugin,
+/// `ui.key` is removed, unknown action names do not fall back to `key/<name>` events, and
+/// disposing/unloading the plugin removes both its action and default bindings while restoring
+/// lower bindings.
+#[tokio::test]
+async fn m9_u7_plugin_action_default_keys_no_ui_key_and_no_key_event_fallback() {
+    local(async {
+        let lua = mlua::Lua::new();
+        let value: mlua::Value = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+        let contracts = mare_kernel::contracts::parse_contracts(&lua, value).unwrap();
+        assert!(!contracts["ui"].methods.contains_key("key"), "ui.key contract must be removed");
+
+        let env = TestEnv::new().await;
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        let plugin_path = plugins_dir.join("u7_probe.lua");
+        std::fs::write(
+            &plugin_path,
+            r#"return {
+                name = "u7-probe",
+                inject = { "ui" },
+                apply = function(ctx)
+                    assert(ctx.ui.key == nil, "ui.key must be removed")
+                    ctx.ui:action("u7.ping", function()
+                        mare.g.u7_hits = (mare.g.u7_hits or 0) + 1
+                    end, {
+                        desc = "u7 sample action",
+                        contexts = { "editor" },
+                        keys = { editor = { "<M-9>" } },
+                    })
+                end,
+            }"#,
+        )
+        .unwrap();
+        let mut b = env
+            .host()
+            .user_plugins()
+            .faux(json!([]))
+            .no_session()
+            .config(json!({ "logo": false, "plugins": { "onboarding": { "extras": false } } }));
+        b.opts.mode = Mode::Tui;
+        let owned = OwnedVt::new(env, b.opts, 80, 24).await;
+        let mut t = Term { owned, parser: vt100::Parser::new(nz(24), nz(80), 2000), ended: 0 };
+        t.step().await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+
+        // 1) UI contract no longer exposes `key`; review & tools own named actions.
+        let (has_review_action, has_bg_action): (bool, bool) = eval(
+            &t.vt.host,
+            r#"local has_review, has_bg = false, false
+            for _, a in ipairs(mare.keymap.actions()) do
+                if a.name == "review.viewer" then has_review = true end
+                if a.name == "background" then has_bg = true end
+            end
+            return has_review, has_bg"#,
+        )
+        .await;
+        assert!(has_review_action, "review must register review.viewer action");
+        assert!(has_bg_action, "tools must register background action");
+
+        // 2) Plugin action's default key works and shows up in hints.
+        exec(&t.vt.host, "mare.g.u7_hits = 0").await;
+        let hints: Vec<String> = eval(&t.vt.host, r#"return mare.keymap.hint("u7.ping", "editor")"#).await;
+        assert_eq!(hints, vec!["alt+9".to_string()]);
+        t.key(KeyCode::Char('9'), Modifiers::ALT);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_hits").await, 1);
+
+        // 3) User rebind + unbind (`false`) + `del` restores plugin default.
+        exec(
+            &t.vt.host,
+            r#"USER_H = mare.keymap.set("editor", "<M-9>", function() mare.g.user_hits = (mare.g.user_hits or 0) + 1 end, { desc = "user override" })"#,
+        )
+        .await;
+        t.step().await;
+        exec(&t.vt.host, "mare.g.user_hits = 0").await;
+        t.key(KeyCode::Char('9'), Modifiers::ALT);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.user_hits").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_hits").await, 1);
+
+        exec(&t.vt.host, "USER_H:remove()").await;
+        t.step().await;
+        t.key(KeyCode::Char('9'), Modifiers::ALT);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_hits").await, 2, "default returns after override");
+        exec(&t.vt.host, r#"MASK_H = mare.keymap.set("editor", "<M-9>", false)"#).await;
+        t.step().await;
+        t.key(KeyCode::Char('9'), Modifiers::ALT);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_hits").await, 2, "false masks the default");
+        exec(&t.vt.host, "MASK_H:remove()").await;
+        t.step().await;
+        t.key(KeyCode::Char('9'), Modifiers::ALT);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.u7_hits").await, 3, "default returns after unmasking");
+        exec(
+            &t.vt.host,
+            r#"USER_H = mare.keymap.set("editor", "<M-9>", function() mare.g.user_hits = mare.g.user_hits + 1 end)"#,
+        )
+        .await;
+
+        // Unload plugin -> removes its action & default key, user override still intact; remove user override -> nothing handles Alt+9.
+        std::fs::remove_file(&plugin_path).unwrap();
+        t.vt.host.reload_all().await.unwrap();
+        t.step().await;
+        let post_hints: Vec<String> = eval(&t.vt.host, r#"return mare.keymap.hint("u7.ping", "editor")"#).await;
+        assert!(post_hints.is_empty(), "plugin action hint must be gone after dispose: {post_hints:?}");
+        t.key(KeyCode::Char('9'), Modifiers::ALT);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.user_hits").await, 2, "user override survives unload");
+        exec(&t.vt.host, "USER_H:remove()").await;
+        t.step().await;
+        assert!(
+            eval::<bool>(&t.vt.host, r#"return mare.ui.keymap()["alt+9"] == nil"#).await,
+            "plugin default key must be removed on dispose"
+        );
+
+        // 4) Unregistered action name must NOT emit `key/<name>` fallback event.
+        exec(
+            &t.vt.host,
+            r#"mare.g.phantom = 0
+            mare.g.interrupt_seen = false
+            mare.on("key/phantom_u7", function() mare.g.phantom = mare.g.phantom + 1 end)
+            mare.on("key/interrupt", function() mare.g.interrupt_seen = true end)
+            mare.keymap.set("editor", "<M-8>", "phantom_u7")"#,
+        )
+        .await;
+        t.step().await;
+        t.key(KeyCode::Char('8'), Modifiers::ALT);
+        // The following interrupt is queued after the key and gives the event loop a visible barrier.
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("interrupt event after unknown action", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return mare.g.interrupt_seen"))
+                .unwrap_or(false)
+        })
+        .await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.phantom").await, 0, "must not emit key/<name>");
+    })
+    .await
+}

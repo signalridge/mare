@@ -55,6 +55,48 @@ async fn conversations_service_side_roundtrip_isolates_parent_history() {
 }
 
 #[tokio::test]
+async fn conversations_cancel_reports_cancelled_in_result_and_event() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                {"text": "parent answer"},
+                {"tool_calls": [{"id": "side-call", "name": "hold_side", "arguments": {}}]}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        h.prompt("parent question", json!({})).await.unwrap();
+        exec(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local _, hold_rx = mare.task.channel()
+            T:register("hold_side", {
+                side_effect = "read", description = "hold side turn", parameters = { type = "object" },
+                execute = function() entered_tx:send(true); hold_rx:recv() end,
+            })
+            local settled
+            C.cordis:on("conversation/settled", function(event) settled = event end)
+            local conv = C.cordis:get("conversations")
+            assert(conv:start())
+            local result
+            local task = mare.task.spawn(function() result = conv:send("side question") end)
+            assert(mare.task.timeout(5000, function() return entered_rx:recv() end), "side tool never started")
+            assert(conv:cancel())
+            assert(mare.task.timeout(5000, function() task:wait(); return true end), "cancelled turn did not settle")
+            assert(result and result.error == "cancelled", mare.json.encode(result))
+            assert(settled and settled.error == "cancelled", mare.json.encode(settled))
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn ses_fork_non_switching_snapshot_mid_turn_synthesizes_tools_and_preserves_attachments() {
     local(async {
         let env = TestEnv::new().await;

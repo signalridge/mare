@@ -170,7 +170,8 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 		if not ok_stream then
 			return {
 				text = answer,
-				error = project_value(tostring(response)),
+				error = (cancel:is_cancelled() or side.cancel:is_cancelled()) and "cancelled"
+					or project_value(tostring(response)),
 				messages = added,
 				usage = usage,
 				final_message = final_message,

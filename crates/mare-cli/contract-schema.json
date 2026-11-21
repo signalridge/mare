@@ -1932,7 +1932,7 @@
     }
   },
   "llm.set_effort": {
-    "description": "Set the reasoning effort of the current model. persistence session|global (default global) decides whether it is remembered; scope names an override scope; also_global updates the unscoped value as well.",
+    "description": "Set the reasoning effort of the current model. target session|global (default global) decides whether it is remembered; scope_name names an override scope; also_global updates the unscoped value as well.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -1942,17 +1942,17 @@
         "effort": {
           "type": "string"
         },
-        "persistence": {
+        "save": {
+          "type": "boolean"
+        },
+        "scope_name": {
+          "type": "string"
+        },
+        "target": {
           "enum": [
             "session",
             "global"
           ],
-          "type": "string"
-        },
-        "save": {
-          "type": "boolean"
-        },
-        "scope": {
           "type": "string"
         },
         "session_id": {
@@ -7430,7 +7430,7 @@
     }
   },
   "web.list_providers": {
-    "description": "Registered web backends of `kind` sorted by id, each marked `selected` when active.",
+    "description": "Registered web backends of `kind` sorted by provider_id, each marked `selected` when active.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -7492,7 +7492,7 @@
     "params": {
       "additionalProperties": false,
       "properties": {
-        "id": {
+        "provider_id": {
           "maxLength": 64,
           "minLength": 1,
           "type": "string"
@@ -7511,7 +7511,7 @@
         }
       },
       "required": [
-        "id",
+        "provider_id",
         "callbacks"
       ],
       "type": "object"
@@ -7534,7 +7534,7 @@
     "params": {
       "additionalProperties": false,
       "properties": {
-        "id": {
+        "provider_id": {
           "maxLength": 64,
           "minLength": 1,
           "type": "string"
@@ -7553,7 +7553,7 @@
         }
       },
       "required": [
-        "id",
+        "provider_id",
         "callbacks"
       ],
       "type": "object"

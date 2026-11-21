@@ -11,12 +11,12 @@ function LlmSpi:restore_snapshot() end
 --- `set_model` without the public result and with history restoration flags.
 ---@async
 ---@param ref string
----@param opts? {save?: boolean, scope?: "session"|"global", restoring?: boolean, checked?: boolean}
+---@param opts? {save?: boolean, target?: "session"|"global", restoring?: boolean, checked?: boolean}
 ---@return mare.Model
 function LlmSpi:select_model(ref, opts) end
 --- `set_effort` with the history restoration flag `checked`.
 ---@param effort string
----@param opts? {save?: boolean, persistence?: "session"|"global", scope?: string, also_global?: boolean, checked?: boolean}
+---@param opts? {save?: boolean, target?: "session"|"global", scope_name?: string, also_global?: boolean, checked?: boolean}
 function LlmSpi:select_effort(effort, opts) end
 
 ---@class mare.SessionSpi : mare.SessionService

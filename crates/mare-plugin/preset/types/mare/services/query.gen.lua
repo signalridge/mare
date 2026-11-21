@@ -16,7 +16,7 @@ function M:call(operation, arguments, opts) end
 ---@return {data: ({generation: string, name: string, operations: string[], priority: integer, source: {capability: "in-process"|"opaque"}})[]}
 function M:providers() end
 
---- Register capability operations owned by this caller; removed automatically on disposal.
+--- Register capability operations owned by this caller; removed automatically on disposal. Paginated results return next_cursor; subsequent requests receive cursor.
 ---@param name string
 ---@param def {priority?: integer, source?: {capability: "in-process"|"opaque"}, operations: table<string, fun(args: table, opts?: {cancel?: mare.Token, provider?: string}): table>}
 ---@return fun() dispose releases this registration

@@ -14,7 +14,7 @@ async fn web_service_contract_runs_in_child_headless_and_rpc_hosts() {
                 &h,
                 r#"
                 local dispose = C.cordis:get('web'):register_fetch({
-                    id = "contract",
+                    provider_id = "contract",
                     fetch = function(request, context)
                         assert(context.cancel and not context.cancel:is_cancelled())
                         return { requested_url = request.url, content = mare.mode }
@@ -47,19 +47,20 @@ async fn web_queries_deduplicate_run_concurrently_and_merge_fairly() {
             local queries, running = {}, 0
             local both_tx, both_rx = mare.task.channel()
             local dispose = C.cordis:get('web'):register_search({
-                id = "fixture",
+                provider_id = "fixture",
                 search = function(req, call)
                     local q = req.queries[1]
                     queries[#queries + 1] = q
                     running = running + 1
+                    if q == "legacy" then return { sources = {} } end
                     if q == "fail" then error("query failed") end
-                    if q == "slow" then call.cancel:wait(); return { sources = {} } end
+                    if q == "slow" then call.cancel:wait(); return { data = {} } end
                     if running == 2 then
                         both_tx:send(true)
                         both_tx:send(true)
                     end
                     both_rx:recv()
-                    return { content = q, sources = {{ url = q .. "1" }, { url = "shared" }, { url = q .. "3" }} }
+                    return { content = q, data = {{ url = q .. "1" }, { url = "shared" }, { url = q .. "3" }} }
                 end,
             })
             local tok = mare.task.token()
@@ -69,6 +70,8 @@ async fn web_queries_deduplicate_run_concurrently_and_merge_fairly() {
             assert(r.data[1].url == "a1" and r.data[2].url == "b1" and r.data[3].url == "shared")
             local ok, err = pcall(function() C.cordis:get('web'):search({ "slow", "fail" }, opts) end)
             assert(not ok and tostring(err):find("query failed", 1, true), tostring(err))
+            local legacy_ok = pcall(function() C.cordis:get('web'):search({ "legacy" }, opts) end)
+            assert(not legacy_ok, "a backend must return data, not the retired sources field")
             dispose()
             return true
         "#,
@@ -95,12 +98,12 @@ async fn web_registry_selects_at_execution_and_revokes_inflight_calls() {
     assert(ctx.web:list_providers("fetch").reason=="unavailable")
     local events=0
     ctx:on("web/providers-changed",function() events=events+1 end)
-    local dispose=ctx.web:register_fetch({id="one",fetch=function(req) return {requested_url=req.url,content="one"} end})
-    assert(not pcall(function() ctx.web:register_fetch({id="one",fetch=function() end}) end))
+    local dispose=ctx.web:register_fetch({provider_id="one",fetch=function(req) return {requested_url=req.url,content="one"} end})
+    assert(not pcall(function() ctx.web:register_fetch({provider_id="one",fetch=function() end}) end))
     local tok=mare.task.token()
     local opts={cancel=function() return tok end}
     assert(ctx.web:fetch("test",opts).content=="one")
-    local second=ctx.web:register_fetch({id="two",fetch=function() return {} end})
+    local second=ctx.web:register_fetch({provider_id="two",fetch=function() return {} end})
     local amb=ctx.web:list_providers("fetch")
     assert(amb.reason=="ambiguous")
     assert(not amb.data[1].selected and not amb.data[2].selected)
@@ -110,7 +113,7 @@ async fn web_registry_selects_at_execution_and_revokes_inflight_calls() {
     assert(#list1==1 and list1[1].provider_id=="one" and list1[1].selected)
     dispose()
     local ready_tx,ready_rx=mare.task.channel()
-    local slow_dispose=ctx.web:register_fetch({id="slow",fetch=function(_,call)
+    local slow_dispose=ctx.web:register_fetch({provider_id="slow",fetch=function(_,call)
      ready_tx:send(true);call.cancel:wait();error("backend cancelled during removal")
     end})
     local hold_tx, hold_rx = mare.task.channel()
@@ -167,8 +170,8 @@ async fn web_configured_selection_and_backend_reload_are_explicit() {
   {LUA_SELECTED_ID}
   assert(ctx.web:list_providers("fetch").reason=="configured_missing")
   local ready=false
-  ctx.web:register_fetch({{id="chosen",available=function() return ready end,fetch=function() return {{content="chosen"}} end}})
-  ctx.web:register_fetch({{id="other",fetch=function() return {{content="wrong"}} end}})
+  ctx.web:register_fetch({{provider_id="chosen",available=function() return ready end,fetch=function() return {{content="chosen"}} end}})
+  ctx.web:register_fetch({{provider_id="other",fetch=function() return {{content="wrong"}} end}})
   assert(ctx.web:list_providers("fetch").reason=="configured_unavailable")
   ready=true
   assert(selected_id(ctx.web:list_providers("fetch"))=="chosen")
@@ -211,12 +214,12 @@ async fn web_remote_backend_refused_inside_sandbox_execution() {
             &h,
             r#"
             C.cordis:get('web'):register_fetch({
-                id = "remote",
+                provider_id = "remote",
                 unconfined = true,
                 fetch = function() error("must not run inside sandbox") end,
             })
             C.cordis:get('web'):register_search({
-                id = "remote-search",
+                provider_id = "remote-search",
                 unconfined = true,
                 search = function() error("search must not run inside sandbox") end,
             })
@@ -260,7 +263,9 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     assert_eq!(init_no_cb["result"]["capabilities"]["callbacks"]["callbacks"], false);
 
     let no_cb_err =
-        rpc.call_raw("web.register_fetch", json!({ "id": "rpc-fetch", "callbacks": ["fetch"] }), |_| json!(null));
+        rpc.call_raw("web.register_fetch", json!({ "provider_id": "rpc-fetch", "callbacks": ["fetch"] }), |_| {
+            json!(null)
+        });
     assert_eq!(no_cb_err["error"]["data"]["code"], json!("unsupported"), "{no_cb_err}");
 
     let init = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
@@ -273,16 +278,20 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
 
     let confined_claim = rpc.call_raw(
         "web.register_fetch",
-        json!({ "id": "bad-confined", "unconfined": false, "callbacks": ["fetch"] }),
+        json!({ "provider_id": "bad-confined", "unconfined": false, "callbacks": ["fetch"] }),
         |_| json!(null),
     );
     assert_eq!(confined_claim["error"]["data"]["code"], json!("invalid_arguments"), "{confined_claim}");
 
     let reg_fetch =
-        rpc.call_raw("web.register_fetch", json!({ "id": "rpc-fetch", "callbacks": ["fetch"] }), |_| json!(null));
+        rpc.call_raw("web.register_fetch", json!({ "provider_id": "rpc-fetch", "callbacks": ["fetch"] }), |_| {
+            json!(null)
+        });
     let fetch_reg_id = reg_fetch["result"]["registration_id"].as_str().expect("registration_id").to_string();
     let reg_search =
-        rpc.call_raw("web.register_search", json!({ "id": "rpc-search", "callbacks": ["search"] }), |_| json!(null));
+        rpc.call_raw("web.register_search", json!({ "provider_id": "rpc-search", "callbacks": ["search"] }), |_| {
+            json!(null)
+        });
     let search_reg_id = reg_search["result"]["registration_id"].as_str().expect("registration_id").to_string();
 
     let providers = rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
@@ -579,7 +588,8 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
             }),
         );
         assert!(pinit.get("result").is_some(), "peer initialize failed: {pinit}");
-        let reg_denied = peer.call("web.register_fetch", json!({ "id": "peer-denied", "callbacks": ["fetch"] }));
+        let reg_denied =
+            peer.call("web.register_fetch", json!({ "provider_id": "peer-denied", "callbacks": ["fetch"] }));
         assert_eq!(
             reg_denied["error"]["data"]["code"],
             json!("denied"),
@@ -623,7 +633,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
     inject = { "web" },
     apply = function(ctx)
         ctx.web:register_search({
-            id = "err-probe",
+            provider_id = "err-probe",
             search = function()
                 error("WEB_INVALID_RESULT: malformed search payload", 0)
             end,
@@ -675,7 +685,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
         );
         assert!(pinit.get("result").is_some(), "peer initialize failed: {pinit}");
 
-        let reg = peer.call("web.register_fetch", json!({ "id": "peer-owned", "callbacks": ["fetch"] }));
+        let reg = peer.call("web.register_fetch", json!({ "provider_id": "peer-owned", "callbacks": ["fetch"] }));
         assert!(reg.get("error").is_none(), "permitted peer must be allowed to web.register_fetch: {reg}");
         let peer_reg_id = reg["result"]["registration_id"].as_str().expect("registration_id").to_string();
         let listed = peer.call("web.list_providers", json!({ "kind": "fetch" }));
@@ -747,25 +757,26 @@ mare.setup { model = "faux/echo", peer = { allow = { "web.*", "registrations.rel
     let proto_ver = init["protocolVersion"].clone();
 
     // 1. Invalid provider id (`/` and >64 bytes) and duplicate provider id -> invalid_arguments.
-    let bad_slash = host.call_err("web.register_fetch", json!({ "id": "bad/id", "callbacks": ["fetch"] }));
+    let bad_slash = host.call_err("web.register_fetch", json!({ "provider_id": "bad/id", "callbacks": ["fetch"] }));
     assert_eq!(bad_slash["data"]["code"], json!("invalid_arguments"), "{bad_slash}");
     let too_long_id = "x".repeat(65);
-    let bad_long = host.call_err("web.register_fetch", json!({ "id": too_long_id, "callbacks": ["fetch"] }));
+    let bad_long = host.call_err("web.register_fetch", json!({ "provider_id": too_long_id, "callbacks": ["fetch"] }));
     assert_eq!(bad_long["data"]["code"], json!("invalid_arguments"), "{bad_long}");
 
-    let dup_first = host.call("web.register_fetch", json!({ "id": "dup-fetch", "callbacks": ["fetch"] }));
+    let dup_first = host.call("web.register_fetch", json!({ "provider_id": "dup-fetch", "callbacks": ["fetch"] }));
     let dup_reg_id = dup_first["registration_id"].as_str().expect("registration_id").to_string();
-    let dup_second = host.call_err("web.register_fetch", json!({ "id": "dup-fetch", "callbacks": ["fetch"] }));
+    let dup_second = host.call_err("web.register_fetch", json!({ "provider_id": "dup-fetch", "callbacks": ["fetch"] }));
     assert_eq!(dup_second["data"]["code"], json!("invalid_arguments"), "{dup_second}");
     assert!(dup_second["message"].as_str().unwrap_or("").contains("WEB_DUPLICATE_PROVIDER"), "{dup_second}");
 
     // 2. Per-connection registration cap = 64; 65th fails until one is released.
     let mut limit_regs = vec![dup_reg_id];
     for idx in 2..=64 {
-        let reg = host.call("web.register_search", json!({ "id": format!("cap-{idx}"), "callbacks": ["search"] }));
+        let reg =
+            host.call("web.register_search", json!({ "provider_id": format!("cap-{idx}"), "callbacks": ["search"] }));
         limit_regs.push(reg["registration_id"].as_str().expect("registration_id").to_string());
     }
-    let over_cap = host.call_err("web.register_search", json!({ "id": "cap-65", "callbacks": ["search"] }));
+    let over_cap = host.call_err("web.register_search", json!({ "provider_id": "cap-65", "callbacks": ["search"] }));
     assert_eq!(over_cap["data"]["code"], json!("invalid_arguments"), "{over_cap}");
     assert!(
         over_cap["message"].as_str().unwrap_or("").contains("connection registration limit exceeded"),
@@ -782,7 +793,7 @@ mare.setup { model = "faux/echo", peer = { allow = { "web.*", "registrations.rel
         json!({ "protocolVersion": proto_ver, "capabilities": { "callbacks": true }, "callbackTimeoutMs": 120 }),
     );
     assert!(pinit.get("result").is_some(), "{pinit}");
-    let reg_to = peer_to.call("web.register_fetch", json!({ "id": "peer-timeout", "callbacks": ["fetch"] }));
+    let reg_to = peer_to.call("web.register_fetch", json!({ "provider_id": "peer-timeout", "callbacks": ["fetch"] }));
     assert!(reg_to.get("error").is_none(), "{reg_to}");
     // Peer deliberately ignores `callback.call`, letting callbackTimeoutMs expire.
     let to_err = host.call_err("web.fetch", json!({ "url": "https://example.test/timeout" }));
@@ -799,7 +810,7 @@ mare.setup { model = "faux/echo", peer = { allow = { "web.*", "registrations.rel
         json!({ "protocolVersion": proto_ver, "capabilities": { "callbacks": true }, "callbackTimeoutMs": 10000 }),
     );
     assert!(pdc_init.get("result").is_some(), "{pdc_init}");
-    let reg_dc = peer_dc.call("web.register_fetch", json!({ "id": "peer-dc", "callbacks": ["fetch"] }));
+    let reg_dc = peer_dc.call("web.register_fetch", json!({ "provider_id": "peer-dc", "callbacks": ["fetch"] }));
     assert!(reg_dc.get("error").is_none(), "{reg_dc}");
 
     let req_id = host.request("web.fetch", json!({ "url": "https://example.test/disconnect" }));

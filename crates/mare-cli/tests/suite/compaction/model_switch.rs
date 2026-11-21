@@ -624,8 +624,11 @@ async fn ui_resume_command_to_sourceless_session_with_cli_model_admits_via_llm_s
                     if fits {
                         eval::<bool>(&h, "return RESUMED and not S:switching()").await
                     } else {
-                        eval::<bool>(&h, r#"return table.concat(N, "\n"):find("no source model is recorded", 1, true) ~= nil"#)
-                            .await
+                        eval::<bool>(
+                            &h,
+                            r#"return table.concat(N, "\n"):find("no source model is recorded", 1, true) ~= nil"#,
+                        )
+                        .await
                     }
                 }
             })
@@ -634,10 +637,7 @@ async fn ui_resume_command_to_sourceless_session_with_cli_model_admits_via_llm_s
             let notices: String = eval(&h, r#"return table.concat(N, "\n")"#).await;
             assert!(!notices.contains("cannot dispatch llm/model-changing"), "unexpected C3 failure: {notices}");
             if fits {
-                assert!(
-                    !notices.contains("completion failed"),
-                    "unexpected completion failure on /resume: {notices}"
-                );
+                assert!(!notices.contains("completion failed"), "unexpected completion failure on /resume: {notices}");
                 assert!(eval::<bool>(&h, "return RESUMED").await, "session should switch to TARGET");
                 assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
                 assert_eq!(h.prompt("continue", json!({})).await.unwrap()["text"], "target reply");

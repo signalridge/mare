@@ -514,17 +514,67 @@ end
 --- It runs at once, up to its first yield: decide before waiting on anything (a dialog, a
 --- sleep), as the rest runs on its own. An error swallows the key and shows a notice.
 --- Registering a name again shadows the previous action until the handle removes it.
+--- `opts.keys` declares plugin/action default keys as `{ [context] = key | { key | { key, when = ... }, ... } }`;
+--- removing the handle removes those default bindings too (leaving user bindings untouched).
 function mare.keymap.action(name, fn, opts)
 	if type(name) ~= "string" or type(fn) ~= "function" then
 		error("mare.keymap.action: expected (name, function, opts?)", 2)
 	end
+	if opts ~= nil and type(opts) ~= "table" then
+		error("mare.keymap.action: opts must be a table", 2)
+	end
+	local keys_opt = opts and opts.keys or nil
+	if keys_opt ~= nil and type(keys_opt) ~= "table" then
+		error("mare.keymap.action: opts.keys must be a table", 2)
+	end
+	local bind_specs = {}
+	if keys_opt then
+		local ctx_names = {}
+		for ctx in pairs(keys_opt) do
+			if type(ctx) ~= "string" then
+				error("mare.keymap.action: opts.keys context must be a string", 2)
+			end
+			ctx_names[#ctx_names + 1] = ctx
+		end
+		table.sort(ctx_names)
+		for _, ctx in ipairs(ctx_names) do
+			local spec = keys_opt[ctx]
+			if type(spec) == "string" then
+				bind_specs[#bind_specs + 1] = { context = ctx, key = spec }
+			elseif type(spec) == "table" then
+				if type(spec.key) == "string" then
+					bind_specs[#bind_specs + 1] = { context = ctx, key = spec.key, when = spec.when }
+				else
+					for _, entry in ipairs(spec) do
+						if type(entry) == "string" then
+							bind_specs[#bind_specs + 1] = { context = ctx, key = entry }
+						elseif type(entry) == "table" then
+							local k = entry.key or entry[1]
+							if type(k) ~= "string" then
+								error("mare.keymap.action: opts.keys entry requires a key string", 2)
+							end
+							local w = entry.when
+							if w == nil then
+								w = entry[2]
+							end
+							bind_specs[#bind_specs + 1] = { context = ctx, key = k, when = w }
+						else
+							error("mare.keymap.action: opts.keys entries must be strings or tables", 2)
+						end
+					end
+				end
+			else
+				error("mare.keymap.action: opts.keys values must be key strings or lists", 2)
+			end
+		end
+	end
+	local rank = source_rank()
 	local st = mare.keymap._actions[name] or {}
 	mare.keymap._actions[name] = st
 	local a = { fn = fn, desc = opts and opts.desc, contexts = opts and opts.contexts }
 	st[#st + 1] = a
-	rebind_users(name)
-	local handle = { name = name }
-	function handle.remove()
+	local key_handles = {}
+	local function rollback_action()
 		local i = table.find(st, a)
 		if i then
 			table.remove(st, i)
@@ -532,13 +582,36 @@ function mare.keymap.action(name, fn, opts)
 		if #st == 0 and mare.keymap._actions[name] == st then
 			mare.keymap._actions[name] = nil
 		end
+		for j = #key_handles, 1, -1 do
+			mare.keymap.remove(key_handles[j])
+		end
 		rebind_users(name)
+	end
+	if #bind_specs > 0 then
+		for _, b in ipairs(bind_specs) do
+			local b_opts = b.when ~= nil and { when = b.when } or nil
+			local ok, h_or_err = pcall(set, b.context, b.key, name, b_opts, rank)
+			if not ok then
+				rollback_action()
+				error(h_or_err, 2)
+			end
+			key_handles[#key_handles + 1] = h_or_err
+		end
+	end
+	rebind_users(name)
+	local handle = { name = name, _removed = false }
+	function handle.remove()
+		if handle._removed then
+			return
+		end
+		handle._removed = true
+		rollback_action()
 	end
 	return handle
 end
 
 -- Called by the core for a binding whose action isn't a core one: true = took the key,
--- false = declined, nil = no such Lua action (the core then emits `key/<name>`).
+-- false = declined, nil = no such Lua action.
 function mare.keymap._invoke(id, ev)
 	local fn = mare.keymap._fns[id]
 	if not fn then

@@ -252,14 +252,10 @@ function UiService:widget(id, def) end
 function UiService:status(id, def) end
 ---@param id string
 function UiService:invalidate(id) end
----@param key string
----@param fn fun()
----@param desc? string
-function UiService:key(key, fn, desc) end
---- A named key action (`mare.keymap.action`), removed when the plugin is disposed.
+--- A named key action (`mare.keymap.action`), with optional default `keys`, removed when the plugin is disposed.
 ---@param name string
 ---@param fn fun(ev: {key?: string, context?: mare.KeyContext}): boolean?
----@param opts? {desc?: string, contexts?: mare.KeyContext[]}
+---@param opts? {desc?: string, contexts?: mare.KeyContext[], keys?: table<mare.KeyContext, string|(string|{key: string, when?: string|string[]}|{[1]: string, [2]?: string|string[]})[]>}
 function UiService:action(name, fn, opts) end
 --- A plugin-scoped keymap subcontext (`mare.keymap.context`), removed when the plugin is disposed.
 ---@param name string

@@ -313,6 +313,28 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert!(page2["result"]["cursor"].is_null(), "{page2}");
     assert!(p1_hits[0]["position"]["text_offset"].is_u64(), "{page1}");
 
+    // The query provider adapts the store's cursor to the public next_cursor in both directions.
+    let query_page1 = c.call_raw(
+        "query.call",
+        json!({ "operation": "session.events", "arguments": {
+            "session_id": "rpc-child", "query": "paginated needle", "event_filters": { "surfaces": ["current"] }
+        } }),
+        |_| json!(null),
+    );
+    assert_eq!(query_page1["result"]["hits"].as_array().unwrap().len(), 20, "{query_page1}");
+    assert!(query_page1["result"].get("cursor").is_none(), "{query_page1}");
+    let query_cursor = query_page1["result"]["next_cursor"].as_str().unwrap().to_owned();
+    let query_page2 = c.call_raw(
+        "query.call",
+        json!({ "operation": "session.events", "arguments": {
+            "session_id": "rpc-child", "query": "paginated needle",
+            "event_filters": { "surfaces": ["current"] }, "cursor": query_cursor
+        } }),
+        |_| json!(null),
+    );
+    assert_eq!(query_page2["result"]["hits"].as_array().unwrap().len(), 5, "{query_page2}");
+    assert!(query_page2["result"].get("next_cursor").is_none(), "{query_page2}");
+
     // 5. Large event (>64 KiB) fails inline and succeeds chunked.
     let large_search =
         c.call_raw("session.search_items", json!({ "session_id": "rpc-child", "query": "oversize marker" }), |_| {
@@ -549,7 +571,10 @@ return {
 					if req.cursor == "p2" then
 						return { data = { "two" } }
 					end
-					return { data = { "one" }, cursor = "p2" }
+					return { data = { "one" }, next_cursor = "p2" }
+				end,
+				["probe.retired_page"] = function()
+					return { data = { "old" }, cursor = "legacy" }
 				end,
 			},
 		})
@@ -598,6 +623,10 @@ return {
         });
     assert_eq!(p2["result"]["data"], json!(["two"]), "{p2}");
     assert!(p2["result"].get("next_cursor").is_none(), "{p2}");
+
+    let retired =
+        c.call_raw("query.call", json!({ "operation": "probe.retired_page", "arguments": {} }), |_| json!(null));
+    assert_eq!(retired["error"]["data"]["code"], "invalid_result", "{retired}");
 
     c.shutdown_and_wait();
 }

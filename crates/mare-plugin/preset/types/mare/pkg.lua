@@ -45,7 +45,7 @@ function mare.pkg.update(name, opts) end
 ---@param name? string
 ---@param opts? {on_line?: fun(line: string), cancel?: mare.Token}
 ---@return {ok: boolean, log: string[], error?: string, cancelled?: boolean}
-function mare.pkg.remove(name, opts) end
+function mare.pkg.uninstall(name, opts) end
 --- Read `mare-pkg.toml` for an installed, enabled package.
 ---@async
 ---@param name string

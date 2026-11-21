@@ -639,8 +639,7 @@ end}
     let relayed = peer.call("relay.logout", json!({ "provider": "openai" }));
     assert!(relayed.get("error").is_some() && relayed["error"].to_string().contains("denied"), "{relayed}");
 
-    let effort =
-        peer.call("llm.set_effort", json!({ "effort": "high", "persistence": "session", "session_id": session }));
+    let effort = peer.call("llm.set_effort", json!({ "effort": "high", "target": "session", "session_id": session }));
     assert_eq!(effort.get("result"), Some(&json!({})), "{effort}");
 
     let relayed = peer.call("relay.logout_later", json!({ "provider": "openai" }));

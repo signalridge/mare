@@ -23,7 +23,7 @@ local PRETTY = { left = "←", right = "→", up = "↑", down = "↓" }
 --- the shortest input key bound to the `agents` action, as a hint shows it ("←"), or nil
 function M.agents_key()
 	local best
-	for _, k in ipairs(mare.keymap.keys_for("agents", "editor")) do
+	for _, k in ipairs(mare.keymap.hint("agents", "editor")) do
 		if not best or #k < #best or (#k == #best and k < best) then
 			best = k
 		end

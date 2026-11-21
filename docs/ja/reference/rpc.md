@@ -544,9 +544,9 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `also_global` | `boolean` |  |  |
 | `effort` | `string` | はい |  |
-| `persistence` | `"session" \| "global"` |  |  |
 | `save` | `boolean` |  |  |
-| `scope` | `string` |  |  |
+| `scope_name` | `string` |  |  |
+| `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | はい |  |
 
 結果: `object`
@@ -1862,7 +1862,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `id` | `string` | はい |  |
+| `provider_id` | `string` | はい |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"fetch"[]` | はい |  |
 
@@ -1876,7 +1876,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `id` | `string` | はい |  |
+| `provider_id` | `string` | はい |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"search"[]` | はい |  |
 
@@ -1893,13 +1893,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `queries` | `string[]` | はい |  |
 | `timeout_ms` | `integer` |  |  |
 
-結果:
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `content` | `string` |  |  |
-| `data` | `{ published_at?: string, snippet?: string, summary?: string, title?: string, url: string }[]` | はい |  |
-| `truncated` | `boolean` |  |  |
+結果: `mare.WebSearchResult`
 
 ### workspace
 

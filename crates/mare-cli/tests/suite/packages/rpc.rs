@@ -1,5 +1,5 @@
 //! RPC & resource discovery tests for `pkg.{list,install,update,remove}`
-//! and Lua `mare.pkg.{dirs,manifest,install,update,remove}` / `ctx.pkg`.
+//! and Lua `mare.pkg.{dirs,manifest,install,update,uninstall}` / `ctx.pkg`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -170,7 +170,7 @@ extensions = ["custom-ext"]
 }
 
 #[tokio::test]
-async fn lua_pkg_dirs_manifest_and_install_update_remove() {
+async fn lua_pkg_dirs_manifest_and_install_update_uninstall() {
     local(async {
         let env = TestEnv::new().await;
         let repo = package_repo(
@@ -213,8 +213,9 @@ async fn lua_pkg_dirs_manifest_and_install_update_remove() {
 
         let ok_upd: bool = eval(&h, "return mare.pkg.update('me/probe').ok").await;
         assert!(ok_upd);
-        let ok_rem: bool = eval(&h, "return mare.pkg.remove('me/probe').ok").await;
+        let ok_rem: bool = eval(&h, "return mare.pkg.uninstall('me/probe').ok").await;
         assert!(!ok_rem, "enabled package should refuse clean");
+        assert!(eval::<bool>(&h, "return mare.pkg.remove == nil").await, "retired remove alias must be absent");
 
         // Contract service calls on `ctx.pkg`: list, update, and coded error on failed remove.
         global(&h, "PKG", h.service_table("pkg").unwrap());

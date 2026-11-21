@@ -299,11 +299,6 @@ const DYNAMIC_EMIT_SITES: &[(&str, &str, &str)] = &[
     ("crates/mare-host/src/frontend.rs", ".emit_json(event)", "Host::emit_json forwards dynamic event name to kernel"),
     ("crates/mare-cli/src/app/mod.rs", ".emit_json(event)", "App::emit wrapper dispatches internal TUI events"),
     (
-        "crates/mare-cli/src/app/input/keymap.rs",
-        ".emit_json(&event)",
-        "TUI keymap action dispatches bound internal action event names",
-    ),
-    (
         "crates/mare-cli/src/app/input/keys.rs",
         ".emit(event)",
         "TUI editor scrolls dispatch internal input/scroll-* action names",

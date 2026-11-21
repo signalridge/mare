@@ -354,8 +354,7 @@ return {
 					render(side)
 				end
 				if res.error ~= nil or side.cancel:is_cancelled() then
-					local reason = (res.error == "cancelled" or res.error == "aborted" or side.cancel:is_cancelled())
-							and "cancelled"
+					local reason = (res.error == "cancelled" or side.cancel:is_cancelled()) and "cancelled"
 						or ("previous side turn failed: " .. tostring(res.error))
 					drain_pending_queue(side, reason)
 					break

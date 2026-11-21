@@ -21,9 +21,6 @@ return {
 			{ "<Tab>", "complete" },
 			{ "<C-l>", "redraw" },
 			{ "<C-z>", "suspend" },
-			-- Kimi Code / Claude Code: the running bash command becomes a background job (the agent goes
-			-- on); with nothing running, Ctrl+B stays the editor's cursor-left
-			{ "<C-b>", "background" },
 			-- SPEC §6.5: the mouse is the terminal's until asked; then a drag selects live-area text and
 			-- releasing copies it (OSC 52 over SSH)
 			{ "<M-s>", "select-mode" },

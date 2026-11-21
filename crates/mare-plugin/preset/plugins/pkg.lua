@@ -71,7 +71,7 @@ return {
 			return pkg_action("update", name, opts)
 		end
 		function pkg.uninstall(_, _, name, opts)
-			return pkg_action("remove", name, opts)
+			return pkg_action("uninstall", name, opts)
 		end
 		--- news() -> titles shown: NEWS.md sections for mare and enabled extras whose version
 		--- changed since last seen; a fresh install only records the versions
