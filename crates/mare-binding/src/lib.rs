@@ -75,3 +75,17 @@ pub use ossandbox::{deny_read, read_mask};
 pub use winsandbox::enhanced as winsandbox_user;
 
 mod ui_image_resource;
+
+#[cfg(test)]
+mod test_home {
+    pub(crate) fn assert_xdg(root: &std::path::Path) {
+        for (name, directory) in [
+            ("XDG_STATE_HOME", "xdg-state"),
+            ("XDG_CONFIG_HOME", "xdg-config"),
+            ("XDG_DATA_HOME", "xdg-data"),
+            ("XDG_CACHE_HOME", "xdg-cache"),
+        ] {
+            assert_eq!(std::env::var_os(name).map(std::path::PathBuf::from), Some(root.join(directory)), "{name}");
+        }
+    }
+}

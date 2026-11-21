@@ -199,6 +199,14 @@ pub fn merge_json(base: &mut Value, other: Value) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn unit_process_uses_nextest_private_home() {
+        let home = std::path::PathBuf::from(std::env::var_os("MARE_HOME").expect("private MARE_HOME"));
+        assert_eq!(std::env::var("MARE_NEXTEST_HOME_DEPTH").as_deref(), Ok("1"));
+        assert!(mare_shared::paths::state_file().starts_with(&home));
+        assert!(mare_shared::paths::trust_file().starts_with(home));
+    }
+
     /// dsh `packages/schedule/schedule/tests/storage-evolution.spec.ts:165`: an unsupported
     /// version is rejected without modifying the stored bytes.
     #[test]

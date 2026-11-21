@@ -140,7 +140,7 @@ trap cleanup_accept EXIT
 # Own a short namespace: siblings may belong to concurrent acceptance or dev work.
 # Keep report bookkeeping outside it so every leftover child resource is a failure.
 run_tmp=$(mktemp -d "$temp_root/XXXXXX") || exit 2
-export TMPDIR="$run_tmp" TEMP="$run_tmp" TMP="$run_tmp"
+export MARE_TMPDIR="$run_tmp" TMPDIR="$run_tmp" TEMP="$run_tmp" TMP="$run_tmp"
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -430,6 +430,7 @@ case "$spec_platform" in
 esac
 
 step "acceptance selftests" python3 scripts/test_accept.py
+step "test home selftests" python3 scripts/test_nextest_test_home.py
 step "gen_docs selftests" python3 scripts/test_gen_docs.py
 step "commit evidence selftest" python3 scripts/check_commit_evidence.py --self-test
 evidence_rc=0
@@ -548,7 +549,7 @@ if should_run "baseline triage"; then
 	grep -A 1000 '^## baseline triage' "$work/last" >"$work/triage" || :
 fi
 rm -f "$gate_junit"
-step "doctests" cargo test --workspace --doc
+step "doctests" python3 scripts/nextest_test_home.py --doc
 if should_run "doctests"; then
 	# read now: every later step overwrites $work/last
 	doc_line=$(sum_results)

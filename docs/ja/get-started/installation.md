@@ -80,7 +80,7 @@ cargo build --release --locked -p mare-cli
 | --- | --- |
 | `just run <args>` | `cargo run -- <args>`。デバッグビルドは組み込みプラグインを `crates/mare-plugin/preset` からディスク上で読み込み、`/reload` で編集内容が反映されます |
 | `just release` | `cargo build --release` |
-| `just test` | ワークスペースのテストを実行します (nextest があればそれを、なければ `cargo test`) |
+| `just test` | ワークスペースのテストと doctest を実行します (cargo-nextest 0.9.138 以降が必要) |
 | `just check` | リントとテスト |
 
 `mare --version` は、バージョン、コミット、ビルド日、ターゲットを表示します。

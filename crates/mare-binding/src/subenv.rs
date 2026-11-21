@@ -66,6 +66,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scrubbed_mare_child_preserves_private_home_fallbacks() {
+        const CHILD: &str = "MARE_TEST_SUBENV_ISOLATED_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(std::env::var_os("MARE_HOME").is_none(), "production scrub still removes MARE_HOME");
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("isolated HOME"));
+            let root = home.parent().unwrap();
+            crate::test_home::assert_xdg(root);
+            for path in [
+                mare_shared::paths::state_file(),
+                mare_shared::paths::auth_file(),
+                mare_shared::paths::host_token_file(),
+            ] {
+                assert!(path.starts_with(root), "{} escaped the private root", path.display());
+            }
+            return;
+        }
+        assert_eq!(std::env::var("MARE_NEXTEST_HOME_DEPTH").as_deref(), Ok("1"));
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "subenv::tests::scrubbed_mare_child_preserves_private_home_fallbacks", "--nocapture"])
+            .env_clear()
+            .envs(scrubbed_parent_env(&EnvPolicy::default()))
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "child failed: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "child test did not run");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleared_mare_and_xdg_still_use_the_private_unix_home() {
+        const CHILD: &str = "MARE_TEST_CLEARED_HOME_CHILD";
+        if let Some(expected) = std::env::var_os(CHILD) {
+            let root = std::path::PathBuf::from(expected);
+            for path in [
+                mare_shared::paths::state_file(),
+                mare_shared::paths::auth_file(),
+                mare_shared::paths::host_token_file(),
+            ] {
+                assert!(path.starts_with(&root), "{} escaped the private root", path.display());
+            }
+            return;
+        }
+        assert_eq!(std::env::var("MARE_NEXTEST_HOME_DEPTH").as_deref(), Ok("1"));
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "subenv::tests::cleared_mare_and_xdg_still_use_the_private_unix_home", "--nocapture"])
+            .env(CHILD, home.parent().unwrap());
+        for name in ["MARE_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+            command.env_remove(name);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "child failed: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "child test did not run");
+    }
+
+    #[test]
     fn credential_shaped_and_mare_names_are_dropped_unless_included() {
         let p = EnvPolicy::default();
         for n in ["OPENAI_API_KEY", "github_token", "DB_PASSWORD", "AWS_SECRET_ACCESS_KEY", "MARE_HOME"] {

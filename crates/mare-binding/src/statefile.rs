@@ -146,6 +146,14 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn unit_process_uses_nextest_private_home() {
+        let home = PathBuf::from(std::env::var_os("MARE_HOME").expect("private MARE_HOME"));
+        assert_eq!(std::env::var("MARE_NEXTEST_HOME_DEPTH").as_deref(), Ok("1"));
+        assert!(mare_shared::paths::host_token_file().starts_with(&home));
+        assert!(mare_shared::paths::auth_file().starts_with(home));
+    }
+
     /// Kimi Code `apps/kimi-code/test/utils/persistence.test.ts:56`: reject schema-invalid
     /// JSON; dsh `packages/schedule/schedule/tests/storage-evolution.spec.ts:165`: keep bytes.
     #[test]

@@ -1,9 +1,8 @@
 //! Shared test support (after Codex `core/tests/common`): a per-test environment with its own
 //! MARE_HOME and workspace, a Host builder, Lua helpers and a tiny scripted HTTP/SSE server.
 //!
-//! MARE_HOME (and a few MARE_* / API-key variables) are process-wide. `cargo nextest` runs every
-//! test in its own process; under plain `cargo test` the [`TestEnv`] lock serializes tests that
-//! touch the environment, so both runners stay correct.
+//! MARE_HOME (and a few MARE_* / API-key variables) are process-wide. Nextest starts each test
+//! in a private environment; [`TestEnv`] serializes temporary overrides within that process.
 #![allow(dead_code)]
 
 mod pty;
@@ -49,7 +48,6 @@ pub struct TestEnv {
     pub work: tempfile::TempDir,
     /// canonical workspace path (the host's cwd)
     pub cwd: PathBuf,
-    vars: Vec<String>,
     saved_vars: Vec<(String, Option<std::ffi::OsString>)>,
     keep_home: bool,
     _lock: tokio::sync::OwnedMutexGuard<()>,
@@ -83,7 +81,7 @@ impl TestEnv {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let cwd = dunce::canonicalize(work.path()).unwrap();
-        let mut env = Self { home, work, cwd, vars: vec![], saved_vars: vec![], keep_home: false, _lock: lock };
+        let mut env = Self { home, work, cwd, saved_vars: vec![], keep_home: false, _lock: lock };
         let h = env.home.path().to_path_buf();
         env.set_var("MARE_HOME", h);
         env
@@ -95,11 +93,13 @@ impl TestEnv {
         self.home.disable_cleanup(true);
     }
 
-    /// Set an environment variable for this test only (removed on drop).
+    /// Set an environment variable for this test only, restoring its original value on drop.
     pub fn set_var(&mut self, k: &str, v: impl AsRef<std::ffi::OsStr>) {
+        if !self.saved_vars.iter().any(|(name, _)| name == k) {
+            self.saved_vars.push((k.to_string(), std::env::var_os(k)));
+        }
         // SAFETY: tests touching the environment hold the global lock (or run in their own process)
         unsafe { std::env::set_var(k, v) };
-        self.vars.push(k.to_string());
     }
 
     /// Fix terminal capabilities for a test and restore the caller's environment on drop.
@@ -107,9 +107,7 @@ impl TestEnv {
         for (name, value) in
             [("NO_COLOR", ""), ("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("MARE_COLOR", "truecolor")]
         {
-            self.saved_vars.push((name.to_string(), std::env::var_os(name)));
-            // SAFETY: TestEnv holds the process-wide environment lock.
-            unsafe { std::env::set_var(name, value) };
+            self.set_var(name, value);
         }
     }
 
@@ -182,9 +180,6 @@ impl Drop for TestEnv {
                     format!("TestEnv cleanup {}: {error}; remaining entries: {entries:?}", dir.path().display());
                 cleanup_errors.push(message);
             }
-        }
-        for k in &self.vars {
-            unsafe { std::env::remove_var(k) };
         }
         for (name, value) in self.saved_vars.iter().rev() {
             // SAFETY: TestEnv still holds the environment lock while restoring the caller's values.
@@ -381,6 +376,111 @@ pub fn assert_registered(home: &Path) {
 #[cfg(test)]
 mod cleanup_tests {
     use super::*;
+
+    #[test]
+    fn nextest_process_without_testenv_uses_an_isolated_home() {
+        let mare_home = PathBuf::from(std::env::var_os("MARE_HOME").expect("MARE_HOME"));
+        assert_eq!(std::env::var("MARE_NEXTEST_TEST_HOME").as_deref(), Ok("1"), "nextest wrapper did not run");
+        assert_eq!(std::env::var("MARE_NEXTEST_HOME_DEPTH").as_deref(), Ok("1"), "wrapper must run exactly once");
+        let root = mare_home.parent().unwrap();
+        assert_eq!(mare_home, root.join("mare"));
+        let root_real = dunce::canonicalize(root).unwrap();
+        assert!(root.file_name().unwrap().to_string_lossy().starts_with("mn-"));
+        for (name, dir) in [
+            ("HOME", "home"),
+            ("USERPROFILE", "home"),
+            ("XDG_STATE_HOME", "xdg-state"),
+            ("XDG_CONFIG_HOME", "xdg-config"),
+            ("XDG_DATA_HOME", "xdg-data"),
+            ("XDG_CACHE_HOME", "xdg-cache"),
+            ("APPDATA", "appdata"),
+            ("LOCALAPPDATA", "local-appdata"),
+        ] {
+            assert_eq!(std::env::var_os(name).map(PathBuf::from), Some(root.join(dir)), "{name}");
+        }
+        let home = dunce::canonicalize(root.join("home")).unwrap();
+        let temp = dunce::canonicalize(std::env::var_os("TMPDIR").expect("isolated TMPDIR")).unwrap();
+        for name in ["TEMP", "TMP"] {
+            assert_eq!(
+                std::env::var_os(name).map(PathBuf::from).map(dunce::canonicalize).transpose().unwrap(),
+                Some(temp.clone())
+            );
+        }
+        assert!(!home.starts_with(&temp) && !temp.starts_with(&home));
+        if let Some(parent) = std::env::var_os("MARE_TMPDIR") {
+            let parent = dunce::canonicalize(parent).unwrap();
+            assert!(root_real.parent() == Some(parent.as_path()) || temp.parent() == Some(parent.as_path()));
+        }
+        #[cfg(unix)]
+        {
+            assert!(!home.starts_with(dunce::canonicalize("/tmp").unwrap()));
+            let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+            assert!(!home.starts_with(dunce::canonicalize(workspace).unwrap()));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let mut bytes = vec![0u8; 4096];
+            // SAFETY: confstr writes at most bytes.len() bytes into the valid buffer.
+            let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, bytes.as_mut_ptr().cast(), bytes.len()) };
+            assert!(n > 0 && n <= bytes.len(), "cannot determine Darwin user temp directory");
+            let user_temp = Path::new(std::ffi::OsStr::from_bytes(&bytes[..n - 1]));
+            assert!(!home.starts_with(dunce::canonicalize(user_temp).unwrap()));
+        }
+        for path in [
+            mare_shared::paths::state_file(),
+            mare_shared::paths::trust_file(),
+            mare_shared::paths::auth_file(),
+            mare_shared::paths::host_token_file(),
+        ] {
+            assert!(path.starts_with(&mare_home), "{} escaped the test home", path.display());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "private test state").unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn testenv_restores_existing_values_after_repeated_sets_and_cleanup_failure() {
+        let original_home = std::env::var_os("MARE_HOME").expect("test runner supplies MARE_HOME");
+        // SAFETY: nextest gives this test its own process; TestEnv holds the env lock below.
+        unsafe {
+            std::env::set_var("MARE_TEST_RESTORE_PROBE", "outside");
+            std::env::set_var("TERM", "outside-term");
+            std::env::remove_var("NO_COLOR");
+        }
+        for fail_cleanup in [false, true] {
+            let mut env = TestEnv::new().await;
+            env.set_var("MARE_TEST_RESTORE_PROBE", "first");
+            env.set_var("MARE_TEST_RESTORE_PROBE", "second");
+            env.color_terminal();
+            env.color_terminal();
+            if fail_cleanup {
+                std::fs::remove_dir_all(env.home.path()).unwrap();
+            }
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(env)));
+            assert_eq!(result.is_err(), fail_cleanup);
+            assert_eq!(std::env::var_os("MARE_HOME"), Some(original_home.clone()));
+            assert_eq!(std::env::var("MARE_TEST_RESTORE_PROBE").as_deref(), Ok("outside"));
+            assert_eq!(std::env::var("TERM").as_deref(), Ok("outside-term"));
+            assert_eq!(std::env::var_os("NO_COLOR"), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn testenv_restores_previous_home_after_task_cancellation() {
+        let original = std::env::var_os("MARE_HOME").expect("test runner supplies MARE_HOME");
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _env = TestEnv::new().await;
+            ready.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        started.await.unwrap();
+        assert_ne!(std::env::var_os("MARE_HOME"), Some(original.clone()));
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(std::env::var_os("MARE_HOME"), Some(original));
+    }
 
     #[tokio::test]
     async fn home_preservation_closes_index_and_only_keeps_requested_directory() {

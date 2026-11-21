@@ -289,7 +289,25 @@ fn run_link_local_child() {
         .env_clear()
         .env(LINK_LOCAL_CHILD, "1");
     // what a process needs to start and make temp files on each platform; no proxy variables
-    for k in ["PATH", "TMPDIR", "TEMP", "TMP", "SystemRoot", "SYSTEMROOT", "windir", "USERPROFILE", "HOME"] {
+    for k in [
+        "PATH",
+        "TMPDIR",
+        "MARE_TMPDIR",
+        "TEMP",
+        "TMP",
+        "SystemRoot",
+        "SYSTEMROOT",
+        "windir",
+        "USERPROFILE",
+        "HOME",
+        "MARE_HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_STATE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+    ] {
         if let Some(v) = std::env::var_os(k) {
             cmd.env(k, v);
         }
@@ -313,6 +331,17 @@ fn run_link_local_child() {
 async fn link_local_oauth_endpoints_are_refused_before_any_connection() {
     use std::sync::atomic::Ordering;
     assert_eq!(std::env::var(LINK_LOCAL_CHILD).as_deref(), Ok("1"), "only runs in its cleared-environment child");
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("isolated HOME"));
+    let root = home.parent().expect("isolated home root");
+    for (name, child) in
+        [("MARE_HOME", "mare"), ("USERPROFILE", "home"), ("APPDATA", "appdata"), ("LOCALAPPDATA", "local-appdata")]
+    {
+        assert_eq!(std::env::var_os(name).map(std::path::PathBuf::from), Some(root.join(child)), "{name}");
+    }
+    crate::test_home::assert_xdg(root);
+    for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "REQUEST_METHOD"] {
+        assert!(std::env::var_os(name).is_none(), "{name} must be cleared in the child");
+    }
     let (local_port, local_hits, local_srv) = token_fixture().await;
     // SAFETY: this child process runs this one test, before any client is built.
     unsafe { std::env::set_var("HTTP_PROXY", format!("http://127.0.0.1:{local_port}")) };

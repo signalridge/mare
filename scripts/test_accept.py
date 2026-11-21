@@ -95,7 +95,7 @@ class AcceptanceTempTests(unittest.TestCase):
                             # the build reports where the binary went, as real cargo does (accept.sh made the target absolute)
                             'case "$1 $MAKE_LEAK" in "build nobinary") ;; build*) printf \'{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"mare"},"executable":"%s"}\\n\' "$CARGO_TARGET_DIR/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug/mare";; esac\n'
                             'case "$*" in *"--profile gate"*) printf "%s\\n" "${MARE_TEST_EXPECT_BACKEND-unset}" >> "$BACKEND_LOG";; esac\n'
-                            'printf "%s|%s|%s|%s|%s\\n" "$CARGO_TARGET_DIR" "$TMPDIR" "$TEMP" "$TMP" "$MBX_DISABLE" >> "$LOG"\n'
+                            'printf "%s|%s|%s|%s|%s|%s\\n" "$CARGO_TARGET_DIR" "$TMPDIR" "$TEMP" "$TMP" "$MBX_DISABLE" "$MARE_TMPDIR" >> "$LOG"\n'
                             'case "$MAKE_LEAK" in legacy) mkdir -p "$RESIDUE";; hidden) mkdir -p "$TMPDIR/.tmp-leak";; askpass) mkdir -p "$TMPDIR/mare-askpass-leak";; symlink) ln -sf missing "$TMPDIR/dangling";; esac\n'
                         )
                         command.chmod(0o755)
@@ -116,6 +116,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         HOME=shell_path(root / "home"),
                         PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
                         CARGO_TARGET_DIR=target_relative,
+                        MARE_TMPDIR=shell_path(root / "outside-acceptance"),
                         MBX_DISABLE="0",
                         REAL_CARGO=shell_path(commands / "cargo"),
                         MARE_ACCEPT_MIN_FREE_GB="0",
@@ -179,6 +180,7 @@ class AcceptanceTempTests(unittest.TestCase):
                             leak in ("hidden", "askpass", "symlink"),
                         )
                         self.assertIn("acceptance selftests", result.stdout)
+                        self.assertIn("test home selftests", result.stdout)
                         self.assertIn("gen_docs selftests", result.stdout)
                         # doctest totals come from the doctest step, not a later one
                         self.assertIn("- doctests: 3 passed, 0 failed, 1 ignored", result.stdout)
@@ -197,6 +199,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         self.assertIn("(standard):", result.stdout)
                         invocations = (root / "commands").read_text().splitlines()
                         self.assertIn("scripts/test_accept.py", invocations)
+                        self.assertIn("scripts/test_nextest_test_home.py", invocations)
                         self.assertIn("scripts/test_gen_docs.py", invocations)
                         # the docs check runs with the binary cargo built, never a stale guess
                         docs = [i for i in invocations if i.startswith("scripts/gen_docs.py")]
@@ -238,7 +241,7 @@ class AcceptanceTempTests(unittest.TestCase):
                             leak == "legacy",
                         )
                         for line in (root / "log").read_text().splitlines():
-                            target, tmp, windows_temp, windows_tmp, mbx_disable = (
+                            target, tmp, windows_temp, windows_tmp, mbx_disable, mare_tmp = (
                                 line.split("|")
                             )
                             self.assertEqual(
@@ -250,6 +253,7 @@ class AcceptanceTempTests(unittest.TestCase):
                             self.assertFalse(native_path(tmp).exists())
                             self.assertEqual(windows_temp, tmp)
                             self.assertEqual(windows_tmp, tmp)
+                            self.assertEqual(mare_tmp, tmp)
                             self.assertEqual(mbx_disable, "1")
                         temp_root = root / "home" / "mare-tmp"
                         # Include a representative fixture suffix within Linux's sockaddr_un
@@ -1094,6 +1098,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             "check_seams.py", "check_projection_boundaries.py",
             "check_file_size.py",
             "test_accept.py",
+            "test_nextest_test_home.py",
             "test_gen_docs.py",
             "check_commit_evidence.py",
             "check_exec_ctx_ratchet.py",
@@ -1108,6 +1113,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             "triage.py",
         ):
             (scripts / py_name).write_text("import sys; sys.exit(0)\n")
+        (scripts / "nextest_test_home.py").write_text("print('test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured')\n")
 
         commands = root / "bin"
         commands.mkdir()
@@ -1166,8 +1172,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             subprocess.run(
                 ["git", "-C", str(root), "checkout", "-b", "feat"],
                 check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
             )
             test_file.write_text(
                 "fn ok() {\n    std::thread::sleep(Duration::from_millis(5));\n}\n"
@@ -1197,8 +1202,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                     subprocess.run(
                         ["git", "-C", str(root), "checkout", "main"],
                         check=True,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
+                        capture_output=True,
                     )
                     subprocess.run(
                         ["git", "-C", str(root), "merge", "--ff-only", "feat"],
@@ -1497,6 +1501,8 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "check_lua_public_api.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "test_accept.py").write_text("import sys; sys.exit(0)\n")
+                (scripts / "test_nextest_test_home.py").write_text("import sys; sys.exit(0)\n")
+                (scripts / "nextest_test_home.py").write_text("print('test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured')\n")
                 (scripts / "test_gen_docs.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "gen_docs.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "check_commit_evidence.py").write_text("import sys; sys.exit(0)\n")
@@ -1682,7 +1688,8 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             f"#!/bin/sh\n"
             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
             'case "$1" in\n'
-            '  scripts/test_accept.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_exec_ctx_ratchet.py|scripts/check_core_literals.py|scripts/check_persist.py|scripts/check_ui_ratchet.py|scripts/check_m8_concurrency.py|scripts/check_projection_boundaries.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
+            '  scripts/nextest_test_home.py) echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured"; exit 0 ;;\n'
+            '  scripts/test_accept.py|scripts/test_nextest_test_home.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_exec_ctx_ratchet.py|scripts/check_core_literals.py|scripts/check_persist.py|scripts/check_ui_ratchet.py|scripts/check_m8_concurrency.py|scripts/check_projection_boundaries.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
             f'  *) exec "{sys.executable}" "$@" ;;\n'
             "esac\n"
         )
@@ -1901,8 +1908,7 @@ if "--rpc" in sys.argv:
             subprocess.run(
                 ["git", "clone", "--depth", "1", f"file://{origin}", str(shallow)],
                 check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
             )
 
             env = dict(
@@ -2018,7 +2024,7 @@ if "--rpc" in sys.argv:
         )
         self.assertTrue(
             has_fetch_depth_zero,
-            f"accept job actions/checkout must set fetch-depth: 0, got:\n" + "\n".join(checkout_block),
+            "accept job actions/checkout must set fetch-depth: 0, got:\n" + "\n".join(checkout_block),
         )
 
         if WINDOWS:
@@ -2079,8 +2085,7 @@ if "--rpc" in sys.argv:
             subprocess.run(
                 ["git", "clone", f"file://{origin}", str(cloned)],
                 check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
             )
             (cloned / "scripts" / "check_seams.py").write_text(
                 "import sys\n"
