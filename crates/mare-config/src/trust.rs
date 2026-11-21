@@ -244,12 +244,13 @@ impl DefaultTrust {
     /// (`--set trust_default=…`, in `cli`), then `MARE_TRUST_DEFAULT`, then state.json. A value
     /// set in init.lua takes effect once the configuration is evaluated (the host settles the
     /// pending decision then, `Host::settle_trust`).
-    pub fn before_config(cli: &serde_json::Value) -> Self {
+    pub fn before_config(cli: &serde_json::Value) -> Result<Self, String> {
+        let state = crate::read_state()?;
         let from = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).and_then(Self::parse);
-        from(cli.get("trust_default"))
+        Ok(from(cli.get("trust_default"))
             .or_else(|| std::env::var("MARE_TRUST_DEFAULT").ok().as_deref().and_then(Self::parse))
-            .or_else(|| from(crate::read_state().as_ref().and_then(|s| s.get("trust_default"))))
-            .unwrap_or_default()
+            .or_else(|| from(state.as_ref().and_then(|s| s.get("trust_default"))))
+            .unwrap_or_default())
     }
 }
 
@@ -329,7 +330,13 @@ pub fn summarize(cwd: &Path) -> Vec<(&'static str, usize)> {
 
 /// [`resolve_with`] without a command-line override; just the answer.
 pub fn resolve(cwd: &Path, interactive: bool) -> bool {
-    resolve_with_default(cwd, interactive, None, DefaultTrust::before_config(&serde_json::Value::Null)).trusted
+    match DefaultTrust::before_config(&serde_json::Value::Null) {
+        Ok(default) => resolve_with_default(cwd, interactive, None, default).trusted,
+        Err(e) => {
+            tracing::warn!("{e}");
+            false
+        }
+    }
 }
 
 #[cfg(test)]

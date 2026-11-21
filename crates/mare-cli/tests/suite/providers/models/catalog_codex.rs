@@ -57,7 +57,7 @@ async fn builtin_model_merges_server_reasoning_capabilities_and_restores_on_logo
         ) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
 LLM:refresh_catalog({ name = "openai", force = true })
@@ -142,7 +142,7 @@ local cm = require("provider-openai.codex_models")
 local e_miss = cm.entry({ slug = "x", visibility = "list" })
 local e_empty = cm.entry({ slug = "y", visibility = "list", supported_reasoning_levels = {} })
 
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
 LLM:refresh_catalog({ name = "openai", force = true })
@@ -361,7 +361,7 @@ async fn codex_models_missing_efforts_preserves_custom_default_effort() {
         let (efforts_nil, default_is_ultra, effective_ultra): (bool, bool, bool) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
 LLM:refresh_catalog({ name = "openai", force = true })
@@ -433,7 +433,7 @@ async fn builtin_model_merges_server_limits_and_unclamped_default_effort() {
         ) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
 LLM:refresh_catalog({ force = true })
@@ -498,7 +498,7 @@ async fn codex_models_reasoning_and_summary_combinations_affect_request() {
         let (terra_r, terra_sum, sol_r, sol_efforts_nil, sol_def_nil): (bool, bool, bool, bool, bool) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
 LLM:refresh_catalog({ name = "openai", force = true })
@@ -573,7 +573,7 @@ async fn google_models_rejects_object_and_null_supported_generation_methods_pres
         ) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({ google = { key = "gk-test" } }), { mode = 384 })
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, google = { key = "gk-test" } }), { mode = 384 })
 local r1 = LLM:refresh_catalog({ name = "google", force = true })
 local m1 = LLM:resolve("google/gemini-cached")
 
@@ -651,7 +651,7 @@ async fn s3_empty_efforts_overrides_static_and_model_sources_tracked_for_doctor(
         ) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
 LLM:refresh_catalog({ name = "openai", force = true })

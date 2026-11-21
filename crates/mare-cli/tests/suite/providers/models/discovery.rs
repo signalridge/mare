@@ -164,7 +164,7 @@ async fn chatgpt_subscription_discovers_and_merges_codex_models_with_cache() {
         exec(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "sub-tok", refresh = "sub-ref", expires = 9999999999999, account_id = "acct-sub" }
 }), { mode = 384 })
 local out = LLM:refresh_catalog({ name = "openai", force = true })
@@ -273,7 +273,7 @@ async fn chatgpt_model_discovery_refreshes_oauth_degrades_gracefully_and_guards_
             let (err_msg, has_cached, has_static): (String, bool, bool) = eval(
                 &h,
                 r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "stale-secret-tok", refresh = "old-secret-ref", expires = 0, account_id = "acct-secret-1" }
 }), { mode = 384 })
 local out = LLM:refresh_catalog({ name = "openai", force = true })
@@ -325,7 +325,7 @@ return tostring(out.openai), LLM:resolve("openai/cached-codex") ~= nil, LLM:reso
         let unsafe_err: String = eval(
             &h2,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-never-sent", refresh = "ref-never-sent", expires = 9999999999999, account_id = "acct-never" }
 }), { mode = 384 })
 local out = LLM:refresh_catalog({ name = "openai", force = true })
@@ -431,7 +431,7 @@ async fn codex_models_discovery_proxy_headers_refresh_and_effort() {
         let (default_eff, active_eff, has_ultra_opt): (String, String, bool) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "proxy-tok", refresh = "proxy-ref", expires = 9999999999999, account_id = "acct-proxy" }
 }), { mode = 384 })
 local out = LLM:refresh_catalog({ name = "openai", force = true })
@@ -548,7 +548,7 @@ async fn fresh_oauth_during_discovery_uses_provider_proxy_without_leaking_header
         let (added, has_model): (i64, bool) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "expired-tok", refresh = "old-ref", expires = 0, account_id = "acct-proxy" }
 }), { mode = 384 })
 local out = LLM:refresh_catalog({ name = "openai", force = true })
@@ -590,7 +590,7 @@ async fn codex_models_discovery_rejects_cross_origin_hook_rewrite() {
             &h,
             &format!(
                 r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({{
+mare.fs.write(mare.paths.auth, mare.json.encode({{ version = 1,
   ["openai-codex"] = {{ type = "oauth", access = "secret-hook-tok", refresh = "secret-hook-ref", expires = 9999999999999, account_id = "acct-hook" }}
 }}), {{ mode = 384 }})
 C.cordis:on("provider/request", function(w, next)

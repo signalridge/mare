@@ -267,7 +267,7 @@ async fn the_minimal_profile_keeps_every_builtin_provider() {
 
         // state.json's /model choice (init.lua names no model)
         std::fs::write(&init, minimal).unwrap();
-        std::fs::write(env.home.path().join("state/state.json"), r#"{"model":"faux/echo2"}"#).unwrap();
+        std::fs::write(env.home.path().join("state/state.json"), r#"{"version":1,"model":"faux/echo2"}"#).unwrap();
         let h = env.host().user_config(false).no_session().build().await;
         let prompt = h.prompt("from state", json!({})).await.unwrap();
         assert!(prompt["error"].is_null(), "{prompt}");

@@ -87,7 +87,7 @@ async fn old_oauth_response_cannot_overwrite_logout_or_a_new_credential_generati
                 &h,
                 r#"
                 if REPLACEMENT=='logout' then
-                    mare.fs.write(mare.paths.auth,'{}',{mode=384})
+                    mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1 }),{mode=384})
                 else
                     LOGIN('replacement-access','replacement-refresh',mare.task.now()+3600000,
                         REPLACEMENT=='same-account' and 'fixture-account' or 'different-account')

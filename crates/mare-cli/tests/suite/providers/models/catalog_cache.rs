@@ -43,7 +43,7 @@ async fn catalog_cache_isolates_auth_scopes_and_rejects_stale_refresh_generation
         let ok_a: bool = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-a", refresh = "ref-a", expires = 9999999999999, account_id = "acct-a" }
 }), { mode = 384 })
 C.cordis:get("bus"):emit("llm/login", { provider = "openai" })
@@ -62,7 +62,7 @@ local function has_listed(ref)
   local m = LLM:resolve(ref)
   return m ~= nil and m.listed == true
 end
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-b", refresh = "ref-b", expires = 9999999999999, account_id = "acct-b" }
 }), { mode = 384 })
 C.cordis:get("bus"):emit("llm/login", { provider = "openai" })
@@ -102,7 +102,7 @@ local function has_listed(ref)
   local m = LLM:resolve(ref)
   return m ~= nil and m.listed == true
 end
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-a", refresh = "ref-a", expires = 9999999999999, account_id = "acct-a" }
 }), { mode = 384 })
 C.cordis:get("bus"):emit("llm/login", { provider = "openai" })
@@ -171,18 +171,18 @@ local function has_listed(ref)
   local m = LLM:resolve(ref)
   return m ~= nil and m.listed == true
 end
-mare.fs.write(mare.paths.auth, mare.json.encode({{ anthropic = {{ key = "{key_a}" }} }}), {{ mode = 384 }})
+mare.fs.write(mare.paths.auth, mare.json.encode({{ version = 1, anthropic = {{ key = "{key_a}" }} }}), {{ mode = 384 }})
 C.cordis:get("bus"):emit("llm/login", {{ provider = "anthropic" }})
 LLM:refresh_catalog({{ name = "anthropic", force = true }})
 local has_a = has_listed("anthropic/claude-key-a")
 
-mare.fs.write(mare.paths.auth, mare.json.encode({{ anthropic = {{ key = "{key_b}" }} }}), {{ mode = 384 }})
+mare.fs.write(mare.paths.auth, mare.json.encode({{ version = 1, anthropic = {{ key = "{key_b}" }} }}), {{ mode = 384 }})
 C.cordis:get("bus"):emit("llm/login", {{ provider = "anthropic" }})
 LLM:refresh_catalog({{ name = "anthropic", force = true }})
 local has_b_only = has_listed("anthropic/claude-key-b")
 local no_a_under_b = not has_listed("anthropic/claude-key-a")
 
-mare.fs.write(mare.paths.auth, mare.json.encode({{ anthropic = {{ key = "{key_a}" }} }}), {{ mode = 384 }})
+mare.fs.write(mare.paths.auth, mare.json.encode({{ version = 1, anthropic = {{ key = "{key_a}" }} }}), {{ mode = 384 }})
 C.cordis:get("bus"):emit("llm/login", {{ provider = "anthropic" }})
 local restored_a = has_listed("anthropic/claude-key-a")
 return has_a, has_b_only, no_a_under_b, restored_a
@@ -342,9 +342,9 @@ async fn refresh_catalog_rebuilds_in_memory_on_scope_change() {
         let _: bool = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-ant-acct-a" } }), { mode = 384 })
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, anthropic = { key = "sk-ant-acct-a" } }), { mode = 384 })
 LLM:refresh_catalog({ name = "anthropic", force = true })
-mare.fs.write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-ant-acct-b" } }), { mode = 384 })
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, anthropic = { key = "sk-ant-acct-b" } }), { mode = 384 })
 LLM:refresh_catalog({ name = "anthropic", force = true })
 return true
 "#,
@@ -365,7 +365,7 @@ local function has_listed(ref)
   local m = LLM:resolve(ref)
   return m ~= nil and m.listed == true
 end
-mare.fs.write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-ant-acct-a" } }), { mode = 384 })
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, anthropic = { key = "sk-ant-acct-a" } }), { mode = 384 })
 LLM:refresh_catalog({ name = "anthropic" })
 return has_listed("anthropic/claude-acct-a"), not has_listed("anthropic/claude-acct-b")
 "#,
@@ -390,7 +390,7 @@ local function has_listed(ref)
   local m = LLM:resolve(ref)
   return m ~= nil and m.listed == true
 end
-mare.fs.write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-ant-acct-c" } }), { mode = 384 })
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, anthropic = { key = "sk-ant-acct-c" } }), { mode = 384 })
 LLM:refresh_catalog({ name = "anthropic" })
 return not has_listed("anthropic/claude-acct-a")
 "#,
@@ -453,7 +453,7 @@ async fn catalog_scope_isolates_base_url_and_parameters() {
         let (a_listed, codex_a_listed, dbg_a): (bool, bool, String) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
 local ra = LLM:refresh_catalog({ name = "anthropic" })
@@ -532,7 +532,7 @@ async fn catalog_cache_evicts_old_credential_scopes() {
             &h,
             r#"
 for i = 1, 7 do
-  mare.fs.write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-rot-" .. i } }), { mode = 384 })
+  mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, anthropic = { key = "sk-rot-" .. i } }), { mode = 384 })
   LLM:refresh_catalog({ name = "anthropic", force = true })
 end
 local m = LLM:resolve("anthropic/claude-r7")
@@ -609,7 +609,7 @@ local env_map = {
   MARE_TEST_TENANT_Q = "q-secret-a",
 }
 mare.env = function(k) return env_map[k] end
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
 
@@ -703,10 +703,10 @@ async fn openai_oauth_cross_process_account_aba_switch_does_not_publish_b_under_
         let (seeded_a, saw_b_req, kept_a, no_b_mem, no_b_disk): (bool, bool, bool, bool, bool) = eval(
             &h,
             r#"
-local acct_a = mare.json.encode({
+local acct_a = mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-a", refresh = "ref-a", expires = 9999999999999, account_id = "acct-a" }
 })
-local acct_b = mare.json.encode({
+local acct_b = mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-b", refresh = "ref-b", expires = 9999999999999, account_id = "acct-b" }
 })
 mare.fs.write(mare.paths.auth, acct_a, { mode = 384 })
@@ -823,7 +823,7 @@ local env_map = {
   MARE_TEST_CUSTOM_AUTH = "Bearer custom-cred-a",
 }
 mare.env = function(k) return env_map[k] end
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "oauth-tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
 
@@ -907,7 +907,7 @@ async fn openai_oauth_shared_account_id_isolates_distinct_emails_and_reuses_refr
         let (alice_ok, refresh_hit_ok, bob_ok, alice_dropped): (bool, bool, bool, bool) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = {
     type = "oauth",
     access = "tok-alice-1",
@@ -921,7 +921,7 @@ LLM:refresh_catalog({ name = "openai" })
 local m_alice_1 = LLM:resolve("openai/gpt-alice")
 
 -- Same account_id + same email with rotated access/refresh tokens must reuse cache (no HTTP).
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = {
     type = "oauth",
     access = "tok-alice-2",
@@ -935,7 +935,7 @@ LLM:refresh_catalog({ name = "openai" })
 local m_alice_2 = LLM:resolve("openai/gpt-alice")
 
 -- Same account_id + different email in the same ChatGPT workspace must miss cache and fetch Bob's list.
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = {
     type = "oauth",
     access = "tok-bob-1",

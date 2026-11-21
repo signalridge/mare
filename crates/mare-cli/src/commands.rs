@@ -52,7 +52,7 @@ pub(crate) async fn dispatch(cmd: &Cmd, cli: &Cli, cwd: &Path) -> Result<Option<
             // the tree a headless run would start: the same flags (--clean/--no-plugins,
             // --approve/--no-approve, --set, --model …), config and trust resolution
             let mode = Mode::Print;
-            let (cfg, trust, trusted, no_plugins) = crate::build_cli_config_and_trust(cli, cwd, mode);
+            let (cfg, trust, trusted, no_plugins) = crate::build_cli_config_and_trust(cli, cwd, mode)?;
             let mut opts =
                 crate::build_host_options(cli, cwd, mode, &cfg, &trust, trusted, no_plugins, "", Default::default());
             opts.args["no_session"] = serde_json::Value::Bool(true);

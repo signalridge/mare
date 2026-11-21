@@ -39,7 +39,7 @@ async fn host(env: &TestEnv, server: &MockServer, extra: Value) -> Arc<Host> {
 }
 
 const BOTH_LOGINS: &str = r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "acc", refresh = "ref-1", expires = 0, account_id = "acct" },
   openai = { type = "api_key", key = "sk-stored-0000000000" },
   anthropic = { type = "api_key", key = "sk-ant-stored-000000" },
@@ -67,7 +67,7 @@ async fn logout_removes_every_credential_of_the_provider_and_revokes_the_token()
         )
         .await;
         assert_eq!(removed, "openai,openai-codex");
-        assert_eq!(left, "anthropic", "another provider's key stays");
+        assert_eq!(left, "anthropic,version", "another provider's key and the file version stay");
         let revoke = server.requests().into_iter().find(|r| r.path.starts_with("/auth/oauth/revoke")).unwrap();
         let body = revoke.json();
         assert_eq!(body["token"], "ref-1");
@@ -422,7 +422,7 @@ async fn refresh_failures_are_classified() {
         let h = host(&env, &server, json!({})).await;
         let ok: String = eval(
             &h,
-            r#"mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct-1" } }), { mode = 384 })
+            r#"mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct-1" } }), { mode = 384 })
                local r = LLM:stream({ model = LLM:resolve("openai/gpt-6.1-terra"), messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
                return r.stop_reason"#,
         )
@@ -436,7 +436,7 @@ async fn refresh_failures_are_classified() {
         let h = host(&env, &server, json!({})).await;
         let (kind, err): (String, String) = eval(
             &h,
-            r#"mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct-1" } }), { mode = 384 })
+            r#"mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct-1" } }), { mode = 384 })
                local r = LLM:stream({ model = LLM:resolve("openai/gpt-6.1-terra"), messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
                return r.error_kind, r.error"#,
         )
@@ -457,7 +457,7 @@ async fn refresh_failures_are_classified() {
 async fn an_expired_login_is_refreshed_before_the_prompt_or_refuses_it() {
     local(async {
         let env = TestEnv::new().await;
-        let expired = r#"mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct-1" } }), { mode = 384 })"#;
+        let expired = r#"mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct-1" } }), { mode = 384 })"#;
         let model = json!({ "model": "openai/gpt-6.1-terra" });
 
         let server = MockServer::start().await;
@@ -503,8 +503,8 @@ async fn a_corrupt_state_file_is_kept_and_backed_up() {
         let env = TestEnv::new().await;
         let state = env.home.path().join("state");
         std::fs::create_dir_all(&state).unwrap();
-        std::fs::write(state.join("state.json"), "{\"model\": \"faux/echo\",").unwrap();
         let h = env.host().faux(json!([])).no_session().build().await;
+        std::fs::write(state.join("state.json"), "{\"model\": \"faux/echo\",").unwrap();
         global(&h, "LLM", h.service_table("llm").unwrap());
         let (ok, err): (bool, String) =
             eval(&h, r#"local ok, err = pcall(mare.state.set, "effort", "high") return ok, tostring(err)"#).await;
@@ -515,7 +515,7 @@ async fn a_corrupt_state_file_is_kept_and_backed_up() {
         exec(&h, r#"LLM:set_effort("high")"#).await;
         assert_eq!(std::fs::read_to_string(state.join("state.json")).unwrap(), "{\"model\": \"faux/echo\",");
         h.shutdown().await;
-        std::fs::write(state.join("state.json"), "{\"a\": 1}").unwrap();
+        std::fs::write(state.join("state.json"), "{\"version\": 1, \"a\": 1}").unwrap();
         let h = env.host().faux(json!([])).no_session().build().await;
         let a: i64 = eval(&h, r#"mare.state.set("b", 2) local s = mare.state.read() return s.a + s.b"#).await;
         assert_eq!(a, 3, "update keeps the other keys");

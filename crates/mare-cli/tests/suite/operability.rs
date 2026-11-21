@@ -8,10 +8,11 @@ use std::process::Stdio;
 use crate::common::*;
 use serde_json::json;
 
-fn write_auth(env: &TestEnv, body: serde_json::Value) {
+fn write_auth(env: &TestEnv, mut body: serde_json::Value) {
     let dir = env.config_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("auth.json");
+    body.as_object_mut().unwrap().insert("version".into(), json!(1));
     std::fs::write(&p, body.to_string()).unwrap();
     // owner-only, as credential files must be on Unix (Windows has no mode bits to set)
     #[cfg(unix)]
@@ -525,8 +526,8 @@ async fn corrupt_auth_json_is_kept_backed_up_and_reported() {
         let env = TestEnv::new().await;
         let auth = env.config_dir().join("auth.json");
         write_auth(&env, json!({}));
-        std::fs::write(&auth, "{\"anthropic\": {\"key\": \"KEEP-ME\"").unwrap(); // truncated
         let h = env.host().no_session().build().await;
+        std::fs::write(&auth, "{\"anthropic\": {\"key\": \"KEEP-ME\"").unwrap(); // truncated
         global(&h, "L", h.service_table("llm").unwrap());
         let (ok, err): (bool, String) =
             eval(&h, r#"local ok, e = pcall(L.auth_set, L, "openai", { key = "new" }) return ok, tostring(e)"#).await;
@@ -541,6 +542,51 @@ async fn corrupt_auth_json_is_kept_backed_up_and_reported() {
         assert!(line.contains('✗'), "{line}");
     })
     .await
+}
+
+/// Codex `codex-rs/login/src/auth/storage_error_tests.rs:87`: report credential format errors
+/// without exposing the contents. dsh storage-evolution.spec.ts:165 keeps invalid bytes.
+#[test]
+fn doctor_reports_invalid_auth_versions_without_exposing_credentials() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("config");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("auth.json");
+    for raw in [
+        r#"{"openai":{"key":"DO-NOT-LOG"}}"#,
+        r#"{"version":"1","openai":{"key":"DO-NOT-LOG"}}"#,
+        r#"{"version":2,"openai":{"key":"DO-NOT-LOG"}}"#,
+    ] {
+        mare_shared::paths::write_atomic(&path, raw.as_bytes(), mare_shared::paths::WriteMode::Private).unwrap();
+        let out = doctor(home.path(), &[]);
+        let line = out.lines().find(|line| line.starts_with("✗ auth.json ")).unwrap_or("");
+        assert!(line.contains("corrupt"), "doctor must report {raw:?}: {out}");
+        assert!(!out.contains("DO-NOT-LOG"), "doctor leaked stored credentials");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    }
+}
+
+/// dsh `packages/schedule/schedule/tests/storage-evolution.spec.ts:165`: unsupported versions
+/// abort loading without changing the stored bytes.
+#[test]
+fn startup_rejects_unsupported_state_version() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("state");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("state.json");
+    let raw = r#"{"version":2,"trust_default":"trust"}"#;
+    std::fs::write(&path, raw).unwrap();
+    let out = mare_cmd()
+        .args(["--no-plugins", "-p", "hello"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("state.json") && err.contains("unsupported version"), "{err}");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
 }
 
 /// auth.json read-modify-writes hold a cross-process lock: two processes adding keys at the same

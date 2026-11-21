@@ -46,7 +46,7 @@ async fn concurrent_oauth_refreshes_spend_the_refresh_token_once() {
         let both: mlua::Value = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct" } }), { mode = 384 })
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct" } }), { mode = 384 })
 local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
 local done = 0
 local tx, rx = mare.task.channel()
@@ -86,7 +86,7 @@ async fn codex_host(env: &mut TestEnv, server: &MockServer) -> Arc<Host> {
 /// Lua: write auth.json with one ChatGPT login.
 const WRITE_LOGIN: &str = r#"
 function LOGIN(access, refresh, expires, account)
-  mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = {
+  mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, ["openai-codex"] = {
     type = "oauth", access = access, refresh = refresh, expires = expires, account_id = account } }), { mode = 384 })
 end
 function ASK()
@@ -315,7 +315,7 @@ end, {force=true, valid=valid, same_account=same_account})
         exec(
             &h,
             r#"
-            mare.fs.write(mare.paths.auth, mare.json.encode({shared={access='external',refresh='other',
+            mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,shared={access='external',refresh='other',
                 expires=mare.task.now()+3600000,account_id='acct'}}), {mode=384})
         "#,
         )
@@ -617,7 +617,11 @@ return r, tostring(st.source), table.concat(st.overridden or {}, ",")
         .await;
         env.set_var("OPENAI_API_KEY", "sk-env-only");
         exec(&h3, WRITE_LOGIN).await;
-        let res3: String = eval(&h3, r#"mare.fs.write(mare.paths.auth, "{}", { mode = 384 }); return ASK()"#).await;
+        let res3: String = eval(
+            &h3,
+            r#"mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1 }), { mode = 384 }); return ASK()"#,
+        )
+        .await;
         assert_eq!(res3, "ok");
         assert_eq!(server.count("/openai"), 2);
         let openai_reqs: Vec<_> = server.requests().into_iter().filter(|r| r.path.starts_with("/openai")).collect();

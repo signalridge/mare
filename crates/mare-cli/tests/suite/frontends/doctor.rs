@@ -77,7 +77,7 @@ fn doctor_fix_creates_directories_and_tightens_permissions() {
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
     let auth = config.join("auth.json");
-    std::fs::write(&auth, "{}").unwrap();
+    std::fs::write(&auth, r#"{"version":1}"#).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

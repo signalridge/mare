@@ -42,7 +42,7 @@ async fn codex_models_discovery_rejects_non_array_models_payload_and_preserves_c
         ) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
 local out1 = LLM:refresh_catalog({ name = "openai", force = true })
@@ -112,7 +112,7 @@ async fn codex_models_discovery_rejects_error_fields_and_preserves_cache() {
         ) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
 local out1 = LLM:refresh_catalog({ name = "openai", force = true })

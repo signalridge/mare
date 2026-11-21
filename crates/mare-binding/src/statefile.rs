@@ -17,23 +17,11 @@ use std::time::{Duration, Instant};
 
 use mlua::{Function, Lua, Table, Value};
 
-use mare_shared::lua::{json_to_lua, lua_to_json, nil_err, rt_err};
+use mare_shared::lua::{json_to_lua, json_to_lua_lossless, nil_err, rt_err, strict_lua_to_json};
 
-/// Parse the state file: `Ok(None)` when it is missing or empty, `Err` when it is corrupt.
+/// Parse the state file: `Ok(None)` when it is missing, `Err` when it is corrupt.
 pub fn read(path: &Path) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
-    let s = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    if s.trim().is_empty() {
-        return Ok(None);
-    }
-    match serde_json::from_str::<serde_json::Value>(&s) {
-        Ok(serde_json::Value::Object(m)) => Ok(Some(m)),
-        Ok(_) => Err(format!("{} is corrupt (not a JSON object)", path.display())),
-        Err(e) => Err(format!("{} is corrupt (not valid JSON: {e})", path.display())),
-    }
+    mare_config::state::read(path)
 }
 
 /// 0700 / 0600 on Unix, private DACLs on Windows (`mare_shared::private`)
@@ -96,20 +84,20 @@ fn update(lua: &Lua, path: PathBuf, f: Function) -> mlua::Result<Value> {
     let guard = lock(&path).map_err(rt_err)?;
     let res = (|| {
         let cur = read(&path).map_err(|e| rt_err(corrupt_error(&path, e)))?.unwrap_or_default();
-        let t = json_to_lua(lua, &serde_json::Value::Object(cur))?;
+        let t = json_to_lua_lossless(lua, &serde_json::Value::Object(cur))?;
         let ret: Value = f.call(t.clone())?;
         let next = match ret {
             Value::Table(_) => ret,
             _ => t,
         };
-        let mut j = lua_to_json(lua, next.clone())?;
-        // an emptied table comes back as `[]`
-        if j.as_array().is_some_and(|a| a.is_empty()) || j.is_null() {
-            j = serde_json::Value::Object(Default::default());
-        }
-        if !j.is_object() {
+        let mut j = strict_lua_to_json(lua, next.clone())?;
+        let Some(obj) = j.as_object_mut() else {
             return Err(rt_err("mare.state.update: the state must be a table with string keys"));
+        };
+        if obj.contains_key("version") {
+            return Err(rt_err("mare.state.update: 'version' is reserved for the state file format"));
         }
+        obj.insert("version".into(), mare_config::state::VERSION.into());
         write_json_atomic(&path, &j).map_err(rt_err)?;
         Ok(next)
     })();
@@ -137,6 +125,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "set",
         lua.create_function(|lua, (key, value): (String, Value)| {
+            if key == "version" {
+                return Err(rt_err("mare.state.set: 'version' is reserved for the state file format"));
+            }
             let f = lua.create_function(move |_, t: Table| {
                 t.set(key.as_str(), value.clone())?;
                 Ok(())
@@ -154,6 +145,35 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kimi Code `apps/kimi-code/test/utils/persistence.test.ts:56`: reject schema-invalid
+    /// JSON; dsh `packages/schedule/schedule/tests/storage-evolution.spec.ts:165`: keep bytes.
+    #[test]
+    fn state_read_rejects_invalid_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("state.json");
+        let cases = [
+            "",
+            " ",
+            r#"{}"#,
+            r#"{"version":null}"#,
+            r#"{"version":true}"#,
+            r#"{"version":"1"}"#,
+            r#"{"version":1.0}"#,
+            r#"{"version":-1}"#,
+            r#"{"version":0}"#,
+            r#"{"version":2}"#,
+        ];
+        let mut accepted = Vec::new();
+        for raw in cases {
+            std::fs::write(&p, raw).unwrap();
+            if read(&p).is_ok() {
+                accepted.push(raw);
+            }
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), raw);
+        }
+        assert!(accepted.is_empty(), "accepted invalid state versions: {accepted:?}");
+    }
 
     #[test]
     fn corrupt_state_is_an_error_and_is_backed_up() {
@@ -174,7 +194,7 @@ mod tests {
         #[cfg(windows)]
         mare_shared::private::testing::open_to_everyone(dir.path());
         let p = dir.path().join("state.json");
-        write_json_atomic(&p, &serde_json::json!({"a": 1})).unwrap();
+        write_json_atomic(&p, &serde_json::json!({"version": 1, "a": 1})).unwrap();
         assert_eq!(read(&p).unwrap().unwrap()["a"], 1);
         #[cfg(unix)]
         {

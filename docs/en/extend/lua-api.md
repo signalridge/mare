@@ -302,7 +302,7 @@ Defined in `types/mare/services/llm.gen.lua`, `types/mare/services/llm.lua`.
 | `ctx.llm:supports_remote_compact(model)` | Whether compact_remote can work for `model` (default: the current model): its provider has a compaction endpoint and the model doesn't set `remote_compact = false`. |
 | `ctx.llm:compact_remote(req)` | Provider-side compaction; nil, err, kind when it failed: kind "unsupported" / "server" / "transport" / "invalid" allow a local fallback, "cancelled" / "policy" stop the compaction. |
 | `ctx.llm:text_of(msg)` |  |
-| `ctx.llm:auth_get(key)` |  |
+| `ctx.llm:auth_get(key)` | `version` is reserved for the auth file format and cannot be used as a credential key. |
 | `ctx.llm:auth_set(key, value, opts)` |  |
 | `ctx.llm:refresh_credential(provider, key, refresh_fn, opts)` | Refresh a stored credential under the auth lock, sharing one owner per key. |
 | `ctx.llm:logged_in()` | Providers with something stored in auth.json. |
@@ -1131,7 +1131,7 @@ Defined in `types/mare/state.lua`.
 | | |
 |---|---|
 | `mare.state.read()` | The whole state (`{}` when missing); nil + error when the file is corrupt. |
-| `mare.state.update(fn)` | `fn(state)` edits the table in place or returns a replacement; must not yield. |
+| `mare.state.update(fn)` | `fn(state)` edits the table in place or returns a replacement; must not yield. Existing JSON nulls are passed as `mare.json.null` so unchanged values survive an update. |
 | `mare.state.set(key, value)` | Set (nil removes) one key. |
 | `mare.state.snapshot(request)` | Read one isolated private namespace under &lt;state&gt;/domains, without modifying legacy state.json. Namespace names are 1..128 ASCII letters/digits/._-, first character alphanumeric, never paths or authority. Null and empty object/array identities are preserved; malformed/unknown versions reject. No callbacks, resources or handles survive this call. Caller read restrictions still apply. |
 | `mare.state.compare_exchange(request, options)` | Atomically replace a namespace at its exact revision, with temp fsync + rename + directory fsync. Conflict performs no write. Deletion requires value=mare.json.null and retains a revision tombstone. Values are strict JSON; functions, arbitrary userdata/metatables, cycles and unsafe numbers reject. Ephemeral-read-only mutation and deny_read contexts reject; no namespace grants permissions. Cancellation/drop during lock wait or before publication rejects; the final check after temp fsync admits the irreversible publication phase (CAS visibility linearizes at rename). After it, cancellation cannot promise rollback. unknown_state means publication may have happened: reread/reopen and reconcile before continuing, never pretend the old value is intact. Plugin unload aborts the owner future; the worker retains only detached JSON and a child cancel token. |

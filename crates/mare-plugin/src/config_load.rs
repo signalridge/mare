@@ -423,7 +423,7 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
     let c: mlua::Value = mare.get("config")?;
     let value = mare_shared::lua::lua_to_json(&lua, c)?;
     let mut cfg = Config { value: if value.is_object() { value } else { Value::Object(Map::new()) }, warnings: vec![] };
-    cfg.apply_state_defaults();
+    cfg.apply_state_defaults().map_err(anyhow::Error::msg)?;
     let check: mlua::Function = mare.get("_check_config")?;
     for (k, v) in mare_config::env_overrides() {
         let values = serde_json::json!({ k.clone(): v.clone() });

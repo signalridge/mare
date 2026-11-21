@@ -76,7 +76,8 @@ async fn setup(env: &mut TestEnv) -> Arc<Host> {
     .unwrap();
     std::fs::write(cfg.join("init.lua"), USER_INIT).unwrap();
     std::fs::create_dir_all(env.home.path().join("state")).unwrap();
-    std::fs::write(env.home.path().join("state/state.json"), r#"{"model":"faux/other","theme_name":"x"}"#).unwrap();
+    std::fs::write(env.home.path().join("state/state.json"), r#"{"version":1,"model":"faux/other","theme_name":"x"}"#)
+        .unwrap();
     std::fs::create_dir_all(env.cwd.join(".mare")).unwrap();
     std::fs::write(
         env.cwd.join(".mare/init.lua"),

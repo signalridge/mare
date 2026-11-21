@@ -592,7 +592,7 @@ async fn durable_ui_card_rewraps_on_resize_and_replays_in_causal_order_on_resume
             |env| {
                 let state = env.home.path().join("state");
                 std::fs::create_dir_all(&state).unwrap();
-                std::fs::write(state.join("state.json"), r#"{"sandbox_setup_hint_shown":true}"#).unwrap();
+                std::fs::write(state.join("state.json"), r#"{"version":1,"sandbox_setup_hint_shown":true}"#).unwrap();
             },
         )
         .await;

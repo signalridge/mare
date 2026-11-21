@@ -66,7 +66,7 @@ async fn refresh_catalog_emits_providers_changed_on_capability_change() {
         let _: bool = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-ant-cap-1" } }), { mode = 384 })
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, anthropic = { key = "sk-ant-cap-1" } }), { mode = 384 })
 LLM:refresh_catalog({ name = "anthropic", force = true })
 return true
 "#,
@@ -142,7 +142,7 @@ async fn refresh_models_discards_stale_result_after_last_check_async_io() {
         exec(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-a", refresh = "ref-a", expires = 9999999999999, account_id = "acct-a" }
 }), { mode = 384 })
 local orig_read = mare.fs.read
@@ -174,7 +174,7 @@ _G.__g29b_gate_tx = gate_tx
         exec(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-b", refresh = "ref-b", expires = 9999999999999, account_id = "acct-b" }
 }), { mode = 384 })
 C.cordis:get("bus"):emit("llm/login", { provider = "openai" })
@@ -262,7 +262,7 @@ mare.model({
         let (ok1, ok2, eff): (bool, bool, String) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
 local r1 = LLM:refresh_catalog({ name = "openai", force = true })
@@ -297,7 +297,7 @@ async fn refresh_models_releases_catalog_lock_when_coroutine_is_closed() {
         let (second_ok, has_second): (bool, bool) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-close-test" } }), { mode = 384 })
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, anthropic = { key = "sk-close-test" } }), { mode = 384 })
 local orig_write = mare.fs.write
 local entered_tx, entered_rx = mare.task.channel()
 local gate_tx, gate_rx = mare.task.channel()
@@ -362,7 +362,7 @@ async fn stale_refresh_and_invalidate_discarded_when_scope_yields_during_final_c
             r#"
 local orig_read = mare.fs.read
 local orig_write = mare.fs.write
-orig_write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-cred-a" } }), { mode = 384 })
+orig_write(mare.paths.auth, mare.json.encode({ version = 1, anthropic = { key = "sk-cred-a" } }), { mode = 384 })
 
 -- Part 1: refresh_models final check yields inside catalog_scope after reading sk-cred-a
 local arm_read = false
@@ -392,7 +392,7 @@ assert(mare.task.timeout(2000, function() return entered_rx:recv() end), "refres
 
 mare.fs.write = orig_write
 mare.fs.read = orig_read
-orig_write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-cred-b" } }), { mode = 384 })
+orig_write(mare.paths.auth, mare.json.encode({ version = 1, anthropic = { key = "sk-cred-b" } }), { mode = 384 })
 C.cordis:get("bus"):emit("llm/login", { provider = "anthropic" })
 
 gate_tx:send(true)
@@ -403,7 +403,7 @@ local b_after_refresh = LLM:resolve("anthropic/claude-new-b")
 
 -- Part 2: invalidate() final check yields inside catalog_scope after reading sk-cred-a
 -- First ensure sk-cred-a has a cached entry on disk? Already written in Part 1!
-orig_write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-cred-a" } }), { mode = 384 })
+orig_write(mare.paths.auth, mare.json.encode({ version = 1, anthropic = { key = "sk-cred-a" } }), { mode = 384 })
 local arm_inv_cache = true
 local arm_inv_auth = false
 local inv_entered_tx, inv_entered_rx = mare.task.channel()
@@ -428,7 +428,7 @@ end)
 assert(mare.task.timeout(2000, function() return inv_entered_rx:recv() end), "invalidate A did not reach final scope read")
 
 mare.fs.read = orig_read
-orig_write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-cred-b2" } }), { mode = 384 })
+orig_write(mare.paths.auth, mare.json.encode({ version = 1, anthropic = { key = "sk-cred-b2" } }), { mode = 384 })
 C.cordis:get("bus"):emit("llm/login", { provider = "anthropic" })
 LLM:refresh_models("anthropic", { force = true })
 
@@ -480,7 +480,7 @@ async fn cancelled_in_flight_write_does_not_overwrite_newer_catalog_on_disk() {
         ) = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-late-write" } }), { mode = 384 })
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, anthropic = { key = "sk-late-write" } }), { mode = 384 })
 local orig_write = mare.fs.write
 local orig_http = mare.http.request
 local orig_spawn = mare.task.spawn

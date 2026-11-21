@@ -618,7 +618,7 @@ async fn provider_requests_and_model_discovery_block_cross_origin_redirects() {
         let (ok_codex, err_codex): (bool, String) = eval(
             &h,
             r#"
-            mare.fs.write(mare.paths.auth, mare.json.encode({
+            mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
               ["openai-codex"] = { type = "oauth", access = "sub-tok", refresh = "sub-ref", expires = 9999999999999, account_id = "acct-sub" }
             }), { mode = 384 })
             local ok, res = pcall(function() return LLM:refresh_models("openai", { force = true }) end)
@@ -683,7 +683,7 @@ async fn oauth_token_and_revoke_block_cross_origin_307_308_redirects() {
         exec(
             &h,
             r#"
-            mare.fs.write(mare.paths.auth, mare.json.encode({
+            mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
               ["openai-codex"] = { type = "oauth", access = "old", refresh = "rt-secret", expires = 0, account_id = "acct-sub" }
             }), { mode = 384 })
             "#,

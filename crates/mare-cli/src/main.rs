@@ -134,7 +134,7 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
     }
 
     let mode = resolve_mode(&cli);
-    let (cfg, trust, trusted, no_plugins) = build_cli_config_and_trust(&cli, &cwd, mode);
+    let (cfg, trust, trusted, no_plugins) = build_cli_config_and_trust(&cli, &cwd, mode)?;
     // refresh the read-only runtime copy when the version changed — off the startup path
     // (blocking pool), since nothing in the first frame or first request needs it
     tokio::task::spawn_blocking(|| {
@@ -173,7 +173,7 @@ pub(crate) fn build_cli_config_and_trust(
     cli: &Cli,
     cwd: &Path,
     mode: Mode,
-) -> (Config, mare_config::trust::Trust, bool, bool) {
+) -> Result<(Config, mare_config::trust::Trust, bool, bool)> {
     // Project trust (asks once, interactive modes only), then init.lua (+ trusted .mare/init.lua).
     let no_plugins = cli.no_plugins || cli.clean;
     let cli_trust = if cli.approve {
@@ -189,7 +189,7 @@ pub(crate) fn build_cli_config_and_trust(
     mare_shared::profile::mark("before trust");
     // the global default as known before init.lua (--set, MARE_TRUST_DEFAULT, state.json); the
     // plugin layer and an init.lua default settle the rest once the host runs (settle_trust)
-    let trust_default = mare_config::trust::DefaultTrust::before_config(&cfg.value);
+    let trust_default = mare_config::trust::DefaultTrust::before_config(&cfg.value).map_err(anyhow::Error::msg)?;
     let trust = mare_config::trust::resolve_with_default(cwd, mode == Mode::Tui, cli_trust, trust_default);
     mare_shared::profile::mark("trust resolved");
     let trusted = !no_plugins && trust.trusted;
@@ -208,7 +208,7 @@ pub(crate) fn build_cli_config_and_trust(
     if let Some(a) = &cli.append_system_prompt {
         cfg.set_dotted("plugins.context.append", serde_json::Value::String(a.clone()));
     }
-    (cfg, trust, trusted, no_plugins)
+    Ok((cfg, trust, trusted, no_plugins))
 }
 
 fn load_output_schema(cli: &Cli, cwd: &Path, mode: Mode) -> std::result::Result<Option<serde_json::Value>, i32> {

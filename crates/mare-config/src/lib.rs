@@ -7,6 +7,7 @@
 //! and used as defaults on the next start; values set explicitly in init.lua win.
 
 pub mod options_gen;
+pub mod state;
 pub mod trust;
 
 pub use options_gen::{CORE_OPTIONS, DEPRECATED_OPTIONS};
@@ -130,8 +131,8 @@ impl Config {
     /// Fill unset keys from state.json (runtime choices persisted by plugins, e.g. `/model`).
     /// Generic: whatever top-level keys plugins stored there; explicit init.lua values win.
     /// Returns the keys taken from state.json (for `/config` sources).
-    pub fn apply_state_defaults(&mut self) -> Vec<String> {
-        let Some(serde_json::Value::Object(state)) = read_state() else { return vec![] };
+    pub fn apply_state_defaults(&mut self) -> Result<Vec<String>, String> {
+        let Some(serde_json::Value::Object(state)) = read_state()? else { return Ok(vec![]) };
         let obj = self.value.as_object_mut().unwrap();
         let mut taken = vec![];
         for (key, v) in state {
@@ -140,7 +141,7 @@ impl Config {
                 obj.insert(key, v);
             }
         }
-        taken
+        Ok(taken)
     }
 
     pub fn get_str(&self, key: &str) -> Option<&str> {
@@ -161,23 +162,9 @@ impl Config {
     }
 }
 
-/// state.json's contents; a file that can't be parsed is reported (log) and ignored, never
-/// treated as an empty state that a later write would replace (writers refuse it: `mare.state`).
-pub fn read_state() -> Option<Value> {
-    let s = std::fs::read_to_string(mare_shared::paths::state_file()).ok()?;
-    if s.trim().is_empty() {
-        return None;
-    }
-    match serde_json::from_str(&s) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            tracing::warn!(
-                "{} is corrupt (not valid JSON: {e}); saved runtime choices are ignored",
-                mare_shared::paths::state_file().display()
-            );
-            None
-        }
-    }
+/// Read supported state.json choices, rejecting malformed or unsupported versions.
+pub fn read_state() -> Result<Option<Value>, String> {
+    state::read(&mare_shared::paths::state_file()).map(|v| v.map(Value::Object))
 }
 
 /// Parse a `KEY=VALUE` CLI override (`--set`); the value is JSON when it parses, else a string
@@ -210,6 +197,38 @@ pub fn merge_json(base: &mut Value, other: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// dsh `packages/schedule/schedule/tests/storage-evolution.spec.ts:165`: an unsupported
+    /// version is rejected without modifying the stored bytes.
+    #[test]
+    fn state_defaults_reject_invalid_versions() {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::set_var("MARE_HOME", home.path()) };
+        let path = home.path().join("state/state.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let cases = [
+            r#"{"model":"must-not-load"}"#,
+            r#"{"version":"1","model":"must-not-load"}"#,
+            r#"{"version":1.0,"model":"must-not-load"}"#,
+            r#"{"version":2,"model":"must-not-load"}"#,
+        ];
+        let mut accepted = Vec::new();
+        for raw in cases {
+            std::fs::write(&path, raw).unwrap();
+            if read_state().is_ok() {
+                accepted.push(raw);
+            }
+            assert!(Config::default().apply_state_defaults().is_err(), "state defaults accepted {raw}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+        assert!(accepted.is_empty(), "accepted invalid state versions: {accepted:?}");
+        std::fs::write(&path, r#"{"version":1,"model":"faux/echo"}"#).unwrap();
+        let mut cfg = Config::default();
+        assert_eq!(cfg.apply_state_defaults().unwrap(), vec!["model"]);
+        assert_eq!(cfg.value["model"], "faux/echo");
+        assert!(cfg.value.get("version").is_none());
+    }
 
     /// The `MARE_<OPTION>` layer covers every option in the `mare.options` registry (SPEC §9.1).
     #[test]

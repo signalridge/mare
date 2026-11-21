@@ -167,7 +167,10 @@ return function(D)
 	--- from public `credential_sources` results.
 	local function collect_sources(name)
 		local p = providers[name]
-		local auth = read_auth() or {}
+		local auth, err = read_auth()
+		if not auth then
+			error(err, 0)
+		end
 		local out = {}
 		local function add(e)
 			e.active = #out == 0
@@ -257,7 +260,10 @@ return function(D)
 	--- Internal unmasked credential fingerprint for cache isolation (never exposes secrets).
 	function D.credential_scope(name)
 		local p = providers[name]
-		local auth = read_auth() or {}
+		local auth, err = read_auth()
+		if not auth then
+			error(err, 0)
+		end
 		local parts = {}
 		local ok_key = p and p.oauth_key
 		local o = ok_key and auth[ok_key]

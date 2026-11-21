@@ -1,12 +1,14 @@
 ---@meta _
 --- mare's runtime state (`<state>/state.json`): locked, atomic read-modify-write; a corrupt file
 --- is backed up to `state.json.bak` and never overwritten (the write fails instead).
+--- `version` is reserved for the file format and is not exposed as a state key.
 ---@class mare.state
 mare.state = {}
 --- The whole state (`{}` when missing); nil + error when the file is corrupt.
 ---@return table|nil state, string|nil err
 function mare.state.read() end
---- `fn(state)` edits the table in place or returns a replacement; must not yield.
+--- `fn(state)` edits the table in place or returns a replacement; must not yield. Existing JSON
+--- nulls are passed as `mare.json.null` so unchanged values survive an update.
 ---@param fn fun(state: table): table|nil
 ---@return table
 function mare.state.update(fn) end

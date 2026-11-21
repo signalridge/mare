@@ -152,7 +152,7 @@ pub(crate) async fn evaluate_config(
         cfg.value = serde_json::json!({});
     }
     let sources: Table = mare.get("_sources")?;
-    for k in cfg.apply_state_defaults() {
+    for k in cfg.apply_state_defaults().map_err(anyhow::Error::msg)? {
         record_source(lua, &sources, &k, "state")?;
     }
     let check: Function = mare.get("_check_config")?;

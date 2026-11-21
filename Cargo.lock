@@ -2118,6 +2118,7 @@ dependencies = [
  "jiff",
  "landlock",
  "libc",
+ "mare-config",
  "mare-edit",
  "mare-protocol",
  "mare-shared",

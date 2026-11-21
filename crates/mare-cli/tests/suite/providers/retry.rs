@@ -592,7 +592,7 @@ async fn prepare_backoff_sequence_and_budget_are_pinned_with_paused_time() {
         let ok: bool = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct" } }), { mode = 384 })
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct" } }), { mode = 384 })
 local ok = LLM:prepare(assert(LLM:resolve("openai/gpt-6.1-terra")))
 return ok == true
 "#,
@@ -615,7 +615,7 @@ return ok == true
         let ok_exhausted: bool = eval(
             &h,
             r#"
-mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct" } }), { mode = 384 })
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct" } }), { mode = 384 })
 local ok = LLM:prepare(assert(LLM:resolve("openai/gpt-6.1-terra")))
 return ok == true
 "#,

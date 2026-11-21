@@ -1,6 +1,7 @@
 -- llm.auth_store: auth.json reads and writes (corrupt-file guard, lock); part of the `llm` plugin (plugins/llm.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, llm = D.ctx, D.llm
+	local AUTH_VERSION = 1
 
 	--- auth.json helpers shared by providers (pi-style, mode 0600).
 	--- read_auth() -> table (empty when the file is missing) | nil, err when it is corrupt: the
@@ -8,13 +9,24 @@ return function(D)
 	--- a parse error keeps the file and refuses writes, instead of replacing every
 	--- credential with an empty object)
 	local warned_corrupt = false
-	local function read_auth()
-		local s = mare.fs.read(mare.paths.auth)
-		if not s or s:match("^%s*$") then
-			return {}
+	local function read_auth(lossless)
+		local s, read_err, code = mare.fs.read(mare.paths.auth)
+		if not s then
+			if code == "not_found" then
+				return {}
+			end
+			return nil, ("%s cannot be read: %s"):format(mare.paths.auth, tostring(read_err))
 		end
-		local ok, t = pcall(mare.json.decode, s)
-		if ok and type(t) == "table" then
+		local decode = lossless and mare.json.decode_lossless or mare.json.decode
+		local ok, t = pcall(decode, s)
+		if
+			ok
+			and type(t) == "table"
+			and not mare.json.is_array(t)
+			and math.type(t.version) == "integer"
+			and t.version == AUTH_VERSION
+		then
+			t.version = nil
 			return t
 		end
 		local bak = mare.paths.auth .. ".bak"
@@ -22,7 +34,7 @@ return function(D)
 			pcall(mare.fs.write, bak, s, { mode = 384, atomic = true })
 		end
 		local err = (
-			"%s is corrupt (not valid JSON): saved credentials can't be read or changed "
+			"%s is corrupt (invalid JSON or missing, invalid, or unsupported version): saved credentials can't be read or changed "
 			.. "until it's fixed — a copy is in %s; fix the file or delete it and log in again"
 		):format(mare.paths.auth, bak)
 		if not warned_corrupt then
@@ -35,6 +47,9 @@ return function(D)
 		return nil, err
 	end
 	function llm.auth_get(_, _, key)
+		if key == "version" then
+			error("auth.json: 'version' is reserved for the file format", 0)
+		end
 		-- a credential file other users can read is refused, not used (dsh credentials-local)
 		local st = mare.fs.stat(mare.paths.auth)
 		if st and st.mode and st.mode & 63 ~= 0 then -- 63 = 0o077
@@ -46,8 +61,11 @@ return function(D)
 				0
 			)
 		end
-		local t = read_auth()
-		return t and t[key]
+		local t, err = read_auth()
+		if not t then
+			error(err, 0)
+		end
+		return t[key]
 	end
 	--- set (value = nil removes) one entry. The read-modify-write holds the cross-process
 	--- auth lock (pi auth-storage withLock) unless the caller already holds it (`opts.locked`,
@@ -74,19 +92,29 @@ return function(D)
 		return true
 	end
 	function llm.auth_set(_, _, key, value, opts)
+		if key == "version" then
+			error("auth.json: 'version' is reserved for the file format", 0)
+		end
 		local guard = not (opts and opts.locked) and mare.lock.file(mare.paths.auth .. ".lock", { timeout_ms = 30000 })
 		local ok, err = pcall(function()
-			local t, rerr = read_auth()
+			local t, rerr = read_auth(true)
 			if not t then
 				error(rerr, 0)
 			end
-			if opts and opts.expected ~= nil and not same(t[key], opts.expected) then
-				return false
+			if opts and opts.expected ~= nil then
+				-- Match the value exposed by auth_get, where JSON nulls decode as nil; keep the
+				-- lossless table for the write so unrelated fields still roundtrip exactly.
+				local current = t[key]
+				if current ~= nil then
+					current = mare.json.decode(mare.json.encode_strict(current))
+				end
+				if not same(current, opts.expected) then
+					return false
+				end
 			end
 			t[key] = value
-			assert(
-				mare.fs.write(mare.paths.auth, mare.json.encode(t, { pretty = true }), { mode = 384, atomic = true })
-			)
+			t.version = AUTH_VERSION
+			assert(mare.fs.write(mare.paths.auth, mare.json.encode_strict(t), { mode = 384, atomic = true }))
 			return true
 		end)
 		if guard then

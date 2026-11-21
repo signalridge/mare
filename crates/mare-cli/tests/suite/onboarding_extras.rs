@@ -444,8 +444,11 @@ async fn headless_is_quiet_and_doctor_reports_only_the_unanswered_step() {
     let before = doctor();
     assert!(has_hint(&before), "{before}");
     std::fs::create_dir_all(home.path().join("state")).unwrap();
-    std::fs::write(home.path().join("state/state.json"), r#"{"onboarding":{"extras":{"v":1,"result":"skipped"}}}"#)
-        .unwrap();
+    std::fs::write(
+        home.path().join("state/state.json"),
+        r#"{"version":1,"onboarding":{"extras":{"v":1,"result":"skipped"}}}"#,
+    )
+    .unwrap();
     assert!(!has_hint(&doctor()));
 }
 

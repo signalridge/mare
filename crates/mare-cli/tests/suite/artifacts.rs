@@ -8,6 +8,8 @@ use mare_shared::paths::WriteMode;
 use std::collections::HashSet;
 use std::path::Path;
 
+mod version_tests;
+
 #[cfg(unix)]
 fn assert_file_mode(path: &Path, expected: WriteMode) {
     use std::os::unix::fs::PermissionsExt;
@@ -318,6 +320,19 @@ async fn verify_contract(id: ArtifactId) {
             let state_p = env.home.path().join("state/state.json");
             assert_file_mode(&state_p, meta.mode);
             assert_dir_private(state_p.parent().unwrap());
+            let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_p).unwrap()).unwrap();
+            assert_eq!(meta.version, Some(1));
+            assert_eq!(saved["version"], 1);
+            assert_eq!(saved["c1_key"], "c1_val");
+            let reserved: bool = eval(
+                &h,
+                r#"return not pcall(mare.state.set, "version", 2)
+                and not pcall(mare.state.update, function(s) s.version = 2 end)"#,
+            )
+            .await;
+            assert!(reserved, "state updates must not replace the format version");
+            let saved_again: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_p).unwrap()).unwrap();
+            assert_eq!(saved_again, saved);
 
             for bad in ["{broken", "[1, 2, 3]"] {
                 std::fs::write(&state_p, bad).unwrap();
@@ -373,11 +388,20 @@ async fn verify_contract(id: ArtifactId) {
             exec(&h, r#"LLM:auth_set("openai", { type = "api", key = "sk-c1-test" })"#).await;
             let auth_p = env.config_dir().join("auth.json");
             assert_file_mode(&auth_p, meta.mode);
+            let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&auth_p).unwrap()).unwrap();
+            assert_eq!(meta.version, Some(1));
+            assert_eq!(saved["version"], 1);
+            assert_eq!(saved["openai"]["key"], "sk-c1-test");
+            let reserved: bool = eval(&h, r#"return not pcall(LLM.auth_set, LLM, "version", 2)"#).await;
+            assert!(reserved, "credentials must not replace the format version");
+            let saved_again: serde_json::Value = serde_json::from_slice(&std::fs::read(&auth_p).unwrap()).unwrap();
+            assert_eq!(saved_again, saved);
 
             for bad in ["{broken", "42"] {
                 mare_shared::paths::write_atomic(&auth_p, bad.as_bytes(), meta.mode).unwrap();
-                let read_ok: bool = eval(&h, "return LLM:auth_get('openai') ~= nil").await;
-                assert!(!read_ok, "corrupt auth.json must fail closed: {bad}");
+                let (read_ok, err): (bool, String) =
+                    eval(&h, "local ok, e = pcall(LLM.auth_get, LLM, 'openai'); return ok, tostring(e)").await;
+                assert!(!read_ok && err.contains("corrupt"), "corrupt auth.json must fail closed: {bad}: {err}");
                 let write_ok: bool =
                     eval(&h, r#"return pcall(LLM.auth_set, LLM, "openai", { type = "api", key = "x" })"#).await;
                 assert!(!write_ok, "corrupt auth.json must refuse writes: {bad}");
@@ -795,6 +819,7 @@ async fn artifact_contract_session_snapshot() {
 async fn artifact_contract_state_file() {
     local(verify_contract(ArtifactId::StateFile)).await;
 }
+
 #[tokio::test]
 async fn artifact_contract_namespace_state() {
     local(verify_contract(ArtifactId::NamespaceState)).await;
@@ -803,6 +828,7 @@ async fn artifact_contract_namespace_state() {
 async fn artifact_contract_auth() {
     local(verify_contract(ArtifactId::Auth)).await;
 }
+
 #[tokio::test]
 async fn artifact_contract_permissions() {
     local(verify_contract(ArtifactId::Permissions)).await;

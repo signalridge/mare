@@ -45,7 +45,7 @@ async fn resizing_rewraps_history_and_a_resize_mid_stream_loses_nothing() {
             |env| {
                 let state = env.home.path().join("state");
                 std::fs::create_dir_all(&state).unwrap();
-                std::fs::write(state.join("state.json"), r#"{"sandbox_setup_hint_shown":true}"#).unwrap();
+                std::fs::write(state.join("state.json"), r#"{"version":1,"sandbox_setup_hint_shown":true}"#).unwrap();
             },
         )
         .await;

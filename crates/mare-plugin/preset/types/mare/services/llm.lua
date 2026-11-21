@@ -475,6 +475,7 @@ function LlmService:compact_remote(req) end
 ---@param msg mare.Message
 ---@return string
 function LlmService:text_of(msg) end
+--- `version` is reserved for the auth file format and cannot be used as a credential key.
 ---@param key string
 ---@return any
 function LlmService:auth_get(key) end

@@ -872,9 +872,9 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | `kernel.luac_cache` | Cache `luac/*.luac` (+ `luac/.pruned`) | `mare-kernel::bytecode` | Binary · None | Atomic · None | Discard | Private (0600) | WithParent | Plain |
 | `session.attachment` | State `sessions/*/*.attachments/*` (+ `attachments/*/*`, `sessions/*/agents/*/*.attachments/*`) | `compact/projection.lua` | Binary · None | Atomic · Lease | Journal | Private (0600) | WithParent | UserContent |
 | `session.snapshot` | State `sessions/*/*.jsonl.snapshots/**` (+ `sessions/*/agents/*/*.jsonl.snapshots/**`) | `mare-binding::snapshot` | Jsonl · None | Atomic · None | Journal | Private (0600) | WithParent | UserContent |
-| `state.json` | State `state.json` (+ `state.json.lock`, `state.json.bak`) | `mare-binding::statefile` | JsonDoc · None | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
+| `state.json` | State `state.json` (+ `state.json.lock`, `state.json.bak`) | `mare-binding::statefile` | JsonDoc · 1 | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
 | `state.namespace` | State `domains/ns-*.json` (+ `domains/ns-*.lock`) | `mare-binding::state_namespace` | JsonEnvelope · 1 | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
-| `auth.json` | Config `auth.json` (+ `auth.json.lock`, `auth.json.bak`) | `llm/auth_store.lua` | JsonDoc · None | Atomic · Flock(30000ms) | Refuse | Private (0600) | Files(1) | Secret |
+| `auth.json` | Config `auth.json` (+ `auth.json.lock`, `auth.json.bak`) | `llm/auth_store.lua` | JsonDoc · 1 | Atomic · Flock(30000ms) | Refuse | Private (0600) | Files(1) | Secret |
 | `permissions.json` | UserPath `permissions.json` (+ `permissions.json.lock`) | `permissions/rules_file.lua` | JsonDoc · 1 | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
 | `mcp.approvals` | State `mcp-approvals.json` (+ `mcp-approvals.json.lock`) | `mcp/approvals.lua` | JsonDoc · None | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
 | `mcp.disabled` | State `mcp-disabled.json` (+ `mcp-disabled.json.lock`) | `mcp/approvals.lua` | JsonDoc · None | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
@@ -886,6 +886,8 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | `spill.bash` | State `spill/*-*.log` | `tools/bash_output.lua` | Text · None | Stream · None | Discard | Private (0600) | PerProcess | UserContent |
 | `host.token` | State `host/token` (+ `host/.token.lock`) | `mare-binding::http_serve_auth` | Text · None | Atomic · FlockBlocking | Refuse | Private (0600) | Files(1) | Secret |
 <!-- END ARTIFACTS -->
+
+`state.json` 与 `auth.json` 的顶层 `version` 是保留的整数格式版本，当前均为 1，不作为配置项或凭据。文件不存在时可新建；已存在的文件缺失版本、版本类型不对或版本不受支持时，读取和更新必须报错拒绝，不覆盖原文件。更新时保留未知字段；无法无损转换的内容拒绝写入。MVP 不兼容或迁移无版本文件。
 
 ### 3.7 核心机制登记与机制审查（2026-11-15 用户：“一定要在 MVP 初期构建好的机制，或者可以超越参考项目”）
 
