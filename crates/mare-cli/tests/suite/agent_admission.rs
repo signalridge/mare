@@ -789,9 +789,12 @@ async fn rpc_compact_cancel_request_releases_busy_and_side_calls() {
     inbox.reply(&mut lines, id);
     let id = rpc.request("session.create", json!({}));
     let owner = inbox.reply(&mut lines, id)["result"].clone();
+    let sid = owner["session_id"].as_str().unwrap().to_string();
     for text in ["msg 1", "msg 2"] {
-        let id = rpc.request("prompt", json!({ "text": text, "wait": true }));
-        inbox.reply(&mut lines, id);
+        let id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": text }));
+        let st = inbox.reply(&mut lines, id);
+        let wid = rpc.request("agent.wait", json!({ "session_id": sid, "turn_id": st["result"]["turn_id"] }));
+        inbox.reply(&mut lines, wid);
     }
     inbox.clear_events();
 
@@ -832,9 +835,12 @@ async fn rpc_compact_cancel_request_releases_busy_and_side_calls() {
     let cmp_res = inbox.reply(&mut lines, cmp_id);
     assert!(cmp_res.get("error").is_some(), "cancelled compact.run must return error: {cmp_res}");
 
-    let id = rpc.request("prompt", json!({ "text": "still alive", "wait": true }));
+    let id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": "still alive" }));
     let prompt_res = inbox.reply(&mut lines, id);
     assert!(prompt_res.get("error").is_none(), "prompt after cancelled compaction failed: {prompt_res}");
+    let wid = rpc.request("agent.wait", json!({ "session_id": sid, "turn_id": prompt_res["result"]["turn_id"] }));
+    let wait_res = inbox.reply(&mut lines, wid);
+    assert!(wait_res.get("error").is_none(), "wait after cancelled compaction failed: {wait_res}");
 
     let id = rpc.request("session.create", json!({}));
     let switch_res = inbox.reply(&mut lines, id);

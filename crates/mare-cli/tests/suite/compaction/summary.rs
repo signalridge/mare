@@ -178,7 +178,8 @@ async fn an_overlong_summary_request_drops_the_oldest_tool_call_together_with_it
         exec(&h, RECORD_REQUESTS).await;
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, text): (bool, String) =
-            eval(&h, "local r = K:run(); return r.status == 'compacted', mare.json.encode(A:list_messages().data)").await;
+            eval(&h, "local r = K:run(); return r.status == 'compacted', mare.json.encode(A:list_messages().data)")
+                .await;
         assert!(ok, "the lossy summary still commits");
         let sent: Vec<String> = eval(&h, "return SENT").await;
         assert_eq!(sent.len(), 3);

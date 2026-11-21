@@ -66,7 +66,8 @@ fn cancellation_case(summarize_only: bool) {
     let session = rpc.call("session.create", json!({}));
     let session_id = session["session_id"].as_str().unwrap().to_owned();
     for text in ["msg 1", "msg 2"] {
-        rpc.call("prompt", json!({ "text": text, "wait": true }));
+        let st = rpc.call("agent.prompt", json!({ "session_id": session_id, "input": text }));
+        rpc.call("agent.wait", json!({ "session_id": session_id, "turn_id": st["turn_id"] }));
     }
 
     let params = if summarize_only {

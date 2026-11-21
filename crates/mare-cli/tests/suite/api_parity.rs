@@ -1688,7 +1688,6 @@ fn contract_vocabulary_and_shape_invariants() {
     const EXEMPT_ID_OR_HANDLE: &[&str] = &[];
     const EXEMPT_NON_STRING_CURSOR: &[&str] = &[];
     const EXEMPT_METHOD_VERB: &[&str] = &[
-        "commands.run",
         "session.add_record",
         "session.fork",
         "session.open_transcript",

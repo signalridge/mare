@@ -2,19 +2,19 @@
 
 use crate::{
     ApprovalRequestParams, ApprovalRequestResult, BaselineSnapshotParams, CallbackCallParams, CancelRequestParams,
-    ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams, EventsListResult,
-    EventsSubscribeParams, EventsSubscribeResult, FlagsGetParams, FlagsGetResult, FlagsListResult,
-    FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, InitializeParams,
-    InitializeResult, MarkdownPresentation, McpElicitationParams, McpElicitationResult, Message, ModelsListResult,
-    OkResult, OptionsGetParams, OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerInfo, PeerMessageParams,
-    PeerMessageResult, PeerMessageStatus, ProviderRegisterParams, ProviderRegistration, ProviderStreamDeltaParams,
-    ProviderStreamParams, ProviderUnregisterParams, ProviderUnregisterResult, StateCompareExchangeRequest,
-    StateCompareExchangeResult, StateSnapshotRequest, StateSnapshotResult, StatusParams, StreamFailedParams,
-    ToolCallParams, ToolCallResult, ToolUpdateParams, ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams,
-    ToolsUnregisterResult, UiConfirmParams, UiConfirmResult, UiEditorConfigParams, UiEditorHintParams, UiEditorParams,
-    UiEditorResult, UiInputParams, UiInputResult, UiNotifyParams, UiQuestionsParams, UiQuestionsResult,
-    UiSelectCloseParams, UiSelectHighlightParams, UiSelectHighlightResult, UiSelectParams, UiSelectResult,
-    UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiWidgetParams, events, headless, methods, services,
+    ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams, EventsListResult, EventsSubscribeParams,
+    EventsSubscribeResult, FlagsGetParams, FlagsGetResult, FlagsListResult, FsChangedNotification, FsUnwatchParams,
+    FsUnwatchResult, FsWatchParams, FsWatchResult, InitializeParams, InitializeResult, MarkdownPresentation,
+    McpElicitationParams, McpElicitationResult, Message, ModelsListResult, OkResult, OptionsGetParams,
+    OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerInfo, PeerMessageParams, PeerMessageResult,
+    PeerMessageStatus, ProviderRegisterParams, ProviderRegistration, ProviderStreamDeltaParams, ProviderStreamParams,
+    ProviderUnregisterParams, ProviderUnregisterResult, StateCompareExchangeRequest, StateCompareExchangeResult,
+    StateSnapshotRequest, StateSnapshotResult, StatusParams, StreamFailedParams, ToolCallParams, ToolCallResult,
+    ToolUpdateParams, ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams, ToolsUnregisterResult,
+    UiConfirmParams, UiConfirmResult, UiEditorConfigParams, UiEditorHintParams, UiEditorParams, UiEditorResult,
+    UiInputParams, UiInputResult, UiNotifyParams, UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams,
+    UiSelectHighlightParams, UiSelectHighlightResult, UiSelectParams, UiSelectResult, UiSelectUpdateParams,
+    UiSetEditorParams, UiStatusParams, UiWidgetParams, events, headless, methods, services,
 };
 use schemars::JsonSchema;
 use serde_json::Value;
