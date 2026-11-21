@@ -293,11 +293,37 @@ async fn resumed_session_preset_is_capped_by_untrusted_project_ceiling() {
         path: &std::path::Path,
         want_preset: &str,
         want_level: &str,
+        capped_from: Option<&str>,
     ) {
-        let h = host(env, false, cfg, json!({ "resume": path.to_string_lossy() })).await;
+        let mut builder = env
+            .host()
+            .config(json!({"plugins":{"permissions":merge_into(json!({"enabled":true}), cfg)}}))
+            .args(json!({ "resume": path.to_string_lossy() }));
+        builder.opts.project_trusted = false;
+        let ui = mare_shared::ui::UiShared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        let h = mare_host::Host::with_ui(builder.opts, ui).await.unwrap();
+        assert!(h.kernel.problems().is_empty(), "plugin problems: {:?}", h.kernel.problems());
+        expose(&h);
+        global(&h, "P", h.service_table("permissions").unwrap());
         let (preset, level): (String, String) =
             eval(&h, "local c = mare.proc.sandbox.current(); return P:preset(), c and c.level or 'none'").await;
         assert_eq!((preset.as_str(), level.as_str()), (want_preset, want_level));
+        let mut notices = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            if let mare_shared::ui::UiCmd::Notify { text, level } = cmd
+                && text.contains("capped restored permission preset")
+            {
+                notices.push((text, level));
+            }
+        }
+        if let Some(from) = capped_from {
+            let expected = format!("capped restored permission preset from {from} to {want_preset}");
+            assert!(notices.iter().any(|(text, level)| text.contains(&expected) && level == "warning"), "{notices:?}");
+        } else {
+            assert!(notices.is_empty(), "unchanged preset must not produce a cap notice: {notices:?}");
+        }
         h.shutdown().await;
     }
 
@@ -336,7 +362,7 @@ async fn resumed_session_preset_is_capped_by_untrusted_project_ceiling() {
             ],
         );
         // 1. Startup resume & runtime `session:load` cap `full-access` -> `read-only` / `auto`.
-        assert_resumed_preset(&env, json!({}), &path, "read-only", "read-only").await;
+        assert_resumed_preset(&env, json!({}), &path, "read-only", "read-only", Some("full-access")).await;
         assert_loaded_preset(&env, json!({ "untrusted_preset": "auto" }), &path, "auto", "workspace-write").await;
 
         // 2. Narrower saved preset (`read-only`) remains narrower under `untrusted_preset = "auto"`.
@@ -348,7 +374,7 @@ async fn resumed_session_preset_is_capped_by_untrusted_project_ceiling() {
                 json!({"type": "custom", "kind": "permission/preset", "provenance": "session-host", "data": {"preset": "read-only", "source": "user"}}),
             ],
         );
-        assert_resumed_preset(&env, json!({ "untrusted_preset": "auto" }), &narrow_path, "read-only", "read-only").await;
+        assert_resumed_preset(&env, json!({ "untrusted_preset": "auto" }), &narrow_path, "read-only", "read-only", None).await;
 
         // 3. Legacy `sandbox/mode`-only records (`danger-full-access` vs `read-only`).
         let mode_full = env.write_session(
@@ -381,7 +407,7 @@ async fn resumed_session_preset_is_capped_by_untrusted_project_ceiling() {
             ],
         );
         let custom_cfg = json!({ "presets": { "quiet-ro": { "like": "full-access", "level": "read-only" } } });
-        assert_resumed_preset(&env, custom_cfg, &quiet_path, "read-only", "read-only").await;
+        assert_resumed_preset(&env, custom_cfg, &quiet_path, "read-only", "read-only", Some("quiet-ro")).await;
 
         let auto_custom_cfg = json!({
             "untrusted_preset": "auto",
@@ -441,6 +467,83 @@ async fn resumed_session_preset_is_capped_by_untrusted_project_ceiling() {
         child_h.shutdown().await;
     })
     .await
+}
+
+/// Codex `tui/src/app/tests/session_lifecycle_requests.rs:6057-6064`: a trust downgrade must
+/// notify the user and remain enforced across subsequent session lifecycle operations.
+#[tokio::test]
+async fn quiet_ro_trust_downgrade_survives_fork_and_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "untrusted_preset": "auto",
+            "presets": {"quiet-ro": {"like": "full-access", "level": "read-only"}},
+        });
+        let h = host(&env, true, cfg, json!({})).await;
+        exec(
+            &h,
+            r#"N = {}
+               mare.ui.connected = function() return true end
+               mare.ui.notify = function(message) N[#N + 1] = tostring(message) end"#,
+        )
+        .await;
+        let turn = h.prompt("complete a turn before revoking trust", json!({})).await.unwrap();
+        assert!(turn["error"].is_null(), "{turn}");
+        exec(&h, r#"assert(P:set("quiet-ro")); assert(P:preset() == "quiet-ro"); N = {}"#).await;
+        let workspaces = mare_host::WorkspaceRegistry::new();
+        workspaces.attach("parent", &h);
+        let id = h.workspace.id().clone();
+        assert!(workspaces.set_trust(&id, false, false).await.unwrap());
+        let (trusted, capped, trust_notice): (bool, String, String) =
+            eval(&h, r#"return mare.trusted, C.cordis:get("permissions"):preset(), table.concat(N, "\n")"#).await;
+        assert!(!trusted);
+        assert_eq!(capped, "auto");
+        assert!(trust_notice.contains("capped restored permission preset from quiet-ro to auto"), "{trust_notice}");
+
+        let (forked, fork_preset, fork_record, fork_notice): (bool, String, String, String) = eval(
+            &h,
+            r#"local session = C.cordis:get("session")
+               local before = session:info().id
+               N = {}
+               session:fork({session_id = before})
+               local forked = session:info().id ~= before
+               local preset = C.cordis:get("permissions"):preset()
+               local records = session:records("permission/preset", {current = true})
+               local saved = records[#records] and records[#records].preset or ""
+               local fork_notice = table.concat(N, "\n")
+               return forked, preset, saved, fork_notice"#,
+        )
+        .await;
+        assert!(forked);
+        assert_eq!(fork_record, "quiet-ro", "fork must restore the saved wider approval preset");
+        assert_eq!(fork_preset, "auto");
+        assert!(fork_notice.contains("capped restored permission preset from quiet-ro to auto"), "{fork_notice}");
+
+        let (reload_tx, reload_rx) = tokio::sync::oneshot::channel();
+        let reload_tx = std::rc::Rc::new(std::cell::RefCell::new(Some(reload_tx)));
+        let on_reload = h
+            .lua()
+            .create_function(move |_, _: mlua::Table| {
+                if let Some(tx) = reload_tx.borrow_mut().take() {
+                    let _ = tx.send(());
+                }
+                Ok(())
+            })
+            .unwrap();
+        let (ctx, owner) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
+        h.kernel.host_on(&ctx, owner, "reload/done", on_reload, mare_kernel::HostOn::default()).unwrap();
+        exec(&h, r#"N = {}; C.cordis:get("commands"):run("/reload")"#).await;
+        tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), reload_rx)
+            .await
+            .expect("/reload did not complete")
+            .unwrap();
+        let (reload_preset, reload_notice): (String, String) =
+            eval(&h, r#"return C.cordis:get("permissions"):preset(), table.concat(N, "\n")"#).await;
+        assert_eq!(reload_preset, "auto");
+        assert!(reload_notice.contains("capped restored permission preset from quiet-ro to auto"), "{reload_notice}");
+        h.shutdown().await;
+    })
+    .await;
 }
 
 #[tokio::test]

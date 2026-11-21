@@ -705,3 +705,62 @@ async fn sf_default_closed_options_contracts_and_protocol_sweep() {
         })
         .await;
 }
+
+/// Codex `app-server/tests/suite/v2/experimental_api.rs:31`: an explicitly named operation still
+/// requires the capability that owns it; a peer allow list cannot grant a primary-only method.
+#[tokio::test]
+async fn explicit_peer_allow_cannot_grant_primary_mutations() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            for (method, params, contract) in [
+                ("state.compare_exchange", json!({"namespace":"approval.probe","expected_revision":0,"value":{"n":1}}), false),
+                ("services.register", json!({"name":"peer-probe","methods":{"forward":{"parameters":{"type":"object"},"result":{"type":"object"},"param_order":[]}}}), false),
+                ("fs.write", json!({"path":"peer-probe.txt","data_base64":"d3JpdHRlbg=="}), true),
+            ] {
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: ws.path().to_owned(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({"model":"faux/echo", "peer":{"allow":[method]}}),
+                    load_init: false,
+                    project_trusted: true,
+                    args: json!({"no_session":true}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let (owner, owner_server) = tokio::io::duplex(65536);
+                let (osr, osw) = tokio::io::split(owner_server);
+                let owner_task = tokio::task::spawn_local(serve(host.clone(), osr, osw, true, std::future::pending()));
+                let (ocr, mut ocw) = tokio::io::split(owner);
+                let mut ocr = BufReader::new(ocr);
+                let owner_init = call_rpc(&mut ocw, &mut ocr, 0, "initialize", json!({"capabilities":{"services":true}})).await;
+                let owner_methods = owner_init["result"]["capabilities"]["methods"].as_array().unwrap();
+                assert!(owner_methods.iter().any(|m| m.as_str() == Some(method)), "{method} missing from owner: {owner_init}");
+                let (client, server) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(server);
+                let task = tokio::task::spawn_local(serve(host.clone(), sr, sw, false, std::future::pending()));
+                let (cr, mut cw) = tokio::io::split(client);
+                let mut cr = BufReader::new(cr);
+                let init = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities":{"services":true}})).await;
+                let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
+                assert!(!methods.iter().any(|m| m.as_str() == Some(method)), "{method} advertised: {init}");
+                let denied = call_rpc(&mut cw, &mut cr, 1, method, params).await;
+                if contract {
+                    assert_eq!(denied["error"]["data"]["code"], "denied", "{method}: {denied}");
+                } else {
+                    assert_eq!(denied["error"]["code"], codes::METHOD_NOT_FOUND, "{method}: {denied}");
+                }
+                assert!(!ws.path().join("peer-probe.txt").exists(), "peer fs.write created a file");
+                drop(cr);
+                drop(cw);
+                task.await.unwrap();
+                drop(ocr);
+                drop(ocw);
+                owner_task.await.unwrap();
+                host.shutdown().await;
+            }
+        })
+        .await;
+}

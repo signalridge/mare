@@ -128,7 +128,7 @@ function Ctx:get(name) end
 ---@field order? string[] positional Lua arguments; a trailing "..." collects the rest into opts
 ---@field result? table JSON Schema of the result (remote methods)
 ---@field expose? "lua"|"spi"|"both"|"remote" default "lua"
----@field access? "primary"|"peer" default "primary"; peer methods can be granted by peer.allow
+---@field access? "primary"|"peer"|"peer_default" default "primary"; peer methods can be granted by peer.allow
 ---@field scope? "host"|"workspace"|"session" default "host"; RPC session methods take session_id
 ---@field registration? boolean Lua returns a disposer; JSON callers get {registration_id}
 ---@field optional? boolean

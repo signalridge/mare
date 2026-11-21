@@ -120,7 +120,6 @@ impl Host {
                     let still_same_session = !session_cancel.is_cancelled()
                         && origin_matches(&h.kernel.event_log().session_identity(), ask.origin.as_ref());
                     if vetoed || !still_same_session {
-                        let _ = ask.reply.send(false);
                         let approval_id = mare_binding::codec::random_hex(16);
                         h.emit_approval_pair(
                             &approval_id,
@@ -136,6 +135,7 @@ impl Host {
                             }),
                         )
                         .await;
+                        let _ = ask.reply.send(false);
                         continue;
                     }
                     let _ = ask.reply.send(true);
@@ -580,6 +580,7 @@ mod tests {
 
     #[tokio::test]
     async fn net_cache_hit_rechecks_when_policy_epoch_changes_during_yield() {
+        const EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
         tokio::task::LocalSet::new()
             .run_until(async {
                 let tmp = TempDir::new();
@@ -594,6 +595,15 @@ mod tests {
                 let lua = h.lua();
                 // voters of the host's fiber (CK-3 step 3: no root Ctx)
                 let (hc, ho) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
+                let (resolved_tx, mut resolved_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                let on_resolved = lua
+                    .create_function(move |_, event: mlua::Table| {
+                        let result: mlua::Table = event.get("result")?;
+                        let _ = resolved_tx.send(result.get("decision")?);
+                        Ok(())
+                    })
+                    .unwrap();
+                h.kernel.host_on(&hc, ho, "approval/resolved", on_resolved, mare_kernel::HostOn::default()).unwrap();
                 let c_calls = calls.clone();
                 let f = lua
                     .create_async_function(move |lua, ()| {
@@ -629,14 +639,21 @@ mod tests {
                 let first =
                     mare_binding::netauth::NetPolicy::deny_all().authorize("epoch-race.test", 443, Some(&ap)).await;
                 assert!(first.is_ok(), "first request should be cached as allow_session: {first:?}");
+                let first_resolved = tokio::time::timeout(EVENT_TIMEOUT, resolved_rx.recv())
+                    .await
+                    .expect("first approval event timed out")
+                    .expect("approval event listener closed");
+                assert!(first_resolved.starts_with("allow"), "{first_resolved}");
 
-                let second = tokio::task::spawn_local({
-                    let ap = ap.clone();
-                    async move {
-                        mare_binding::netauth::NetPolicy::deny_all().authorize("epoch-race.test", 443, Some(&ap)).await
+                let policy = mare_binding::netauth::NetPolicy::deny_all();
+                let mut second = Box::pin(policy.authorize("epoch-race.test", 443, Some(&ap)));
+                tokio::select! {
+                    biased;
+                    res = &mut second => panic!("cache recheck returned before the voter was released: {res:?}"),
+                    entered = tokio::time::timeout(EVENT_TIMEOUT, entered_rx) => {
+                        entered.expect("cache recheck timed out").unwrap();
                     }
-                });
-                entered_rx.await.unwrap();
+                }
 
                 // Register a new net/approval deny listener while the cache-hit recheck is yielding.
                 let deny_fn = lua
@@ -648,11 +665,50 @@ mod tests {
                     })
                     .unwrap();
                 h.kernel.host_voter(&hc, ho, "net/approval", deny_fn, mare_kernel::HostVoter::default()).unwrap();
+                let (audit_entered_tx, audit_entered_rx) = tokio::sync::oneshot::channel::<()>();
+                let (audit_release_tx, audit_release_rx) = tokio::sync::oneshot::channel::<()>();
+                let audit_entered_tx = Arc::new(std::sync::Mutex::new(Some(audit_entered_tx)));
+                let audit_release_rx = Arc::new(tokio::sync::Mutex::new(Some(audit_release_rx)));
+                let on_denial_resolved = lua
+                    .create_async_function(move |_, event: mlua::Table| {
+                        let entered = audit_entered_tx.clone();
+                        let release = audit_release_rx.clone();
+                        async move {
+                            let result: mlua::Table = event.get("result")?;
+                            if result.get::<String>("decision")? != "deny" {
+                                return Err(mlua::Error::runtime("expected resolved denial"));
+                            }
+                            if let Some(tx) = entered.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            if let Some(rx) = release.lock().await.take() {
+                                let _ = rx.await;
+                            }
+                            Ok(())
+                        }
+                    })
+                    .unwrap();
+                h.kernel
+                    .host_on(&hc, ho, "approval/resolved", on_denial_resolved, mare_kernel::HostOn::default())
+                    .unwrap();
                 let _ = release_tx.send(());
 
-                let res = second.await.unwrap();
+                tokio::select! {
+                    biased;
+                    res = &mut second => panic!("cached denial replied before its audit event: {res:?}"),
+                    entered = tokio::time::timeout(EVENT_TIMEOUT, audit_entered_rx) => {
+                        entered.expect("resolved denial event timed out").unwrap();
+                    }
+                }
+                let _ = audit_release_tx.send(());
+                let res = tokio::time::timeout(EVENT_TIMEOUT, &mut second).await.expect("cached denial did not reply");
+                let decision = tokio::time::timeout(EVENT_TIMEOUT, resolved_rx.recv())
+                    .await
+                    .expect("denial event timed out")
+                    .expect("approval event listener closed");
                 drop(_resolver);
                 assert!(res.is_err(), "cache-hit recheck must catch newly registered deny listener: {res:?}");
+                assert_eq!(decision, "deny", "cached veto must emit its resolved denial");
                 h.shutdown().await;
             })
             .await;
