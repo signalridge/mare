@@ -74,6 +74,7 @@ return function(D)
 	end
 
 	local function build_request(S, opts, tool_cache, reservation)
+		local lib = require("mare_lib")
 		-- Hooks and schema callbacks receive an isolated model value; no request may
 		-- silently change the model after its declarations have been constructed.
 		local model = model_snapshot.copy(ctx.llm:current())
@@ -82,7 +83,7 @@ return function(D)
 		local agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
 		local context = D.follow.context()
 		local system = opts.system or (context and context:system_prompt(model, agent)) or ""
-		local history = orphans().repair(table.copy(A.messages))
+		local history = orphans().repair(lib.copy_deep(A.messages))
 		local wf = ctx.bus:waterfall("context/transform", { messages = history, model = model })
 		if type(wf) == "table" and type(wf.messages) == "table" then
 			history = wf.messages
@@ -115,10 +116,11 @@ return function(D)
 			fail_step(S, step_error)
 			return nil, nil
 		end
+		local baseline_history = lib.copy_deep(history)
 		local req = {
 			model = model,
 			system = system,
-			messages = history,
+			messages = lib.copy_deep(history),
 			tools = resolve_tool_defs(tool_cache, model, frozen_model, opts.tools),
 			cancel = S.token,
 			session_id = A.session_id,
@@ -138,12 +140,58 @@ return function(D)
 		local declared_tools, request_tools = ctx.tools:bind_declarations(req.tools)
 		local decl_holder = { tools = declared_tools }
 		req.tools = request_tools
+		local function prepare_parameters(prepared)
+			local base = lib.output_limit(prepared.max_tokens, prepared.model.max_output)
+			if not base then
+				error("invalid request max_tokens or model max_output", 0)
+			end
+			local overlay = { body = { max_tokens = base }, headers = {} }
+			overlay.operations, overlay.effort, overlay.route, overlay.reserved =
+				ctx.llm:apply_params(prepared, overlay, { prepare = true })
+			prepared._params_overlay = overlay
+		end
+		local function prepare(prepared, original)
+			prepare_parameters(prepared)
+			local compact = D.follow.compact()
+			if compact then
+				local result = compact:prepare_request(prepared, original)
+				prepared.messages = result.messages
+				return result.compacted
+			end
+			return false
+		end
+		prepare(req, baseline_history)
+		if A.halt then
+			S.run_error = A.halt
+			return nil, nil
+		end
+		-- Each fallback starts from the primary envelope, without accumulating previous
+		-- fallback hook mutations. Functions, token objects and model descriptors retain identity.
+		local function copy_request(source)
+			local out = {}
+			for key, value in pairs(source) do
+				if type(value) == "table" and key ~= "model" and key ~= "cancel" then
+					out[key] = lib.copy_deep(value)
+				else
+					out[key] = value
+				end
+			end
+			return out
+		end
+		local request_base = copy_request(req)
 		-- A fallback is a new provider request and may enable different tools or produce a
 		-- different dynamic schema. Bind its actual declarations to its response, not to
 		-- the primary model's request.
 		req._rebuild_tool_declarations = function(fallback_req)
 			local fallback_model = model_snapshot.copy(fallback_req.model)
 			local frozen_fallback_model = model_snapshot.copy(fallback_model)
+			local fallback_history = lib.copy_deep(A.messages)
+			local incoming = fallback_req
+			fallback_req = copy_request(request_base)
+			fallback_req._params_overlay = nil
+			for _, key in ipairs({ "request_id", "attempt", "on_attempt", "no_fallback", "_rebuild_tool_declarations" }) do
+				fallback_req[key] = incoming[key]
+			end
 			fallback_req.model = fallback_model
 			fallback_req.tools = ctx.tools:definitions(fallback_model, opts.tools)
 			fallback_req = ctx.bus:waterfall_checked("request/build", fallback_req) or fallback_req
@@ -154,8 +202,21 @@ return function(D)
 				error("request/build changed the fallback model after tool declaration")
 			end
 			fallback_req = ctx.llm:constrain_request(fallback_req)
+			if fallback_req.effort ~= nil then
+				fallback_req.effort = ctx.llm:clamp_effort(fallback_model, fallback_req.effort)
+			end
 			local bound, wire = ctx.tools:bind_declarations(fallback_req.tools)
 			fallback_req.tools, decl_holder.tools = wire, bound
+			if prepare(fallback_req, fallback_history) then
+				local start = lib.find_history(request_base.messages, fallback_history)
+				if start then
+					request_base.messages =
+						lib.replace_history(request_base.messages, start, #fallback_history, A.messages)
+				end
+			end
+			if A.halt then
+				error(A.halt, 0)
+			end
 			D.activity.request(fallback_req)
 			return fallback_req
 		end

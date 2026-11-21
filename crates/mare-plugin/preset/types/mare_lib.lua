@@ -7,6 +7,20 @@
 ---@class mare_lib
 local M = {}
 
+---@param value any
+---@return boolean
+function M.positive_integer(value) end
+
+---@param requested any
+---@param model_limit any
+---@return integer|nil
+function M.output_limit(requested, model_limit) end
+
+---@param left table[]
+---@param right table[]
+---@return boolean
+function M.equal_messages(left, right) end
+
 --- Track selected fields of a streaming record without copying each string fragment.
 --- The selected values remain available through ordinary field reads/writes. Tracking is
 --- local to this Lua module; use stream_materialize before passing a final record across
@@ -162,6 +176,26 @@ function M.parse_reply_left(msg) end
 ---@param t T
 ---@return T
 function M.copy_deep(t) end
+
+--- Compare JSON-shaped values without recursively expanding an entire history.
+---@param left any
+---@param right any
+---@return boolean
+function M.equal_values(left, right) end
+
+--- Find a unique contiguous history inside the request messages.
+---@param messages mare.Message[]
+---@param history mare.Message[]
+---@return integer|nil
+function M.find_history(messages, history) end
+
+--- Replace one history range while retaining messages on either side.
+---@param messages mare.Message[]
+---@param start integer
+---@param count integer
+---@param replacement mare.Message[]
+---@return mare.Message[]
+function M.replace_history(messages, start, count, replacement) end
 
 --- `p` relative to the working directory when it lies below it, else `p` unchanged.
 ---@param p string

@@ -619,11 +619,10 @@ return function(D)
 		if #tools > 0 then
 			body.tools = tools
 		end
-		-- the main loop's cap, min(max_output, window room), before the parameters so an option
-		-- can raise it (`at_least`); an explicit cap (compaction) still wins below. Never for the
-		-- ChatGPT login (Codex sends none); `drop_fields` turns it off per endpoint
-		if not codex and not req.max_tokens then
-			body.max_output_tokens = M.output_cap(model, body.instructions, body.input, body.tools)
+		-- Seed the encoded cap before merging parameter mappings, so `at_least` compares with
+		-- an explicit cap as well as the calculated one. ChatGPT login sends no cap.
+		if not codex and (not req.max_tokens or req._params_overlay) then
+			body.max_output_tokens = req.max_tokens or M.output_cap(model, body.instructions, body.input, body.tools)
 		end
 		if req.output_schema ~= nil then
 			local out_dialect = schema_sanitize.detect_dialect(
@@ -662,7 +661,9 @@ return function(D)
 		if body.reasoning and model.reasoning_summary then
 			body.reasoning.summary = summary_cfg
 		end
-		if not codex and req.max_tokens then
+		-- A prepared parameter mapping is already the request's effective output cap.
+		local mapped_cap = req._params_overlay and req._params_overlay.body.max_output_tokens
+		if not codex and req.max_tokens and mapped_cap == nil then
 			body.max_output_tokens = req.max_tokens
 		end
 		for _, f in ipairs(ep.drop_fields or {}) do

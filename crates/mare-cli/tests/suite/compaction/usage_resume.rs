@@ -3,6 +3,98 @@
 
 use super::*;
 
+/// dsh compaction-loop-repro.spec.ts:342-348: replay keeps the reported usage baseline.
+#[tokio::test]
+async fn resumed_provider_usage_triggers_auto_compaction_and_stays_with_its_model() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        let cfg = json!({ "plugins": { "compact": {
+            "threshold_tokens": base + 2000, "keep_recent_tokens": 1,
+            "recent_user_tokens": 0, "stages": ["local"]
+        } } });
+        let mut initial_cfg = cfg.clone();
+        initial_cfg["plugins"]["compact"]["auto"] = json!(false);
+        let h = env.host().faux(json!([])).config(initial_cfg).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, r#"
+            L:provider('faux').stream = function(req, sink)
+                sink({type = 'text_delta', delta = 'initial answer'})
+                return {role = 'assistant', stop_reason = 'stop', content = {{type = 'text', text = 'initial answer'}},
+                    usage = {input = 60000, output = 10, cache_read = 0, cache_write = 0}}
+            end
+        "#).await;
+        for i in 0..4 {
+            let first = h.prompt(&format!("initial question {i}: {}", "detail ".repeat(70)), json!({})).await.unwrap();
+            assert!(first["error"].is_null(), "{first}");
+        }
+        let path: String = eval(&h, "return S:info().path").await;
+        h.shutdown().await;
+
+        let h = env.host().faux(json!([])).config(cfg).args(json!({ "resume": path })).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
+        exec(&h, r#"
+            COMPACTED, STARTED = 0, 0
+            C.cordis:on('compact/started', function(ev)
+                if ev.reason == 'auto' then STARTED = STARTED + 1 end
+            end)
+            C.cordis:on('compact/completed', function(ev)
+                if ev.reason == 'auto' and ev.status == 'completed' then COMPACTED = COMPACTED + 1 end
+            end)
+            L:provider('faux').stream = function(req, sink)
+                if req.purpose == 'compact' then
+                    return {role = 'assistant', stop_reason = 'stop', content = {{type = 'text', text = '## Summary\nRESUME-SUMMARY'}}}
+                end
+                sink({type = 'text_delta', delta = 'resumed answer'})
+                return {role = 'assistant', stop_reason = 'stop', content = {{type = 'text', text = 'resumed answer'}},
+                    usage = {input = 2, output = 1, cache_read = 0, cache_write = 0}}
+            end
+        "#).await;
+        let usage: i64 = eval(&h, "return U:context_tokens()").await;
+        assert_eq!(usage, 60010, "provider usage must be restored by resume");
+        let result = h.prompt("next question", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let (compacted, history): (i64, String) =
+            eval(&h, "return COMPACTED, mare.json.encode(A:list_messages().data)").await;
+        assert_eq!(compacted, 1, "resumed provider usage must trigger the first prepared request");
+        assert!(history.contains("RESUME-SUMMARY"), "{history}");
+
+        let path_a: String = eval(&h, "return S:info().path").await;
+        exec(&h, r#"
+            S:create()
+            L:set_model('faux/echo2', {save = false})
+            L:provider('faux').stream = function(req, sink)
+                sink({type = 'text_delta', delta = 'other answer'})
+                return {role = 'assistant', stop_reason = 'stop', content = {{type = 'text', text = 'other answer'}},
+                    usage = {input = 60000, output = 10, cache_read = 0, cache_write = 0}}
+            end
+        "#).await;
+        let other = h.prompt("other session", json!({})).await.unwrap();
+        assert!(other["error"].is_null(), "{other}");
+        let path_b: String = eval(&h, "return S:info().path").await;
+        assert_ne!(path_a, path_b);
+        global(&h, "PATH_A", path_a);
+        global(&h, "PATH_B", path_b);
+        exec(&h, "S:load({path = PATH_A})").await;
+        let primed = h.prompt("prime first model", json!({})).await.unwrap();
+        assert!(primed["error"].is_null(), "{primed}");
+        let extra: i64 = eval(&h, r#"
+            S:load({path = PATH_B})
+            assert(U:context_tokens() == 60010)
+            local history = C.cordis:get('agent'):messages()
+            local before = STARTED
+            K:prepare_request({model = L:resolve('faux/echo'), messages = history, system = '', tools = {}}, history)
+            return STARTED - before
+        "#).await;
+        assert_eq!(extra, 0, "another session's different model must not trigger compaction");
+        h.shutdown().await;
+    }).await
+}
+
 #[tokio::test]
 async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
     local(async {

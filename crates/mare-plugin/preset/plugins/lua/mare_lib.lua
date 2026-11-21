@@ -8,6 +8,21 @@
 
 local M = {}
 
+function M.positive_integer(value)
+	return type(value) == "number" and value == value and value ~= math.huge and value > 0 and value % 1 == 0
+end
+
+function M.output_limit(requested, model_limit)
+	local value = requested
+	if value == nil then
+		value = model_limit
+	end
+	if value == nil then
+		value = 16384
+	end
+	return M.positive_integer(value) and value or nil
+end
+
 --- Generate a deterministic tool-call ID, advancing the sequence past collisions.
 function M.next_hashed_call_id(seen, seed, hex_len, seq)
 	while true do
@@ -300,6 +315,99 @@ function M.copy_deep(t)
 		return mare.json.array(o)
 	end
 	return o
+end
+
+--- Compare JSON-shaped values without expanding an entire history on the Lua stack.
+function M.equal_values(left, right)
+	local pending, seen = { { left, right } }, {}
+	while #pending > 0 do
+		local pair = table.remove(pending)
+		local a, b = pair[1], pair[2]
+		if a ~= b then
+			if type(a) ~= "table" or type(b) ~= "table" or mare.json.is_array(a) ~= mare.json.is_array(b) then
+				return false
+			end
+			seen[a] = seen[a] or {}
+			if not seen[a][b] then
+				seen[a][b] = true
+				for k, v in pairs(a) do
+					if b[k] == nil then
+						return false
+					end
+					pending[#pending + 1] = { v, b[k] }
+				end
+				for k in pairs(b) do
+					if a[k] == nil then
+						return false
+					end
+				end
+			end
+		end
+	end
+	return true
+end
+
+--- Compare message arrays regardless of whether their outer table has a JSON array marker.
+function M.equal_messages(left, right)
+	if #left ~= #right then
+		return false
+	end
+	for i = 1, #left do
+		if not M.equal_values(left[i], right[i]) then
+			return false
+		end
+	end
+	return true
+end
+
+--- Find exactly one contiguous occurrence of history in messages, in linear comparisons.
+function M.find_history(messages, history)
+	local n = #history
+	if n == 0 or #messages < n then
+		return nil
+	end
+	local prefix, j = { 0 }, 0
+	for i = 2, n do
+		while j > 0 and not M.equal_values(history[i], history[j + 1]) do
+			j = prefix[j]
+		end
+		if M.equal_values(history[i], history[j + 1]) then
+			j = j + 1
+		end
+		prefix[i] = j
+	end
+	local found
+	j = 0
+	for i = 1, #messages do
+		while j > 0 and not M.equal_values(messages[i], history[j + 1]) do
+			j = prefix[j]
+		end
+		if M.equal_values(messages[i], history[j + 1]) then
+			j = j + 1
+		end
+		if j == n then
+			if found then
+				return nil
+			end
+			found = i - n + 1
+			j = prefix[j]
+		end
+	end
+	return found
+end
+
+function M.replace_history(messages, start, count, replacement)
+	local out = mare.json.array()
+	for i = 1, start - 1 do
+		out[#out + 1] = messages[i]
+	end
+	for _, message in ipairs(replacement) do
+		out[#out + 1] = message
+	end
+	for i = start + count, #messages do
+		out[#out + 1] = messages[i]
+	end
+	return out
 end
 
 --- `p` relative to the working directory when it lies below it, else `p` unchanged (on Windows

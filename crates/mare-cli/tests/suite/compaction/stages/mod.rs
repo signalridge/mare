@@ -2,6 +2,16 @@
 
 use super::*;
 
+const PREPARE_REQUEST: &str = r#"
+function PREPARE_REQUEST(model)
+    model = model or L:current()
+    local messages = A:list_messages().data
+    local context, tools = C.cordis:get("context"), C.cordis:get("tools")
+    return C.cordis:get("compact"):prepare_request({ model = model, messages = messages,
+        system = context:system_prompt(model), tools = tools:definitions(model) }, messages)
+end
+"#;
+
 /// What every request carries besides the messages (system prompt + tool declarations): the
 /// compaction estimate counts it (Codex history.rs), so token thresholds in tests sit above it.
 pub(super) async fn overhead(env: &TestEnv) -> i64 {

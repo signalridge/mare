@@ -110,16 +110,24 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 		fail_backoff, retry_at = nil, 0
 	end
 
-	-- before each request (and so after each batch of tool results): compact when over the
-	-- threshold; a status hint when within 10% of it (Kimi contextBudgetReminder). A waterfall
-	-- step in the around form (`next` passes the messages on); prepended, so it runs before the
-	-- other listeners and they see the compacted context.
-	ctx:on("context/transform", function(data, ev)
-		local msgs = type(data) == "table" and data.messages or {}
-		local model = type(data) == "table" and data.model or nil
-		if cfg.auto and model and model.context_window then
-			local limit = metrics.threshold(model)
-			local used = metrics.measure(msgs)
+	-- Only the prepared request can account for additions made by request/build and tool binding.
+	local function prepare_request(req, history)
+		local msgs, model = req.messages, req.model
+		if S.busy then
+			return { messages = msgs, compacted = false }
+		end
+		if cfg.auto and model then
+			local reserved = req._params_overlay and req._params_overlay.reserved or req.max_tokens
+			local budget, err = metrics.budgets(model, reserved)
+			if not budget then
+				error(err, 0)
+			end
+			local limit = budget.limit
+			local local_used, breakdown = metrics.request_tokens(req)
+			local used = local_used
+			if S.svc.usage and S.usage_version == S.version and S.usage_model == model.ref then
+				used = math.max(used, S.svc.usage:context_tokens() or 0)
+			end
 			if S.stalled and limit and used <= limit * 0.9 then
 				reset_compaction_guard()
 			end
@@ -127,20 +135,57 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 				limit
 				and used > limit
 				and not S.stalled
-				and (not S.last_compacted or metrics.estimate(msgs) + metrics.overhead(model) > S.last_compacted)
+				and (not S.last_compacted or local_used > S.last_compacted)
 				and mare.task.clock() >= retry_at
 			then
-				local called, res = pcall(run_compact, nil, { reason = "auto" })
+				local lib = require("mare_lib")
+				local current = (ctx.agent --[[@as mare.AgentSpi]]):messages()
+				local same = lib.equal_messages(current, history)
+				local start = same and lib.find_history(msgs, history) or nil
+				if not start then
+					ctx.bus:emit("notice", {
+						level = "warning",
+						text = "Automatic compaction skipped: the prepared request cannot be mapped uniquely to the current history",
+					})
+					return { messages = msgs, compacted = false }
+				end
+				S.prepared = {
+					model = model,
+					budget = budget,
+					overhead = local_used - metrics.estimate(history),
+					breakdown = breakdown,
+					system = req.system,
+					tools = req.tools,
+					history = lib.copy_deep(history),
+				}
+				local cleanup <close> = setmetatable({}, {
+					__close = function()
+						S.prepared = nil
+					end,
+				})
+				local version = S.version
+				local called, res = pcall(run_compact, nil, { reason = "auto", cancel = req.cancel })
+				local after = (ctx.agent --[[@as mare.AgentSpi]]):messages()
+				local changed = S.version ~= version
+					or (
+						called
+						and type(res) == "table"
+						and res.status == "compacted"
+						and not lib.equal_values(after, history)
+					)
+				if changed then
+					msgs = lib.replace_history(msgs, start, #history, after)
+				end
 				if called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged") then
 					fail_backoff, retry_at = nil, 0
-					msgs = table.copy((ctx.agent --[[@as mare.AgentSpi]]):messages())
-					data = { messages = msgs, model = model }
-					S.last_compacted = metrics.estimate(msgs) + metrics.overhead(model)
+					S.last_compacted = metrics.estimate((ctx.agent --[[@as mare.AgentSpi]]):messages())
+						+ S.prepared.overhead
 				else
 					fail_backoff =
 						math.min((fail_backoff or cfg.failure_backoff_ms / 2) * 2, cfg.failure_backoff_max_ms)
 					retry_at = mare.task.clock() + fail_backoff
 				end
+				return { messages = msgs, compacted = changed }
 			elseif limit and used > limit * 0.9 and not S.warned_near then
 				S.warned_near = true
 				ctx.bus:emit("compact/approaching", { tokens = used, threshold = limit })
@@ -149,14 +194,13 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 				end
 			end
 		end
-		-- Old tool outputs are NOT rewritten per request: that would change the request prefix
-		-- and defeat prompt caching (SPEC §5.5); they shrink only in a compaction stage.
-		return ev.next(data)
-	end, { prepend = true })
+		return { messages = msgs, compacted = false }
+	end
 
 	ctx:on("session/new", function()
 		S.warned_near = false
 		S.version = S.version + 1
+		S.usage_model = nil
 		reset_compaction_guard()
 	end)
 	ctx:on("session/loaded", reset_compaction_guard)
@@ -179,6 +223,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 			S.last_compacted = metrics.estimate((ctx.agent --[[@as mare.AgentSpi]]):messages()) + metrics.overhead()
 		end
 	end)
+	return prepare_request
 end
 
 local function setup_ui_and_command(ctx, S, metrics, compact)
@@ -277,7 +322,10 @@ end
 
 function M.setup(ctx, cfg, S, metrics, compact, run_compact)
 	setup_model_admission(ctx, S, metrics, run_compact)
-	setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
+	local prepare_request = setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
+	compact.prepare_request = function(_, _, req, history)
+		return prepare_request(req, history)
+	end
 	setup_ui_and_command(ctx, S, metrics, compact)
 end
 

@@ -2,7 +2,7 @@
 local M = {}
 function M.request(req)
 	local copy = table.copy(req)
-	for _, key in ipairs({ "system", "messages", "tools", "params" }) do
+	for _, key in ipairs({ "system", "messages", "tools", "params", "_params_overlay" }) do
 		if req[key] ~= nil then
 			copy[key] = (mare.projection.project(req[key], { lossy = true }))
 		end

@@ -24,7 +24,11 @@ return function(D)
 			wire.model = wire.model or req.model.id
 			wire.headers = wire.headers or {}
 			guard_tools = lib.guard_tool_declarations(wire.body)
-			llm.apply_params(nil, nil, req, wire)
+			if req._params_overlay then
+				D.params.merge_overlay(wire, req._params_overlay)
+			else
+				llm.apply_params(nil, nil, req, wire)
+			end
 
 			-- Parameter mappings must not retain or replace credentials. Configured provider headers
 			-- are merged afterward, as they were in the legacy providers.
@@ -51,6 +55,10 @@ return function(D)
 			wire.headers = headers
 			if spec.finalize then
 				spec.finalize(req, endpoint, wire, state)
+			end
+			-- A reply-room retry reuses the overlay, but must honor the server's lower cap.
+			if req._reply_cap then
+				D.params.cap_output(wire.body, req._reply_cap)
 			end
 			wire = ctx.bus:waterfall("provider/request", wire) or wire
 			guard_tools(wire)

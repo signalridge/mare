@@ -763,6 +763,30 @@ return function(D)
 		end
 		ctx.bus:emit("llm/params-adjusted", rec)
 	end
+
+	--- Resolve the request's effort once, preserving the existing adjustment events.
+	function P.resolve_request(req, route, prepared)
+		local model = req.model
+		if prepared then
+			req.effort = prepared.effort
+		elseif req.effort == nil then
+			local selected = P.select(model, { only = { effort = true }, route = route, request = req.params })
+			for _, note in ipairs(selected.notes) do
+				P.note(model, note)
+			end
+			if selected.error then
+				return nil, selected.error
+			end
+			req.effort = selected.params.effort
+		end
+		local request_params = {}
+		for key, value in pairs(req.params or {}) do
+			request_params[key] = value
+		end
+		request_params.effort = req.effort
+		req.params = request_params
+		return true
+	end
 	function P.log()
 		return { table.unpack(log) }
 	end

@@ -27,7 +27,7 @@ return function(D)
 		end
 		local model = ctx.llm:current()
 		-- Opaque state belongs to its source model; a switch needs a portable text summary.
-		if D.S.target_model then
+		if S.target_model or (S.prepared and (not model or S.prepared.model.ref ~= model.ref)) then
 			return false, "model switches require a text summary"
 		end
 		-- only a provider with a compaction endpoint gets this far: offloading first would
@@ -60,10 +60,17 @@ return function(D)
 			st.stop = "cannot verify the conversation before compaction; result discarded"
 			return false, st.stop
 		end
+		local system, tools
+		if S.prepared then
+			system, tools = S.prepared.system or "", S.prepared.tools or {}
+		else
+			system = S.svc.context and S.svc.context:system_prompt(model) or ""
+			tools = S.svc.tools and S.svc.tools:definitions(model) or {}
+		end
 		local res, err, kind = ctx.llm:compact_remote({
 			model = model,
-			system = S.svc.context and S.svc.context:system_prompt(model) or "",
-			tools = S.svc.tools and S.svc.tools:definitions(model) or {},
+			system = system,
+			tools = tools,
 			messages = msgs,
 			session_id = S.svc.session and S.svc.session:info().id or nil,
 			cancel = S.token,

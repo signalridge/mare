@@ -100,7 +100,7 @@ Long sessions are compacted so they fit in the model's context window. The origi
 /compact keep the migration plan   compact with a focus instruction
 ```
 
-Automatic compaction runs before a request when usage crosses a threshold: the smaller of 80% of the window and the window minus the output reserve minus 65,536 tokens. It tries cheaper stages first and stops as soon as the context is small enough:
+Automatic compaction runs before a request when usage crosses a threshold: the smaller of 80% of the window and the window minus the output reserve minus 32,768 tokens. It tries cheaper stages first and stops as soon as the context is small enough:
 
 1. `prune`: old tool outputs are cut to head and tail, with a note of where the original is.
 2. `offload`: older images are moved to attachment files and referenced by path. The two most recent stay inline.

@@ -39,6 +39,21 @@ return function(D)
 			end
 			route = resolved
 		end
+		if opts and opts.prepare then
+			local base = wire.body.max_tokens
+			local copy = table.copy(req)
+			local ok, err = P.resolve_request(copy, route)
+			if not ok then
+				error({ message = err, kind = "invalid" }, 0)
+			end
+			copy.params = mare.projection.project(copy.params)
+			local applied = P.apply(copy, wire, route, opts)
+			local operations, seed_written = P.overlay_operations(applied, wire.body)
+			if wire.body.max_tokens == base and not seed_written then
+				wire.body.max_tokens = nil
+			end
+			return operations, copy.effort, route, P.output_cap(wire.body, base, operations)
+		end
 		return P.apply(req, wire, route, opts)
 	end
 

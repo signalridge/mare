@@ -377,6 +377,53 @@ async fn a_spec_wire_sends_and_decodes_through_the_shared_path() {
 }
 
 #[tokio::test]
+async fn prepared_overlay_does_not_run_wire_callbacks_during_compaction_measurement() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = wire_host(&mut env, &server, json!({ "models": {
+            "opencode-go/crouton-alpha-free": { "context_window": 100000, "max_output": 8000 }
+        }, "plugins": { "compact": { "threshold_ratio": 1, "headroom_tokens": 0 } } })).await;
+        exec(&h, r#"
+            BUILDS, APPLIES, MAPS, ENCODES, FINALIZES, WIRES, COMPACT = 0, 0, 0, 0, 0, 0, 0
+            LLM:register_wire({ name = "counting-wire", route = "echo", path = "/send", auth = { "bearer" },
+                encode = function(req, endpoint)
+                    ENCODES = ENCODES + 1
+                    return { url = endpoint.url, headers = {}, body = {} }, {}
+                end,
+                finalize = function(_req, _endpoint, wire)
+                    FINALIZES = FINALIZES + 1
+                    wire.echo_text = tostring(wire.body.level)
+                end,
+                decoder = function(sink)
+                    local text = ""
+                    return { event = function(ev) text = ev.data sink({ type = "text_delta", delta = text }) return true end,
+                        finish = function() return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = text } } } end }
+                end })
+            LLM:provider("opencode-go").routes.echo.wire = "counting-wire"
+            mare.config.param_rules = { { route = "echo", define = { effort = { wire = { echo = function(wire, c)
+                MAPS = MAPS + 1
+                wire.body.level = c.value
+            end } } } } }
+            LLM:set_model("opencode-go/crouton-alpha-free", { save = false })
+            local apply = LLM.apply_params
+            LLM.apply_params = function(self, ...) APPLIES = APPLIES + 1 return apply(self, ...) end
+            C.cordis:on("request/build", function(req, next)
+                BUILDS = BUILDS + 1 req.effort = "high" req.system = string.rep("x", 400000) return next()
+            end)
+            C.cordis:on("compact/before", function() COMPACT = COMPACT + 1 return true end)
+            C.cordis:on("provider/request", function(wire, next) WIRES = WIRES + 1 return next() end)
+        "#).await;
+        let result = h.prompt("hi", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        assert_eq!(result["text"], "high");
+        assert_eq!(eval::<(i64, i64, i64, i64, i64, i64, i64)>(&h,
+            "return BUILDS, APPLIES, MAPS, ENCODES, FINALIZES, WIRES, COMPACT").await, (1, 1, 1, 1, 1, 1, 1));
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
 async fn spec_wire_dispatches_json_to_body_or_reports_a_malformed_response() {
     local(async {
         let mut env = TestEnv::new().await;

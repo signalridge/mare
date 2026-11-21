@@ -9,6 +9,7 @@ use serde_json::json;
 mod cancellation;
 mod images;
 mod model_switch;
+mod prepared_request;
 mod remote;
 mod stages;
 mod summary;
