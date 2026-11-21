@@ -16,7 +16,6 @@ return {
 			info = {
 				doc = "Return the open side conversation snapshot, or nil when closed.",
 				expose = "lua",
-				access = "peer",
 				poisoned = "allow",
 			},
 			close = {

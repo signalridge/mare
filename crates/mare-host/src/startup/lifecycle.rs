@@ -38,12 +38,16 @@ impl Host {
     }
 
     pub(crate) async fn new_child(
-        opts: HostOptions,
+        mut opts: HostOptions,
         ceiling: Option<mare_binding::ossandbox::Policy>,
         carried: mare_shared::carry::Carried,
         scope: crate::agent_tree::Scope,
         net_approver: Option<mare_binding::netauth::NetApprover>,
+        child_session_id: String,
     ) -> Result<Arc<Self>> {
+        let mut args = opts.args.as_object().cloned().unwrap_or_default();
+        args.insert("session_id".into(), serde_json::Value::String(child_session_id));
+        opts.args = serde_json::Value::Object(args);
         Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None, Some(carried), Some(scope), net_approver)
             .await
     }
@@ -175,6 +179,11 @@ impl Host {
             mare_shared::profile::mark("packages");
         }
         let kernel = Kernel::new(lua, config.clone())?;
+        if opts.mode == Mode::Child {
+            let id = opts.args.get("session_id").and_then(serde_json::Value::as_str).map(str::to_owned);
+            mare_binding::peers::session_cell(kernel.lua()).set(id.clone());
+            kernel.set_session_identity(id);
+        }
         kernel.install_service_contracts(contracts_table)?;
         // SPEC §3.3: a failed plugin blocks requests only when it is essential, required or
         // from a package ([`PluginFailure::new`]); the others are warnings
@@ -323,7 +332,14 @@ impl Host {
         let id = session_info_for_kernel(&host.kernel)
             .ok()
             .flatten()
-            .and_then(|info| info.get::<Option<String>>("id").ok().flatten());
+            .and_then(|info| info.get::<Option<String>>("id").ok().flatten())
+            .or_else(|| {
+                if opts.mode == Mode::Child {
+                    opts.args.get("session_id").and_then(serde_json::Value::as_str).map(str::to_owned)
+                } else {
+                    None
+                }
+            });
         mare_binding::peers::session_cell(host.lua()).set(id.clone());
         host.kernel.set_session_identity(id);
         host.sync_net_origin();

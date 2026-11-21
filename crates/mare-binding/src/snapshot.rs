@@ -58,9 +58,9 @@ impl Journal {
 #[derive(Clone, Default)]
 pub struct SnapshotJournal(Arc<Mutex<Option<Journal>>>);
 
-/// Call-scoped snapshot target captured on the Lua thread for async/blocking file operations.
+/// Snapshot target captured on the Lua thread for async/blocking file operations.
 #[derive(Clone)]
-pub struct ToolSnapshot {
+pub struct SnapshotCapture {
     journal: SnapshotJournal,
     call: Option<String>,
 }
@@ -148,7 +148,7 @@ impl SnapshotJournal {
     }
 }
 
-impl ToolSnapshot {
+impl SnapshotCapture {
     pub fn capture(&self, path: &Path) {
         self.journal.capture(path, self.call.as_deref());
     }
@@ -227,15 +227,21 @@ fn linked(p: &Path) -> bool {
     }
 }
 
-/// The session's snapshot handle and call id when a tool call is running on this thread and a
-/// journal is configured with an active turn.
-pub fn in_tool(lua: &Lua) -> Option<ToolSnapshot> {
-    let ctx = mare_shared::exec_ctx::current(lua)?;
-    let journal = handle(lua);
-    if !journal.has_turn() {
+/// Capture for an active tool context, or arm an explicitly requested host capture.
+/// The execution context's call id takes precedence over the explicit fallback.
+pub fn capture_context(lua: &Lua, fallback_call: Option<&str>) -> Option<SnapshotCapture> {
+    let ctx = mare_shared::exec_ctx::current(lua);
+    if ctx.is_none() && fallback_call.is_none() {
         return None;
     }
-    Some(ToolSnapshot { journal, call: ctx.get::<Option<String>>("id").ok().flatten() })
+    let journal = handle(lua);
+    if fallback_call.is_none() && !journal.has_turn() {
+        return None;
+    }
+    let call = ctx
+        .and_then(|ctx| ctx.get::<Option<String>>("call_id").ok().flatten())
+        .or_else(|| fallback_call.map(str::to_owned));
+    Some(SnapshotCapture { journal, call })
 }
 
 /// Over the cap: delete the backups of the oldest turns (records stay; restores report them as
@@ -660,6 +666,25 @@ mod tests {
     }
     fn begin(journal: &SnapshotJournal, id: &str) {
         assert!(journal.begin_turn(id.into()).unwrap());
+    }
+
+    #[test]
+    fn explicit_capture_tracks_a_turn_started_before_the_write() {
+        let lua = Lua::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let journal_dir = tmp.path().join("journal");
+        let path = tmp.path().join("file.txt");
+        std::fs::write(&path, "before").unwrap();
+        let journal = handle(&lua);
+        setup(&journal, &journal_dir, DEFAULT_CAP);
+
+        let capture = capture_context(&lua, Some("rpc.fs.write"))
+            .expect("explicit capture remains available before a turn starts");
+        begin(&journal, "turn");
+        capture.capture(&path);
+        let records = read_index(&journal_dir);
+        assert_eq!(records.last().unwrap()["call"], "rpc.fs.write");
+        assert_eq!(records.last().unwrap()["path"], path.to_string_lossy().as_ref());
     }
 
     #[test]

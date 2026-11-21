@@ -172,6 +172,7 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
             steer_rx: args.steer_rx,
             approvals: args.lifecycle.clone(),
             child_id: args.meta.child_id,
+            session_id: args.meta.session_id.clone(),
         }),
     );
     let was_cancelled = cancel_after.is_cancelled();
@@ -225,12 +226,32 @@ struct ChildHostArgs {
     steer_rx: mpsc::Receiver<(String, Option<String>)>,
     approvals: Option<mpsc::UnboundedSender<ChildEvent>>,
     child_id: u64,
+    session_id: String,
 }
 
 async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, super::ChildError> {
     if args.cancel.is_cancelled() {
         return Err(super::ChildError::Cancelled);
     }
+    let mut child_args = serde_json::Map::new();
+    for key in [
+        "agent_label",
+        "persona",
+        "sections",
+        "system",
+        "params",
+        "permission",
+        "permission_ceiling",
+        "approval_policy",
+        "approval_policy_ceilings",
+        "approval_review_required",
+        "required_services",
+    ] {
+        if let Some(value) = args.spec.get(key) {
+            child_args.insert(key.into(), value.clone());
+        }
+    }
+    child_args.insert("no_session".into(), serde_json::Value::Bool(args.transcript.is_none()));
     let startup = Host::new_child(
         HostOptions {
             cwd: args.cwd,
@@ -238,13 +259,14 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
             config: args.config,
             load_init: false,
             project_trusted: false,
-            args: args.spec.clone(),
+            args: serde_json::Value::Object(child_args),
             no_user_plugins: false,
         },
         args.parent_policy,
         args.carried,
         args.scope,
         args.parent_net_approver,
+        args.session_id,
     );
     let host = tokio::select! {
         biased;

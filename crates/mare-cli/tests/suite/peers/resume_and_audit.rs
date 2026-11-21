@@ -403,6 +403,24 @@ fn peer_ui_allow_permits_readonly_and_refuses_mutating_and_lua_only_methods() {
     let _wd = watchdog(s.pid(), 45);
     let mut peer = s.peer();
 
+    // Prefix wildcard `"ui.*"` must NOT grant any `ui.*` operation under exact-name authorization.
+    let denied = peer.call_raw("ui.list_markdown_presenters", json!({}), |_| json!(null));
+    assert_eq!(denied["error"]["data"]["code"], "denied", "`ui.*` must not grant ui methods: {denied}");
+
+    // Switch to exact operation names: read-only peer ops pass, primary-only *_markdown ops stay denied.
+    s.primary.call_raw(
+        "options.set",
+        json!({ "values": { "peer": { "allow": [
+            "ui.list_markdown_presenters",
+            "ui.transform_markdown",
+            "ui.render_markdown",
+            "ui.get_markdown",
+            "ui.cancel_markdown",
+            "ui.delete_markdown"
+        ] } } }),
+        |_| json!(null),
+    );
+
     let presenters = peer.call_raw("ui.list_markdown_presenters", json!({}), |_| json!(null));
     assert!(presenters.get("error").is_none(), "peer ui.list_markdown_presenters should pass: {presenters}");
     assert!(presenters["result"]["data"].is_array(), "{presenters}");
@@ -435,7 +453,7 @@ fn peer_ui_allow_permits_readonly_and_refuses_mutating_and_lua_only_methods() {
 #[cfg(unix)]
 #[test]
 fn peer_session_list_and_primary_session_mutations() {
-    let mut s = session_persisted(json!([]), r#"allow = { "session.*" }"#);
+    let mut s = session_persisted(json!([]), r#"allow = { "session.list" }"#);
     let _wd = watchdog(s.pid(), 45);
     let p_res = s.primary.call_raw("prompt", json!({ "text": "hello-peer", "wait": true }), |_| json!(null));
     assert!(p_res.get("error").is_none(), "{p_res}");
@@ -484,7 +502,7 @@ fn peer_session_list_and_primary_session_mutations() {
 #[cfg(unix)]
 #[test]
 fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
-    let mut s = session_persisted(json!([]), r#"allow = { "session.*" }"#);
+    let mut s = session_persisted(json!([]), r#"allow = { "session.list", "session.get" }"#);
     let _wd = watchdog(s.pid(), 45);
     let p_res = s.primary.call_raw("prompt", json!({ "text": "host-proj", "wait": true }), |_| json!(null));
     assert!(p_res.get("error").is_none(), "{p_res}");

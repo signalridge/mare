@@ -148,11 +148,12 @@ end }"#;
     assert!(!json_path.exists(), "the registration outlived the session");
 }
 
-/// a-step3 #1: sandbox calls belong to the connection that makes them. A peer allowed to reset its
-/// sandbox resets its own, not the primary's: the primary's running cell is still there.
+/// cell calls belong to the connection that makes them; `cells.{start,wait,cancel,reset}` are
+/// `primary`-only even when listed in `peer.allow`, while `cells.list` (`peer`) isolates callers.
 #[test]
 fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
-    let mut s = session(json!([]), r#"allow = { "cells.reset", "cells.list", "cells.wait", "cells.cancel" }"#);
+    let mut s =
+        session(json!([]), r#"allow = { "cells.start", "cells.reset", "cells.list", "cells.wait", "cells.cancel" }"#);
     let _wd = watchdog(s.pid(), 60);
     let st = s.primary.call_raw("status.get", json!({}), |_| json!(null));
     let sid = st["result"]["session"]["session_id"].as_str().expect("session_id").to_owned();
@@ -163,22 +164,24 @@ fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
     );
     assert_eq!(started["result"]["status"], "running", "{started}");
     let mut b = s.peer_with(json!({}));
-    let peer_wait =
-        b.call_raw("cells.wait", json!({ "session_id": sid, "cell_id": "cell-a", "yield_time_ms": 200 }), |_| {
-            json!(null)
-        });
-    assert_eq!(peer_wait["error"]["data"]["code"], "cells.unknown_cell", "{peer_wait}");
-    let peer_cancel = b.call_raw("cells.cancel", json!({ "session_id": sid, "cell_id": "cell-a" }), |_| json!(null));
-    assert_eq!(peer_cancel["error"]["data"]["code"], "cells.unknown_cell", "{peer_cancel}");
-    let reset = b.call_raw("cells.reset", json!({ "session_id": sid }), |_| json!(null));
-    assert!(reset.get("error").is_none(), "{reset}");
+    for (method, params) in [
+        ("cells.start", json!({ "session_id": sid, "code": "return 1" })),
+        ("cells.wait", json!({ "session_id": sid, "cell_id": "cell-a", "yield_time_ms": 200 })),
+        ("cells.cancel", json!({ "session_id": sid, "cell_id": "cell-a" })),
+        ("cells.reset", json!({ "session_id": sid })),
+    ] {
+        let resp = b.call_raw(method, params, |_| json!(null));
+        assert_eq!(resp["error"]["data"]["code"], "denied", "{method} must be primary-only: {resp}");
+    }
+    let peer_listed = b.call_raw("cells.list", json!({ "session_id": sid }), |_| json!(null));
+    assert_eq!(peer_listed["result"]["data"], json!([]), "peer must not see primary's cells: {peer_listed}");
     let listed = s.primary.call_raw("cells.list", json!({ "session_id": sid }), |_| json!(null));
     let cells = listed["result"]["data"].as_array().cloned().unwrap_or_default();
     assert!(
         cells.iter().any(|c| c["cell_id"] == "cell-a" && c["status"] == "running"),
-        "the peer's reset cleared the primary's cell: {listed}"
+        "the primary's cell is still running: {listed}"
     );
-    s.primary.call_raw("cells.cancel", json!({ "cell_id": "cell-a" }), |_| json!(null));
+    s.primary.call_raw("cells.cancel", json!({ "session_id": sid, "cell_id": "cell-a" }), |_| json!(null));
     drop(b);
     s.shutdown();
 }
@@ -411,23 +414,21 @@ fn peer_options_set_cannot_modify_owner_only_authorization_options() {
         ("fallback_models", json!(["x/y"])),
     ] {
         let resp = c.call_raw("options.set", json!({ "values": { key: val } }), |_| json!(null));
-        assert_eq!(err_code(&resp), -32602, "peer must not set `{key}`: {resp}");
+        assert_eq!(err_code(&resp), METHOD_NOT_FOUND, "options.set must be primary-only `{key}`: {resp}");
     }
 
-    // A mixed batch containing an owner-only key must be rejected atomically without applying
-    // non-privileged keys in the same call.
+    // Even a mixed batch or an option like `reduce_motion` cannot be modified via `options.set`
+    // by a peer because `options.set` itself is `primary`-only.
     let before = c.call_raw("options.get", json!({ "keys": ["reduce_motion"] }), |_| json!(null));
     let mixed =
         c.call_raw("options.set", json!({ "values": { "reduce_motion": true, "peer": { "allow": ["*"] } } }), |_| {
             json!(null)
         });
-    assert_eq!(err_code(&mixed), -32602, "mixed batch must be rejected: {mixed}");
+    assert_eq!(err_code(&mixed), METHOD_NOT_FOUND, "mixed batch must be rejected: {mixed}");
+    let peer_opt = c.call_raw("options.set", json!({ "values": { "reduce_motion": true } }), |_| json!(null));
+    assert_eq!(err_code(&peer_opt), METHOD_NOT_FOUND, "peer options.set must be rejected: {peer_opt}");
     let after = c.call_raw("options.get", json!({ "keys": ["reduce_motion"] }), |_| json!(null));
     assert_eq!(after["result"]["reduce_motion"], before["result"]["reduce_motion"], "no partial write");
-
-    // An option declared grantable (`peer = true`) is writable once `options.set` is allowed.
-    let ok = c.call_raw("options.set", json!({ "values": { "reduce_motion": true } }), |_| json!(null));
-    assert!(ok.get("error").is_none(), "non-owner option should succeed: {ok}");
 
     // `peer.allow` was not escalated, so `prompt` is still denied.
     assert_eq!(err_code(&c.call_raw("prompt", json!({ "text": "hi" }), |_| json!(null))), METHOD_NOT_FOUND);

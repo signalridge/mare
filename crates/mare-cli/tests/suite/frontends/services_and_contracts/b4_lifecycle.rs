@@ -274,7 +274,8 @@ fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir_all(home.join("config")).unwrap();
-    std::fs::write(home.join("config/init.lua"), "mare.setup { peer = { allow = { \"agent.*\" } } }\n").unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.setup { peer = { allow = { \"agent.queue_list\" } } }\n")
+        .unwrap();
     let script = root.path().join("faux.json");
     std::fs::write(&script, r#"[{"text":"busy done"}]"#).unwrap();
     let env = BTreeMap::from([

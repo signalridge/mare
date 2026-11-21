@@ -1,3 +1,4 @@
+// exec-ctx: not a tool entry (read helpers split from fs.rs; gated by callers in fs/lua_api.rs and store/attachments.rs)
 //! File reading and binary sniffing helpers for `mare.fs`.
 
 use std::path::Path;
@@ -92,13 +93,6 @@ pub(super) fn resolve_policies(
     cwd: &Path,
 ) -> mlua::Result<Vec<crate::ossandbox::Policy>> {
     let mut out = Vec::new();
-    let use_session = opts.and_then(|o| o.get::<Option<bool>>("session_policy").ok().flatten()).unwrap_or(false);
-    if use_session
-        && mare_shared::exec_ctx::current(lua).is_none()
-        && let Some(pol) = crate::ossandbox::enforce_ceiling(lua, crate::ossandbox::current(lua))
-    {
-        out.push(pol);
-    }
     let Some(opts) = opts else {
         return Ok(out);
     };

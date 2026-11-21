@@ -189,9 +189,14 @@ local function drain_side(st, wait_turn, expected_owner)
 	return true
 end
 
+-- Child sessions use the host-assigned public session id for every initial snapshot.
+local function new_session_id()
+	return (mare.mode == "child" and mare.args and mare.args.session_id) or mare.crypto.uuid()
+end
+
 -- A detached state for a pending load. No live session or agent state is touched.
 local function new_snapshot(st, cwd)
-	local id = mare.crypto.uuid()
+	local id = new_session_id()
 	local target_dir = cwd and mare.store.dir(cwd) or st.dir
 	return {
 		id = id,
@@ -591,6 +596,7 @@ return function(opts)
 		hold = function()
 			return hold(st)
 		end,
+		new_session_id = new_session_id,
 		new_snapshot = function(cwd)
 			return new_snapshot(st, cwd)
 		end,

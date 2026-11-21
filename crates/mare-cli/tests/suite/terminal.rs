@@ -432,7 +432,11 @@ fn rpc_terminal_peer_cannot_operate_other_connections_terminal() {
     let root = tempfile::tempdir().unwrap();
     let cfg_dir = home.path().join("config");
     std::fs::create_dir_all(&cfg_dir).unwrap();
-    std::fs::write(cfg_dir.join("init.lua"), "mare.setup { peer = { allow = { 'terminal.*' } } }\n").unwrap();
+    std::fs::write(
+        cfg_dir.join("init.lua"),
+        "mare.setup { peer = { allow = { 'terminal.list', 'terminal.read', 'terminal.create', 'terminal.send', 'terminal.signal', 'terminal.resize', 'terminal.close' } } }\n",
+    )
+    .unwrap();
 
     let env = std::collections::BTreeMap::from([("MARE_HOME".to_string(), home.path().display().to_string())]);
     let mut primary = crate::common::rpc::RpcClient::spawn(

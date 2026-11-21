@@ -61,31 +61,23 @@ local function contract(prims)
 				{ lua = { fn = "fun(call: table): table?" }, registration = true }
 			),
 			-- decide / epoch / has_voters are the point owner's own check, made inside the operation it
-			-- guards: they run whoever the work is done for (access = "peer", SPEC 5.8.1 part six),
-			-- as Codex's session evaluates its exec policy itself with the requester as data. A
-			-- verdict grants nothing by itself (the owner enforces it), the options only tighten
-			-- (require_explicit_approval), and the methods stay Lua-only (no RPC caller reaches them).
-			-- Registering a voter or rewriter stays closed to a peer's work.
+			-- guards (Lua-only; no RPC caller reaches them). Registering a voter or rewriter stays
+			-- closed to a peer's work unless allowed in-process.
 			decide = method(
 				"run the point's voters over the arguments and fold their votes",
 				{ point = POINT },
 				{ "point", "args", "options" },
-				{ lua = { args = "any[]", options = "{require_explicit_approval?: boolean}?" }, access = "peer" }
+				{ lua = { args = "any[]", options = "{require_explicit_approval?: boolean}?" } }
 			),
-			epoch = method(
-				"the policy epoch: it moves when what a decision would answer may change",
-				nil,
-				nil,
-				{ access = "peer" }
-			),
+			epoch = method("the policy epoch: it moves when what a decision would answer may change"),
 			has_voters = method("whether any voter (or rewriter) takes part in a point", {
 				point = { type = "string" },
-			}, { "point" }, { access = "peer" }),
+			}, { "point" }),
 			rewrite = method(
 				"run the point's rewriters over the call",
 				{ point = REWRITE_POINT },
 				{ "point", "call" },
-				{ lua = { call = "table" }, access = "peer" }
+				{ lua = { call = "table" } }
 			),
 		},
 	}

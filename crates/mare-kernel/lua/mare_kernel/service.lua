@@ -4,8 +4,8 @@
 -- `self.ctx` inside a method is the caller's ctx. The contract is enforced without an outer proxy:
 --
 --   * admission: before publishing, the contract is selected and checked (`prims.contracts.admit`;
---     a missing required method, an undeclared function, no contract, a bad `authorizes` raise, so
---     the plugin's fiber is FAILED);
+--     a missing required method, an undeclared function, or no contract raises, so the plugin's
+--     fiber is FAILED);
 --   * guards: every method the contract declares is replaced on the instance by a wrapper that runs
 --     the method's guard (peer authorization, typed argument / result checks, error values) around
 --     the implementation; the wrapper switches the owner (attribution, not rights) to the provider's

@@ -24,7 +24,7 @@ return {
 			get = {
 				doc = "The current unified agent status.",
 				expose = "both",
-				access = "peer",
+				access = "peer_default",
 				params = object({}),
 				order = {},
 				result = status_snapshot,

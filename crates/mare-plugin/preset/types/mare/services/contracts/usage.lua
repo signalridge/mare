@@ -55,19 +55,16 @@ return {
 			},
 			cost_text = {
 				doc = 'Cost as text: "$0.1234", "subscription, not billed", or both.',
-				access = "peer",
 				params = object({ format = string }),
 				order = { "format" },
 				result = string,
 			},
 			rate_limits = {
 				doc = "Latest subscription quota per provider (the llm/rate-limits event).",
-				access = "peer",
 				result = { type = "object", additionalProperties = rate_limit },
 			},
 			quota_lines = {
 				doc = "Subscription quota as display lines, one per window (/status, the statusline).",
-				access = "peer",
 				result = {
 					type = "array",
 					items = object({ text = string, warning = boolean, gauge = number }, { "text" }),

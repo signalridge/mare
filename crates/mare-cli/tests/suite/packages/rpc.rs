@@ -394,9 +394,12 @@ fn rpc_pkg_peer_access_requires_grant() {
     }
     primary.shutdown_and_wait();
 
-    // Even with wildcard `peer.allow`, mutation methods stay primary-only; only `pkg.list` opens.
-    std::fs::write(cfg.join("init.lua"), "mare.setup { model = 'faux/echo', peer = { allow = { 'pkg.*', '*' } } }\n")
-        .unwrap();
+    // Exact grants open `pkg.list`, while mutation methods (`primary`) stay closed even under `*` or explicit allow.
+    std::fs::write(
+        cfg.join("init.lua"),
+        "mare.setup { model = 'faux/echo', peer = { allow = { 'pkg.list', 'pkg.install', 'pkg.update', 'pkg.remove', '*' } } }\n",
+    )
+    .unwrap();
     let mut granted_primary = RpcClient::spawn(&["--rpc", "--peer", "--no-session"], &env, home.path());
     let _ = granted_primary.call("initialize", json!({ "protocolVersion": "3.0" }));
 

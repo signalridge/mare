@@ -56,7 +56,9 @@ async fn rpc_fs_write_preserves_snapshot_journal() {
             let ws = tempfile::tempdir().unwrap();
             let journal = tempfile::tempdir().unwrap();
             let target = ws.path().join("tracked.txt");
+            let tool_target = ws.path().join("tool-tracked.txt");
             std::fs::write(&target, "before-v1").unwrap();
+            std::fs::write(&tool_target, "tool-before").unwrap();
 
             let host = Host::new(mare_host::HostOptions {
                 cwd: ws.path().to_owned(),
@@ -102,6 +104,27 @@ async fn rpc_fs_write_preserves_snapshot_journal() {
             assert!(wr.get("error").is_none(), "{wr}");
             assert_eq!(std::fs::read_to_string(&target).unwrap(), "after-v2");
 
+            let written: bool = host
+                .lua()
+                .load(
+                    r#"return mare.exec.run({ tool = "snapshot-probe", call_id = "tool-call-1" }, function()
+                        return mare.fs.write("tool-tracked.txt", "tool-after", { capture_snapshot = true })
+                    end)"#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(written);
+            let index = std::fs::read_to_string(journal.path().join("index.jsonl")).unwrap();
+            let records: Vec<J> = index.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            for (path, call) in [(&target, "rpc.fs.write"), (&tool_target, "tool-call-1")] {
+                let entry = records
+                    .iter()
+                    .find(|entry| entry["path"] == path.to_string_lossy().as_ref() && entry.get("before").is_some())
+                    .unwrap_or_else(|| panic!("missing snapshot for {}: {records:?}", path.display()));
+                assert_eq!(entry["call"], call, "snapshot attribution: {entry}");
+            }
+
             let restored: Vec<String> = host
                 .lua()
                 .load(
@@ -114,6 +137,7 @@ async fn rpc_fs_write_preserves_snapshot_journal() {
                 .unwrap();
             assert!(!restored.is_empty(), "snapshot restore did not restore tracked file");
             assert_eq!(std::fs::read_to_string(&target).unwrap(), "before-v1");
+            assert_eq!(std::fs::read_to_string(&tool_target).unwrap(), "tool-before");
 
             drop(cr);
             drop(cw);
@@ -143,7 +167,10 @@ async fn rpc_fs_watch_emits_filtered_changes_and_unwatch_stops_them() {
             })
             .await
             .unwrap();
-            set_lua_sandbox(&host, r#"{ level = "workspace-write", deny_read = { "secret.txt" } }"#);
+            set_lua_sandbox(
+                &host,
+                r#"{ level = "workspace-write", deny_read = { "secret.txt" }, accept_partial = { "fs_deny_read" } }"#,
+            );
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
@@ -210,7 +237,7 @@ async fn rpc_fs_watch_tracks_git_and_dynamic_policy_changes() {
             })
             .await
             .unwrap();
-            set_lua_sandbox(&host, r#"{ level = "workspace-write", deny_read = { ".git/secret", "guarded.txt" } }"#);
+            set_lua_sandbox(&host, r#"{ level = "workspace-write", deny_read = { ".git/secret", "guarded.txt" }, accept_partial = { "fs_deny_read" } }"#);
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
@@ -232,13 +259,13 @@ async fn rpc_fs_watch_tracks_git_and_dynamic_policy_changes() {
             assert!(!paths.iter().any(|p| p.ends_with(".git/secret")), "{paths:?}");
 
             // 2. Relaxing policy reveals guarded.txt on next poll.
-            set_lua_sandbox(&host, r#"{ level = "workspace-write", deny_read = { ".git/secret" } }"#);
+            set_lua_sandbox(&host, r#"{ level = "workspace-write", deny_read = { ".git/secret" }, accept_partial = { "fs_deny_read" } }"#);
             let revealed = next_notification(&mut cr, "fs/changed").await;
             let paths: Vec<&str> = revealed["changedPaths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
             assert!(paths.iter().any(|p| p.ends_with("guarded.txt")), "{paths:?}");
 
             // 3. Tightening policy suppresses subsequent edits to trigger.txt.
-            set_lua_sandbox(&host, r#"{ level = "workspace-write", deny_read = { ".git/secret", "trigger.txt" } }"#);
+            set_lua_sandbox(&host, r#"{ level = "workspace-write", deny_read = { ".git/secret", "trigger.txt" }, accept_partial = { "fs_deny_read" } }"#);
             let removed = next_notification(&mut cr, "fs/changed").await;
             let paths: Vec<&str> = removed["changedPaths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
             assert!(paths.iter().any(|p| p.ends_with("trigger.txt")), "{paths:?}");

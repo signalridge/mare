@@ -17,24 +17,19 @@ fn a_peer_include_or_hook_never_reaches_non_public_events() {
     assert!(sub["error"].is_null(), "{sub}");
     let refused =
         peer.call_raw("hooks.subscribe", json!({ "event": "request/build", "callbacks": ["handle"] }), |_| json!(null));
-    assert_eq!(err_code(&refused), -32602, "{refused}");
-    let accepted =
+    assert_eq!(refused["error"]["data"]["code"], "denied", "{refused}");
+    let refused_pub =
         peer.call_raw("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] }), |_| {
             json!(null)
         });
-    assert!(accepted["error"].is_null(), "{accepted}");
+    assert_eq!(refused_pub["error"]["data"]["code"], "denied", "hooks.subscribe must deny peers: {refused_pub}");
 
     let id = s.primary.request("prompt", json!({ "text": "go", "wait": true }));
     let mut seen = Vec::new();
-    let mut hooked = 0;
     let mut barrier = None;
     loop {
         let m = peer.read();
-        if m["method"] == "callback.call" {
-            assert_eq!(m["params"]["arguments"]["mode"], "emit", "{m}");
-            peer.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": null }));
-            hooked += 1;
-        } else if m["method"] == "event" {
+        if m["method"] == "event" {
             let kind = m["params"]["type"].as_str().unwrap().to_string();
             if kind == "turn/completed" && barrier.is_none() {
                 // every reply waits for the events queued before it: nothing is still in flight
@@ -50,7 +45,6 @@ fn a_peer_include_or_hook_never_reaches_non_public_events() {
     assert_eq!(result["result"]["result"]["text"], "primary done", "{result}");
     assert!(seen.contains(&"turn/started".to_string()) && seen.contains(&"turn/completed".to_string()), "{seen:?}");
     assert!(!seen.iter().any(|k| k == "context/transform"), "a non-public event reached the peer: {seen:?}");
-    assert!(hooked > 0, "the public hook was called");
     drop(peer);
     s.shutdown();
 }
@@ -99,7 +93,7 @@ end }
 fn a_peer_relay_keeps_its_authority_on_every_task_path() {
     let mut s = session_env(
         json!([]),
-        r#"allow = { "relay.*", "llm.set_effort", "llm.logout" }"#,
+        r#"allow = { "relay.run", "llm.set_effort", "llm.logout" }"#,
         false,
         &[],
         &[("relay.lua", RELAY_PLUGIN)],
@@ -166,10 +160,8 @@ fn a_peer_relay_keeps_its_authority_on_every_task_path() {
     s.shutdown();
 }
 
-/// API2b r1: what the session grants is checked again on every delivery. A peer registers a hook
-/// on a public waterfall (`wfprobe/pass`, declared `mode = "waterfall", expose = "both"`); once the
-/// owner withdraws `hooks.subscribe`, the still-registered hook receives nothing; granting again
-/// restores it.
+/// Decision 6: `hooks.subscribe` is `primary`-only and never grantable to peers even when listed
+/// alongside `*` or with `public_events`.
 #[test]
 fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
     let wf_plugin = r#"return {
@@ -199,48 +191,18 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
         end)
     end,
 }"#;
-    let turns = json!([{ "text": "1" }, { "text": "2" }, { "text": "3" }]);
-    let mut s = session_env(turns, r#"allow = { "hooks.subscribe" }"#, false, &[], &[("wfprobe.lua", wf_plugin)]);
-    let _wd = watchdog(s.pid(), 90);
+    let turns = json!([{ "text": "1" }]);
+    let s = session_env(turns, r#"allow = { "*", "hooks.subscribe" }"#, false, &[], &[("wfprobe.lua", wf_plugin)]);
+    let _wd = watchdog(s.pid(), 45);
     let mut peer = s.peer_with(json!({ "callbacks": true }));
     let sub =
         peer.call_raw("hooks.subscribe", json!({ "event": "wfprobe/pass", "callbacks": ["handle"] }), |_| json!(null));
-    assert!(sub["error"].is_null(), "{sub}");
-    // the peer answers every callback.call on its own thread and counts them
-    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = calls.clone();
-    let answering = std::thread::spawn(move || {
-        while let Some(m) = peer.read_optional().unwrap_or(None) {
-            if m["method"] == "callback.call" {
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                peer.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "next": true } }));
-            }
-        }
-    });
-    let turn = |s: &mut Session| {
-        let before = calls.load(std::sync::atomic::Ordering::SeqCst);
-        let r = s.primary.call_raw("prompt", json!({ "text": "go", "wait": true }), |_| json!(null));
-        assert!(r["error"].is_null() && r["result"]["result"]["error"].is_null(), "{r}");
-        calls.load(std::sync::atomic::Ordering::SeqCst) - before
-    };
-    let set = |s: &mut Session, values: Value| {
-        let r = s.primary.call_raw("options.set", json!({ "values": values }), |_| json!(null));
-        assert!(r["error"].is_null(), "{r}");
-    };
-    assert!(turn(&mut s) > 0, "the granted hook is called");
-    set(&mut s, json!({ "peer": { "allow": [] } }));
-    assert_eq!(turn(&mut s), 0, "a hook after hooks.subscribe was withdrawn");
-    set(&mut s, json!({ "peer": { "allow": ["hooks.subscribe"] } }));
-    assert!(turn(&mut s) > 0, "granted again");
+    assert_eq!(sub["error"]["data"]["code"], "denied", "hooks.subscribe must deny peers: {sub}");
+    drop(peer);
     s.shutdown();
-    answering.join().unwrap();
 }
 
-/// CK-2 audit B4 #3: a peer granted `hooks.subscribe` registers a remote voter on a public policy
-/// decision point (`gate/check`, declared `mode = "policy", expose = "both"`). The rpc layer
-/// registers it under its own identity (the peer's grant is checked by the protocol, not by the
-/// policy contract), the peer is asked on the model's tool call, and once the owner withdraws the
-/// grant it is asked no more.
+/// Decision 6: a peer cannot register a remote voter on `gate/check` even when listed in `allow`.
 #[test]
 fn a_granted_peer_registers_a_remote_voter_and_a_withdrawn_grant_stops_it() {
     let gate_plugin = r#"return {
@@ -268,85 +230,30 @@ fn a_granted_peer_registers_a_remote_voter_and_a_withdrawn_grant_stops_it() {
         end)
     end,
 }"#;
-    let call = json!({ "tool_calls": [{ "name": "read", "arguments": { "path": "a.txt" } }] });
-    let turns = json!([call, { "text": "1" }, call, { "text": "2" }]);
-    let mut s = session_env(turns, r#"allow = { "hooks.subscribe" }"#, false, &[], &[("gate.lua", gate_plugin)]);
-    let _wd = watchdog(s.pid(), 90);
+    let turns = json!([{ "text": "1" }]);
+    let s = session_env(turns, r#"allow = { "*", "hooks.subscribe" }"#, false, &[], &[("gate.lua", gate_plugin)]);
+    let _wd = watchdog(s.pid(), 45);
     let mut peer = s.peer_with(json!({ "callbacks": true }));
     let sub =
         peer.call_raw("hooks.subscribe", json!({ "event": "gate/check", "callbacks": ["handle"] }), |_| json!(null));
-    assert!(sub["error"].is_null(), "a granted peer's voter on a public point: {sub}");
-    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = asked.clone();
-    let answering = std::thread::spawn(move || {
-        while let Some(m) = peer.read_optional().unwrap_or(None) {
-            if m["method"] == "callback.call" && m["params"]["arguments"]["event"] == "gate/check" {
-                assert_eq!(m["params"]["arguments"]["mode"], "policy", "{m}");
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                peer.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "value": { "decision": "allow" } } }));
-            }
-        }
-    });
-    let turn = |s: &mut Session| {
-        let before = asked.load(std::sync::atomic::Ordering::SeqCst);
-        let r = s.primary.call_raw("prompt", json!({ "text": "go", "wait": true }), |_| json!(null));
-        assert!(r["error"].is_null() && r["result"]["result"]["error"].is_null(), "{r}");
-        asked.load(std::sync::atomic::Ordering::SeqCst) - before
-    };
-    assert_eq!(turn(&mut s), 1, "the peer's voter is asked on the tool call");
-    let r = s.primary.call_raw("options.set", json!({ "values": { "peer": { "allow": [] } } }), |_| json!(null));
-    assert!(r["error"].is_null(), "{r}");
-    assert_eq!(turn(&mut s), 0, "a voter whose hooks.subscribe was withdrawn is not asked");
+    assert_eq!(sub["error"]["data"]["code"], "denied", "hooks.subscribe must deny peers: {sub}");
+    drop(peer);
     s.shutdown();
-    answering.join().unwrap();
 }
 
-/// The same per-delivery check for a peer's notification (a protocol emit): a registered
-/// `status/changed` hook is told while hooks.subscribe is granted, and nothing once the owner
-/// withdraws it.
+/// Decision 6: a peer cannot subscribe `hooks.subscribe` even on `status/changed` (use
+/// `events.subscribe` for read-only event streaming instead).
 #[test]
 fn a_withdrawn_grant_stops_an_already_registered_peer_notification() {
-    let turns = json!([{ "text": "1" }, { "text": "2" }]);
-    let mut s = session(turns, r#"allow = { "hooks.subscribe" }"#);
-    let _wd = watchdog(s.pid(), 90);
+    let turns = json!([{ "text": "1" }]);
+    let s = session(turns, r#"allow = { "*", "hooks.subscribe" }"#);
+    let _wd = watchdog(s.pid(), 45);
     let mut peer = s.peer_with(json!({ "callbacks": true }));
     let sub = peer
         .call_raw("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] }), |_| json!(null));
-    assert!(sub["error"].is_null(), "{sub}");
-    let notified_until_barrier = |peer: &mut Sock| {
-        let barrier = json!(peer.request("status.get", json!({})));
-        let mut n = 0;
-        loop {
-            let m = peer.read();
-            if m["method"] == "callback.call" {
-                peer.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": null }));
-                n += 1;
-            } else if m.get("id") == Some(&barrier) {
-                return n;
-            }
-        }
-    };
-    let turn = |s: &mut Session, peer: &mut Sock| {
-        let r = s.primary.call_raw("prompt", json!({ "text": "go", "wait": true }), |_| json!(null));
-        assert!(r["error"].is_null() && r["result"]["result"]["error"].is_null(), "{r}");
-        notified_until_barrier(peer)
-    };
-    assert!(turn(&mut s, &mut peer) > 0, "the granted notification is sent");
-    // what the first turn still had in flight is read before the grant changes
-    let _ = notified_until_barrier(&mut peer);
-    let r = s.primary.call_raw("options.set", json!({ "values": { "peer": { "allow": [] } } }), |_| json!(null));
-    assert!(r["error"].is_null(), "{r}");
-    // every notification from the withdrawal on: up to the barrier after the next turn
-    assert_eq!(turn(&mut s, &mut peer), 0, "a notification after hooks.subscribe was withdrawn");
+    assert_eq!(sub["error"]["data"]["code"], "denied", "hooks.subscribe must deny peers: {sub}");
+    drop(peer);
     s.shutdown();
-    // and none later, up to the connection's end: only Ok(0) is the end; a read or parse error fails
-    let mut late = 0;
-    while let Some(m) = peer.read_optional().expect("reading the peer connection") {
-        if m["method"] == "callback.call" {
-            late += 1;
-        }
-    }
-    assert_eq!(late, 0, "a notification after hooks.subscribe was withdrawn, before the session ended");
 }
 
 /// The former local channel's events never leave the process (ck2-interface §14.12 ②, headless
@@ -383,7 +290,7 @@ end }"#;
         let r = s.primary.call_raw("hooks.subscribe", hooks.clone(), |_| json!(null));
         assert_eq!(err_code(&r), -32602, "primary {event}: {r}");
         let r = peer.call_raw("hooks.subscribe", hooks, |_| json!(null));
-        assert_eq!(err_code(&r), -32602, "peer {event}: {r}");
+        assert_eq!(r["error"]["data"]["code"], "denied", "peer {event}: {r}");
     }
     let id = s.primary.request("prompt", json!({ "text": "go", "wait": true }));
     let mut primary_frames = Vec::new();

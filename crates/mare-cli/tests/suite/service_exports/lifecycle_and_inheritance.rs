@@ -98,14 +98,14 @@ async fn a_peer_cannot_reach_undeclared_methods_and_is_refused_before_the_provid
             assert(not called, 'an undeclared method was callable for a peer')
             local get = PROBE.get
             local ok = pcall(get, PROBE)
-            local login = pcall(function() return LLM:login_api_key('openai', 'API key', { key = 'sk-x' }) end)
+            local login = pcall(function() return LLM:logout('openai') end)
             return sok and secret ~= nil, ok, login
         "#).into_function().unwrap();
         let (secret, ok, login): (bool, bool, bool) =
             mare_shared::authority::scope(peer, run.call_async(())).await.unwrap();
         assert!(!secret, "an undeclared method was reachable for a peer");
         assert!(ok, "a declared, granted method still works");
-        assert!(!login, "llm.login_api_key is not in the contract: refused for a peer");
+        assert!(!login, "llm.logout is primary-only: refused for a peer");
         // the contract is the whole surface: host code is refused an undeclared method too
         // (REV-BASE p1), and still reaches a declared one
         exec(
@@ -453,83 +453,34 @@ async fn a_cancelled_registration_export_releases_its_disposer_at_once() {
     .await
 }
 
-/// Every model selection goes through select_model (its contract: authorizes = set_model), so a
-/// replacement provider that overrides set_model but not select_model would leave restoration
-/// and tree navigation unconstrained: such a provider is refused at registration (API2c 8).
+/// A contract declaring deleted `authorizes` or declaring `access` on a Lua-only method is
+/// refused at parse/admission time (A1 access unification: non-remote methods have no access
+/// tier, and `authorizes` is removed).
 #[tokio::test]
-async fn a_replacement_overriding_only_the_public_setter_is_refused() {
-    // The admission rule llm's set_model / select_model rely on (`authorizes`: select_model performs
-    // set_model, and restoration and tree navigation go through it): a provider defining the public
-    // method without any method that performs it is refused. On the cordis tree's single slot there
-    // is no running llm to wrap, so the rule is checked on a service whose contract declares the
-    // same pair (dispatch/services.rs `authorizes`).
+async fn contract_rejects_authorizes_and_non_remote_access() {
     local(async {
         let env = TestEnv::new().await;
-        svc_plugins(&env, &["setter-probe"]);
+        svc_plugins(&env, &["bad-authorizes", "bad-lua-access"]);
         let host = env.host().user_plugins().faux(json!([])).build().await;
         expose(&host);
         svc(&host).await;
-        let refused: String = eval(
+        let (bad_auth, bad_lua): (String, String) = eval(
             &host,
-            r#"local contract = { contract = { methods = {
-                   set_mode = { doc = 'public setter', expose = 'both', params = { type = 'object', properties = {}, additionalProperties = false }, order = {}, result = { type = 'object' } },
+            r#"local auth_c = { contract = { methods = {
+                   set_mode = { doc = 'setter', expose = 'both', params = { type = 'object', properties = {}, additionalProperties = false }, order = {}, result = { type = 'object' } },
                    select_mode = { doc = 'performs set_mode', authorizes = 'set_mode' },
                } } }
-               -- like a replacement wrapping a running provider: select_mode is inherited from a parent class,
-               -- only the public setter is the replacement's own
-               local Base = require('cordis').class('SetterBase', mare.Service)
-               function Base:select_mode() return {} end
-               function Base:set_mode() return {} end
-               local ok, e = pcall(PROVIDE, 'setter-probe', { set_mode = function() return {} end }, contract, Base)
-               return ok and 'accepted' or tostring(e)"#,
-        )
-        .await;
-        assert!(refused.contains("overrides `set_mode` without `select_mode`"), "{refused}");
-        host.shutdown().await;
-    })
-    .await
-}
-
-// an_empty_full_contract_is_not_replaced_by_an_empty_name_only_one went with the provider stack:
-// a second provide while the name is held is refused with already_provided on the single slot
-// (ck2_semantics::a_taken_slot_refuses_a_second_provide_and_nothing_falls_back), and after a
-// withdrawal any contract may be declared again.
-/// The `authorizes` rule by class layer (CK-3 kernel contracts): the class that defines the public
-/// method must define a performer too, or a more derived one must. Refused: the public setter
-/// overridden with no performer anywhere. Admitted: both overridden in the subclass; both inherited
-/// together from the parent.
-#[tokio::test]
-async fn the_authorizes_rule_follows_the_class_that_overrides_the_setter() {
-    local(async {
-        let env = TestEnv::new().await;
-        svc_plugins(&env, &["setter-none", "setter-both", "setter-inherited"]);
-        let host = env.host().user_plugins().faux(json!([])).build().await;
-        expose(&host);
-        svc(&host).await;
-        let (none, both, inherited): (String, String, String) = eval(
-            &host,
-            r#"local contract = { contract = { methods = {
-                   set_mode = { doc = 'public setter', expose = 'both', params = { type = 'object', properties = {}, additionalProperties = false }, order = {}, result = { type = 'object' } },
-                   select_mode = { doc = 'performs set_mode', authorizes = 'set_mode', optional = true },
+               local lua_c = { contract = { methods = {
+                   internal = { doc = 'lua-only', access = 'peer' },
                } } }
-               local function try(name, impl, parent)
-                 local ok, e = pcall(PROVIDE, name, impl, contract, parent)
-                 return ok and 'accepted' or tostring(e)
-               end
-               local Bare = require('cordis').class('SetterBare', mare.Service)
-               function Bare:set_mode() return {} end
-               local Full = require('cordis').class('SetterFull', mare.Service)
-               function Full:set_mode() return {} end
-               function Full:select_mode() return {} end
-               return try('setter-none', { set_mode = function() return {} end }, Bare),
-                 try('setter-both', { set_mode = function() return {} end, select_mode = function() return {} end }, Full),
-                 try('setter-inherited', {}, Full)"#,
+               local ok1, e1 = pcall(PROVIDE, 'bad-authorizes', { set_mode = function() return {} end, select_mode = function() return {} end }, auth_c)
+               local ok2, e2 = pcall(PROVIDE, 'bad-lua-access', { internal = function() return {} end }, lua_c)
+               return (ok1 and 'accepted' or tostring(e1)), (ok2 and 'accepted' or tostring(e2))"#,
         )
         .await;
         host.shutdown().await;
-        assert!(none.contains("overrides `set_mode` without `select_mode`"), "no performer anywhere: {none}");
-        assert_eq!(both, "accepted", "both overridden in the subclass");
-        assert_eq!(inherited, "accepted", "both inherited from the parent");
+        assert!(bad_auth.contains("authorizes") || bad_auth.contains("unknown key"), "authorizes must fail: {bad_auth}");
+        assert!(bad_lua.contains("non-remote") && bad_lua.contains("access"), "non-remote access must fail: {bad_lua}");
     })
     .await
 }

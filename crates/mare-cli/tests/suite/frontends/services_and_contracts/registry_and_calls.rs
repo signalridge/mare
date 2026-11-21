@@ -4,7 +4,6 @@ use super::*;
 fn generic_service_rpc_registration_callbacks_and_owned_lifecycle() {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
 
     enum ServiceReply {
         Result(Value),
@@ -36,7 +35,7 @@ fn generic_service_rpc_registration_callbacks_and_owned_lifecycle() {
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
     std::fs::write(
         home.join("config/init.lua"),
-        "mare.setup { peer = { allow = {\"services.*\",\"registrations.release\",\"rpc-demo.echo\",\"rpc-wide.*\",\"service-register:peer-demo\"} } }\n",
+        "mare.setup { peer = { allow = {\"services.list\",\"registrations.release\",\"rpc-demo.echo\",\"rpc-wide.open\"} } }\n",
     )
     .unwrap();
     std::fs::write(
@@ -323,16 +322,11 @@ end}
             "the direct route applies the grant"
         );
         assert_eq!(peer.call("registrations.release", json!({ "registration_id": first_id }))["result"], json!({}));
-        peer.call("services.register", json!({ "name": "peer-demo", "methods": { "echo": echo } }));
+        let peer_reg = peer.call("services.register", json!({ "name": "peer-demo", "methods": { "echo": echo } }));
+        assert_eq!(peer_reg["error"]["code"], json!(-32601), "services.register must be primary-only: {peer_reg}");
         assert!(
-            client.call("services.list", json!({})).as_array().unwrap().iter().any(|row| row["name"] == "peer-demo")
+            client.call("services.list", json!({})).as_array().unwrap().iter().all(|row| row["name"] != "peer-demo")
         );
-    }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while client.call("services.list", json!({})).as_array().unwrap().iter().any(|row| row["name"] == "peer-demo") {
-        assert!(Instant::now() < deadline, "disconnected provider survived");
-        // sleep-ok: polling interval waiting for disconnected peer's service registration to clear
-        std::thread::sleep(Duration::from_millis(10));
     }
 
     *handler.lock().unwrap() = Box::new(|_, _| ServiceReply::Silent);
@@ -562,7 +556,7 @@ fn contract_methods_session_addressing_and_indirect_peer_authorization() {
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
     std::fs::write(
         home.join("config/init.lua"),
-        r#"mare.setup { peer = { allow = {"llm.list_models", "usage.get", "options.set", "commands.run", "llm.logout", "llm.set_effort", "relay.*"} } }
+        r#"mare.setup { peer = { allow = {"llm.list_models", "usage.get", "options.set", "commands.run", "llm.logout", "llm.set_effort", "relay.logout", "relay.logout_later"} } }
 "#,
     )
     .unwrap();
@@ -631,7 +625,7 @@ end}
     assert_eq!(denied["error"]["data"]["code"], "denied", "{denied}");
 
     let model = peer.call("options.set", json!({ "values": { "model": "faux/echo" } }));
-    assert!(model["error"]["message"].as_str().is_some_and(|m| m.contains("llm.set_model")), "{model}");
+    assert_eq!(model["error"]["code"], json!(-32601), "options.set must be primary-only: {model}");
 
     let ran = peer.call("commands.run", json!({ "line": "/logout openai" }));
     assert!(ran["error"]["message"].as_str().is_some_and(|m| m.contains("not allowed")), "{ran}");
@@ -712,8 +706,7 @@ end}
     );
     assert!(peer_init["error"].is_null(), "{peer_init}");
     let peer_hook = peer.call("hooks.subscribe", hook);
-    assert!(peer_hook["error"].is_null(), "{peer_hook}");
-    assert!(peer_hook["result"]["registration_id"].is_string(), "{peer_hook}");
+    assert_eq!(peer_hook["error"]["data"]["code"], "denied", "hooks.subscribe must deny peers: {peer_hook}");
     let value = client.call("svc-probe.echo", json!({ "text": "hi" }));
     assert_eq!(value["text"], json!("hi"), "{value}");
     let primary_caller = value["caller"].as_str().unwrap().to_string();

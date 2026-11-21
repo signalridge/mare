@@ -23,11 +23,9 @@ return {
 		end
 
 		local function fail_op(op, path, err, kind)
-			local msg = ("%s `%s`: %s"):format(op, path, tostring(err))
-			if
-				kind == "denied"
-				or (type(err) == "string" and (err:find("sandbox:", 1, true) or err:find("blocked by policy", 1, true)))
-			then
+			local detail = tostring(err)
+			local msg = ("%s `%s`: %s"):format(op, path, detail)
+			if kind == "denied" or detail:find("sandbox:", 1, true) or detail:find("blocked by policy", 1, true) then
 				lib.fail("denied", msg)
 			elseif kind == "not_found" then
 				lib.fail("fs.not_found", msg)
@@ -46,7 +44,6 @@ return {
 			end
 			local ok, bytes, err, kind = pcall(fs_read, path, {
 				max_bytes = opts.max_bytes,
-				session_policy = true,
 			})
 			if not ok or bytes == nil then
 				fail_op("fs.read", path, ok and err or bytes, ok and kind or nil)
@@ -67,7 +64,6 @@ return {
 			local ok, written, err, kind = pcall(fs_write, path, bytes, {
 				atomic = opts.atomic == true,
 				create_new = opts.create_new == true,
-				session_policy = true,
 				capture_snapshot = true,
 			})
 			if not ok or not written then
@@ -80,7 +76,6 @@ return {
 			local ok, entries, err, kind = pcall(fs_list, path, {
 				strict = true,
 				filter_denied = true,
-				session_policy = true,
 			})
 			if not ok or entries == nil then
 				fail_op("fs.list", path, ok and err or entries, ok and kind or nil)
@@ -100,7 +95,6 @@ return {
 		function Fs:stat(path)
 			local ok, st, err, kind = pcall(fs_stat, path, {
 				strict = true,
-				session_policy = true,
 			})
 			if not ok or st == nil then
 				fail_op("fs.stat", path, ok and err or st, ok and kind or nil)

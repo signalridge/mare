@@ -20,7 +20,7 @@ fn agent_contract_is_full_and_lists_every_provider_method() {
             assert_eq!(method.access_name(), "primary", "agent.{name} baseline cut must stay primary");
         } else {
             assert!(!method.remote(), "agent.{name} must not be RPC-exposed");
-            assert_eq!(method.access_name(), "peer", "agent.{name} must stay accessible to peers");
+            assert_eq!(method.access_name(), "primary", "agent.{name} must default to primary");
             assert!(!method.typed, "agent.{name} must stay untyped");
         }
     }

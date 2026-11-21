@@ -893,11 +893,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
         "released hooks must not receive callback.call"
     );
 
-    // Disconnecting a peer holding an in-flight `callback.call` on `gate/check` fails closed immediately (no hang).
-    client.events.clear();
-    client.call("events.subscribe", json!({ "include": ["item/completed", "turn/completed"] }));
-    let peer_prompt_req;
-    let disconnect_started;
+    // Peer cannot subscribe `hooks.subscribe` (`access = "primary"`), even with callbacks capability.
     {
         let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
         let p_init = peer.call(
@@ -906,20 +902,32 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
         );
         assert!(p_init["error"].is_null(), "{p_init}");
         let p_sub = peer.call("hooks.subscribe", json!({ "event": "gate/check", "callbacks": ["handle"] }));
-        assert!(p_sub["result"]["registration_id"].is_string(), "{p_sub}");
-        peer_prompt_req = client.request("prompt", json!({ "text": "step 3", "wait": true }));
-        loop {
-            let msg = peer.read();
-            if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
-                assert_eq!(msg["params"]["arguments"]["event"], json!("gate/check"), "{msg}");
-                assert_eq!(msg["params"]["arguments"]["mode"], json!("policy"), "{msg}");
-                break;
-            }
-        }
-        disconnect_started = std::time::Instant::now();
-        // Drop `peer` without replying to `callback.call`.
+        assert_eq!(p_sub["error"]["data"]["code"], "denied", "hooks.subscribe must deny peers: {p_sub}");
     }
-    let res = client.wait(peer_prompt_req).expect("disconnecting voter should fail closed cleanly, not hang");
+    // Primary subscribing to `gate/check` and revoking `capabilities.callbacks` fails closed cleanly (no hang/leak).
+    client.events.clear();
+    client.call("events.subscribe", json!({ "include": ["item/completed", "turn/completed"] }));
+    let gate_reg =
+        client.call("hooks.subscribe", json!({ "event": "gate/check", "callbacks": ["handle"] }))["registration_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    client.on_method = None;
+    let disconnect_started = std::time::Instant::now();
+    let denied_req = client.request("prompt", json!({ "text": "step 3", "wait": true }));
+    loop {
+        let msg = client.read();
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
+            assert_eq!(msg["params"]["registration_id"], json!(gate_reg), "{msg}");
+            assert_eq!(msg["params"]["arguments"]["event"], json!("gate/check"), "{msg}");
+            assert_eq!(msg["params"]["arguments"]["mode"], json!("policy"), "{msg}");
+            // Close the callback channel without replying by revoking `capabilities.callbacks`.
+            break;
+        }
+        client.dispatch(msg);
+    }
+    let _ = client.call("initialize", json!({ "capabilities": { "callbacks": false } }));
+    let res = client.wait(denied_req).expect("revoked voter should fail closed cleanly, not hang");
     assert!(
         disconnect_started.elapsed() < std::time::Duration::from_secs(5),
         "disconnect took {:?}",

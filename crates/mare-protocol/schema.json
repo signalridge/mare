@@ -298,7 +298,7 @@
           "name"
         ]
       },
-      "access": "peer"
+      "access": "primary"
     },
     "registrations.release": {
       "params": {
@@ -507,7 +507,7 @@
           "name"
         ]
       },
-      "access": "peer"
+      "access": "primary"
     },
     "initialize": {
       "params": {
@@ -2036,7 +2036,7 @@
         "description": "Empty object result for side-effect methods with no resource payload (`{}`).",
         "type": "object"
       },
-      "access": "peer"
+      "access": "primary"
     },
     "config.describe": {
       "params": {
@@ -2428,7 +2428,7 @@
           }
         }
       },
-      "access": "peer"
+      "access": "primary"
     },
     "compact": {
       "params": {
@@ -5896,7 +5896,7 @@
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "UiSelectResult",
-        "description": "0-based index/tab, optional action key and filter text, or null index when cancelled",
+        "description": "0-based index/tab, optional action key and filter text, or null index when cancelled/interrupted",
         "type": "object",
         "properties": {
           "index": {
@@ -5923,6 +5923,13 @@
             ]
           },
           "filter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "Dismissal reason when cancelled (`\"cancelled\"` | `\"interrupted\"`)",
             "type": [
               "string",
               "null"
@@ -5969,6 +5976,13 @@
               "null"
             ],
             "default": null
+          },
+          "reason": {
+            "description": "Dismissal reason when cancelled (`\"cancelled\"` | `\"interrupted\"`)",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
@@ -6000,12 +6014,21 @@
         "type": "object",
         "properties": {
           "confirmed": {
-            "type": "boolean"
+            "description": "true/false when answered; null when cancelled or interrupted",
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "reason": {
+            "description": "Dismissal reason when cancelled (`\"cancelled\"` | `\"interrupted\"`)",
+            "type": [
+              "string",
+              "null"
+            ]
           }
-        },
-        "required": [
-          "confirmed"
-        ]
+        }
       }
     },
     "ui.editor": {
@@ -6036,6 +6059,13 @@
               "null"
             ],
             "default": null
+          },
+          "reason": {
+            "description": "Dismissal reason when cancelled (`\"cancelled\"` | `\"interrupted\"`)",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
@@ -6143,6 +6173,12 @@
           "dismissed": {
             "type": [
               "boolean",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
               "null"
             ]
           },

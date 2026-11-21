@@ -182,7 +182,7 @@ return function(D)
 		S.parent_session = nil
 		S.cwd = nil
 		S.created = mare.task.now()
-		S.id = mare.crypto.uuid()
+		S.id = sw.new_session_id()
 		S.generation = mare.crypto.uuid()
 		S.ids = setmetatable({}, { __mode = "k" })
 		-- the file is created on the first write, but its path is fixed now so session events

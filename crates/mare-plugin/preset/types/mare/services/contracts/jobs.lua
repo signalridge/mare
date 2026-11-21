@@ -57,7 +57,7 @@ return {
 			background = {
 				doc = "Mark a job as backgrounded so completion emits a notification.",
 				expose = "both",
-				access = "primary",
+				access = "peer",
 				scope = "session",
 				params = object({ job_id = string }, { "job_id" }),
 				order = { "job_id" },
@@ -67,7 +67,7 @@ return {
 			cancel = {
 				doc = "Request a running job to stop (SIGTERM, then SIGKILL after kill_grace_ms).",
 				expose = "both",
-				access = "primary",
+				access = "peer",
 				scope = "session",
 				params = object({ job_id = string, reason = string, silent = boolean }, { "job_id" }),
 				order = { "job_id", "reason", "..." },

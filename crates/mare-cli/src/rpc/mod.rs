@@ -274,9 +274,16 @@ fn build_rpc_filter(
         event_selected_for_config(&tap_config, &event_log, primary, &filter, name).then_some(true)
     })
 }
+fn matches_event_glob(pat: &str, event: &str) -> bool {
+    match pat.strip_suffix('*') {
+        Some(prefix) => event.starts_with(prefix),
+        None => pat == event,
+    }
+}
+
 impl EventFilter {
     fn wants(&self, event_log: &mare_kernel::EventLog, event: &str) -> bool {
-        let matches = |pat: &String| access::matches_pattern(pat, event);
+        let matches = |pat: &String| matches_event_glob(pat, event);
         !self.exclude.iter().any(matches)
             && match &self.include {
                 Some(include) => include.iter().any(matches),

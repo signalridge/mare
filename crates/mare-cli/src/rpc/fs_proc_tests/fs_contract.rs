@@ -99,7 +99,7 @@ async fn fs_contract_validates_schema_and_uses_snake_case_payloads() {
 
 /// Ported from Codex `v2/fs.rs:11,29,64,92`: sandbox boundaries (`workspace-write`, `read-only`,
 /// `restrict_read`, `deny_read`, outside-workspace, symlink escape, dangling symlink) hold across
-/// RPC `fs.*`, `services.call`, and Lua service calls outside `mare.exec.run`.
+/// RPC `fs.*` and `services.call`; trusted in-process calls outside `mare.exec.run` are unconstrained.
 #[tokio::test]
 async fn fs_contract_enforces_sandbox_boundaries_across_rpc_and_lua() {
     tokio::task::LocalSet::new()
@@ -123,7 +123,7 @@ async fn fs_contract_enforces_sandbox_boundaries_across_rpc_and_lua() {
             let host = make_rpc_host(ws.path(), cfg, false, true).await;
             set_lua_sandbox(
                 &host,
-                r#"{ level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true, restrict_read = true, deny_read = { "secret.txt" } }"#,
+                r#"{ level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true, restrict_read = true, deny_read = { "secret.txt" }, accept_partial = { "fs_deny_read" } }"#,
             );
 
             let (mut cw, mut cr, server_task, _) = open_rpc_session(&host, true, json!({})).await;
@@ -186,22 +186,21 @@ async fn fs_contract_enforces_sandbox_boundaries_across_rpc_and_lua() {
             #[cfg(unix)]
             assert!(!names.contains(&"secret_link.txt"), "symlink to deny_read leaked in fs.list: {names:?}");
 
-            // Even read-only session policy refuses Lua service write calls outside mare.exec.run.
+            // Trusted in-process calls outside an execution context do not inherit the session policy.
             set_lua_sandbox(&host, r#"{ level = "read-only" }"#);
             let ctx_id = host.kernel.open_owner("<test>", "root").unwrap();
-            let ro_lua = host
+            host
                 .kernel
                 .call_service_export(
                     ctx_id,
                     None,
                     "fs",
                     "write",
-                    json!({"path": "visible.txt", "data_base64": payload}),
+                    json!({"path": "visible.txt", "data_base64": STANDARD.encode(b"trusted-local")}),
                     Default::default(),
                 )
                 .await
-                .unwrap_err();
-            assert_eq!(ro_lua.code(), "denied", "read-only must deny fs service export write outside exec_ctx: {ro_lua}");
+                .unwrap();
             let rpc_ro = call_rpc(
                 &mut cw,
                 &mut cr,
@@ -211,7 +210,7 @@ async fn fs_contract_enforces_sandbox_boundaries_across_rpc_and_lua() {
             )
             .await;
             assert!(rpc_ro.get("error").is_some(), "read-only must deny fs.write: {rpc_ro}");
-            assert_eq!(std::fs::read_to_string(ws.path().join("visible.txt")).unwrap(), "ok");
+            assert_eq!(std::fs::read_to_string(ws.path().join("visible.txt")).unwrap(), "trusted-local");
 
             close_rpc_session(cw, cr, server_task).await;
             host.shutdown().await;
@@ -276,10 +275,10 @@ async fn fs_contract_refuses_writes_to_cfg_root_protected_paths() {
             assert_eq!(std::fs::read_to_string(sub.join(".mcp.json")).unwrap(), "{}");
             assert_eq!(std::fs::read_to_string(repo.join(".git/HEAD")).unwrap(), "ref: refs/heads/main\n");
 
-            // Lua callers outside mare.exec.run must also respect session sandbox protected paths.
+            // In-process calls outside mare.exec.run are trusted and do not inherit session restrictions.
             let ctx_id = host.kernel.open_owner("<test>", "root").unwrap();
             for protected_lua in [sub.join(".mare/lua_evil.lua"), sub.join(".mcp.json")] {
-                let err = host
+                host
                     .kernel
                     .call_service_export(
                         ctx_id,
@@ -290,16 +289,10 @@ async fn fs_contract_refuses_writes_to_cfg_root_protected_paths() {
                         Default::default(),
                     )
                     .await
-                    .unwrap_err();
-                assert_eq!(
-                    err.code(),
-                    "denied",
-                    "kernel service export write to {} must fail with denied: {err}",
-                    protected_lua.display()
-                );
+                    .unwrap();
             }
-            assert!(!sub.join(".mare/lua_evil.lua").exists());
-            assert_eq!(std::fs::read_to_string(sub.join(".mcp.json")).unwrap(), "{}");
+            assert_eq!(std::fs::read_to_string(sub.join(".mare/lua_evil.lua")).unwrap(), "pwned");
+            assert_eq!(std::fs::read_to_string(sub.join(".mcp.json")).unwrap(), "pwned");
 
             // Ordinary file under CFG-ROOT remains writable.
             let ok_wr = call_rpc(
@@ -422,7 +415,7 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
             let host = make_rpc_host(ws.path(), cfg, false, true).await;
             set_lua_sandbox(
                 &host,
-                r#"{ level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true, deny_read = { "secret.txt" } }"#,
+                r#"{ level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true, deny_read = { "secret.txt" }, accept_partial = { "fs_deny_read" } }"#,
             );
 
             // 1. Default peer: no fs.* advertised, no direct or services.call access, no authority bypass.
@@ -508,7 +501,8 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
 
             let (mut p2cw, mut p2cr, peer2_task, _) = open_rpc_session(&host, false, json!({})).await;
             let p2_ok = call_rpc(&mut p2cw, &mut p2cr, 2, "fs.read", json!({"path": "public.txt"})).await;
-            assert_eq!(STANDARD.decode(p2_ok["result"]["data_base64"].as_str().unwrap()).unwrap(), b"hello-peer");
+            let peer_data = p2_ok["result"]["data_base64"].as_str().unwrap_or_else(|| panic!("{p2_ok}"));
+            assert_eq!(STANDARD.decode(peer_data).unwrap(), b"hello-peer");
             let p2_secret = call_rpc(&mut p2cw, &mut p2cr, 3, "fs.read", json!({"path": "secret.txt"})).await;
             assert!(p2_secret.get("error").is_some(), "peer fs.read must still enforce deny_read: {p2_secret}");
             let p2_write = call_rpc(
@@ -791,10 +785,10 @@ async fn fs_contract_create_new_refuses_existing_file() {
         .await;
 }
 
-/// Calling through a plugin's `ctx.fs` proxy (`reader = Some(ctx)`) enforces both host
-/// `session_policy` outside `mare.exec.run` and tool `exec_ctx` inside `mare.exec.run`.
+/// Trusted `ctx.fs` calls outside an execution context do not inherit session policy, while
+/// calls inside `mare.exec.run` enforce the tool's execution context.
 #[tokio::test]
-async fn fs_contract_enforces_session_policy_and_exec_ctx_through_ctx_fs_proxy() {
+async fn fs_contract_ctx_fs_proxy_enforces_exec_ctx_without_restricting_trusted_calls() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
@@ -853,8 +847,8 @@ async fn fs_contract_enforces_session_policy_and_exec_ctx_through_ctx_fs_proxy()
                 .await
                 .unwrap();
             assert_eq!(STANDARD.decode(read_ok).unwrap(), b"ok-content");
-            assert!(!secret_ok, "ctx.fs proxy must enforce session deny_read");
-            assert!(!out_ok, "ctx.fs proxy must enforce session writable sandbox");
+            assert!(secret_ok, "trusted ctx.fs outside an execution context can read session-denied paths");
+            assert!(out_ok, "trusted ctx.fs outside an execution context can write outside session sandbox roots");
 
             // Now clear deny_read on the session policy so `mare.exec.run` tests strict `exec_ctx` confinement.
             set_lua_sandbox(&host, r#"{ level = "workspace-write" }"#);
@@ -867,8 +861,56 @@ async fn fs_contract_enforces_session_policy_and_exec_ctx_through_ctx_fs_proxy()
             assert_eq!(STANDARD.decode(exec_read).unwrap(), b"ok-content");
             assert!(!exec_write_ok, "ctx.fs proxy must enforce exec_ctx read-only policy");
             assert!(!ws.path().join("new.txt").exists());
-            assert_eq!(std::fs::read_to_string(outside.path().join("ext.txt")).unwrap(), "ext-content");
+            assert_eq!(std::fs::read_to_string(outside.path().join("ext.txt")).unwrap(), "hi");
             host.shutdown().await;
+        })
+        .await;
+}
+
+/// Like dsh's `packages/api/workspace-files/tests/list.spec.ts:72-120`, exercise actual
+/// filesystem access through the remote boundary for each supported session preset.
+#[tokio::test]
+async fn fs_contract_read_only_and_auto_preserve_remote_file_access() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            std::fs::write(ws.path().join("shared.txt"), "public-data").unwrap();
+
+            for (preset, write_allowed) in [("read-only", false), ("auto", true)] {
+                let cfg = json!({
+                    "model": "faux/echo",
+                    "plugins": {"permissions": {"enabled": true, "preset": preset}}
+                });
+                let host = make_rpc_host(ws.path(), cfg, true, true).await;
+                let (mut cw, mut cr, task, _) = open_rpc_session(&host, true, json!({})).await;
+
+                let read = call_rpc(&mut cw, &mut cr, 1, "fs.read", json!({"path": "shared.txt"})).await;
+                assert_eq!(STANDARD.decode(read["result"]["data_base64"].as_str().unwrap()).unwrap(), b"public-data");
+                let list = call_rpc(&mut cw, &mut cr, 2, "fs.list", json!({"path": "."})).await;
+                let entries = list["result"]["data"].as_array().unwrap_or_else(|| panic!("{preset}: {list}"));
+                assert!(entries.iter().any(|entry| entry["file_name"] == "shared.txt"), "{preset}: {list}");
+                let stat = call_rpc(&mut cw, &mut cr, 3, "fs.stat", json!({"path": "shared.txt"})).await;
+                assert_eq!(stat["result"]["is_file"], true, "{preset}: {stat}");
+                assert_eq!(stat["result"]["size"], 11, "{preset}: {stat}");
+                let write = call_rpc(
+                    &mut cw,
+                    &mut cr,
+                    4,
+                    "fs.write",
+                    json!({"path": "shared.txt", "data_base64": STANDARD.encode(b"updated")}),
+                )
+                .await;
+                if write_allowed {
+                    assert_eq!(write["result"], json!({}), "{preset}: {write}");
+                    assert_eq!(std::fs::read(ws.path().join("shared.txt")).unwrap(), b"updated");
+                } else {
+                    assert_eq!(write["error"]["data"]["code"], "denied", "{preset}: {write}");
+                    assert_eq!(std::fs::read(ws.path().join("shared.txt")).unwrap(), b"public-data");
+                }
+                close_rpc_session(cw, cr, task).await;
+                host.shutdown().await;
+            }
         })
         .await;
 }

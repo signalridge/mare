@@ -1,16 +1,11 @@
-//! Which methods a connection may call: declared per-method in `mare_protocol::schema()`,
-//! defaulting to owner-only (`MethodAccess::Primary`).
+//! Which methods a connection may call: declared per-method in `mare_protocol::schema()` and
+//! service contracts, defaulting to owner-only (`Primary`).
 
 use super::*;
-
-/// Contract operations open to any peer without listing them in `peer.allow` (SPEC §5.11):
-/// read-only unified status (`status.get`).
-pub(super) const PEER_DEFAULT_OPERATIONS: &[&str] = &["status.get"];
 
 /// Public event types any peer may subscribe to via `events.subscribe` without listing
 /// `events.subscribe` in `peer.allow`.
 pub(super) const PEER_DEFAULT_EVENTS: &[&str] = &[proto::event_registry::EVENT_STATUS_CHANGED];
-
 /// Protocol methods that hand work to the agent. The grant of the method is their authorization;
 /// the turn that follows is the agent's own work (its tools go through the sandbox and
 /// approvals), so it does not run in the peer's caller scope.
@@ -34,23 +29,14 @@ pub(super) fn peer_allow_in(cfg: &serde_json::Value) -> Vec<String> {
 }
 
 /// The session's `peer.allow` list, read live from the effective config (a change applies to the
-/// next call). Entries are method names, `prefix*`, or `"events"` for the event stream.
+/// next call). Entries are exact operation names or `"events"` for the event stream (no prefix
+/// wildcards, SPEC §5.8.1 / §5.11).
 pub(super) fn peer_allow(host: &Host) -> Vec<String> {
     peer_allow_in(&host.kernel.config())
 }
 
-pub(super) fn matches_pattern(pat: &str, candidate: &str) -> bool {
-    match pat.strip_suffix('*') {
-        Some(prefix) => candidate.starts_with(prefix),
-        None => pat == candidate,
-    }
-}
-
 pub(super) fn events_stream_allowed_in(primary: bool, cfg: &serde_json::Value) -> bool {
-    primary
-        || peer_allow_in(cfg)
-            .iter()
-            .any(|pat| matches_pattern(pat, "events") || matches_pattern(pat, methods::EVENTS_SUBSCRIBE))
+    primary || peer_allow_in(cfg).iter().any(|entry| entry == "events" || entry == methods::EVENTS_SUBSCRIBE)
 }
 
 pub(super) fn events_stream_allowed(conn: &Conn) -> bool {
@@ -70,8 +56,7 @@ pub(super) fn check_events_subscribe(
     include: Option<&[String]>,
     exclude: &[String],
 ) -> Result<(), proto::RpcError> {
-    let full =
-        conn.is_owner() || peer_allow(&conn.host).iter().any(|pat| matches_pattern(pat, methods::EVENTS_SUBSCRIBE));
+    let full = conn.granted(methods::EVENTS_SUBSCRIBE);
     if full || is_default_peer_events_filter(include, exclude) {
         Ok(())
     } else {
@@ -98,10 +83,10 @@ impl Conn {
             }
     }
 
-    /// Has the session granted `name` to this connection (`peer.allow`)? Only this decides
-    /// a peer's access to a contract operation: protocol defaults never grant a service.
+    /// Has the session granted exact operation `name` to this connection (`peer.allow`)? Only
+    /// exact operation names match (no prefix wildcards).
     pub(super) fn granted(&self, name: &str) -> bool {
-        self.is_owner() || peer_allow(&self.host).iter().any(|pat| matches_pattern(pat, name))
+        self.is_owner() || peer_allow(&self.host).iter().any(|entry| entry == name)
     }
 }
 
@@ -129,8 +114,6 @@ mod tests {
             let spec: mlua::Table = methods_tbl.get(name).unwrap();
             assert_eq!(spec.get::<String>("expose").unwrap(), "both", "{name}");
             assert_eq!(spec.get::<Option<String>>("access").unwrap().as_deref(), None, "{name} must default primary");
-            let op = format!("session.{name}");
-            assert!(!PEER_DEFAULT_OPERATIONS.contains(&op.as_str()), "{op} must not be PEER_DEFAULT_OPERATIONS");
         }
     }
 
@@ -149,6 +132,30 @@ mod tests {
         let transition: mlua::Table = methods.get("transition").unwrap();
         let tr_expose: Option<String> = transition.get("expose").unwrap();
         assert!(matches!(tr_expose.as_deref(), None | Some("lua")), "session.transition must stay expose=lua");
+    }
+
+    #[test]
+    fn primary_only_methods_cannot_be_granted_by_schema() {
+        for method in [
+            methods::SERVICES_REGISTER,
+            methods::PROVIDERS_REGISTER,
+            methods::OPTIONS_SET,
+            methods::STATE_COMPARE_EXCHANGE,
+        ] {
+            assert_eq!(
+                mare_protocol::method_access(method),
+                mare_protocol::MethodAccess::Primary,
+                "{method} must declare access = primary"
+            );
+            assert!(has_method(method), "{method} must be in protocol catalog");
+        }
+    }
+
+    #[test]
+    fn peer_allow_disallows_prefix_wildcards_for_events_stream() {
+        assert!(!events_stream_allowed_in(false, &json!({ "peer": { "allow": ["*", "events*", "status*"] } })));
+        assert!(events_stream_allowed_in(false, &json!({ "peer": { "allow": ["events"] } })));
+        assert!(events_stream_allowed_in(false, &json!({ "peer": { "allow": ["events.subscribe"] } })));
     }
 
     /// Every protocol method root is either reserved (never a service name) or a built-in

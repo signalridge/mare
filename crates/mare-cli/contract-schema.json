@@ -7631,6 +7631,7 @@
       "required": [
         "data"
       ],
+      "title": "mare.WebSearchResult",
       "type": "object"
     }
   }

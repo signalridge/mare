@@ -571,31 +571,6 @@ impl Kernel {
             // ... and a `_`-prefixed method is the provider's own helper (the private-name convention
             // of SPEC 5.8.1), not public surface
             let framework = |key: &str| key.starts_with('_') || matches!(key, "new" | "is" | "constructor");
-            // the depth of the most derived layer defining `key` as a function
-            let depth = |key: &str| {
-                layers.iter().position(|(layer, _)| matches!(layer.raw_get::<Value>(key), Ok(Value::Function(_))))
-            };
-            // a method that performs another's operation (`authorizes`: select_model performs
-            // set_model, and restoration and tree navigation use it) is where a provider puts its
-            // constraint: overriding the public one alone would leave those paths unconstrained.
-            // The layer that defines the public method must define a performer too, or a more
-            // derived one must: one inherited from a parent class does not see the override's
-            // constraint.
-            let mut performers: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
-            for (method, spec) in &contract.methods {
-                if let Some(public) = &spec.authorizes {
-                    performers.entry(public.as_str()).or_default().push(method.as_str());
-                }
-            }
-            for (public, methods) in performers {
-                let Some(at) = depth(public) else { continue };
-                if !methods.iter().any(|method| depth(method).is_some_and(|d| d <= at)) {
-                    let list = methods.join("`, `");
-                    return Err(mlua::Error::runtime(format!(
-                        "service `{name}` overrides `{public}` without `{list}`: every `{public}` goes through them (restoration and tree navigation too), so a constraint belongs there"
-                    )));
-                }
-            }
             // a full contract is the whole public surface: a function it does not declare is
             // either declared (lua/spi) or kept local to the provider (SPEC 5.8.1 part one)
             if contract.full {

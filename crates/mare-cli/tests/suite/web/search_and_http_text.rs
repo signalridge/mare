@@ -623,7 +623,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
         std::fs::create_dir_all(peer_home.join("config/plugins/web-err-probe")).unwrap();
         std::fs::write(
             peer_home.join("config/init.lua"),
-            r#"mare.setup { model = "faux/echo", peer = { allow = { "web.*", "registrations.release" } } }"#,
+            r#"mare.setup { model = "faux/echo", peer = { allow = { "web.register_fetch", "web.register_search", "web.list_providers", "web.fetch", "web.search", "registrations.release" } } }"#,
         )
         .unwrap();
         std::fs::write(
@@ -739,7 +739,7 @@ fn web_rpc_error_limit_timeout_and_disconnect_mapping() {
         home.join("config/init.lua"),
         r#"
 mare.plugin("web-fetch-http", { enabled = false })
-mare.setup { model = "faux/echo", peer = { allow = { "web.*", "registrations.release" } } }
+mare.setup { model = "faux/echo", peer = { allow = { "web.register_fetch", "web.register_search", "web.list_providers", "web.fetch", "web.search", "registrations.release" } } }
 "#,
     )
     .unwrap();

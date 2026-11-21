@@ -480,18 +480,19 @@ async fn sf_default_closed_options_contracts_and_protocol_sweep() {
             assert!(primary_services["error"].is_null(), "{primary_services}");
             let mut owner_ops = Vec::new();
             let mut peer_ops = Vec::new();
+            let mut peer_default_ops = Vec::new();
             for svc in primary_services["result"].as_array().unwrap() {
                 let sname = svc["name"].as_str().unwrap();
                 for (mname, spec) in svc["methods"].as_object().unwrap() {
                     let full = format!("{sname}.{mname}");
-                    if spec["access"].as_str() == Some("peer") {
-                        peer_ops.push(full);
-                    } else {
-                        owner_ops.push(full);
+                    match spec["access"].as_str() {
+                        Some("peer_default") => peer_default_ops.push(full),
+                        Some("peer") => peer_ops.push(full),
+                        _ => owner_ops.push(full),
                     }
                 }
             }
-            assert!(!owner_ops.is_empty() && !peer_ops.is_empty());
+            assert!(!owner_ops.is_empty() && !peer_ops.is_empty() && !peer_default_ops.is_empty());
 
             // 2. Wildcard peer connection (`peer.allow = ["*"]`).
             let (pc, ps) = tokio::io::duplex(65536);
@@ -508,27 +509,43 @@ async fn sf_default_closed_options_contracts_and_protocol_sweep() {
                 .collect();
 
             let mut req_id = 1u64;
-            // Every non-peer option must be refused for wildcard peer.
+            // Every non-peer option fails closed at `options.set` (now MethodAccess::Primary -> METHOD_NOT_FOUND
+            // even under `peer.allow = ["*"]`).
             for key in &owner_only_options {
                 let resp = call_rpc(&mut pcw, &mut pcr, req_id, "options.set", json!({ "values": { key: "x" } })).await;
                 req_id += 1;
-                assert_eq!(resp["error"]["code"], codes::INVALID_PARAMS, "option `{key}` escaped peer check: {resp}");
+                assert_eq!(
+                    resp["error"]["code"],
+                    codes::METHOD_NOT_FOUND,
+                    "option `{key}` escaped primary-only gate: {resp}"
+                );
             }
 
-            // Every owner-only contract op must not appear in peer services.list and must fail with `denied`.
+            // `peer_default` ops (`status.get`) are advertised even under `["*"]`; prefix wildcards
+            // no longer exist so `["*"]` grants NO `peer` contract ops and NO `Peer` protocol methods.
+            for op in &peer_default_ops {
+                assert!(p_methods.contains(op), "peer_default op `{op}` must be advertised");
+            }
+            for op in &peer_ops {
+                assert!(!p_methods.contains(op), "`*` wildcard must not grant peer op `{op}`");
+                let denied = call_rpc(&mut pcw, &mut pcr, req_id, op, json!({})).await;
+                req_id += 1;
+                assert_eq!(
+                    denied["error"]["data"]["code"], "denied",
+                    "wildcard `*` must not grant peer op `{op}`: {denied}"
+                );
+            }
+
+            // Every owner-only contract op must not appear in `p_methods` and must fail with `denied`.
             let peer_services = call_rpc(&mut pcw, &mut pcr, req_id, "services.list", json!({})).await;
             req_id += 1;
-            let listed_peer_ops: std::collections::BTreeSet<String> = peer_services["result"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .flat_map(|svc| {
-                    let sname = svc["name"].as_str().unwrap().to_string();
-                    svc["methods"].as_object().unwrap().keys().map(move |m| format!("{sname}.{m}")).collect::<Vec<_>>()
-                })
-                .collect();
+            assert_eq!(
+                peer_services["error"]["code"],
+                codes::METHOD_NOT_FOUND,
+                "`*` must not grant `services.list` to a peer: {peer_services}"
+            );
             for op in &owner_ops {
-                assert!(!listed_peer_ops.contains(op) && !p_methods.contains(op), "owner op `{op}` advertised");
+                assert!(!p_methods.contains(op), "owner op `{op}` advertised");
                 let denied = call_rpc(&mut pcw, &mut pcr, req_id, op, json!({})).await;
                 req_id += 1;
                 assert_eq!(

@@ -5,10 +5,9 @@
 -- A full contract (SPEC 5.8.1) is `{ doc, methods = { name = spec } }`. Each spec: `doc`,
 -- `params` (JSON Schema, object root), `order` (positional Lua arguments; a trailing "..."
 -- collects the remaining parameters into the final opts table), `result` (JSON Schema),
--- `expose` = lua (default) | spi | both | remote, `access` = primary (default) | peer,
+-- `expose` = lua (default) | spi | both | remote, `access` = primary (default) | peer | peer_default (remote only),
 -- `scope` = host (default) | workspace | session, `registration` (Lua returns a disposer,
--- JSON callers get {registration_id}), `optional`, and for a lua/spi method that performs a
--- public operation `authorizes` (the remote method whose authorization it needs). The kernel
+-- JSON callers get {registration_id}), `optional`. The kernel
 -- derives the Lua proxy guard and the RPC adapter from it. Name-only `{ required, optional }`
 -- lists are the form of domains that have not migrated yet.
 -- Files: schema.lua (shared helpers and types), one file per service with a full contract,

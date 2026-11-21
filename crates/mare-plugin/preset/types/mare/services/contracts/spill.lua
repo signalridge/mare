@@ -38,7 +38,7 @@ return {
 			list_backends = {
 				doc = "Registered spill storage backends, with which one is currently selected.",
 				expose = "both",
-				access = "primary",
+				access = "peer",
 				scope = "host",
 				params = object({}),
 				order = {},
@@ -61,7 +61,7 @@ return {
 			read = {
 				doc = 'Read a UTF-8 text page (default) or base64 byte page (`encoding = "base64"`) from a session-owned spill object.',
 				expose = "both",
-				access = "primary",
+				access = "peer",
 				scope = "session",
 				params = object({
 					spill_id = string,

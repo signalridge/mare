@@ -167,7 +167,7 @@ return function(D)
 				end
 				named_by_fork = true
 			end
-		elseif args.session_id and not err and not fork then
+		elseif mare.mode ~= "child" and args.session_id and not err and not fork then
 			local ok, ierr = use_id(args.session_id)
 			if not ok then
 				err = ierr
