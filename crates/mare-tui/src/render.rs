@@ -6,6 +6,9 @@ use super::style::*;
 use super::{diff, frame, highlight, markdown};
 use mare_shared::ui::Node;
 
+// Keep in sync with the Lua-node limit in mare-binding/src/ui_node.rs.
+const MAX_GAP_LINES: usize = 1_000;
+
 /// The animation frame that means "no motion" (`mare.o.reduce_motion`, SPEC §6.5): spinners draw
 /// a static marker instead of cycling.
 pub const STATIC_FRAME: usize = usize::MAX;
@@ -80,7 +83,7 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
                 })
                 .collect()
         }
-        Node::Gap(n) => vec![Line::empty(); *n],
+        Node::Gap(n) => vec![Line::empty(); (*n).min(MAX_GAP_LINES)],
         Node::Image { image_id, resource, fallback, path, bytes, max_rows, max_cols } => {
             let src = match (resource, path, bytes) {
                 (Some(resource), _, _) => super::image::Source::Resource(resource.clone()),
@@ -421,6 +424,31 @@ pub fn split_line(line: &Line) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_rendering_keeps_small_counts_and_caps_oversized_counts() {
+        let theme = Theme::default();
+        for count in [0, 1, 999, 1_000] {
+            assert_eq!(render_node(&Node::Gap(count), 40, &theme, 0).len(), count);
+        }
+        assert_eq!(render_node(&Node::Gap(1_001), 40, &theme, 0).len(), 1_000);
+        assert_eq!(render_node(&Node::Gap(usize::MAX), 40, &theme, 0).len(), 1_000);
+    }
+
+    #[test]
+    fn large_list_height_materializes_only_existing_items() {
+        let theme = Theme::default();
+        let list = Node::List { items: vec![Line::raw("one")], selected: Some(0), focused: true, height: usize::MAX };
+        assert_eq!(render_node(&list, 40, &theme, 0).len(), 1);
+        let block = Node::Block {
+            title: Vec::new(),
+            footer: None,
+            border_style: "MareBorder".into(),
+            border: None,
+            child: Box::new(list),
+        };
+        assert_eq!(render_node(&block, 40, &theme, 0).len(), 3);
+    }
 
     #[test]
     fn a_clipped_preview_counts_its_hidden_lines_in_the_right_number() {

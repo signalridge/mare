@@ -7,6 +7,9 @@ use mlua::{Table, Value};
 use mare_shared::style::{Color, Line, Span, Style, Theme};
 use mare_shared::ui::Node;
 
+// Keep in sync with the renderer's defensive limit in mare-tui/src/render.rs.
+const MAX_GAP_LINES: usize = 1_000;
+
 // ----------------------------------------------------------------------
 // Lua → Node conversion
 // ----------------------------------------------------------------------
@@ -208,7 +211,13 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             };
             Node::Indent { first, rest, child: Box::new(node_from(theme, t.get("child")?)?) }
         }
-        "gap" => Node::Gap(t.get::<Option<usize>>("n")?.unwrap_or(1)),
+        "gap" => {
+            let n = t.get::<Option<usize>>("n")?.unwrap_or(1);
+            if n > MAX_GAP_LINES {
+                return Err(mlua::Error::runtime(format!("ui gap.n exceeds {MAX_GAP_LINES} lines")));
+            }
+            Node::Gap(n)
+        }
         "image" => {
             if t.get::<Option<Table>>("resource")?.is_some() && (t.contains_key("bytes")? || t.contains_key("path")?) {
                 return Err(mlua::Error::external("image resource cannot retain inline bytes or path"));
@@ -304,6 +313,37 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
 #[cfg(test)]
 mod presentation_tests {
     use super::*;
+
+    #[test]
+    fn gap_nodes_preserve_small_values_and_reject_oversized_counts() {
+        let lua = mlua::Lua::new();
+        let theme = Theme::default();
+        let gap = lua.create_table().unwrap();
+        gap.set("type", "gap").unwrap();
+        assert!(matches!(node_from(&theme, Value::Table(gap.clone())).unwrap(), Node::Gap(1)));
+        gap.set("n", 0).unwrap();
+        assert!(matches!(node_from(&theme, Value::Table(gap.clone())).unwrap(), Node::Gap(0)));
+        gap.set("n", 1_000).unwrap();
+        assert!(matches!(node_from(&theme, Value::Table(gap.clone())).unwrap(), Node::Gap(1_000)));
+        gap.set("n", 1_001).unwrap();
+        let error = node_from(&theme, Value::Table(gap.clone())).unwrap_err().to_string();
+        assert!(error.contains("gap") && error.contains("1000"), "{error}");
+        gap.set("n", -1).unwrap();
+        assert!(node_from(&theme, Value::Table(gap)).is_err());
+    }
+
+    #[test]
+    fn list_height_rejects_negative_values_but_accepts_large_windows() {
+        let lua = mlua::Lua::new();
+        let theme = Theme::default();
+        let list = lua.create_table().unwrap();
+        list.set("type", "list").unwrap();
+        list.set("height", -1).unwrap();
+        assert!(node_from(&theme, Value::Table(list.clone())).is_err());
+        list.set("height", 1_000_000_000).unwrap();
+        assert!(matches!(node_from(&theme, Value::Table(list)).unwrap(), Node::List { height: 1_000_000_000, .. }));
+    }
+
     #[test]
     fn presentation_offsets_are_validated_and_binary_images_remain_bytes() {
         let lua = mlua::Lua::new();

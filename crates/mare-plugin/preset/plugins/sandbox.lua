@@ -122,7 +122,7 @@ return {
 			args.on_yield = runtime_options.on_yield
 			if not args.on_notify then
 				local channel = runtime_options.output_channel or options.output_channel
-				if not channel and require("mare_lib").callable(ctx.tools.output_channel) then
+				if not channel and lib.callable(ctx.tools.output_channel) then
 					channel = ctx.tools:output_channel()
 				end
 				args.on_notify = function(block)

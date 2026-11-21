@@ -18,6 +18,37 @@ fn setup_ui() -> (Lua, std::sync::Arc<UiShared>, tokio::sync::mpsc::UnboundedRec
 }
 
 #[test]
+fn oversized_gap_is_rejected_by_ui_node_entry_points() {
+    let (lua, _shared, mut rx) = setup_ui();
+    lua.load(
+        r#"
+        local ui = mare.ui
+        assert(ui.validate_node({ type = "gap" }))
+        assert(ui.validate_node({ type = "gap", n = 0 }))
+        assert(ui.validate_node({ type = "gap", n = 1000 }))
+        local gap = { type = "gap", n = 1001 }
+        local function rejected(fn)
+            local ok, err = pcall(fn)
+            assert(not ok and tostring(err):find("gap", 1, true), tostring(err))
+        end
+        rejected(function() ui.validate_node(gap) end)
+        for _, n in ipairs({ -1, 0.5, math.huge, math.maxinteger }) do
+            assert(not pcall(ui.validate_node, { type = "gap", n = n }))
+        end
+        rejected(function() ui.validate_node({ type = "lines", items = { gap } }) end)
+        rejected(function() ui.push("assistant", { node = gap }) end)
+        rejected(function() ui.update(1, { expanded = gap }) end)
+        rejected(function() ui.set_widget("gap", nil, gap) end)
+        rejected(function() ui.set_status("gap", nil, gap) end)
+        rejected(function() ui.print(gap) end)
+        "#,
+    )
+    .exec()
+    .unwrap();
+    assert!(rx.try_recv().is_err(), "rejected nodes must not enqueue UI commands");
+}
+
+#[test]
 fn surface_queries_blocks_widgets_status_overlay_and_transcript() {
     let (lua, shared, mut rx) = setup_ui();
     lua.load(
