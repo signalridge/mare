@@ -237,7 +237,7 @@ pub fn temp_sibling(path: &std::path::Path) -> std::path::PathBuf {
     dir.join(format!(".{name}.{:016x}.tmp", h.finish()))
 }
 
-/// File permissions for [`write_atomic`] / [`write_atomic_checked`].
+/// File permissions for atomic writes.
 /// No implicit platform default: callers must declare whether the file is private or shared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteMode {
@@ -277,6 +277,22 @@ pub fn write_atomic_checked(
     mode: WriteMode,
     before_publish: impl FnOnce() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    write_atomic_impl(path, bytes, mode, true, before_publish)
+}
+
+/// Atomically publish a rebuildable cache entry without syncing the file or directory.
+/// The same private creation and cleanup rules as [`write_atomic`] still apply.
+pub fn write_atomic_cache(path: &std::path::Path, bytes: &[u8], mode: WriteMode) -> std::io::Result<()> {
+    write_atomic_impl(path, bytes, mode, false, || Ok(()))
+}
+
+fn write_atomic_impl(
+    path: &std::path::Path,
+    bytes: &[u8],
+    mode: WriteMode,
+    durable: bool,
+    before_publish: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write;
     let mut attempt = 0;
     let (tmp, mut f) = loop {
@@ -309,10 +325,12 @@ pub fn write_atomic_checked(
             f.set_permissions(std::fs::Permissions::from_mode(mode.unix_mode()))?;
         }
         f.write_all(bytes)?;
-        f.sync_all()?;
+        if durable {
+            f.sync_all()?;
+        }
         drop(f);
         before_publish()?;
-        replace_durable(&tmp, path)
+        if durable { replace_durable(&tmp, path) } else { rename_retry(&tmp, path) }
     })();
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -454,6 +472,88 @@ mod tests {
             .collect();
         for w in writers {
             w.join().unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(reader.join().unwrap() > 0);
+        assert!(temps(d.path()).is_empty());
+    }
+
+    #[test]
+    fn cache_write_uses_private_sibling_and_cleans_up_on_failure() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("cache");
+        #[cfg(windows)]
+        crate::private::testing::open_to_everyone(d.path());
+        write_atomic_impl(&p, b"one", WriteMode::Private, false, || {
+            let names = temps(d.path());
+            assert_eq!(names.len(), 1);
+            assert!(names[0].starts_with(".cache."));
+            let tmp = d.path().join(&names[0]);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+            #[cfg(windows)]
+            assert_eq!(crate::private::check(&tmp), Ok(()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"one");
+        write_atomic_cache(&p, b"two", WriteMode::Private).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        #[cfg(windows)]
+        assert_eq!(crate::private::check(&p), Ok(()));
+        let occupied = d.path().join("directory");
+        std::fs::create_dir_all(occupied.join("inner")).unwrap();
+        assert!(write_atomic_cache(&occupied, b"x", WriteMode::Private).is_err());
+        assert!(occupied.join("inner").is_dir());
+        assert!(temps(d.path()).is_empty());
+    }
+
+    #[test]
+    fn concurrent_cache_publications_are_never_torn() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("cache");
+        write_atomic_cache(&p, &vec![b'a'; 64 * 1024], WriteMode::Private).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(5));
+        let reader = {
+            let (p, stop, barrier) = (p.clone(), stop.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                let mut reads = 0;
+                barrier.wait();
+                loop {
+                    if let Ok(data) = std::fs::read(&p) {
+                        assert_eq!(data.len(), 64 * 1024);
+                        assert!(data.iter().all(|&byte| byte == data[0]), "torn cache publication");
+                        reads += 1;
+                    }
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                }
+                reads
+            })
+        };
+        let writers: Vec<_> = (0..4u8)
+            .map(|i| {
+                let (p, barrier) = (p.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for _ in 0..10 {
+                        write_atomic_cache(&p, &vec![b'b' + i; 64 * 1024], WriteMode::Private).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(reader.join().unwrap() > 0);

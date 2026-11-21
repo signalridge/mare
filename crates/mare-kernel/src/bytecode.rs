@@ -8,6 +8,15 @@ use mlua::Lua;
 /// Compile a Lua file through the bytecode cache (Neovim `vim.loader` style): entries live in
 /// ~/.cache/mare/luac keyed by path and are valid for the same mtime + size + mare version.
 pub fn compile_cached(lua: &Lua, path: &std::path::Path, chunk_name: &str) -> anyhow::Result<Vec<u8>> {
+    compile_cached_at(lua, path, chunk_name, &luac_dir())
+}
+
+fn compile_cached_at(
+    lua: &Lua,
+    path: &std::path::Path,
+    chunk_name: &str,
+    directory: &std::path::Path,
+) -> anyhow::Result<Vec<u8>> {
     mare_shared::exec_ctx::check_process_path(lua, "read", &path.to_string_lossy())?;
     if mare_shared::exec_ctx::current(lua).is_some() {
         // The cache is host-owned and may be outside the tool's policy. Do not inspect or
@@ -17,20 +26,26 @@ pub fn compile_cached(lua: &Lua, path: &std::path::Path, chunk_name: &str) -> an
         return Ok(f.dump(false));
     }
     let meta = std::fs::metadata(path)?;
-    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-    let stamp = format!(
-        "mare-luac {} {} {} {}\n",
-        env!("CARGO_PKG_VERSION"),
-        mtime.map(|d| d.as_nanos()).unwrap_or(0),
-        meta.len(),
-        path.to_string_lossy()
-    );
-    let cache = luac_dir().join(format!("{:016x}.luac", fnv(path.to_string_lossy().as_bytes())));
-    if let Ok(data) = std::fs::read(&cache)
-        && data.starts_with(stamp.as_bytes())
-    {
-        return Ok(data[stamp.len()..].to_vec());
-    }
+    let mtime = modified_nanos(&meta);
+    let source = path.to_string_lossy();
+    let cache = directory.join(format!("{:016x}.luac", fnv(source.as_bytes())));
+    let may_write = match std::fs::read(&cache) {
+        Ok(data) => {
+            if let Some(entry) = parse_entry(&data)
+                && entry.source == source
+                && entry.mtime == mtime
+                && entry.source_size == meta.len()
+            {
+                return Ok(entry.code.to_vec());
+            }
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            tracing::warn!(path = %cache.display(), error = %e, "cannot read Lua bytecode cache; compiling source");
+            false
+        }
+    };
     let src = std::fs::read_to_string(path)?;
     let f = lua
         .load(&src)
@@ -39,13 +54,68 @@ pub fn compile_cached(lua: &Lua, path: &std::path::Path, chunk_name: &str) -> an
         .into_function()
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let code = f.dump(false);
-    if let Some(d) = cache.parent() {
-        let _ = std::fs::create_dir_all(d);
-        let mut out = stamp.into_bytes();
+    if may_write
+        && let Some(d) = cache.parent()
+        && std::fs::create_dir_all(d).is_ok()
+    {
+        let mut out = format!(
+            "{CACHE_MAGIC} {} {} {mtime} {} {} {} {:016x}\n",
+            env!("CARGO_PKG_VERSION"),
+            lua_version(),
+            meta.len(),
+            source.len(),
+            code.len(),
+            fnv(&code),
+        )
+        .into_bytes();
+        out.extend_from_slice(source.as_bytes());
         out.extend_from_slice(&code);
-        let _ = mare_shared::paths::write_atomic(&cache, &out, mare_shared::paths::WriteMode::Private);
+        let _ = mare_shared::paths::write_atomic_cache(&cache, &out, mare_shared::paths::WriteMode::Private);
     }
     Ok(code)
+}
+
+const CACHE_MAGIC: &str = "mare-luac-v1";
+
+fn lua_version() -> u32 {
+    // SAFETY: Lua 5.5's lua_version ignores its state argument, including a null pointer.
+    unsafe { mlua::ffi::lua_version(std::ptr::null_mut()) as u32 }
+}
+
+fn modified_nanos(meta: &std::fs::Metadata) -> u128 {
+    meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
+}
+
+struct CacheEntry<'a> {
+    source: &'a str,
+    mtime: u128,
+    source_size: u64,
+    code: &'a [u8],
+}
+
+fn parse_entry(data: &[u8]) -> Option<CacheEntry<'_>> {
+    let header_end = data.iter().position(|&b| b == b'\n')?;
+    let mut fields = std::str::from_utf8(&data[..header_end]).ok()?.split(' ');
+    if fields.next()? != CACHE_MAGIC || fields.next()? != env!("CARGO_PKG_VERSION") {
+        return None;
+    }
+    if fields.next()?.parse::<u32>().ok()? != lua_version() {
+        return None;
+    }
+    let mtime = fields.next()?.parse().ok()?;
+    let source_size = fields.next()?.parse().ok()?;
+    let source_len: usize = fields.next()?.parse().ok()?;
+    let code_len: usize = fields.next()?.parse().ok()?;
+    let checksum = u64::from_str_radix(fields.next()?, 16).ok()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    let payload = &data[header_end + 1..];
+    let (source, code) = payload.split_at_checked(source_len)?;
+    if code.len() != code_len || !code.starts_with(mlua::ffi::LUA_SIGNATURE) || fnv(code) != checksum {
+        return None;
+    }
+    Some(CacheEntry { source: std::str::from_utf8(source).ok()?, mtime, source_size, code })
 }
 
 fn luac_dir() -> PathBuf {
@@ -77,7 +147,6 @@ pub fn loader_prune() -> usize {
 }
 
 fn loader_prune_at(directory: &std::path::Path) -> usize {
-    use std::io::BufRead;
     let mut n = 0;
     for e in std::fs::read_dir(directory).into_iter().flatten().flatten() {
         let p = e.path();
@@ -100,25 +169,25 @@ fn loader_prune_at(directory: &std::path::Path) -> usize {
             }
             continue;
         }
-        let mut line = String::new();
-        let ok =
-            std::fs::File::open(&p).ok().and_then(|f| std::io::BufReader::new(f).read_line(&mut line).ok()).is_some();
-        let fresh = ok && {
-            let mut it = line.trim_end_matches('\n').splitn(5, ' ');
-            let (magic, ver, mtime, len, src) = (it.next(), it.next(), it.next(), it.next(), it.next());
-            magic == Some("mare-luac")
-                && ver == Some(env!("CARGO_PKG_VERSION"))
-                && src.is_some_and(|src| {
-                    std::fs::metadata(src).is_ok_and(|m| {
-                        let mt = m
-                            .modified()
-                            .ok()
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_nanos())
-                            .unwrap_or(0);
-                        Some(mt.to_string().as_str()) == mtime && Some(m.len().to_string().as_str()) == len
-                    })
-                })
+        let data = match std::fs::read(&p) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                tracing::warn!(path = %p.display(), error = %e, "cannot read Lua bytecode cache while pruning");
+                continue;
+            }
+        };
+        let fresh = if let Some(entry) = parse_entry(&data) {
+            match std::fs::metadata(entry.source) {
+                Ok(meta) => modified_nanos(&meta) == entry.mtime && meta.len() == entry.source_size,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => {
+                    tracing::warn!(path = %entry.source, error = %e, "cannot inspect Lua source while pruning cache");
+                    continue;
+                }
+            }
+        } else {
+            false
         };
         if !fresh && std::fs::remove_file(&p).is_ok() {
             n += 1;
@@ -155,4 +224,201 @@ fn fnv(b: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let path = mare_shared::paths::temp_sibling(&std::env::temp_dir().join("mare-bytecode-test"));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn truncated_cache_body_is_recompiled_from_source() {
+        let dir = TestDir::new();
+        let cache_dir = dir.path().join("cache/luac");
+        let source = dir.path().join("source.lua");
+        std::fs::write(&source, "return 42\n").unwrap();
+        let lua = Lua::new();
+        let original = compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
+        let cache = cache_dir.join(format!("{:016x}.luac", fnv(source.to_string_lossy().as_bytes())));
+        let entry = std::fs::read(&cache).unwrap();
+        let body_start = entry.len() - original.len();
+        std::fs::write(&cache, &entry[..body_start]).unwrap();
+
+        let recovered = compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
+        assert_eq!(recovered, original, "a truncated cache must be rebuilt from Lua source");
+        assert_eq!(lua.load(&recovered).eval::<i64>().unwrap(), 42);
+        assert!(std::fs::metadata(cache).unwrap().len() > body_start as u64);
+    }
+
+    #[test]
+    fn corrupted_cache_body_is_recompiled_from_source() {
+        let dir = TestDir::new();
+        let cache_dir = dir.path().join("cache/luac");
+        let source = dir.path().join("source.lua");
+        std::fs::write(&source, "return 42\n").unwrap();
+        let lua = Lua::new();
+        let original = compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
+        let cache = cache_dir.join(format!("{:016x}.luac", fnv(source.to_string_lossy().as_bytes())));
+        let mut entry = std::fs::read(&cache).unwrap();
+        let last = entry.len() - 1;
+        entry[last] ^= 1;
+        std::fs::write(&cache, entry).unwrap();
+
+        let recovered = compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
+        assert_eq!(recovered, original, "a flipped byte must not be returned as valid bytecode");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_cache_is_not_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::new();
+        let cache_dir = dir.path().join("cache/luac");
+        let source = dir.path().join("source.lua");
+        std::fs::write(&source, "return 42\n").unwrap();
+        let lua = Lua::new();
+        let original = compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
+        let cache = cache_dir.join(format!("{:016x}.luac", fnv(source.to_string_lossy().as_bytes())));
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(std::fs::read(&cache).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+
+        let recovered = compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
+        assert_eq!(recovered, original);
+        assert_eq!(std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777, 0);
+    }
+
+    #[test]
+    fn wrong_length_and_legacy_header_are_rebuilt() {
+        let dir = TestDir::new();
+        let cache_dir = dir.path().join("cache/luac");
+        let source = dir.path().join("source.lua");
+        std::fs::write(&source, "return 42\n").unwrap();
+        let lua = Lua::new();
+        let original = compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
+        let cache = cache_dir.join(format!("{:016x}.luac", fnv(source.to_string_lossy().as_bytes())));
+        let valid = std::fs::read(&cache).unwrap();
+        let end = valid.iter().position(|&b| b == b'\n').unwrap();
+        let header = std::str::from_utf8(&valid[..end]).unwrap();
+        let alter_field = |index, replacement| {
+            let mut fields: Vec<_> = header.split(' ').collect();
+            fields[index] = replacement;
+            let mut entry = fields.join(" ").into_bytes();
+            entry.push(b'\n');
+            entry.extend_from_slice(&valid[end + 1..]);
+            entry
+        };
+        let wrong_length = alter_field(6, "1");
+        let wrong_runtime = alter_field(2, "0");
+        let source_meta = std::fs::metadata(&source).unwrap();
+        let mut old_format = format!(
+            "mare-luac {} {} {} {}\n",
+            env!("CARGO_PKG_VERSION"),
+            modified_nanos(&source_meta),
+            source_meta.len(),
+            source.display()
+        )
+        .into_bytes();
+        old_format.extend_from_slice(&original);
+
+        for invalid in [&wrong_length, &wrong_runtime, &old_format] {
+            std::fs::write(&cache, invalid).unwrap();
+            assert_eq!(compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap(), original);
+            assert_eq!(std::fs::read(&cache).unwrap(), valid, "invalid entry was not replaced");
+        }
+    }
+
+    #[test]
+    fn cache_hit_and_source_mtime_and_size_changes() {
+        let dir = TestDir::new();
+        let cache_dir = dir.path().join("cache/luac");
+        let source = dir.path().join("source with space.lua");
+        std::fs::write(&source, "return 42\n").unwrap();
+        let lua = Lua::new();
+        let original = compile_cached_at(&lua, &source, "@first.lua", &cache_dir).unwrap();
+        let direct = lua.load("return 42\n").set_name("@second.lua").into_function().unwrap().dump(false);
+        assert_ne!(original, direct, "chunk names distinguish compiling from a cache hit");
+        assert_eq!(compile_cached_at(&lua, &source, "@second.lua", &cache_dir).unwrap(), original);
+
+        let modified = std::fs::metadata(&source).unwrap().modified().unwrap() + std::time::Duration::from_secs(10);
+        std::fs::write(&source, "return 43\n").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        let changed = compile_cached_at(&lua, &source, "@first.lua", &cache_dir).unwrap();
+        assert_eq!(lua.load(&changed).eval::<i64>().unwrap(), 43);
+
+        std::fs::write(&source, "return 444\n").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        let resized = compile_cached_at(&lua, &source, "@first.lua", &cache_dir).unwrap();
+        assert_eq!(lua.load(&resized).eval::<i64>().unwrap(), 444);
+    }
+
+    #[test]
+    fn prune_keeps_current_entries_and_removes_invalid_and_old_formats() {
+        let dir = TestDir::new();
+        let cache_dir = dir.path().join("cache/luac");
+        let source = dir.path().join("source.lua");
+        std::fs::write(&source, "return 42\n").unwrap();
+        let lua = Lua::new();
+        compile_cached_at(&lua, &source, "@source.lua", &cache_dir).unwrap();
+        let cache = cache_dir.join(format!("{:016x}.luac", fnv(source.to_string_lossy().as_bytes())));
+        let invalid = cache_dir.join("invalid.luac");
+        let old = cache_dir.join("old.luac");
+        let mut truncated = std::fs::read(&cache).unwrap();
+        truncated.pop();
+        std::fs::write(&invalid, truncated).unwrap();
+        std::fs::write(&old, b"mare-luac 0.1.0 0 0 old-source\n").unwrap();
+
+        assert_eq!(loader_prune_at(&cache_dir), 2);
+        assert!(cache.is_file());
+        assert!(!invalid.exists());
+        assert!(!old.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unwritable_cache_directory_still_compiles_source() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::new();
+        let cache_dir = dir.path().join("cache/luac");
+        let source = dir.path().join("source.lua");
+        std::fs::write(&source, "return 42\n").unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let lua = Lua::new();
+        let result = compile_cached_at(&lua, &source, "@source.lua", &cache_dir);
+        std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let code = result.unwrap();
+        assert_eq!(lua.load(&code).eval::<i64>().unwrap(), 42);
+        assert_eq!(std::fs::read_dir(cache_dir).unwrap().count(), 0);
+    }
 }
