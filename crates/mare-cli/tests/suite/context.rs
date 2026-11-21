@@ -27,6 +27,468 @@ fn to_json(h: &mare_host::Host, v: mlua::Value) -> Value {
     mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
 }
 
+/// A fresh process can reuse the previous process's skill metadata without reading the body again.
+#[test]
+fn skills_disk_cache_is_reused_by_a_second_process() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let root = home.path().join("skills");
+    let later_root = home.path().join("later-skills");
+    let log = home.path().join("skill-reads.log");
+    let prompt_log = home.path().join("request-system.txt");
+    write(
+        &root.join("first/SKILL.md"),
+        "---\nname: first\ndescription: cached first skill\n---\nPRIVATE_SKILL_BODY_SENTINEL\n",
+    );
+    write(
+        &later_root.join("duplicate/SKILL.md"),
+        "---\nname: first\ndescription: later duplicate skill\n---\nlater body\n",
+    );
+    write(
+        &home.path().join("config/plugins/capture-system.lua"),
+        format!(
+            r#"return {{ name = "capture-system", inject = {{ "agent" }}, apply = function(ctx)
+  ctx:on("request/build", function(req, next)
+    local file = assert(io.open({prompt_log}, "w"))
+    file:write(req.system or "")
+    file:close()
+    return next()
+  end)
+end }}"#,
+            prompt_log = json!(prompt_log.to_string_lossy()),
+        ),
+    );
+    let init = |first: &std::path::Path, second: &std::path::Path| {
+        format!(
+            r#"local original_read = mare.fs.read
+mare.fs.read = function(path, ...)
+  if type(path) == "string" and path:sub(-9) == "/SKILL.md" then
+    local file = assert(io.open({log}, "a"))
+    file:write("read\n")
+    file:close()
+  end
+  return original_read(path, ...)
+end
+mare.setup({{ model = "faux/echo" }})
+mare.plugin("context", {{ skill_dirs = {{ {first}, {second} }} }})
+mare.plugin("onboarding", {{ extras = false }})
+"#,
+            log = json!(log.to_string_lossy()),
+            first = json!(first.to_string_lossy()),
+            second = json!(second.to_string_lossy()),
+        )
+    };
+    write(&home.path().join("config/init.lua"), init(&root, &later_root));
+    let run = || {
+        if prompt_log.exists() {
+            std::fs::remove_file(&prompt_log).unwrap();
+        }
+        let output = mare_cmd()
+            .env("MARE_HOME", home.path())
+            .current_dir(work.path())
+            .args(["--model", "faux/echo", "--no-session", "-p", "hello"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "mare failed: {}", String::from_utf8_lossy(&output.stderr));
+        std::fs::read_to_string(&prompt_log).expect("the process must build a model request")
+    };
+    let first_prompt = run();
+    assert!(first_prompt.contains("cached first skill") && !first_prompt.contains("later duplicate skill"));
+    let first_reads = std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+    assert!(first_reads > 0, "the first process must read the skill");
+    let cache = home.path().join("state/skills-cache");
+    let files: Vec<_> = std::fs::read_dir(&cache)
+        .expect("the first process must persist the skill index")
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(!files.is_empty(), "no persisted skill index in {}", cache.display());
+    for path in files {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(!contents.contains("PRIVATE_SKILL_BODY_SENTINEL"), "skill bodies must never be cached");
+    }
+    let cached_prompt = run();
+    let second_reads = std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+    assert_eq!(second_reads, first_reads, "a fresh process reread an unchanged SKILL.md");
+    assert!(cached_prompt.contains("cached first skill") && !cached_prompt.contains("later duplicate skill"));
+
+    write(&home.path().join("config/init.lua"), init(&later_root, &root));
+    let reordered_prompt = run();
+    assert!(reordered_prompt.contains("later duplicate skill") && !reordered_prompt.contains("cached first skill"));
+}
+
+/// dsh `packages/skill/skill-filesystem/tests/skill-filesystem.spec.ts:760`: additions, edits, and
+/// deletions invalidate the observed catalog. Also exercise disk-cache corruption across hosts.
+#[tokio::test]
+async fn skills_cache_tracks_changes_on_the_first_request_and_recovers_corruption() {
+    local(async {
+        let env = TestEnv::new().await;
+        let root = env.home.path().join("skill-root");
+        let first = root.join("first/SKILL.md");
+        let second = root.join("second/SKILL.md");
+        write(&first, "---\nname: first\ndescription: FIRST_OLD\n---\nfirst body\n");
+        let cfg = json!({ "plugins": { "context": { "skill_dirs": [root.display().to_string()] } } });
+        let h = context_host(&env, cfg.clone()).await;
+        let before: String = eval(&h, "return X:system_prompt(C.cordis:get('llm'):current())").await;
+        assert!(before.contains("FIRST_OLD"), "{before}");
+        let original: String =
+            eval(&h, "local s = X:skills(); s[1].description = 'MUTATED'; return X:skills()[1].description").await;
+        assert_eq!(original, "FIRST_OLD", "a caller must not mutate the shared cached snapshot");
+        let (cached_reads, doctor_reads): (i64, i64) = eval(
+            &h,
+            r#"local original_read, count = mare.fs.read, 0
+               mare.fs.read = function(path, ...)
+                 if type(path) == 'string' and path:sub(-9) == '/SKILL.md' then count = count + 1 end
+                 return original_read(path, ...)
+               end
+               X:skills()
+               local cached = count
+               C.cordis:get('bus'):emit('doctor', {})
+               mare.fs.read = original_read
+               return cached, count"#,
+        )
+        .await;
+        assert_eq!(cached_reads, 0, "unchanged skills should come from the validated cache");
+        assert!(doctor_reads > 0, "doctor must inspect the actual skill files");
+        exec(&h, "C.cordis:on('request/build', function(req, next) CAPTURED_SYSTEM = req.system; return next() end)")
+            .await;
+
+        write(&first, "---\nname: first\ndescription: FIRST_CHANGED\n---\nfirst body\n");
+        write(&second, "---\nname: second\ndescription: SECOND_ADDED\n---\nsecond body\n");
+        let response = h.prompt("first request", json!({})).await.unwrap();
+        assert!(response["error"].is_null(), "{response}");
+        let after: String = eval(&h, "return CAPTURED_SYSTEM").await;
+        assert!(after.contains("FIRST_CHANGED") && after.contains("SECOND_ADDED"), "{after}");
+        assert!(!after.contains("FIRST_OLD"), "{after}");
+
+        std::fs::remove_dir_all(first.parent().unwrap()).unwrap();
+        let response = h.prompt("second request", json!({})).await.unwrap();
+        assert!(response["error"].is_null(), "{response}");
+        let after_removal: String = eval(&h, "return CAPTURED_SYSTEM").await;
+        assert!(after_removal.contains("SECOND_ADDED") && !after_removal.contains("FIRST_CHANGED"), "{after_removal}");
+        exec(
+            &h,
+            r#"ORIGINAL_SKILL_WRITE = mare.fs.write
+               mare.fs.write = function(path, ...)
+                 if path:find('/skills%-cache/') then return nil, 'injected cache write failure' end
+                 return ORIGINAL_SKILL_WRITE(path, ...)
+               end"#,
+        )
+        .await;
+        write(&root.join("third/SKILL.md"), "---\nname: third\ndescription: WRITE_FAILURE_SAFE\n---\nbody\n");
+        let response = h.prompt("cache write fails", json!({})).await.unwrap();
+        assert!(response["error"].is_null(), "cache failure must not block a request: {response}");
+        let after_failure: String = eval(&h, "return CAPTURED_SYSTEM").await;
+        assert!(after_failure.contains("WRITE_FAILURE_SAFE"), "{after_failure}");
+        exec(&h, "mare.fs.write = ORIGINAL_SKILL_WRITE; X:skill_problems()").await;
+        for version in 1..=6 {
+            write(&second, format!("---\nname: second\ndescription: VERSION_{}\n---\nbody\n", "x".repeat(version)));
+            let _: mlua::Value = eval(&h, "return X:skills()").await;
+        }
+        write(&second, "---\nname: second\ndescription: SECOND_ADDED\n---\nsecond body\n");
+        let _: mlua::Value = eval(&h, "return X:skills()").await;
+        h.shutdown().await;
+
+        let cache_dir = env.home.path().join("state/skills-cache");
+        let cache_files: Vec<_> = std::fs::read_dir(&cache_dir).unwrap().map(|e| e.unwrap().path()).collect();
+        assert!(!cache_files.is_empty());
+        assert!(cache_files.len() <= 4, "old skill snapshots must be bounded: {cache_files:?}");
+        let mut tampered = false;
+        for file in &cache_files {
+            let parsed = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
+            if let Some(mut doc) = parsed
+                && let Some(skills) = doc["skills"].as_array_mut()
+                && let Some(skill) = skills.iter_mut().find(|s| s["name"] == "second")
+            {
+                skill["description"] = json!("TAMPERED");
+                std::fs::write(file, serde_json::to_vec(&doc).unwrap()).unwrap();
+                tampered = true;
+            } else {
+                std::fs::write(file, b"{corrupt").unwrap();
+            }
+        }
+        assert!(tampered, "expected a cache for the remaining skill");
+        let h = context_host(&env, cfg).await;
+        let restored: String = eval(&h, "return X:system_prompt()").await;
+        assert!(
+            restored.contains("SECOND_ADDED") && !restored.contains("FIRST_CHANGED") && !restored.contains("TAMPERED"),
+            "{restored}"
+        );
+        let repaired = std::fs::read_dir(&cache_dir).unwrap().filter_map(Result::ok).any(|entry| {
+            std::fs::read_to_string(entry.path())
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .is_some()
+        });
+        assert!(repaired, "corrupt cache must fall back to scanning and be replaced");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// A trusted project's cached skills disappear from the first request after trust is revoked.
+#[tokio::test]
+async fn skills_cache_does_not_expose_project_skills_after_trust_is_revoked() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(env.cwd.join(".git/refs")).unwrap();
+        std::fs::write(env.cwd.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        write(
+            &env.cwd.join(".mare/skills/private/SKILL.md"),
+            "---\nname: private\ndescription: TRUSTED_PROJECT_SKILL\n---\nprivate body\n",
+        );
+        let mut builder = env
+            .host()
+            .faux(json!([{ "text": "ok" }]))
+            .no_session()
+            .config(json!({ "plugins": { "context": { "skill_dirs": [".mare/skills"] } } }));
+        builder.opts.project_trusted = true;
+        let h = builder.build().await;
+        expose(&h);
+        global(&h, "X", h.service_table("context").unwrap());
+        let before: String = eval(&h, "return X:system_prompt(C.cordis:get('llm'):current())").await;
+        assert!(before.contains("TRUSTED_PROJECT_SKILL"), "{before}");
+        exec(&h, "C.cordis:on('request/build', function(req, next) CAPTURED_SYSTEM = req.system; return next() end)")
+            .await;
+        h.answer_trust(mare_host::TrustChoice::DontTrust).await.unwrap();
+        let response = h.prompt("after revocation", json!({})).await.unwrap();
+        assert!(response["error"].is_null(), "{response}");
+        let after: String = eval(&h, "return CAPTURED_SYSTEM").await;
+        assert!(!after.contains("TRUSTED_PROJECT_SKILL"), "untrusted skill leaked into the request: {after}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// A disposed background scan cannot replace a newer scan after a full plugin reload.
+#[tokio::test]
+async fn skills_background_refresh_cannot_publish_after_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let root = env.home.path().join("skill-root");
+        let skill = root.join("first/SKILL.md");
+        write(&skill, "---\nname: first\ndescription: ORIGINAL\n---\nbody\n");
+        let cfg = json!({ "plugins": { "context": { "skill_dirs": [root.display().to_string()] } } });
+        let h = context_host(&env, cfg).await;
+        let _: mlua::Value = eval(&h, "return X:skills()").await;
+        write(&skill, "---\nname: first\ndescription: INTERMEDIATE_VALUE\n---\nbody\n");
+        global(&h, "SKILL_FILE", skill.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"local original_read = mare.fs.read
+               local entered_tx, entered_rx = mare.task.channel()
+               local gate_tx, gate_rx = mare.task.channel()
+               local armed = true
+               mare.fs.read = function(path, ...)
+                 local data, err, code = original_read(path, ...)
+                 if armed and path == SKILL_FILE then
+                   armed = false
+                   entered_tx:send(true)
+                   gate_rx:recv()
+                 end
+                 return data, err, code
+               end
+               ENTERED = entered_rx
+               RELEASE = gate_tx"#,
+        )
+        .await;
+        exec(&h, "C.cordis:get('bus'):emit('ui/ready')").await;
+        let entered: bool = eval(&h, "return mare.task.timeout(5000, function() return ENTERED:recv() end)").await;
+        assert!(entered, "background scan did not reach the read barrier");
+        write(&skill, "---\nname: first\ndescription: FINAL_AFTER_RELOAD\n---\nbody\n");
+        tokio::time::timeout(std::time::Duration::from_secs(10), h.reload_all())
+            .await
+            .expect("reload blocked on the disposed background scan")
+            .unwrap();
+        expose(&h);
+        global(&h, "X", h.service_table("context").unwrap());
+        exec(&h, "RELEASE:send(true)").await;
+        let after: String = eval(&h, "return X:skills()[1].description").await;
+        assert_eq!(after, "FINAL_AFTER_RELOAD");
+        let prompt: String = eval(&h, "return X:system_prompt()").await;
+        assert!(prompt.contains("FINAL_AFTER_RELOAD") && !prompt.contains("INTERMEDIATE_VALUE"), "{prompt}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// A blocked HEAD response must not hold the ui/ready event or the host's disposal.
+#[tokio::test]
+async fn llm_ready_prewarm_does_not_block_and_is_cancelled_on_shutdown() {
+    local(async {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+        use tokio::sync::oneshot;
+
+        let env = TestEnv::new().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (accepted_tx, accepted_rx) = oneshot::channel();
+        let (closed_tx, closed_rx) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0, "request closed before headers");
+                request.extend_from_slice(&buf[..n]);
+            }
+            let _ = accepted_tx.send(String::from_utf8_lossy(&request).into_owned());
+            let closed = socket.read(&mut buf).await.unwrap_or(0) == 0;
+            let _ = closed_tx.send(closed);
+        });
+        let h = env
+            .host()
+            .config(json!({
+                "model": "openai/gpt-6.1-terra",
+                "plugins": { "provider-openai": { "base_url": base } }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        let emitting_host = h.clone();
+        let mut emitting = tokio::task::spawn_local(async move {
+            exec(&emitting_host, "C.cordis:get('bus'):emit('ui/ready')").await;
+        });
+        let request = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), accepted_rx)
+            .await
+            .expect("prewarm request did not reach loopback")
+            .unwrap();
+        assert!(request.starts_with("HEAD "), "{request}");
+        let ready_returned = tokio::time::timeout(std::time::Duration::from_secs(2), &mut emitting).await.is_ok();
+        if !ready_returned {
+            server.abort();
+            let _ = emitting.await;
+            h.shutdown().await;
+            panic!("ui/ready waited for the prewarm response");
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), h.shutdown())
+            .await
+            .expect("host shutdown waited for the prewarm response");
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(5), closed_rx)
+            .await
+            .expect("prewarm connection stayed open after shutdown")
+            .unwrap();
+        assert!(closed, "shutdown must cancel the in-flight prewarm");
+        server.await.unwrap();
+    })
+    .await;
+}
+
+/// Prewarming uses the provider route that the subsequent model request uses.
+#[tokio::test]
+async fn llm_ready_prewarm_uses_provider_proxy_and_connect_timeout() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("NO_PROXY", "");
+        env.set_var("no_proxy", "");
+        let origin = MockServer::start().await;
+        let proxy = MockServer::start().await;
+        let credentialed_origin = origin.base.replacen("http://", "http://prewarm-user:USER_SECRET@", 1);
+        origin.route("", vec![Resp::status(200, "")]);
+        proxy.route("", vec![Resp::status(200, "")]);
+        let h = env
+            .host()
+            .config(json!({
+                "model": "openai/gpt-6.1-terra",
+                "providers": { "openai": {
+                    "base_url": format!("{credentialed_origin}/private-path?credential=QUERY_SECRET"),
+                    "proxy": proxy.base,
+                    "connect_timeout_ms": 2345,
+                    "headers": { "x-private-key": "HEADER_SECRET" },
+                    "query_params": { "api_key": "PARAM_SECRET" }
+                } },
+                "plugins": { "provider-openai": { "base_url": origin.base } }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"local original_request = mare.http.request
+               mare.http.request = function(opts)
+                 if opts.method == "HEAD" then PREWARM_OPTIONS = opts end
+                 return original_request(opts)
+               end"#,
+        )
+        .await;
+        exec(&h, "C.cordis:get('bus'):emit('ui/ready')").await;
+        wait_until(WAIT_SECS, "the prewarm request", || async {
+            !origin.requests().is_empty() || !proxy.requests().is_empty()
+        })
+        .await;
+        let (configured_proxy, connect_timeout, redirect): (Option<String>, Option<i64>, Option<String>) =
+            eval(&h, "return PREWARM_OPTIONS.proxy, PREWARM_OPTIONS.connect_timeout_ms, PREWARM_OPTIONS.redirect")
+                .await;
+        assert_eq!(configured_proxy.as_deref(), Some(proxy.base.as_str()));
+        assert_eq!(connect_timeout, Some(2345));
+        assert_eq!(redirect.as_deref(), Some("same-origin"));
+        assert_eq!(origin.requests().len(), 0, "prewarm bypassed the configured proxy");
+        let request = &proxy.requests()[0];
+        assert_eq!(request.method, "HEAD");
+        assert!(!request.path.contains("private-path") && !request.path.contains('?'), "{request:?}");
+        assert!(request.header("x-private-key").is_none(), "{request:?}");
+        assert!(request.header("authorization").is_none(), "{request:?}");
+        let observed = format!("{request:?}");
+        for secret in ["USER_SECRET", "QUERY_SECRET", "HEADER_SECRET", "PARAM_SECRET"] {
+            assert!(!observed.contains(secret), "prewarm leaked a configured secret: {observed}");
+        }
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// A configured URL does not override a provider's decision to skip warming.
+#[tokio::test]
+async fn llm_ready_prewarm_honors_a_provider_that_declines_warming() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("", vec![Resp::status(200, "")]);
+        let h = env
+            .host()
+            .faux(json!([{ "text": "ok" }]))
+            .config(json!({ "providers": { "cold-test": { "base_url": server.base } } }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"WARM_CHECKED = false
+               local llm = C.cordis:get('llm')
+               local registered, why = llm:register_provider({
+                 name = 'cold-test', no_key = true, replace = true,
+                 models = { { id = 'only', name = 'Only' } },
+                 warm_url = function() WARM_CHECKED = true; return nil end,
+               })
+               assert(registered, tostring(why))
+               llm:set_model('cold-test/only', { save = false })
+               C.cordis:get('bus'):emit('ui/ready')"#,
+        )
+        .await;
+        wait_until(10, "the provider's warm decision", || {
+            let h = h.clone();
+            let server = &server;
+            async move { eval::<bool>(&h, "return WARM_CHECKED").await || !server.requests().is_empty() }
+        })
+        .await;
+        let checked: bool = eval(&h, "return WARM_CHECKED").await;
+        assert!(checked, "the provider's warm_url decision was bypassed");
+        assert!(server.requests().is_empty(), "a declined warmup must not send a request");
+        h.shutdown().await;
+    })
+    .await;
+}
+
 /// Synthetic samples (tests/fixtures/skills): `>` and `|` blocks, escaped quotes, a metadata map,
 /// comments, unknown keys, a missing name, an invalid name, an empty description, invalid YAML
 /// and a same-named skill in a later directory.

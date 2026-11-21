@@ -262,15 +262,34 @@ return {
 		require("llm.login")(D)
 		local provider_failure = D.models.provider_failure
 
-		-- ui/ready: warm the current provider's connection (DNS + TLS into the shared pool) so the
-		-- first request saves a round trip; never on the startup path (SPEC §3.2.1, §6.7)
+		-- Keep the warm request on the provider's route and out of the awaited ready event.
+		-- The task belongs to this plugin and is cancelled when it is disposed.
 		ctx:on("ui/ready", function()
-			local m = llm.current(llm, ctx)
-			local p = m and providers[m.provider]
-			local url = p and p.warm_url and p.warm_url()
-			if url then
-				pcall(mare.http.request, { method = "HEAD", url = url, timeout_ms = 5000, redirect = "same-origin" })
-			end
+			ctx:spawn(function()
+				pcall(function()
+					local m = llm.current(llm, ctx)
+					local p = m and providers[m.provider]
+					local pc = m and D.api_keys.provider_cfg(m.provider) or {}
+					local url = p and p.warm_url and p.warm_url()
+					if url then
+						-- Only the origin determines the pool route; userinfo, paths and queries
+						-- may contain credentials and do not belong in a warmup request.
+						local scheme, authority = mare.http.build_url(pc.base_url or url):match("^(https?)://([^/?#]+)")
+						local host = authority and authority:match("([^@]+)$")
+						if not scheme or not host then
+							return
+						end
+						mare.http.request({
+							method = "HEAD",
+							url = scheme .. "://" .. host,
+							timeout_ms = 5000,
+							proxy = pc.proxy,
+							connect_timeout_ms = pc.connect_timeout_ms,
+							redirect = "same-origin",
+						})
+					end
+				end)
+			end)
 		end)
 
 		ctx:on("ui/ready", function()

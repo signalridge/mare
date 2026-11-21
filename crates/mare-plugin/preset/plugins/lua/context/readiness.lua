@@ -20,21 +20,33 @@ function M.new(env)
 	local R = {}
 
 	function R.prepare(event)
-		local now = env.stamp()
-		if stamp and now ~= stamp then
-			env.invalidate()
-			mare.profile.mark("prompt cache invalidated: instruction files or skills changed")
-		end
-		stamp = now
 		failed = nil
 		local model = type(event) == "table" and event.model or nil
-		if not model then
-			return -- no model: the llm band refuses the prompt already
+		for _ = 1, 4 do
+			local before = env.stamp()
+			if not stamp or before ~= stamp then
+				env.invalidate()
+				if stamp then
+					mare.profile.mark("prompt cache invalidated: instruction files or skills changed")
+				end
+			end
+			if not model then
+				stamp = before
+				return -- no model: the llm band refuses the prompt already
+			end
+			local ok, err = pcall(env.build, model)
+			if not ok then
+				failed = tostring(type(err) == "table" and (err.message or err) or err)
+				return
+			end
+			local after = env.stamp()
+			if before == after then
+				stamp = after
+				return
+			end
+			env.invalidate()
 		end
-		local ok, err = pcall(env.build, model)
-		if not ok then
-			failed = tostring(type(err) == "table" and (err.message or err) or err)
-		end
+		failed = "instruction files or skills changed while preparing the prompt; retry"
 	end
 
 	function R.ready()
