@@ -2127,6 +2127,73 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 結果: `mare.WebSearchResult`
 
+### webserver
+
+#### `webserver.get`
+
+パラメーターなし。
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `host` | `string` |  |  |
+| `port` | `integer` |  |  |
+| `running` | `boolean` | はい |  |
+| `tls` | `boolean` |  |  |
+| `trusted_hosts` | `string[]` |  |  |
+| `url` | `string` |  |  |
+| `ws_url` | `string` |  |  |
+
+#### `webserver.list_assets`
+
+パラメーターなし。
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ asset_id: string, dir: string, fallback?: string, index?: string, plugin?: string, prefix: string }[]` | はい |  |
+
+#### `webserver.list_routes`
+
+パラメーターなし。
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ method: string, owner_session_id?: string, path: string, plugin?: string, route_id: string }[]` | はい |  |
+
+#### `webserver.register_assets`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `dir` | `string` | はい |  |
+| `fallback` | `string` |  |  |
+| `index` | `string` |  |  |
+| `prefix` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
+
+#### `webserver.register_route`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `method` | `"GET" \| "POST" \| "PUT" \| "PATCH" \| "DELETE" \| "HEAD" \| "ANY"` |  |  |
+| `path` | `string` | はい |  |
+| `callbacks` | `"handle"[]` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
+
 ### workspace
 
 #### `workspace.get`

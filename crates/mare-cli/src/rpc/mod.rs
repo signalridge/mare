@@ -52,7 +52,7 @@ mod providers;
 #[cfg(test)]
 #[path = "rpc_harness_tests.rs"]
 pub(in crate::rpc) mod rpc_harness;
-mod serve;
+pub(crate) mod serve;
 mod services;
 mod stream_pump;
 mod tree_hooks;
@@ -143,7 +143,7 @@ impl Drop for PendingGuard<'_> {
 /// Caller privilege principal for an RPC connection, separated from UI/approval answering
 /// (`mare_host::AnswererSlot`) and process shutdown ownership (SPEC §5.13.1 #1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Principal {
+pub(crate) enum Principal {
     Owner { remote_admin: bool },
     Peer,
 }
@@ -151,6 +151,10 @@ pub(super) enum Principal {
 impl Principal {
     pub(super) fn is_owner(self) -> bool {
         matches!(self, Self::Owner { .. })
+    }
+
+    pub(super) fn is_remote_admin(self) -> bool {
+        matches!(self, Self::Owner { remote_admin: true })
     }
 }
 
@@ -530,6 +534,8 @@ struct Conn {
     inflight_notify: tokio::sync::Notify,
     /// authorization principal (Owner vs Peer)
     principal: Principal,
+    /// whether this connection arrived over a network/WebSocket listener (`SPEC §5.13` audit log)
+    remote_transport: bool,
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
     /// LOCAL_PEERPID), when the platform reports one
     peer_pid: Option<u32>,
@@ -628,11 +634,11 @@ impl EventFilter {
 }
 
 /// Outgoing lines queued for the writer; a host that stops reading is disconnected when full.
-const OUT_QUEUE: usize = 4096;
-const OUT_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const OUT_QUEUE: usize = 4096;
+pub(crate) const OUT_BYTES: usize = 64 * 1024 * 1024;
 
-struct OutLine {
-    text: String,
+pub(crate) struct OutLine {
+    pub(crate) text: String,
     _budget: tokio::sync::OwnedSemaphorePermit,
     _slot: tokio::sync::OwnedSemaphorePermit,
 }
@@ -640,6 +646,14 @@ struct OutLine {
 impl Conn {
     fn is_owner(&self) -> bool {
         self.principal.is_owner()
+    }
+
+    pub(super) fn is_remote_admin(&self) -> bool {
+        self.principal.is_remote_admin()
+    }
+
+    pub(super) fn is_remote_transport(&self) -> bool {
+        self.remote_transport
     }
 
     fn is_answerer_on(&self, host: &Host) -> bool {

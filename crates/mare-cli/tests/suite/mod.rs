@@ -76,5 +76,6 @@ mod tui;
 mod tui_pty;
 mod u2u9_followups;
 mod web;
+mod web_rpc;
 mod win_process;
 mod win_sandbox;

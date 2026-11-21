@@ -85,13 +85,43 @@ pub(crate) const PEER_MAX_LINE: usize = 1024 * 1024;
 /// Requests handled concurrently; more are refused with `overloaded` (Codex error_code.rs:7).
 const MAX_INFLIGHT: usize = 256;
 
-/// What reading one line produced.
-enum Line {
+/// What reading one line or WebSocket text frame produced.
+pub(crate) enum Line {
     Text(String),
     /// longer than [`MAX_LINE`] (the rest of it was discarded)
     TooLong,
     Eof,
     Error(std::io::Error),
+}
+
+pub(crate) trait RpcMessageReader {
+    async fn next_message(&mut self, max: usize) -> Line;
+}
+
+struct BufLineReader<R> {
+    reader: BufReader<R>,
+}
+
+impl<R: AsyncRead + Unpin> RpcMessageReader for BufLineReader<R> {
+    async fn next_message(&mut self, max: usize) -> Line {
+        next_line(&mut self.reader, max).await
+    }
+}
+
+pub(crate) struct ChannelMessageReader {
+    rx: mpsc::Receiver<Line>,
+}
+
+impl ChannelMessageReader {
+    pub(crate) fn new(rx: mpsc::Receiver<Line>) -> Self {
+        Self { rx }
+    }
+}
+
+impl RpcMessageReader for ChannelMessageReader {
+    async fn next_message(&mut self, _max: usize) -> Line {
+        self.rx.recv().await.unwrap_or(Line::Eof)
+    }
 }
 
 /// Read one line (without the trailing newline), at most `max` bytes.
@@ -163,11 +193,30 @@ pub(super) async fn serve_inner<R, W>(
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let (out_tx, out_rx) = mpsc::channel::<OutLine>(OUT_QUEUE);
+    let writer = tokio::spawn(write_output(writer, out_rx));
+    let reader = BufLineReader { reader: BufReader::new(reader) };
+    serve_with_io(rpc, reader, out_tx, writer, None, principal, owns_process_lifecycle, false, peer_pid, stop).await;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn serve_with_io<R>(
+    rpc: Rc<RpcRuntime>,
+    mut reader: R,
+    out_tx: mpsc::Sender<OutLine>,
+    mut writer: tokio::task::JoinHandle<std::io::Result<()>>,
+    ws_close_code: Option<Arc<std::sync::atomic::AtomicU16>>,
+    principal: Principal,
+    owns_process_lifecycle: bool,
+    remote_transport: bool,
+    peer_pid: Option<u32>,
+    stop: impl std::future::Future<Output = ()>,
+) where
+    R: RpcMessageReader,
+{
     let Some(host) = rpc.anchor_host() else { return };
     // single writer: protocol messages only
-    let (out_tx, out_rx) = mpsc::channel::<OutLine>(OUT_QUEUE);
     let out_budget = Arc::new(tokio::sync::Semaphore::new(OUT_BYTES));
-    let mut writer = tokio::spawn(write_output(writer, out_rx));
 
     let conn_id = mare_host::alloc_conn_id();
     let (event_barrier, event_barriers) = mpsc::channel(128);
@@ -213,6 +262,7 @@ pub(super) async fn serve_inner<R, W>(
         inflight: Cell::new(0),
         inflight_notify: tokio::sync::Notify::new(),
         principal,
+        remote_transport,
         peer_pid,
         ui_keymap_regs: RefCell::new(HashMap::new()),
     });
@@ -236,7 +286,6 @@ pub(super) async fn serve_inner<R, W>(
     rpc.connections.borrow_mut().insert(conn.id, Rc::downgrade(&conn));
     let events = super::stream_pump::spawn_event_pump(&conn, &host, event_barriers);
 
-    let mut reader = BufReader::new(reader);
     let max_line = if is_owner { MAX_LINE } else { PEER_MAX_LINE };
     let term = stop;
     tokio::pin!(term);
@@ -249,7 +298,7 @@ pub(super) async fn serve_inner<R, W>(
             break;
         }
         let line = tokio::select! {
-            r = next_line(&mut reader, max_line) => match r {
+            r = reader.next_message(max_line) => match r {
                 Line::Text(l) => l,
                 Line::Eof => {
                     input_closed = true;
@@ -567,6 +616,14 @@ pub(super) async fn serve_inner<R, W>(
     wait_conn_inflight(&conn, Duration::from_millis(4000)).await;
     conn.subscriptions.borrow_mut().clear();
     ui_bridge::cleanup_conn(&conn).await;
+    if remote_transport {
+        tracing::info!(
+            target: "mare::web_audit",
+            conn_id = conn.id.0,
+            remote_admin = conn.is_remote_admin(),
+            "ws rpc session closed"
+        );
+    }
     events.abort();
     let _ = events.await;
     if owns_process_lifecycle {
@@ -576,10 +633,18 @@ pub(super) async fn serve_inner<R, W>(
             host.shutdown().await;
         }
     }
+    if let Some(code) = &ws_close_code
+        && conn.overflowed.get()
+    {
+        code.store(1013, std::sync::atomic::Ordering::Release);
+    }
     drop(conn);
     drop(out_tx);
     if !writer_finished {
-        let _ = tokio::time::timeout(Duration::from_millis(500), writer).await;
+        let writer_abort = writer.abort_handle();
+        if tokio::time::timeout(Duration::from_millis(500), writer).await.is_err() {
+            writer_abort.abort();
+        }
     }
 }
 
@@ -653,6 +718,10 @@ mod multi_session_tests;
 #[cfg(test)]
 #[path = "c9_ui_tests.rs"]
 mod c9_ui_tests;
+
+#[cfg(test)]
+#[path = "web_server_tests.rs"]
+mod web_server_tests;
 
 #[cfg(test)]
 #[path = "serve_tests.rs"]

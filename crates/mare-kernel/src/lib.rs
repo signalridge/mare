@@ -49,7 +49,7 @@ pub use plugins::prims::DEFAULT_POLICY_TIMEOUT;
 pub use plugins::reload::ReloadHold;
 pub use plugins::reload::ReloadReport;
 pub use plugins::tree::PluginTreeRow;
-pub use source::{Declared, Origin, PluginDef, PluginSource, ServiceContract};
+pub use source::{Declared, Origin, PluginDef, PluginSource, ServiceContract, WebPluginDef};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum PolicyFold {

@@ -683,6 +683,18 @@
 | `ctx.web:register_search(opts)` | Register a search backend owned by the caller; removed on release or disconnect. |
 | `ctx.web:search(queries, opts)` | Search the web using the currently selected search backend under active sandbox limits. |
 
+## ctx.webserver
+
+定義元 `types/mare/services/webserver.gen.lua`.
+
+| | |
+|---|---|
+| `ctx.webserver:get()` | Status and bound endpoints of the host webserver listener. |
+| `ctx.webserver:list_assets()` | Registered static asset mounts on the host webserver. |
+| `ctx.webserver:list_routes()` | Registered HTTP routes on the host webserver. |
+| `ctx.webserver:register_assets(dir, opts)` | Register a static asset directory served under a URL prefix on the host webserver. |
+| `ctx.webserver:register_route(path, opts)` | Register a named HTTP route on the host webserver. Requests are forwarded to the caller handler. |
+
 ## mare
 
 定義元 `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`, `types/mare/profile.lua`, `types/mare/services/extras.lua`.
@@ -1320,6 +1332,18 @@
 | | |
 |---|---|
 | `mare.tools.disable(names)` |  |
+
+## mare.webserver
+
+定義元 `types/mare/webserver.lua`.
+
+| | |
+|---|---|
+| `mare.webserver.get()` |  |
+| `mare.webserver.list_routes()` |  |
+| `mare.webserver.list_assets()` |  |
+| `mare.webserver.register_route(owner_name, path, opts)` |  |
+| `mare.webserver.register_assets(owner_name, dir, opts)` |  |
 
 ## mare.workspace
 

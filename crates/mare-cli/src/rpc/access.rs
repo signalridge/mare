@@ -27,6 +27,52 @@ pub(super) fn protocol_methods() -> impl Iterator<Item = &'static str> {
     mare_protocol::protocol_methods().keys().map(String::as_str)
 }
 
+/// Privileged host-configuration, trust, credential, and execution operations withheld when
+/// `webserver.remote_admin = false` on a non-loopback/trusted-host connection (SPEC §5.13).
+const REMOTE_ADMIN_PROTOCOL_METHODS: &[&str] = &[
+    methods::WORKSPACE_SET_TRUST,
+    methods::OPTIONS_SET,
+    methods::PROVIDERS_REGISTER,
+    methods::SERVICES_REGISTER,
+    methods::TOOLS_REGISTER,
+];
+
+/// Contract operations withheld when `webserver.remote_admin = false` (SPEC §5.13).
+pub(super) fn withheld_for_non_admin_contract(service: &str, method: &str) -> bool {
+    matches!(
+        (service, method),
+        ("llm", "login" | "logout")
+            | ("hooks", "subscribe")
+            | ("commands", "run" | "register")
+            | (
+                "ui",
+                "send_editor"
+                    | "update_editor"
+                    | "call_keymap"
+                    | "set_external_editor"
+                    | "set_keymap"
+                    | "delete_keymap",
+            )
+            | ("mcp", "connect" | "reconnect")
+            | ("web", "register_fetch" | "register_search")
+            | ("pkg" | "packages", "install" | "update" | "uninstall" | "remove")
+            | ("fs", "write")
+            | ("proc" | "process", "spawn")
+            | ("terminal", "create")
+            | ("cells" | "sandbox", "run" | "start")
+            | ("webserver", "register_route" | "register_assets")
+            | ("permissions" | "approvals", _)
+    )
+}
+
+pub(super) fn is_remote_admin_protocol_method(method: &str) -> bool {
+    REMOTE_ADMIN_PROTOCOL_METHODS.contains(&method)
+}
+
+pub(super) fn is_peer_default_method(method: &str) -> bool {
+    mare_protocol::method_access(method) == mare_protocol::MethodAccess::PeerDefault
+}
+
 pub(super) fn peer_allow_in(cfg: &serde_json::Value) -> Vec<String> {
     cfg.get("peer")
         .and_then(|p| p.get("allow"))
@@ -89,12 +135,14 @@ impl Conn {
     }
 
     pub(super) fn allowed_on(&self, host: &Host, method: &str) -> bool {
-        self.is_owner()
-            || match mare_protocol::method_access(method) {
-                mare_protocol::MethodAccess::PeerDefault => true,
-                mare_protocol::MethodAccess::Peer => self.granted_on(host, method),
-                mare_protocol::MethodAccess::Primary => false,
-            }
+        if self.is_owner() {
+            return self.is_remote_admin() || !is_remote_admin_protocol_method(method);
+        }
+        match mare_protocol::method_access(method) {
+            mare_protocol::MethodAccess::PeerDefault => true,
+            mare_protocol::MethodAccess::Peer => self.granted_on(host, method),
+            mare_protocol::MethodAccess::Primary => false,
+        }
     }
 
     /// Has the session granted exact operation `name` to this connection (`peer.allow`)? Only

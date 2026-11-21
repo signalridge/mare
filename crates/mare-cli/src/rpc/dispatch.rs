@@ -256,14 +256,34 @@ async fn handle(
         maybe_finish_session_switch(conn, service, operation, Some(&arguments), &value, activations).await;
         return Ok(value);
     }
-    // peer socket (SPEC §5.11): only the default methods unless the session allows more
+    // peer socket (SPEC §5.11) or restricted remote_admin=false owner (SPEC §5.13)
     if !conn.allowed(method) {
+        if conn.is_owner() && !conn.is_remote_admin() {
+            if conn.is_remote_transport() {
+                tracing::warn!(
+                    target: "mare::web_audit",
+                    conn_id = conn.id.0,
+                    method = %method,
+                    "remote protocol call denied (remote_admin = false)"
+                );
+            }
+            return Err(proto::RpcError::coded("denied", format!("`{method}` requires remote_admin")));
+        }
         return Err(rpc_err(
             proto::ErrorCode::MethodNotFound,
             format!(
                 "`{method}` is not allowed on the peer socket (the session can allow it: peer = {{ allow = {{ \"{method}\" }} }})"
             ),
         ));
+    }
+    if conn.is_remote_transport() && !super::access::is_peer_default_method(method) {
+        tracing::info!(
+            target: "mare::web_audit",
+            conn_id = conn.id.0,
+            method = %method,
+            remote_admin = conn.is_remote_admin(),
+            "remote protocol call"
+        );
     }
     if !has_method(method) {
         return Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{method}`")));

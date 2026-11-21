@@ -38,6 +38,7 @@ mod signals;
 mod startup_error;
 mod terminal;
 mod test_cmd;
+mod web;
 
 use mare_config::Config;
 use mare_host::{Host, HostOptions};
@@ -164,6 +165,7 @@ fn resolve_mode(cli: &Cli) -> Mode {
         _ if cli.rpc => Mode::Rpc,
         (Some("json"), _, _) | (_, true, _) => Mode::Json,
         (_, _, true) => Mode::Print,
+        _ if cli.web || cli.web_listen.is_some() => Mode::Rpc,
         _ if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() => Mode::Print,
         _ => Mode::Tui,
     }
@@ -367,7 +369,37 @@ async fn run_mode(
             if cli.peer {
                 start_peer_manager(&rpc, &rt.host);
             }
-            crate::rpc::run_manager(rpc).await
+            let cfg = rt.host.config();
+            let mut web_server = if crate::web::should_start_webserver(&cfg, cli.web, cli.web_listen.as_deref()) {
+                match crate::web::start_host_webserver(&rpc, &cfg, cli.web_listen.as_deref()).await {
+                    Ok(srv) => {
+                        tracing::info!(addr = %srv.addr, tls = srv.tls, "host webserver started");
+                        Some(srv)
+                    }
+                    Err(msg) => {
+                        eprintln!("mare: {msg}");
+                        let _ = rpc.manager.shutdown_all().await;
+                        return Ok(2);
+                    }
+                }
+            } else {
+                None
+            };
+            let run_stdio = cli.rpc || cli.mode.as_deref() == Some("rpc");
+            let code = if run_stdio {
+                crate::rpc::run_manager(rpc.clone()).await?
+            } else {
+                tokio::select! {
+                    _ = crate::signals::terminate() => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+                let _ = rpc.manager.shutdown_all_report().await;
+                0
+            };
+            if let Some(srv) = web_server.as_mut() {
+                srv.shutdown().await;
+            }
+            Ok(code)
         }
         Mode::Acp => crate::acp::run(opts, cli.strict_config).await,
         Mode::Child => unreachable!(),

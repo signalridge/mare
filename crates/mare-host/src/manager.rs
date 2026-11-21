@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Host, HostOptions, ShutdownReport, WorkspaceId, WorkspaceRegistry};
+use crate::{Host, HostOptions, ShutdownReport, WebRegistry, WorkspaceId, WorkspaceRegistry};
 
 type ConfigTask = Box<dyn FnOnce(Arc<Host>) -> Pin<Box<dyn Future<Output = ()>>>>;
 
@@ -278,6 +278,7 @@ pub struct HostManager {
     in_flight_shutdown: RefCell<Option<watch::Receiver<Option<ManagerShutdownReport>>>>,
     load_tracker: Rc<LoadTracker>,
     workspaces: WorkspaceRegistry,
+    web: Rc<WebRegistry>,
 }
 
 impl Default for HostManager {
@@ -297,11 +298,17 @@ impl HostManager {
             in_flight_shutdown: RefCell::new(None),
             load_tracker: Rc::new(LoadTracker::default()),
             workspaces: WorkspaceRegistry::new(),
+            web: Rc::new(WebRegistry::new()),
         }
     }
 
     pub fn new() -> Rc<Self> {
         Rc::new(Self::new_inner())
+    }
+
+    /// Host-wide HTTP/WebSocket route and asset registry (`WEB2`, `WEB3`).
+    pub fn web(&self) -> &Rc<WebRegistry> {
+        &self.web
     }
 
     pub fn is_shutting_down(&self) -> bool {
@@ -440,6 +447,7 @@ impl HostManager {
         }
 
         let runtime = Rc::new(SessionRuntime::new(session_id.clone(), ephemeral, host));
+        runtime.host.set_web_session_id(Some(session_id.clone()));
         if let Some(expected_trust) = self.workspaces.attach(&session_id, &runtime.host) {
             let lua_trusted = runtime
                 .host
@@ -501,9 +509,12 @@ impl HostManager {
         let _load_guard = LoadGuard::acquire(&self.load_tracker);
         let opts = self.prepare_opts(opts);
         let ephemeral = opts.args.get("no_session").and_then(|v| v.as_bool()) == Some(true);
-        let host = mare_shared::authority::act_for(None, Host::new_with_fork_images(opts, fork_images))
-            .await
-            .map_err(SessionError::HostFailed)?;
+        let host = mare_shared::authority::act_for(
+            None,
+            Host::new_with_fork_images_and_web(opts, fork_images, self.web.clone()),
+        )
+        .await
+        .map_err(SessionError::HostFailed)?;
         self.register_host(host, None, ephemeral).await
     }
 
@@ -527,7 +538,9 @@ impl HostManager {
         };
         let opts = self.prepare_opts(opts);
         let ephemeral = opts.args.get("no_session").and_then(|v| v.as_bool()) == Some(true);
-        let host = mare_shared::authority::act_for(None, Host::new(opts)).await.map_err(SessionError::HostFailed)?;
+        let host = mare_shared::authority::act_for(None, Host::new_with_web(opts, self.web.clone()))
+            .await
+            .map_err(SessionError::HostFailed)?;
         self.register_host_inner(host, session_id, ephemeral, guard.as_mut()).await
     }
 

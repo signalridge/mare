@@ -28,6 +28,7 @@ pub mod session_state;
 mod startup;
 pub mod ui_shell;
 mod ui_wait;
+pub mod web_registry;
 pub mod workspace;
 
 pub use manager::{
@@ -41,6 +42,7 @@ pub use startup::config_error::ConfigError;
 pub use startup::flags::discover_cli_flags;
 pub use startup::trust::TrustChoice;
 pub use ui_shell::{UiAttachment, UiShellState};
+pub use web_registry::{AssetResolve, WebListenerInfo, WebRegistry, WebRouteRequest, WebRouteResponse};
 pub use workspace::{WorkspaceId, WorkspaceRegistry, WorkspaceSnapshot, WorkspaceState};
 
 /// What the interactive frontend gets when startup is about to install packages
@@ -81,6 +83,12 @@ pub struct Host {
     pub prompt_receipts: SessionPromptReceipts,
     /// Per-host UI shell cache, attachments, takeover registry, and editor buffer (`C9-4..6b`).
     pub shell: UiShellState,
+    /// Monotonic host instance id used for scoping host-level web registrations.
+    pub instance_id: u64,
+    /// Host-level HTTP/WebSocket route and asset registry (`WEB2`, `WEB3`).
+    pub web: std::rc::Rc<WebRegistry>,
+    /// Shared cell tracking this host's current `session_id` for `web` registrations.
+    web_session_id: std::rc::Rc<std::cell::RefCell<Option<String>>>,
     /// what built the config, for `/reload config`
     reload: ReloadInfo,
     /// Only one config/full reload may mutate the live Lua state at a time.
@@ -202,6 +210,21 @@ impl Host {
         tokio::task::spawn_local(async move {
             kernel.emit_json("ui/print", payload).await;
         });
+    }
+
+    /// Synchronize declarative `web = { dir }` assets from active plugins and packages (`WEB3`).
+    pub fn sync_web_assets(&self) {
+        self.web.sync_declarative_assets(
+            self.instance_id,
+            self.web_session_id.clone(),
+            &self.kernel,
+            &self.kernel.config(),
+        );
+    }
+
+    /// Update the live session ID attributed to this host's web registrations.
+    pub fn set_web_session_id(&self, sid: Option<String>) {
+        *self.web_session_id.borrow_mut() = sid;
     }
 
     /// Root host cancellation token, cancelled when the host shuts down.

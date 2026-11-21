@@ -42,6 +42,7 @@
 ---@field mcp mare.McpService
 ---@field web mare.WebService
 ---@field proc mare.ProcService
+---@field webserver mare.WebserverService
 ---@field terminal mare.TerminalService
 ---@field spill mare.SpillService
 local Ctx = {}
@@ -96,6 +97,7 @@ function Ctx:spawn(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "update-check"): UpdateCheckService|nil
 ---@overload fun(self: mare.Ctx, name: "usage"): mare.UsageService|nil
 ---@overload fun(self: mare.Ctx, name: "web"): mare.WebService|nil
+---@overload fun(self: mare.Ctx, name: "webserver"): mare.WebserverService|nil
 --- The service `name` as this context reads it, or nil when it is not up (Cordis `get`: for a
 --- service the definition does not inject, an optional one, §14).
 ---@param name string
@@ -213,6 +215,8 @@ function Ctx:get(name) end
 ---@field providers? string[]
 --- Declarative CLI flags registered before startup (`mare.flags.get(name)`).
 ---@field flags? table<string, mare.FlagOpts>
+--- Declarative static frontend assets (`web = { dir, prefix?, index?, fallback? }`, WEB3).
+---@field web? { dir: string, prefix?: string, index?: string, fallback?: string }
 --- true: if this plugin fails to start, every request is refused (with the reason) until a full
 --- `/reload` succeeds — as for any plugin responsible for an essential service (agent, llm,
 --- tools, permissions, session: declared in `provide`, provided at runtime, or inherited from the

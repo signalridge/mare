@@ -8920,5 +8920,223 @@
       "title": "mare.WebSearchResult",
       "type": "object"
     }
+  },
+  "webserver.get": {
+    "description": "Status and bound endpoints of the host webserver listener.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "tls": {
+          "type": "boolean"
+        },
+        "trusted_hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "url": {
+          "type": "string"
+        },
+        "ws_url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "running"
+      ],
+      "type": "object"
+    }
+  },
+  "webserver.list_assets": {
+    "description": "Registered static asset mounts on the host webserver.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "asset_id": {
+                "type": "string"
+              },
+              "dir": {
+                "type": "string"
+              },
+              "fallback": {
+                "type": "string"
+              },
+              "index": {
+                "type": "string"
+              },
+              "plugin": {
+                "type": "string"
+              },
+              "prefix": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "asset_id",
+              "prefix",
+              "dir"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "webserver.list_routes": {
+    "description": "Registered HTTP routes on the host webserver.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "method": {
+                "type": "string"
+              },
+              "owner_session_id": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "plugin": {
+                "type": "string"
+              },
+              "route_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "route_id",
+              "method",
+              "path"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "webserver.register_assets": {
+    "description": "Register a static asset directory served under a URL prefix on the host webserver.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "dir": {
+          "type": "string"
+        },
+        "fallback": {
+          "type": "string"
+        },
+        "index": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "dir"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "webserver.register_route": {
+    "description": "Register a named HTTP route on the host webserver. Requests are forwarded to the caller handler.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+            "HEAD",
+            "ANY"
+          ],
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "callbacks": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "handle"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "path",
+        "callbacks"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
   }
 }

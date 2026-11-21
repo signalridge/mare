@@ -66,6 +66,29 @@ fn top_level_guard(lua: &Lua) -> mlua::Result<Table> {
     Ok(meta)
 }
 
+fn parse_web_def(plugin_name: &str, value: Value) -> anyhow::Result<Option<crate::WebPluginDef>> {
+    match value {
+        Value::Nil => Ok(None),
+        Value::Table(t) => {
+            let dir = t
+                .get::<Option<String>>("dir")?
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("plugin `{plugin_name}`: `web.dir` must be a non-empty string"))?;
+            let opt_str = |k: &str| -> anyhow::Result<Option<String>> {
+                Ok(t.get::<Option<String>>(k)?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+            };
+            Ok(Some(crate::WebPluginDef {
+                dir,
+                prefix: opt_str("prefix")?,
+                index: opt_str("index")?,
+                fallback: opt_str("fallback")?,
+            }))
+        }
+        other => anyhow::bail!("plugin `{plugin_name}`: `web` must be a table, got {}", other.type_name()),
+    }
+}
+
 fn parse_flags(plugin_name: &str, value: Value) -> anyhow::Result<Vec<mare_shared::flags::FlagSpec>> {
     use mare_shared::flags::{FlagSpec, FlagType, FlagValue};
     match value {
@@ -128,6 +151,7 @@ const DEF_FIELDS: &[&str] = &[
     "wires",
     "providers",
     "flags",
+    mare_shared::WEB_ASSETS_DEF_FIELD,
     "required",
     "override",
     "config_api",
@@ -295,6 +319,7 @@ impl Kernel {
             }
         }
         let flags = parse_flags(&name, table.get::<Value>("flags")?)?;
+        let web = parse_web_def(&name, table.get::<Value>(mare_shared::WEB_ASSETS_DEF_FIELD)?)?;
         let tags = list("tags")?;
         let wires = list("wires")?;
         let providers = list("providers")?;
@@ -308,6 +333,7 @@ impl Kernel {
             contracts,
             provide,
             flags,
+            web,
             tags,
             wires,
             providers,
@@ -399,6 +425,11 @@ impl Kernel {
 
     pub fn def_names(&self) -> Vec<String> {
         self.st().defs.iter().map(|d| d.name.clone()).collect()
+    }
+
+    /// All loaded plugin definitions currently registered on this kernel.
+    pub fn plugin_defs(&self) -> Vec<PluginDef> {
+        self.st().defs.clone()
     }
 
     /// The registered definition named `name` (the one that runs or would run).

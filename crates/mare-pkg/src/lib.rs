@@ -81,7 +81,7 @@ pub use ops::restore::{restore, restore_only};
 pub use ops::sync::{install_missing, install_missing_with_progress, sync, sync_only};
 pub use ops::upgrade::upgrade;
 pub use repo::hash::content_hash;
-pub use repo::manifest::{ExtraPackages, Manifest, Recommended, manifest};
+pub use repo::manifest::{ExtraPackages, Manifest, Recommended, WebManifest, manifest};
 pub use spec::{InstalledPackage, Log, PackageSpec, PkgOptions, Target};
 
 /// The extras catalog: its plugins are the official optional plugins.

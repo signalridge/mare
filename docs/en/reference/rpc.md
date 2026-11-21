@@ -2127,6 +2127,73 @@ Result:
 
 Result: `mare.WebSearchResult`
 
+### webserver
+
+#### `webserver.get`
+
+No parameters.
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `host` | `string` |  |  |
+| `port` | `integer` |  |  |
+| `running` | `boolean` | yes |  |
+| `tls` | `boolean` |  |  |
+| `trusted_hosts` | `string[]` |  |  |
+| `url` | `string` |  |  |
+| `ws_url` | `string` |  |  |
+
+#### `webserver.list_assets`
+
+No parameters.
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ asset_id: string, dir: string, fallback?: string, index?: string, plugin?: string, prefix: string }[]` | yes |  |
+
+#### `webserver.list_routes`
+
+No parameters.
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ method: string, owner_session_id?: string, path: string, plugin?: string, route_id: string }[]` | yes |  |
+
+#### `webserver.register_assets`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `dir` | `string` | yes |  |
+| `fallback` | `string` |  |  |
+| `index` | `string` |  |  |
+| `prefix` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+
+#### `webserver.register_route`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `method` | `"GET" \| "POST" \| "PUT" \| "PATCH" \| "DELETE" \| "HEAD" \| "ANY"` |  |  |
+| `path` | `string` | yes |  |
+| `callbacks` | `"handle"[]` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+
 ### workspace
 
 #### `workspace.get`

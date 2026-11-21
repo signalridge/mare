@@ -64,15 +64,15 @@ impl Body for ReceiverStreamBody {
     }
 }
 
-pub(super) fn empty_body() -> ServeBody {
+pub fn empty_body() -> ServeBody {
     Empty::<Bytes>::new().map_err(|never| match never {}).boxed()
 }
 
-pub(super) fn full_body(bytes: impl Into<Bytes>) -> ServeBody {
+pub fn full_body(bytes: impl Into<Bytes>) -> ServeBody {
     Full::new(bytes.into()).map_err(|never| match never {}).boxed()
 }
 
-pub(super) fn header_contains_token(headers: &HeaderMap, name: &str, token: &str) -> bool {
+pub fn header_contains_token(headers: &HeaderMap, name: &str, token: &str) -> bool {
     headers
         .get_all(name)
         .iter()
@@ -80,7 +80,7 @@ pub(super) fn header_contains_token(headers: &HeaderMap, name: &str, token: &str
         .any(|s| s.split(',').any(|part| part.trim().eq_ignore_ascii_case(token)))
 }
 
-pub(super) fn plain_status_response(status: StatusCode, msg: &'static str) -> hyper::Response<ServeBody> {
+pub fn plain_status_response(status: StatusCode, msg: &'static str) -> hyper::Response<ServeBody> {
     hyper::Response::builder()
         .status(status)
         .header(http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
@@ -88,7 +88,7 @@ pub(super) fn plain_status_response(status: StatusCode, msg: &'static str) -> hy
         .unwrap_or_else(|_| hyper::Response::new(empty_body()))
 }
 
-pub(super) async fn acquire_permit(
+pub async fn acquire_permit(
     sem: &Arc<Semaphore>,
     shutdown: &CancellationToken,
 ) -> Option<tokio::sync::OwnedSemaphorePermit> {
@@ -176,4 +176,19 @@ pub(super) async fn accept_next(
         return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "injected accept error"));
     }
     listener.accept().await
+}
+
+/// Wait out an accept-error backoff step unless `shutdown` is cancelled (`false` = cancelled).
+pub async fn accept_backoff_wait(prev: &mut std::time::Duration, shutdown: &CancellationToken) -> bool {
+    *prev = if prev.is_zero() {
+        std::time::Duration::from_millis(super::ACCEPT_BACKOFF_INITIAL_MS)
+    } else {
+        (*prev * 2).min(std::time::Duration::from_millis(super::ACCEPT_BACKOFF_MAX_MS))
+    };
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => false,
+        // sleep-ok: bounded exponential accept backoff after an accept error; the shutdown branch cancels it
+        _ = tokio::time::sleep(*prev) => true,
+    }
 }
