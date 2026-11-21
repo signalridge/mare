@@ -38,7 +38,7 @@ return function(mare, deps)
 			pcall(mare.log, "warn", "config: " .. msg)
 		end
 	end
-	--- a notice that never refuses a write (a deprecated option, an invocation-only one)
+	--- a notice that never refuses an invocation-only option write
 	local function notice(msg)
 		local previous = collecting
 		collecting = nil
@@ -67,20 +67,6 @@ return function(mare, deps)
 		-- the same check as a plugin option's (SPEC 5.8.2 第 2 条): an invalid value is dropped
 		elseif value ~= nil and o.type and not check_entry(nil, o, value, name) then
 			return false
-		end
-		if o.deprecated then
-			-- once per evaluation, however often it is set (the warning list is per evaluation)
-			local msg = ("option `%s` is unused and will be removed"):format(name)
-			local seen = false
-			for _, w in ipairs(mare._warnings) do
-				if w:sub(1, #msg) == msg then
-					seen = true
-					break
-				end
-			end
-			if not seen then
-				notice(msg)
-			end
 		end
 		if o.invocation_only and value ~= nil and not validation_layer then
 			local note = o.invocation_note and (" (" .. o.invocation_note .. ")") or ""

@@ -115,7 +115,7 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         cfg.join("init.lua"),
-        r#"mare.setup { peer = { allow = { "events*", "events.subscribe", "agent.prompt", "agent.wait" } } }"#,
+        r#"mare.setup { peer = { allow = { "events.subscribe", "baseline.read", "agent.prompt", "agent.wait" } } }"#,
     )
     .unwrap();
     std::fs::write(
@@ -265,7 +265,7 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::write(
         cfg.join("init.lua"),
-        r#"mare.setup { peer = { allow = { "events*", "events.subscribe", "agent.prompt", "agent.wait" } } }"#,
+        r#"mare.setup { peer = { allow = { "events.subscribe", "baseline.read", "agent.prompt", "agent.wait" } } }"#,
     )
     .unwrap();
     let script = home.path().join("faux.json");

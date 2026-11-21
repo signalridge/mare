@@ -546,6 +546,429 @@ async fn setup_manager_rpc_with(
     (home, home_guard, dir, host_guard, rpc, cr, cw, task, s1)
 }
 
+async fn p0_second_runtime(rpc: &Rc<RpcRuntime>, dir: &std::path::Path) -> Rc<SessionRuntime> {
+    let mut opts = rpc.base_opts.borrow().clone();
+    opts.cwd = dir.to_owned();
+    rpc.manager.create_session(opts).await.unwrap()
+}
+
+fn p0_allow(host: &Host, allow: &[&str]) {
+    let mut config = host.kernel.config();
+    config["peer"] = json!({"allow":allow});
+    host.kernel.set_config(config);
+}
+
+fn p0_poll_once<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+    future.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+}
+
+#[tokio::test]
+async fn p0_peer_authorization_uses_the_target_host_in_both_directions() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
+            let s2 = rt2.session_id.clone();
+            assert_eq!(rpc.default_session_id.borrow().as_deref(), Some(s1.as_str()));
+            p0_allow(&rt1.host, &["options.get", "agent.get"]);
+            p0_allow(&rt2.host, &[]);
+            let (peer, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let peer_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr, sw, None));
+            let (pr, mut pw) = tokio::io::split(peer);
+            let mut pr = BufReader::new(pr);
+            rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            assert!(read_reply(&mut pr, 1).await.get("error").is_none());
+
+            rpc_send(
+                &mut pw,
+                json!({"jsonrpc":"2.0","id":2,"method":"options.get","params":{"session_id":s2,"keys":["model"]}}),
+            )
+            .await;
+            let denied = read_reply(&mut pr, 2).await;
+            assert!(denied.get("error").is_some(), "anchor grant must not authorize target: {denied}");
+            rpc_send(
+                &mut pw,
+                json!({"jsonrpc":"2.0","id":3,"method":"options.get","params":{"session_id":s1,"keys":["model"]}}),
+            )
+            .await;
+            let allowed = read_reply(&mut pr, 3).await;
+            assert!(allowed.get("error").is_none(), "target grant should authorize: {allowed}");
+
+            p0_allow(&rt1.host, &[]);
+            p0_allow(&rt2.host, &["options.get", "agent.get"]);
+            rpc_send(
+                &mut pw,
+                json!({"jsonrpc":"2.0","id":4,"method":"options.get","params":{"session_id":s2,"keys":["model"]}}),
+            )
+            .await;
+            let allowed = read_reply(&mut pr, 4).await;
+            assert!(allowed.get("error").is_none(), "target grant must not depend on anchor: {allowed}");
+            rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":5,"method":"agent.get","params":{"session_id":s2}})).await;
+            let allowed_contract = read_reply(&mut pr, 5).await;
+            assert!(allowed_contract.get("error").is_none(), "nested grant must follow target: {allowed_contract}");
+
+            drop((pw, pr));
+            peer_task.await.unwrap();
+            drop((cw, cr));
+            task.await.unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn p0_ignored_session_id_cannot_retarget_host_scoped_protocol_authorization() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
+        let dir2 = tempfile::tempdir().unwrap();
+        let rt1 = rpc.manager.session(&s1).unwrap();
+        let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
+        p0_allow(&rt1.host, &[]);
+        p0_allow(&rt2.host, &["config.describe"]);
+        let (peer, server) = tokio::io::duplex(65536);
+        let (sr, sw) = tokio::io::split(server);
+        let peer_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr, sw, None));
+        let (pr, mut pw) = tokio::io::split(peer);
+        let mut pr = BufReader::new(pr);
+        rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+        assert!(read_reply(&mut pr, 1).await.get("error").is_none());
+        // config.describe ignores session_id and executes on the default host.
+        rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":2,"method":"config.describe","params":{"session_id":rt2.session_id,"keys":["model"]}})).await;
+        let reply = read_reply(&mut pr, 2).await;
+        assert!(reply.get("error").is_some(), "ignored session_id authorized the default host: {reply}");
+        drop((pw, pr));
+        peer_task.await.unwrap();
+        drop((cw, cr));
+        task.await.unwrap();
+        let _ = rpc.manager.shutdown_all().await;
+    }).await;
+}
+
+fn p0_seed_entry(host: &Host, marker: &str) {
+    let lua = host.kernel.lua();
+    let setup: mlua::Function = lua
+        .load(
+            r#"
+            local session, text = ...
+            session:persist_message({ message = { role = "user", content = { { type = "text", text = text } } } })
+            "#,
+        )
+        .into_function()
+        .unwrap();
+    setup.call::<()>((host.kernel.service("session").unwrap(), marker)).unwrap();
+}
+
+async fn p0_read_snapshot(cr: &mut (impl AsyncBufReadExt + Unpin)) -> J {
+    loop {
+        let msg = rpc_read(cr).await;
+        if msg["method"] == "snapshot" {
+            return msg;
+        }
+    }
+}
+
+#[tokio::test]
+async fn p0_ignored_session_id_cannot_retarget_host_scoped_contract_authorization() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
+            p0_allow(&rt1.host, &[]);
+            p0_allow(&rt2.host, &["session.create", "pkg.list"]);
+
+            let (peer, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let peer_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr, sw, None));
+            let (pr, mut pw) = tokio::io::split(peer);
+            let mut pr = BufReader::new(pr);
+            rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            assert!(read_reply(&mut pr, 1).await.get("error").is_none());
+
+            // Host-scoped contract methods without `session_id` in their schema must authorize against
+            // the default host, never a foreign host named by an extraneous `session_id`.
+            rpc_send(
+                &mut pw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"session_id":rt2.session_id}}),
+            )
+            .await;
+            let create_reply = read_reply(&mut pr, 2).await;
+            assert!(
+                create_reply.get("error").is_some(),
+                "ignored session_id authorized session.create on foreign host: {create_reply}"
+            );
+
+            rpc_send(
+                &mut pw,
+                json!({"jsonrpc":"2.0","id":3,"method":"pkg.list","params":{"session_id":rt2.session_id}}),
+            )
+            .await;
+            let pkg_reply = read_reply(&mut pr, 3).await;
+            assert!(
+                pkg_reply.get("error").is_some(),
+                "ignored session_id authorized pkg.list on foreign host: {pkg_reply}"
+            );
+
+            drop((pw, pr));
+            peer_task.await.unwrap();
+            drop((cw, cr));
+            task.await.unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn p0_cross_host_baseline_handle_ownership_and_revocation() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
+        let dir2 = tempfile::tempdir().unwrap();
+        let rt1 = rpc.manager.session(&s1).unwrap();
+        let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
+        let s2 = rt2.session_id.clone();
+        p0_seed_entry(&rt1.host, "HOST1_ENTRY");
+        p0_seed_entry(&rt2.host, "HOST2_ENTRY");
+
+        p0_allow(&rt1.host, &[]);
+        p0_allow(&rt2.host, &["events", "baseline.read"]);
+
+        let (peer1, server1) = tokio::io::duplex(65536);
+        let (sr1, sw1) = tokio::io::split(server1);
+        let peer1_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr1, sw1, None));
+        let (pr1, mut pw1) = tokio::io::split(peer1);
+        let mut pr1 = BufReader::new(pr1);
+        rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+        assert!(read_reply(&mut pr1, 1).await.get("error").is_none());
+
+        rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":s2,"session_epoch":"old","last_seq":0}})).await;
+        let sub2 = read_reply(&mut pr1, 2).await;
+        assert_eq!(sub2["result"]["mode"], "baseline", "{sub2}");
+        let snap2 = p0_read_snapshot(&mut pr1).await;
+        let bid2 = snap2["params"]["baseline_id"].as_str().unwrap().to_owned();
+
+        rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{"baseline_id":bid2,"part":"entries"}})).await;
+        let page2 = read_reply(&mut pr1, 3).await;
+        assert!(page2.to_string().contains("HOST2_ENTRY"), "target host baseline.read failed despite target grant: {page2}");
+
+        // Second peer must not read Peer1's handle on rt2 even when both hosts allow baseline.read.
+        p0_allow(&rt1.host, &["events", "baseline.read"]);
+        let (peer2, server2) = tokio::io::duplex(65536);
+        let (sr2, sw2) = tokio::io::split(server2);
+        let peer2_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr2, sw2, None));
+        let (pr2, mut pw2) = tokio::io::split(peer2);
+        let mut pr2 = BufReader::new(pr2);
+        rpc_send(&mut pw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+        assert!(read_reply(&mut pr2, 1).await.get("error").is_none());
+        rpc_send(&mut pw2, json!({"jsonrpc":"2.0","id":2,"method":"baseline.read","params":{"baseline_id":bid2,"part":"entries"}})).await;
+        let stolen = read_reply(&mut pr2, 2).await;
+        assert!(!stolen.to_string().contains("HOST2_ENTRY"), "foreign peer read Peer1 baseline handle: {stolen}");
+        assert_eq!(stolen["result"]["status"], "stale", "{stolen}");
+
+        // Peer1 also opens a baseline on rt1; revoking rt2 invalidates bid2 without breaking bid1.
+        rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":4,"method":"events.subscribe","params":{"session_id":s1,"session_epoch":"old","last_seq":0}})).await;
+        let sub1 = read_reply(&mut pr1, 4).await;
+        assert_eq!(sub1["result"]["mode"], "baseline", "{sub1}");
+        let snap1 = p0_read_snapshot(&mut pr1).await;
+        let bid1 = snap1["params"]["baseline_id"].as_str().unwrap().to_owned();
+
+        p0_allow(&rt2.host, &["events"]);
+        rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":5,"method":"baseline.read","params":{"baseline_id":bid2,"part":"active_items"}})).await;
+        let revoked2 = read_reply(&mut pr1, 5).await;
+        assert!(revoked2.get("error").is_some() || revoked2["result"]["status"] == "stale", "{revoked2}");
+
+        rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":6,"method":"baseline.read","params":{"baseline_id":bid1,"part":"entries"}})).await;
+        let page1 = read_reply(&mut pr1, 6).await;
+        assert!(page1.to_string().contains("HOST1_ENTRY"), "revoking rt2 broke rt1 baseline: {page1}");
+
+        p0_allow(&rt2.host, &["events", "baseline.read"]);
+        rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":7,"method":"baseline.read","params":{"baseline_id":bid2,"part":"active_items"}})).await;
+        let regranted2 = read_reply(&mut pr1, 7).await;
+        assert_eq!(regranted2["result"]["status"], "stale", "revoked handle must stay stale after regrant: {regranted2}");
+
+        drop((pw2, pr2));
+        peer2_task.await.unwrap();
+        drop((pw1, pr1));
+        peer1_task.await.unwrap();
+        drop((cw, cr));
+        task.await.unwrap();
+        let _ = rpc.manager.shutdown_all().await;
+    }).await;
+}
+
+#[tokio::test]
+async fn p0_remote_admin_scope_all_denied_when_any_target_host_forbids_it() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
+        let dir2 = tempfile::tempdir().unwrap();
+        let rt1 = rpc.manager.session(&s1).unwrap();
+        let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
+        for (host, value) in [(&rt1.host, true), (&rt2.host, false)] {
+            let mut config = host.kernel.config();
+            config["webserver"] = json!({"remote_admin": value});
+            host.kernel.set_config(config);
+        }
+        let (client, server) = tokio::io::duplex(65536);
+        let (sr, sw) = tokio::io::split(server);
+        let web_task = tokio::task::spawn_local(super::serve_inner(
+            rpc.clone(), sr, sw, Principal::Owner { remote_admin: false }, false, None, std::future::pending(),
+        ));
+        let (reader, mut writer) = tokio::io::split(client);
+        let mut reader = BufReader::new(reader);
+        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}})).await;
+        assert!(read_reply(&mut reader, 1).await.get("error").is_none());
+
+        rpc_send(
+            &mut writer,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools.register",
+                "params": {
+                    "scope": "all",
+                    "tools": [{ "name": "remote_tool", "description": "d", "parameters": { "type": "object", "properties": {} } }]
+                }
+            }),
+        )
+        .await;
+        let reply = read_reply(&mut reader, 2).await;
+        assert_eq!(reply["error"]["data"]["code"], "denied", "scope=all tools.register must be denied if any host forbids remote_admin: {reply}");
+        let tools2 = call_service(&rt2.host, "tools", "list", vec![]).await.unwrap();
+        let has_remote_tool = tools2
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|t| t.get("name").and_then(J::as_str) == Some("remote_tool"));
+        assert!(!has_remote_tool, "denied scope=all tools.register leaked tool onto rt2: {tools2}");
+
+        drop((writer, reader));
+        web_task.await.unwrap();
+        drop((cw, cr));
+        task.await.unwrap();
+        let _ = rpc.manager.shutdown_all().await;
+    }).await;
+}
+
+#[tokio::test]
+async fn p0_remote_admin_is_checked_on_the_target_host() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
+        let dir2 = tempfile::tempdir().unwrap();
+        let rt1 = rpc.manager.session(&s1).unwrap();
+        let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
+        let s2 = rt2.session_id.clone();
+        for (host, value) in [(&rt1.host, true), (&rt2.host, false)] {
+            let mut config = host.kernel.config();
+            config["webserver"] = json!({"remote_admin":value});
+            host.kernel.set_config(config);
+        }
+        // A nonlocal Web owner has no unconditional local-admin privilege.
+        let (client, server) = tokio::io::duplex(65536);
+        let (sr, sw) = tokio::io::split(server);
+        let web_task = tokio::task::spawn_local(super::serve_inner(
+            rpc.clone(), sr, sw, Principal::Owner { remote_admin: false }, false, None, std::future::pending(),
+        ));
+        let (reader, mut writer) = tokio::io::split(client);
+        let mut reader = BufReader::new(reader);
+        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+        assert!(read_reply(&mut reader, 1).await.get("error").is_none());
+        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":2,"method":"options.set","params":{"session_id":s1,"values":{"effort":"high"}}})).await;
+        let allowed = read_reply(&mut reader, 2).await;
+        assert!(allowed.get("error").is_none(), "target host allows remote admin: {allowed}");
+        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":3,"method":"options.set","params":{"session_id":s2,"values":{"effort":"high"}}})).await;
+        let denied = read_reply(&mut reader, 3).await;
+        assert_eq!(denied["error"]["data"]["code"], "denied", "target host denies remote admin: {denied}");
+        for (host, value) in [(&rt1.host, false), (&rt2.host, true)] {
+            let mut config = host.kernel.config();
+            config["webserver"] = json!({"remote_admin":value});
+            host.kernel.set_config(config);
+        }
+        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":4,"method":"options.set","params":{"session_id":s2,"values":{"effort":"high"}}})).await;
+        let allowed = read_reply(&mut reader, 4).await;
+        assert!(allowed.get("error").is_none(), "target admin grant must be live: {allowed}");
+        drop((writer, reader));
+        web_task.await.unwrap();
+        drop((cw, cr));
+        task.await.unwrap();
+        let _ = rpc.manager.shutdown_all().await;
+    }).await;
+}
+
+async fn p0_cancel_waits_on_target_reload(method: &str, resource_field: &str, service: &str) {
+    let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+    let dir2 = tempfile::tempdir().unwrap();
+    let rt1 = rpc.manager.session(&s1).unwrap();
+    let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
+    let sid = rt2.session_id.clone();
+    for host in [&rt1.host, &rt2.host] {
+        let service_value = host.kernel.service(service).unwrap();
+        host.lua().load(r#"local s = ...; local old = s.cancel; s.cancel = function(self, ...) _G.__p0_cancel_called = true; return old(self, ...) end"#)
+            .into_function().unwrap().call::<()>(service_value).unwrap();
+    }
+    let conn = rpc.connections.borrow().values().find_map(std::rc::Weak::upgrade).unwrap();
+    let mut params = Some(json!({"session_id":sid}));
+    params.as_mut().unwrap().as_object_mut().unwrap().insert(resource_field.to_owned(), json!("missing"));
+    let hold = rt2.host.kernel.reload_hold();
+    let mut waiting = Box::pin(super::super::envelope::reload_settled(
+        &conn,
+        method,
+        &params,
+        tokio_util::sync::CancellationToken::new(),
+    ));
+    assert!(
+        matches!(p0_poll_once(waiting.as_mut()), std::task::Poll::Pending),
+        "{method} bypassed target reload barrier"
+    );
+    let mut agent_cancel = Box::pin(super::super::envelope::reload_settled(
+        &conn,
+        "agent.cancel",
+        &params,
+        tokio_util::sync::CancellationToken::new(),
+    ));
+    assert!(
+        matches!(p0_poll_once(agent_cancel.as_mut()), std::task::Poll::Ready(Ok(()))),
+        "agent.cancel must remain exempt"
+    );
+    drop(hold);
+    waiting.await.unwrap();
+    let anchor_hold = rt1.host.kernel.reload_hold();
+    let mut unrelated = Box::pin(super::super::envelope::reload_settled(
+        &conn,
+        method,
+        &params,
+        tokio_util::sync::CancellationToken::new(),
+    ));
+    assert!(
+        matches!(p0_poll_once(unrelated.as_mut()), std::task::Poll::Ready(Ok(()))),
+        "unrelated anchor reload blocked target"
+    );
+    drop(anchor_hold);
+
+    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":20,"method":method,"params":params})).await;
+    let _ = read_reply(&mut cr, 20).await;
+    let target_called: bool = rt2.host.lua().load("return _G.__p0_cancel_called == true").eval().unwrap();
+    let anchor_called: bool = rt1.host.lua().load("return _G.__p0_cancel_called == true").eval().unwrap();
+    assert!(target_called && !anchor_called, "{method} must execute on target host");
+    drop((cw, cr));
+    task.await.unwrap();
+    let _ = rpc.manager.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn p0_subagent_cancel_waits_for_target_host_reload() {
+    tokio::task::LocalSet::new()
+        .run_until(p0_cancel_waits_on_target_reload("subagent.cancel", "subagent_id", "subagent"))
+        .await;
+}
+
+#[tokio::test]
+async fn p0_cells_cancel_waits_for_target_host_reload() {
+    tokio::task::LocalSet::new().run_until(p0_cancel_waits_on_target_reload("cells.cancel", "cell_id", "cells")).await;
+}
+
 #[tokio::test]
 async fn tdd_peer_omitted_scope_after_default_session_close_refuses_instead_of_all() {
     tokio::task::LocalSet::new()

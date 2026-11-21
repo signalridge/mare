@@ -49,27 +49,8 @@ impl Members {
 /// reading the host's state, and the model requests, which a reload in progress refuses instead
 /// ("configuration reload is in progress": the request gate, SPEC §3.6). Replies to the server's
 /// own callbacks are not requests at all.
-pub(super) const RELOAD_EXEMPT: &[&str] = &[
-    methods::INITIALIZE,
-    methods::SHUTDOWN,
-    "agent.prompt",
-    "agent.cancel",
-    "subagent.cancel",
-    "cells.cancel",
-    methods::STATE_GET,
-    "status.get",
-];
-
-fn agent_service_method<'a>(method: &'a str, _params: &Option<J>) -> Option<&'a str> {
-    method.strip_prefix("agent.")
-}
-
-pub(super) fn is_agent_service_work(method: &str, params: &Option<J>) -> bool {
-    matches!(
-        agent_service_method(method, params),
-        Some("prompt" | "steer" | "cancel" | "continue" | "update_queued" | "delete_queued")
-    )
-}
+pub(super) const RELOAD_EXEMPT: &[&str] =
+    &[methods::INITIALIZE, methods::SHUTDOWN, "agent.prompt", "agent.cancel", methods::STATE_GET, "status.get"];
 
 /// Wait until no reload is in progress before `method` runs (not for [`RELOAD_EXEMPT`]); a
 /// cancelled request stops waiting with a cancelled error.
@@ -79,10 +60,10 @@ pub(super) async fn reload_settled(
     params: &Option<J>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<(), proto::RpcError> {
-    if RELOAD_EXEMPT.contains(&method) || matches!(agent_service_method(method, params), Some("prompt" | "cancel")) {
+    if RELOAD_EXEMPT.contains(&method) {
         return Ok(());
     }
-    let host = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
+    let host = super::request_target_host(conn, method, params);
     tokio::select! {
         _ = host.kernel.reload_barrier() => Ok(()),
         _ = cancel.cancelled() => Err(proto::RpcError::coded("cancelled", "request cancelled")),

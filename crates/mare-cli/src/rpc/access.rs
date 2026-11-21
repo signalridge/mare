@@ -92,9 +92,19 @@ pub(super) fn events_stream_allowed_in(primary: bool, cfg: &serde_json::Value) -
     primary || peer_allow_in(cfg).iter().any(|entry| entry == "events" || entry == methods::EVENTS_SUBSCRIBE)
 }
 
-pub(super) fn events_stream_allowed(conn: &Conn) -> bool {
-    let host = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
+pub(super) fn events_stream_allowed(conn: &Conn, host: &Host) -> bool {
     events_stream_allowed_in(conn.is_owner(), &host.kernel.config())
+}
+
+pub(super) fn baseline_page_allowed_in(primary: bool, cfg: &serde_json::Value) -> bool {
+    events_stream_allowed_in(primary, cfg)
+        && (primary || peer_allow_in(cfg).iter().any(|entry| entry == "baseline.read"))
+}
+
+pub(super) fn baseline_page_access(conn: &Conn, host: &Host) -> Option<mare_kernel::BaselineAccess> {
+    let primary = conn.is_owner();
+    baseline_page_allowed_in(primary, &host.kernel.config())
+        .then(|| Arc::new(move |config: &J| baseline_page_allowed_in(primary, config)) as mare_kernel::BaselineAccess)
 }
 
 /// Whether `include`/`exclude` strictly matches [`PEER_DEFAULT_EVENTS`] (`status/changed` only).
@@ -111,7 +121,7 @@ pub(super) fn check_events_subscribe(
     include: Option<&[String]>,
     exclude: &[String],
 ) -> Result<(), proto::RpcError> {
-    let full = conn.granted_on(host, methods::EVENTS_SUBSCRIBE);
+    let full = events_stream_allowed(conn, host);
     if full || is_default_peer_events_filter(include, exclude) {
         Ok(())
     } else {
@@ -136,7 +146,7 @@ impl Conn {
 
     pub(super) fn allowed_on(&self, host: &Host, method: &str) -> bool {
         if self.is_owner() {
-            return self.is_remote_admin() || !is_remote_admin_protocol_method(method);
+            return self.is_remote_admin_on(host) || !is_remote_admin_protocol_method(method);
         }
         match mare_protocol::method_access(method) {
             mare_protocol::MethodAccess::PeerDefault => true,

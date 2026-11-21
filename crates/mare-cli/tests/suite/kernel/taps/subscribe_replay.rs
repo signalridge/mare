@@ -526,12 +526,12 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     let _ = rpc.call("shutdown", json!({}));
     rpc.wait_exit();
 
-    // 2. Peer with `allow = { "events" }` receives initial stream passively, while `events.subscribe` is denied.
+    // 2. Peer with `allow = { "events" }` receives initial stream AND may call `events.subscribe`.
     let (_home2, mut rpc2, s2_id, sock2) = spawn_peer_rpc_fixture_with_allow(&["passive"], r#"{ "events" }"#);
     let (mut p2_r, mut p2_w) = wait_for_peer_raw(&sock2);
     assert!(peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({})).0.get("error").is_none());
-    let (sub_denied, _) = peer_raw_call(&mut p2_r, &mut p2_w, 2, "events.subscribe", json!({}));
-    assert!(sub_denied.get("error").is_some(), "allow = events must not grant events.subscribe: {sub_denied}");
+    let (sub_ok, _) = peer_raw_call(&mut p2_r, &mut p2_w, 2, "events.subscribe", json!({}));
+    assert!(sub_ok.get("error").is_none(), "allow = events must authorize events.subscribe: {sub_ok}");
     assert!(rpc_prompt_wait(&mut rpc2, &s2_id, "passive").get("error").is_none());
     let passive_ev = read_raw_until_agent_end(&mut p2_r);
     assert!(passive_ev.iter().any(|(_, v)| v["params"]["type"] == "turn/completed"), "{passive_ev:?}");
@@ -880,10 +880,12 @@ fn baseline_is_stale_after_an_epoch_change_or_idle_expiry() {
     let snap1: serde_json::Value = serde_json::from_str(&line).unwrap();
     let bid1 = snap1["params"]["baseline_id"].as_str().unwrap().to_string();
 
-    // Rotate session epoch while reading -> existing baseline becomes stale!
+    // Close and reload `session_id` (rotating its session_epoch) while keeping `s2` open -> existing baseline becomes stale!
     let s2 = rpc.call("session.create", json!({}));
     assert!(s2.get("error").is_none(), "{s2}");
     let s2_id = s2["session_id"].as_str().unwrap().to_string();
+    assert!(rpc.call("session.close", json!({ "session_id": session_id })).get("error").is_none());
+    assert!(rpc.call("session.load", json!({ "session_id": session_id })).get("error").is_none());
     let (stale_epoch, _) =
         peer_raw_call(&mut c1_r, &mut c1_w, 3, "baseline.read", json!({ "baseline_id": bid1, "part": "entries" }));
     assert_eq!(stale_epoch["result"]["status"], "stale", "{stale_epoch}");

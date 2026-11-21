@@ -51,8 +51,3 @@ pub const CORE_OPTIONS: &[&str] = &[
     "webserver",
     "working_indicator",
 ];
-
-/// Registered options nothing reads (`deprecated = true` in [`crate::CONFIG_API`];
-/// tests keep them in sync): setting one warns that it will be removed, and a later
-/// release drops it (SPEC §9.1).
-pub const DEPRECATED_OPTIONS: &[&str] = &[];

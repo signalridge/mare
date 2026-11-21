@@ -44,6 +44,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             let def: proto::ProviderRegisterParams = params_req(params).map_err(invalid)?;
             let scope =
                 validate_registration_scope(conn, def.scope, def.session_id.as_deref()).await.map_err(error_pair)?;
+            if matches!(scope, ResolvedRegistrationScope::All) {
+                for rt in resolve_registration_targets(conn, &scope).map_err(error_pair)? {
+                    if !conn.allowed_on(&rt.host, methods::PROVIDERS_REGISTER) {
+                        return Err(("denied", "`providers.register` requires remote_admin".into()));
+                    }
+                }
+            }
             register(conn, &scope, def).await.map_err(|e| ("invalid_arguments", e.to_string()))
         }
         _ => Err(("method_not_found", "unknown provider operation".into())),
@@ -106,8 +113,11 @@ fn request_to_json(lua: &mlua::Lua, req: &Table) -> mlua::Result<(J, Option<Stri
     Ok((J::Object(map), model_id))
 }
 
-fn normalize_assistant_message(mut value: J, provider_name: &str, model_id: Option<&str>) -> J {
+fn normalize_assistant_message(mut value: J, provider_name: &str, model_id: Option<&str>) -> mlua::Result<J> {
     if let Some(obj) = value.as_object_mut() {
+        if let Some(key) = obj.keys().find(|key| key.chars().any(|ch| ch.is_ascii_uppercase())) {
+            return Err(mlua::Error::runtime(format!("provider response field `{key}` must use snake_case")));
+        }
         if !obj.contains_key("role") {
             obj.insert("role".into(), J::String("assistant".into()));
         }
@@ -122,18 +132,8 @@ fn normalize_assistant_message(mut value: J, provider_name: &str, model_id: Opti
         if !obj.contains_key("content") {
             obj.insert("content".into(), J::Array(vec![]));
         }
-        if !obj.contains_key("stop_reason")
-            && let Some(sr) = obj.remove("stopReason")
-        {
-            obj.insert("stop_reason".into(), sr);
-        }
-        if !obj.contains_key("error_kind")
-            && let Some(ek) = obj.remove("errorKind")
-        {
-            obj.insert("error_kind".into(), ek);
-        }
     }
-    value
+    Ok(value)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -298,7 +298,7 @@ async fn install_provider_on(
             if let Some(g) = guard {
                 g.finish().await;
             }
-            let normalized = normalize_assistant_message(value, &prov_name, model_id.as_deref());
+            let normalized = normalize_assistant_message(value, &prov_name, model_id.as_deref())?;
             mare_shared::lua::json_to_lua_lossless(&lua, &normalized)
         }
     })?;
@@ -369,5 +369,36 @@ pub(super) async fn inject_globals_for_session(conn: &Rc<Conn>, rt: &Rc<SessionR
         {
             tracing::warn!("rpc global provider inject into {}: {e}", rt.session_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Like Codex app-server's legacy-field validation test, exercise the old wire spelling at
+    // the boundary: codex-rs/app-server/tests/suite/v2/request_validation.rs:30.
+    #[test]
+    fn provider_response_does_not_accept_legacy_stop_reason() {
+        let result = normalize_assistant_message(json!({"stopReason": "stop"}), "test", None);
+        assert!(result.is_err(), "legacy stopReason must be rejected: {result:?}");
+    }
+
+    #[test]
+    fn provider_response_does_not_accept_legacy_error_kind() {
+        let result = normalize_assistant_message(json!({"errorKind": "transport"}), "test", None);
+        assert!(result.is_err(), "legacy errorKind must be rejected: {result:?}");
+    }
+
+    #[test]
+    fn provider_response_preserves_snake_case_and_opaque_metadata() {
+        let input = json!({"stop_reason": "error", "error_kind": "transport", "metadata": {"vendorKey": "value"}});
+        let result = normalize_assistant_message(input, "test", Some("model")).unwrap();
+        assert_eq!(result["stop_reason"], "error");
+        assert_eq!(result["error_kind"], "transport");
+        assert_eq!(result["metadata"]["vendorKey"], "value");
+        assert_eq!(result["role"], "assistant");
+        assert_eq!(result["provider"], "test");
+        assert_eq!(result["model"], "model");
     }
 }

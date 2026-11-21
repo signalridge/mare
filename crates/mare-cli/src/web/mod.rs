@@ -73,7 +73,6 @@ struct WebConfig {
     trusted_hosts: Vec<(String, Option<u16>)>,
     raw_trusted_hosts: Vec<String>,
     allowed_origins: Vec<String>,
-    remote_admin: bool,
     tls_cert: Option<PathBuf>,
     tls_key: Option<PathBuf>,
     plain_http: bool,
@@ -89,7 +88,6 @@ struct ServerCtx {
     auth: Arc<AuthState>,
     trusted_hosts: Arc<Vec<(String, Option<u16>)>>,
     allowed_origins: Arc<Vec<String>>,
-    remote_admin: bool,
     is_loopback_bind: bool,
     has_tls: bool,
     ws_opts: ws_rpc::WsTransportOptions,
@@ -198,7 +196,6 @@ fn build_web_config(config: &serde_json::Value, cli_listen: Option<&str>) -> Res
             accept_partial_host_protect = true;
         }
     }
-    let remote_admin = ws.and_then(|m| m.get("remote_admin")).and_then(|v| v.as_bool()).unwrap_or(false);
     let plain_http = ws.and_then(|m| m.get("plain_http")).and_then(|v| v.as_bool()).unwrap_or(false);
     let tls_cert =
         ws.and_then(|m| m.get("tls_cert")).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).map(PathBuf::from);
@@ -230,7 +227,6 @@ fn build_web_config(config: &serde_json::Value, cli_listen: Option<&str>) -> Res
         trusted_hosts,
         raw_trusted_hosts,
         allowed_origins,
-        remote_admin,
         tls_cert,
         tls_key,
         plain_http,
@@ -312,7 +308,6 @@ pub(crate) async fn start_host_webserver(
         auth,
         trusted_hosts: Arc::new(cfg.trusted_hosts),
         allowed_origins: Arc::new(cfg.allowed_origins),
-        remote_admin: cfg.remote_admin,
         is_loopback_bind,
         has_tls,
         ws_opts: cfg.ws_opts,
@@ -506,14 +501,13 @@ async fn handle_http_request(
         };
         let is_local_conn =
             is_loopback_ip(peer_addr.ip()) && is_valid_loopback_host_header(&host_header) && ctx.is_loopback_bind;
-        let remote_admin = ctx.remote_admin || is_local_conn;
         let origin = req.headers().get(http::header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
         let on_upgrade = hyper::upgrade::on(&mut req);
         ws_rpc::spawn_ws_rpc(
             ctx.rpc.clone(),
             on_upgrade,
             ctx.ws_opts.clone(),
-            remote_admin,
+            is_local_conn,
             peer_addr,
             origin,
             ctx.auth.clone(),

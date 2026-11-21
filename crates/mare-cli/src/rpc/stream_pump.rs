@@ -156,7 +156,7 @@ fn reconcile_session_cursors_initial(
     let mut new_subs: Vec<(String, SubscriptionSlot, Arc<Host>)> = Vec::new();
     for rt in &active {
         if conn.default_subscribe_all.get()
-            && access::events_stream_allowed(conn)
+            && access::events_stream_allowed(conn, &rt.host)
             && !conn.subscriptions.borrow().contains_key(&rt.session_id)
             && !conn.suppressed_subscriptions.borrow().contains(&rt.session_id)
             && let Some(ctx_id) = conn.ctx_id_for_host(&rt.host)
@@ -180,7 +180,7 @@ async fn reconcile_session_cursors(
     let mut new_subs: Vec<(String, SubscriptionSlot, Arc<Host>)> = Vec::new();
     for rt in &active {
         if conn.default_subscribe_all.get()
-            && access::events_stream_allowed(conn)
+            && access::events_stream_allowed(conn, &rt.host)
             && !conn.subscriptions.borrow().contains_key(&rt.session_id)
             && !conn.suppressed_subscriptions.borrow().contains(&rt.session_id)
             && let Ok(ctx_id) = conn.ensure_session_ctx(&rt.session_id, &rt.host).await
@@ -280,19 +280,22 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
                 let Some(slot_host) = item.host.upgrade() else { continue };
                 let retain_filter =
                     |name: &str| event_selected_for_rpc(&slot_host, ev_conn.is_owner(), &item.filter, name);
+                let include_state = access::events_stream_allowed(ev_conn, &slot_host);
                 match slot_host.kernel.reanchor_with_baseline(
                     item.ctx_id,
                     ev_conn.rpc.cursor_target(&item.session_id, item.exact),
                     item.cursor_id,
                     &retain_filter,
-                    ev_conn.baseline_extra_retained(),
+                    if include_state { ev_conn.baseline_extra_retained() } else { Default::default() },
+                    include_state,
+                    access::baseline_page_access(ev_conn, &slot_host),
                 ) {
                     Ok(Some(snap)) => {
                         ev_conn.notify(
                             methods::LAGGED,
                             serde_json::to_value(proto::headless::Lagged { from_seq, to_seq }).unwrap_or(J::Null),
                         );
-                        ev_conn.notify(methods::SNAPSHOT, json!(snap));
+                        ev_conn.send_snapshot_on(&slot_host, item.ctx_id, snap);
                         need_rewake = true;
                     }
                     Ok(None) => {}
@@ -304,6 +307,15 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
                 }
             }
             other => {
+                if let mare_kernel::CursorRecord::Event { ref event, selected: true } = other
+                    && !ev_conn.is_owner()
+                    && !item
+                        .host
+                        .upgrade()
+                        .is_some_and(|h| access::event_allowed_in(false, &h.kernel.config(), &event.name))
+                {
+                    continue;
+                }
                 if !forward_record(ev_conn, other) {
                     return false;
                 }
@@ -385,8 +397,8 @@ async fn finish_session_switch(
     if conn.rpc.single_host && !conn.subscriptions.borrow().is_empty() {
         return;
     }
-    if access::events_stream_allowed(conn)
-        && let Ok(rt) = conn.rpc.manager.session(sid)
+    if let Ok(rt) = conn.rpc.manager.session(sid)
+        && access::events_stream_allowed(conn, &rt.host)
     {
         match conn.ensure_session_ctx(sid, &rt.host).await {
             Ok(ctx_id) => {
@@ -409,30 +421,32 @@ async fn finish_session_switch(
             }
             Err(e) => tracing::warn!("baseline subscribe session ctx init failed: {}", e.message()),
         }
-    } else if conn.rpc.single_host && access::events_stream_allowed(conn) {
+    } else if conn.rpc.single_host {
         let host = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
-        match conn.ensure_session_ctx(sid, &host).await {
-            Ok(ctx_id) => {
-                let (_, cur_epoch) = host.kernel.event_log().session_identity();
-                let filter = conn.default_filter.borrow().clone();
-                match conn.open_subscription_on(
-                    sid,
-                    &host,
-                    ctx_id,
-                    Some(&cur_epoch),
-                    Some(0),
-                    false,
-                    filter,
-                    false,
-                    false,
-                ) {
-                    Ok((_, _, _, activation)) => activations.push(activation),
-                    Err(e) => {
-                        tracing::warn!("baseline subscribe on single-host session switch failed: {}", e.message())
+        if access::events_stream_allowed(conn, &host) {
+            match conn.ensure_session_ctx(sid, &host).await {
+                Ok(ctx_id) => {
+                    let (_, cur_epoch) = host.kernel.event_log().session_identity();
+                    let filter = conn.default_filter.borrow().clone();
+                    match conn.open_subscription_on(
+                        sid,
+                        &host,
+                        ctx_id,
+                        Some(&cur_epoch),
+                        Some(0),
+                        false,
+                        filter,
+                        false,
+                        false,
+                    ) {
+                        Ok((_, _, _, activation)) => activations.push(activation),
+                        Err(e) => {
+                            tracing::warn!("baseline subscribe on single-host session switch failed: {}", e.message())
+                        }
                     }
                 }
+                Err(e) => tracing::warn!("baseline subscribe single-host ctx init failed: {}", e.message()),
             }
-            Err(e) => tracing::warn!("baseline subscribe single-host ctx init failed: {}", e.message()),
         }
     }
 }

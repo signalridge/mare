@@ -1,6 +1,6 @@
-//! Unified per-session bounded event log and stream cursors (`SPEC §5.8.3`).
+//! Unified bounded event log and stream cursors (`SPEC §5.8.3`).
 //!
-//! Public events enter one in-memory bounded ring per session (`SESSION_LOG_CAPACITY` entries /
+//! Public events enter a per-kernel in-memory bounded ring (`SESSION_LOG_CAPACITY` entries /
 //! `SESSION_LOG_MAX_BYTES` encoded bytes), encoded to JSON once at admission and assigned a
 //! contiguous `seq` starting at 1 per `(session_id, session_epoch)`.
 //!

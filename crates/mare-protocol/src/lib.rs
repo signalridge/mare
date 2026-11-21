@@ -685,7 +685,8 @@ pub struct BaselineSnapshotParams {
     /// Ring tail sequence number `S` at the moment of the non-yielding cut; following events start at `S + 1`.
     pub seq: u64,
     /// Opaque handle for paging `parts` via `baseline.read`.
-    pub baseline_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_id: Option<String>,
     /// Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions).
     #[serde(default)]
     pub retained: std::collections::BTreeMap<String, Value>,
