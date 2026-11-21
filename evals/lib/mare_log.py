@@ -14,10 +14,6 @@ from pathlib import Path, PurePosixPath
 LOGS = "/logs/agent"
 
 
-class EvidenceError(ValueError):
-    """The evaluator cannot establish a complete, trustworthy run record."""
-
-
 def _unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -46,30 +42,33 @@ def _records(path):
         except ValueError as exc:
             raise ValueError(f"invalid JSONL at {Path(path).name}:{number}") from exc
         if not isinstance(row, dict):
-            raise EvidenceError(f"invalid JSONL object at {Path(path).name}:{number}")
+            raise ValueError(f"invalid JSONL object at {Path(path).name}:{number}")
         rows.append(row)
     return rows
 
 
-def events(logs=None):
+def events(logs=None, *, allow_incomplete=False):
     root = Path(logs if logs is not None else LOGS)
     rows = _records(root / "mare.jsonl")
-    if len(rows) < 2 or rows[0].get("type") != "session" or rows[-1].get("type") != "settled":
+    if rows[0].get("type") != "session" or (
+        not allow_incomplete and (len(rows) < 2 or rows[-1].get("type") != "settled")
+    ):
         raise ValueError("incomplete session event stream")
     start = rows[0].get("data")
     if not isinstance(start, dict) or start.get("protocol_version") != "3.0":
         raise ValueError("session requires protocol 3.0")
     sid, path = start.get("id"), start.get("path")
-    if not isinstance(sid, str) or not sid or not isinstance(path, str) or not path:
-        raise ValueError("session id and path are required")
+    if not isinstance(sid, str) or not sid or (path is not None and (not isinstance(path, str) or not path)):
+        raise ValueError("invalid session id or path")
     active = {"turn": set(), "step": set(), "item": set()}
     seen = {"turn": set(), "step": set(), "item": set()}
+    retry_steps = set()
     sequences = {}
     session_epoch = None
     for index, event in enumerate(rows):
         kind = event.get("type")
         if not isinstance(kind, str) or not isinstance(event.get("data"), dict):
-            raise EvidenceError("invalid event envelope")
+            raise ValueError("invalid event envelope")
         if kind in {"dropped", "lagged", "stream.failed"}:
             raise ValueError(f"incomplete event stream: {kind}")
         if (kind == "session" and index != 0) or (kind == "settled" and index != len(rows) - 1):
@@ -101,7 +100,9 @@ def events(logs=None):
             key = ident if group == "turn" else (turn, ident)
             if phase == "started":
                 if key in seen[group]:
-                    raise ValueError(f"duplicate {group} id")
+                    if group != "step" or key not in retry_steps or key in active[group]:
+                        raise ValueError(f"duplicate {group} id")
+                    retry_steps.remove(key)
                 seen[group].add(key)
                 active[group].add(key)
             else:
@@ -110,7 +111,9 @@ def events(logs=None):
                 if group == "turn" and any(pair[0] == key for g in ("step", "item") for pair in active[g]):
                     raise ValueError("turn ended with unpaired step or item")
                 active[group].remove(key)
-    if not seen["turn"] or any(active.values()):
+                if group == "step" and data.get("will_retry") is True:
+                    retry_steps.add(key)
+    if not allow_incomplete and (not seen["turn"] or any(active.values())):
         raise ValueError("incomplete turn or item lifecycle")
     return rows
 
@@ -135,17 +138,34 @@ def _session(logs=None, stream=None):
     """Resolve and validate the container session against the synced log root."""
     root = Path(logs if logs is not None else LOGS)
     first = (stream if stream is not None else events(root))[0]["data"]
-    path = PurePosixPath(first["path"])
     prefix = PurePosixPath("/logs/agent/mare/state/sessions")
-    if ".." in path.parts:
-        raise ValueError("invalid session path")
     try:
-        relative = path.relative_to(prefix)
         base = (root / "mare/state/sessions").resolve(strict=True)
-        target = (base / str(relative)).resolve(strict=True)
+        if first.get("path") is None:
+            matches = []
+            for candidate in base.rglob("*.jsonl"):
+                try:
+                    target = candidate.resolve(strict=True)
+                    if not target.is_relative_to(base) or not target.is_file():
+                        continue
+                    with target.open(encoding="utf-8") as f:
+                        header = json.loads(f.readline(), parse_constant=_invalid_constant, object_pairs_hook=_unique_object)
+                    if isinstance(header, dict) and header.get("type") == "session" and header.get("id") == first["id"]:
+                        matches.append(target)
+                except (OSError, UnicodeError, ValueError, RuntimeError):
+                    continue
+            if len(matches) != 1:
+                raise ValueError("expected exactly one matching session file")
+            target = matches[0]
+        else:
+            path = PurePosixPath(first["path"])
+            if ".." in path.parts:
+                raise ValueError("invalid session path")
+            relative = path.relative_to(prefix)
+            target = (base / str(relative)).resolve(strict=True)
         if not target.is_relative_to(base) or not target.is_file():
             raise ValueError("invalid session path")
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
         raise ValueError("invalid or missing session path") from exc
     rows = _records(target)
     if rows[0].get("type") != "session" or rows[0].get("id") != first["id"]:
@@ -176,7 +196,7 @@ class Log:
                 entries.add(entry_id)
             m = e.get("message", {})
             if not isinstance(m, dict):
-                raise EvidenceError("invalid session message")
+                raise ValueError("invalid session message")
             role = m.get("role")
             if role == "toolResult":
                 raise ValueError("legacy tool result is not supported")

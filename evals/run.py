@@ -252,24 +252,26 @@ def task_list(name):
     ]
 
 
-def task_plan(group):
+def task_plan():
     """The curated inventory is fixed: detect a changed or duplicated dataset selection."""
-    groups = GROUPS if group == "all" else [group]
-    if any(g not in GROUPS for g in groups):
-        raise ValueError(f"unknown eval group: {group}")
-    planned = []
-    for g in groups:
+    plans = {}
+    for g in GROUPS:
         if g in LOCAL_TASKS:
-            planned.extend(LOCAL_TASKS[g])
+            plans[g] = list(LOCAL_TASKS[g])
         else:
             names = task_list(DATASETS[g][1])
             digest = hashlib.sha256(("\n".join(names) + "\n").encode()).hexdigest()
             if digest != LIST_HASHES[g]:
                 raise ValueError(f"curated eval task list changed: {g}")
-            planned.extend(names)
-    if len(set(planned)) != len(planned) or (group == "all" and len(planned) != 34):
+            plans[g] = names
+    planned = [task for group in GROUPS for task in plans[group]]
+    if len(set(planned)) != len(planned) or len(planned) != 34:
         raise ValueError("eval task inventory must contain 34 distinct tasks")
-    return planned
+    return plans
+
+
+def finite_cost(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
 def seconds(a, b):
@@ -313,7 +315,7 @@ def trial_result(folder, task, result):
         row.update(
             secs=seconds(result.get("started_at", ""), result.get("finished_at", "")),
             tok_in=agent.get("n_input_tokens"), tok_out=agent.get("n_output_tokens"),
-            cost=float(cost) if type(cost) in (int, float) and math.isfinite(cost) and cost >= 0 else None,
+            cost=float(cost) if finite_cost(cost) else None,
         )
         verifier = result.get("verifier_result")
         reward = verifier.get("rewards", {}).get("reward") if isinstance(verifier, dict) else None
@@ -455,10 +457,7 @@ def main():
     a = ap.parse_args()
     if a.concurrency < 1 or a.parallel_tries < 1:
         ap.error("--concurrency and --parallel-tries must be positive")
-    plans = {group: task_plan(group) for group in GROUPS}
-    all_tasks = [task for group in GROUPS for task in plans[group]]
-    if len(all_tasks) != 34 or len(set(all_tasks)) != 34:
-        raise ValueError("eval task inventory must contain 34 distinct tasks")
+    plans = task_plan()
     groups = GROUPS if a.group == "all" else [a.group]
     planned = [task for group in groups for task in plans[group]]
     if a.group in ("all", "own"):
@@ -490,7 +489,7 @@ def main():
         stage = "verifier helper setup"
         sync_helpers()
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
-        print(f"{stage}: {type(exc).__name__}", file=sys.stderr)
+        print(f"{stage}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return preflight_error(stage)
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     rows = []

@@ -26,7 +26,6 @@ disables mare's dangerous-command reminder in throwaway containers), ``mare_time
 from __future__ import annotations
 
 import json
-import math
 import os
 import shlex
 import shutil
@@ -38,7 +37,7 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
 from evals.lib import mare_log
-from evals.run import BINARIES, binary_digest
+from evals.run import BINARIES, binary_digest, finite_cost
 
 DEFAULT_MODEL = "opencode-go/glm-5.3-flash"
 KEY_ENV = "OPENCODE_API_KEY"
@@ -111,8 +110,18 @@ class MareAgent(BaseInstalledAgent):
         context.n_input_tokens = context.n_cache_tokens = context.n_output_tokens = context.cost_usd = None
         usage = None
         unknown_cost = False
-        log = mare_log.Log(self.logs_dir)
-        for ev in log.events:
+        try:
+            events = mare_log.Log(self.logs_dir).events
+        except ValueError:
+            try:
+                failed = int((Path(self.logs_dir) / "exit_code").read_text(encoding="utf-8").strip()) != 0
+            except (OSError, ValueError):
+                failed = False
+            if not failed:
+                raise
+            # Failed trials remain errors; retain usage only from well-formed event records.
+            events = mare_log.events(self.logs_dir, allow_incomplete=True)
+        for ev in events:
             if ev["type"] == "usage/changed":
                 usage = ev["data"]
                 unknown_cost |= usage.get("cost_unknown") is True
@@ -130,7 +139,7 @@ class MareAgent(BaseInstalledAgent):
             if type(usage.get("output")) is int:
                 context.n_output_tokens = usage["output"]
             cost = usage.get("cost")
-            if not unknown_cost and not usage.get("cost_unknown") and type(cost) in (int, float) and math.isfinite(cost) and cost >= 0:
+            if not unknown_cost and not usage.get("cost_unknown") and finite_cost(cost):
                 context.cost_usd = float(cost)
 
     @with_prompt_template

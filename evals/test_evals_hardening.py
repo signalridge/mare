@@ -23,6 +23,15 @@ def write_jsonl(path, rows):
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
 
+def write_fake_binary(directory, name, machine, arch, revision, version):
+    header = bytearray(64)
+    header[:6] = b"\x7fELF\x02\x01"
+    header[18:20] = machine.to_bytes(2, "little")
+    body = bytes(header) + f"{version}\ncommit: {revision[:12]}\ndate: 2026-11-22\ntarget: {arch}-unknown-linux-musl".encode()
+    (directory / name).write_bytes(body)
+    return body
+
+
 def add_result(root, task, *, reward=1.0, exit_code="0", error=None, suffix="one"):
     folder = root / f"{task}__{suffix}"
     (folder / "agent").mkdir(parents=True)
@@ -78,6 +87,44 @@ class EvidenceFixture:
 
 
 class EvidenceReaderTests(EvidenceFixture, unittest.TestCase):
+    # Match real protocol records, as in Codex's exec/src/event_processor_with_jsonl_output_tests.rs:6-67.
+    def test_pathless_session_binds_by_id_not_newest_file(self):
+        start = dict(self.start, data={"protocol_version": "3.0", "id": "session-123"})
+        self.write_valid(events=[start, self.turn_start, self.turn_end, self.finish])
+        other = self.root / "mare/state/sessions/other/newer.jsonl"
+        write_jsonl(other, [{"type": "session", "version": 2, "id": "other"}])
+        os.utime(other, (2_000_000_000, 2_000_000_000))
+        self.assertEqual(mare_log.session_file(), self.session_path)
+        self.assertEqual([c["id"] for c in mare_log.Log().calls], ["call-1"])
+
+    def test_pathless_session_requires_exactly_one_matching_header(self):
+        start = dict(self.start, data={"protocol_version": "3.0", "id": "session-123"})
+        self.write_valid(events=[start, self.turn_start, self.turn_end, self.finish])
+        duplicate = self.root / "mare/state/sessions/other/duplicate.jsonl"
+        write_jsonl(duplicate, [self.header])
+        with self.assertRaisesRegex(ValueError, "exactly one.*session"):
+            mare_log.session_file()
+        duplicate.unlink()
+        self.session_path.unlink()
+        with self.assertRaisesRegex(ValueError, "exactly one.*session"):
+            mare_log.session_file()
+
+    def test_pathless_scan_rejects_an_outside_symlink_and_invalid_paths(self):
+        outside = self.root / "outside.jsonl"
+        write_jsonl(outside, [self.header])
+        self.session_path.unlink()
+        (self.session_path.parent / "escape.jsonl").symlink_to(outside)
+        start = dict(self.start, data={"protocol_version": "3.0", "id": "session-123", "path": None})
+        write_jsonl(self.event_path, [start, dict(self.turn_start, seq=1), dict(self.turn_end, seq=2), self.finish])
+        with self.assertRaisesRegex(ValueError, "exactly one.*session"):
+            mare_log.session_file()
+        for invalid in ("", 1, False):
+            with self.subTest(path=invalid):
+                bad_start = dict(start, data=dict(start["data"], path=invalid))
+                write_jsonl(self.event_path, [bad_start, dict(self.turn_start, seq=1), dict(self.turn_end, seq=2), self.finish])
+                with self.assertRaisesRegex(ValueError, "session id or path"):
+                    mare_log.events()
+
     def test_bound_session_wins_over_newer_unrelated_session(self):
         other = self.root / "mare/state/sessions/other/unrelated.jsonl"
         write_jsonl(other, [{"type": "session", "version": 2, "id": "not-this-run"}])
@@ -180,6 +227,27 @@ class EvidenceReaderTests(EvidenceFixture, unittest.TestCase):
         self.write_valid(events=rows)
         self.assertEqual([c["id"] for c in mare_log.Log().calls], ["call-1"])
 
+    def test_step_can_restart_only_after_a_retryable_completion(self):
+        def step(phase, **extra):
+            return {"type": f"step/{phase}", "data": {"turn_id": "turn-1", "step_id": "step-1", **extra}}
+        start = step("started", attempt=0)
+        retry = step("completed", status="failed", will_retry=True, attempt=1)
+        restart = step("started", attempt=1)
+        fallback = step("completed", status="failed", will_retry=True, attempt=2)
+        end = step("completed", status="completed")
+        rows = [self.start, self.turn_start, start, retry, restart, fallback, step("started", attempt=2),
+                end, self.turn_end, self.finish]
+        self.write_valid(events=rows)
+        self.assertEqual(len(mare_log.events()), len(rows))
+
+        for invalid in ([start, end, restart, end], [start, step("completed", will_retry=1), restart, end],
+                        [start, start, end],
+                        [start, retry, restart, restart, end]):
+            with self.subTest(invalid=invalid):
+                self.write_valid(events=[self.start, self.turn_start, *invalid, self.turn_end, self.finish])
+                with self.assertRaisesRegex(ValueError, "duplicate step id"):
+                    mare_log.events()
+
     def test_duplicate_and_decreasing_event_sequences_are_errors(self):
         for seq in [1, 0]:
             with self.subTest(seq=seq):
@@ -275,7 +343,8 @@ class RunnerTests(unittest.TestCase):
 
     def test_full_plan_has_exactly_the_real_34_tasks(self):
         self.assertTrue(callable(getattr(run, "task_plan", None)), "runner must expose the planned task inventory")
-        plan = run.task_plan("all")
+        plans = run.task_plan()
+        plan = [task for group in run.GROUPS for task in plans[group]]
         self.assertEqual(len(plan), 34)
         self.assertEqual(len(set(plan)), 34)
         self.assertIn("dev-sandbox-escalation", plan)
@@ -448,16 +517,18 @@ class RunnerTests(unittest.TestCase):
             json.dumps({"commit": "b" * 40, "version": "0.1.0", "binaries": {}}), encoding="utf-8"
         )
         output = io.StringIO()
+        errors = io.StringIO()
         with mock.patch.object(run, "BIN_DIR", self.root), mock.patch.object(run.shutil, "which", return_value="harbor"), \
              mock.patch.object(run, "source_identity", return_value=("a" * 40, "0.1.0")), \
              mock.patch.object(run, "sync_helpers"), mock.patch.object(run, "harbor") as invoke, \
              mock.patch.dict(os.environ, {"OPENCODE_API_KEY": "offline-dummy"}), \
              mock.patch.object(sys, "argv", ["run.py", "all", "--no-build"]), \
-             contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+             contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             self.assertEqual(run.main(), 1)
         invoke.assert_not_called()
         self.assertIn("0/34 tasks passed", output.getvalue())
         self.assertEqual(output.getvalue().count(" ERROR "), 34)
+        self.assertIn("binary validation: ValueError: binary manifest version or commit SHA mismatch", errors.getvalue())
 
     def test_container_build_can_stamp_the_mounted_checkout(self):
         with mock.patch.object(run, "BIN_DIR", self.root), mock.patch.object(run, "sh") as execute:
@@ -499,11 +570,7 @@ class RunnerTests(unittest.TestCase):
         names = {"mare-linux-amd64": (62, "x86_64"), "mare-linux-arm64": (183, "aarch64")}
         digests = {}
         for name, (machine, arch) in names.items():
-            header = bytearray(64)
-            header[:6] = b"\x7fELF\x02\x01"
-            header[18:20] = machine.to_bytes(2, "little")
-            content = bytes(header) + f"0.1.0\ncommit: {revision[:12]}\ndate: 2026-11-22\ntarget: {arch}-unknown-linux-musl".encode()
-            (self.root / name).write_bytes(content)
+            content = write_fake_binary(self.root, name, machine, arch, revision, "0.1.0")
             digests[name] = hashlib.sha256(content).hexdigest()
         manifest = {"version": "0.1.0", "commit": revision, "binaries": digests}
         (self.root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -591,18 +658,40 @@ class AgentUsageTests(EvidenceFixture, unittest.TestCase):
         with self.assertRaises(ValueError):
             self.agent.populate_context_post_run(types.SimpleNamespace())
 
+    def test_failed_run_preserves_usage_from_complete_records(self):
+        usage = {"input": 3, "cache_read": 1, "output": 2, "cost": 0.25}
+        usage_event = {"type": "usage/changed", "data": usage}
+        cases = [
+            ([self.header, self.assistant, self.result], [self.start, self.turn_start, usage_event]),
+            ([self.header, self.assistant], [self.start, self.turn_start, usage_event, self.turn_end, self.finish]),
+        ]
+        for session, events in cases:
+            with self.subTest(events=events):
+                self.write_valid(session=session, events=events)
+                (self.root / "exit_code").write_text("4\n", encoding="utf-8")
+                context = types.SimpleNamespace()
+                self.agent.populate_context_post_run(context)
+                self.assertEqual((context.n_input_tokens, context.n_cache_tokens, context.n_output_tokens), (4, 1, 2))
+                self.assertEqual(context.cost_usd, 0.25)
+
+    def test_incomplete_evidence_cannot_be_accepted_for_success_or_malformed_stream(self):
+        self.write_valid(events=[self.start, self.turn_start, {"type": "usage/changed", "data": {"cost": 0.25}}])
+        with self.assertRaises(ValueError):
+            self.agent.populate_context_post_run(types.SimpleNamespace())
+        (self.root / "exit_code").write_text("4\n", encoding="utf-8")
+        with self.event_path.open("a", encoding="utf-8") as f:
+            f.write('{"type":')
+        with self.assertRaises(ValueError):
+            self.agent.populate_context_post_run(types.SimpleNamespace())
+
 
 class AgentInstallTests(unittest.IsolatedAsyncioTestCase):
     async def test_matching_binary_is_uploaded(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             revision = "b" * 40
-            header = bytearray(64)
-            header[:6] = b"\x7fELF\x02\x01"
-            header[18:20] = (62).to_bytes(2, "little")
-            body = bytes(header) + f"0.1.0\ncommit: {revision[:12]}\ndate: 2026-11-22\ntarget: x86_64-unknown-linux-musl".encode()
+            body = write_fake_binary(directory, "mare-linux-amd64", 62, "x86_64", revision, "0.1.0")
             binary = directory / "mare-linux-amd64"
-            binary.write_bytes(body)
             manifest = {"commit": revision, "version": "0.1.0",
                         "binaries": {"mare-linux-amd64": hashlib.sha256(body).hexdigest()}}
             (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -629,11 +718,7 @@ class AgentInstallTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             revision = "e" * 40
-            header = bytearray(64)
-            header[:6] = b"\x7fELF\x02\x01"
-            header[18:20] = (62).to_bytes(2, "little")
-            body = bytes(header) + f"0.1.0\ncommit: {revision[:12]}\ndate: 2026-11-22\ntarget: x86_64-unknown-linux-musl".encode()
-            (directory / "mare-linux-amd64").write_bytes(body)
+            body = write_fake_binary(directory, "mare-linux-amd64", 62, "x86_64", revision, "0.1.0")
             manifest = {"commit": revision, "version": "0.1.0",
                         "binaries": {"mare-linux-amd64": hashlib.sha256(body).hexdigest()}}
             (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -673,11 +758,7 @@ class AgentInstallTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             revision = "c" * 40
-            header = bytearray(64)
-            header[:6] = b"\x7fELF\x02\x01"
-            header[18:20] = (62).to_bytes(2, "little")
-            body = bytes(header) + f"0.1.0\ncommit: {revision[:12]}\ndate: 2026-11-22\ntarget: x86_64-unknown-linux-musl".encode()
-            (directory / "mare-linux-amd64").write_bytes(body)
+            body = write_fake_binary(directory, "mare-linux-amd64", 62, "x86_64", revision, "0.1.0")
             changed = {"commit": revision, "version": "0.1.0",
                        "binaries": {"mare-linux-amd64": hashlib.sha256(body).hexdigest()}}
             pinned = dict(changed, commit="d" * 40)
