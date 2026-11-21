@@ -21,6 +21,8 @@ import tempfile
 import unittest
 from dataclasses import dataclass
 
+from check_spec_rules import RUST_TOKENS_RE, mask_literals, strip_rust_comments
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # Explicit migration ratchet (SPEC §3.6.1 / M5 C3): legacy writers using module-local helpers or
@@ -35,6 +37,8 @@ LUA_PATHS_RE = re.compile(r"\bmare\.paths\.(state|cache)\b")
 LUA_MODE_RE = re.compile(r"\bmode\s*=")
 LUA_SESSION_TYPE_RE = re.compile(r"""\btype\s*=\s*["']session["']""")
 LUA_VERSION_NUM_RE = re.compile(r"\bversion\s*=\s*\d+\b")
+LUA_TOKENS_RE = re.compile(r'''(?P<string>\[(?P<str_eq>=*)\[.*?\](?P=str_eq)\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(?P<comment>--\[(?P<comment_eq>=*)\[.*?\](?P=comment_eq)\]|--[^\n]*)''', re.S)
+CFG_TEST_MOD_RE = re.compile(r"#\s*\[\s*cfg\s*\(([^\]]*)\)\s*\]\s*(?:#\s*\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
 
 
 @dataclass
@@ -49,33 +53,16 @@ def is_rust_test_file(rel: str) -> bool:
     return (
         "/tests/" in rel
         or rel.startswith("tests/")
+        or rel.endswith("/tests.rs")
         or rel.endswith("_tests.rs")
         or "_tests_" in rel
         or rel.endswith("_test.rs")
+        or any(part.endswith("_tests") for part in pathlib.PurePosixPath(rel).parts[:-1])
     )
 
 
-def strip_rust_comments(text: str) -> list[str]:
-    """Keep line numbers 1:1 while blanking line comments except `persist-ok:` checks on raw lines."""
-    out: list[str] = []
-    for raw in text.splitlines():
-        if "//" in raw:
-            idx = raw.find("//")
-            out.append(raw[:idx])
-        else:
-            out.append(raw)
-    return out
-
-
 def strip_lua_comments(text: str) -> list[str]:
-    out: list[str] = []
-    for raw in text.splitlines():
-        if "--" in raw:
-            idx = raw.find("--")
-            out.append(raw[:idx])
-        else:
-            out.append(raw)
-    return out
+    return LUA_TOKENS_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()) if m.group("comment") else m.group(), text).splitlines()
 
 
 def balanced_call_span(lines: list[str], start_line_idx: int, open_paren_col: int) -> tuple[str, int]:
@@ -119,13 +106,24 @@ def split_top_level_args(call_text: str) -> list[str]:
     return args
 
 
+def requires_test(cfg: str) -> bool:
+    cfg = cfg.strip()
+    if cfg == "test":
+        return True
+    all_match = re.fullmatch(r"all\s*\((.*)\)", cfg, re.S)
+    return bool(all_match and any(requires_test(arg) for arg in split_top_level_args(f"({all_match[1]})")))
+
+
 def scan_rust_file(rel: str, raw_text: str) -> list[Violation]:
     if is_rust_test_file(rel):
         return []
     raw_lines = raw_text.splitlines()
     code_lines = strip_rust_comments(raw_text)
+    syntax_lines = mask_literals("\n".join(code_lines), RUST_TOKENS_RE).splitlines()
+    if re.match(r"\s*#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]", "\n".join(syntax_lines)):
+        return []
     violations: list[Violation] = []
-    for idx, code_line in enumerate(code_lines):
+    for idx, code_line in enumerate(syntax_lines):
         # Stop before inline `#[cfg(test)]` unit test modules at bottom of file.
         if re.match(r"^\s*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]", code_line) and idx + 1 < len(code_lines):
             nxt = code_lines[idx + 1]
@@ -136,7 +134,7 @@ def scan_rust_file(rel: str, raw_text: str) -> list[Violation]:
         for m in CALL_START_RE.finditer(code_line):
             if RUST_ESCAPE_RE.search(raw_lines[idx]):
                 continue
-            call_text, end_idx = balanced_call_span(code_lines, idx, m.end() - 1)
+            call_text, end_idx = balanced_call_span(syntax_lines, idx, m.end() - 1)
             if any(RUST_ESCAPE_RE.search(raw_lines[k]) for k in range(idx, end_idx + 1)):
                 continue
             args = split_top_level_args(call_text)
@@ -163,12 +161,13 @@ def scan_rust_file(rel: str, raw_text: str) -> list[Violation]:
 def scan_lua_file(rel: str, raw_text: str) -> list[Violation]:
     raw_lines = raw_text.splitlines()
     code_lines = strip_lua_comments(raw_text)
+    syntax_lines = mask_literals("\n".join(code_lines), LUA_TOKENS_RE).splitlines()
     violations: list[Violation] = []
 
     # Rule 2: mare.paths.(state|cache) combined with mare.fs.write(...) in one statement without `mode =`
-    for idx, code_line in enumerate(code_lines):
+    for idx, code_line in enumerate(syntax_lines):
         for m in LUA_WRITE_START_RE.finditer(code_line):
-            call_text, end_idx = balanced_call_span(code_lines, idx, m.end() - 1)
+            call_text, end_idx = balanced_call_span(syntax_lines, idx, m.end() - 1)
             stmt_start = idx
             # Also include preceding expression context on the same statement line
             stmt_text = code_line[: m.start()] + call_text
@@ -211,9 +210,18 @@ def scan_tree(root: pathlib.Path, gaps: list[tuple[str, str, str]] | None = None
 
     crates_dir = root / "crates"
     if crates_dir.is_dir():
-        for p in sorted(crates_dir.rglob("*.rs")):
+        texts = {p: p.read_text(encoding="utf-8", errors="replace") for p in sorted(crates_dir.rglob("*.rs"))}
+        test_modules: set[pathlib.Path] = set()
+        for p, text in texts.items():
+            base = p.parent if p.name in ("lib.rs", "main.rs", "mod.rs") else p.with_suffix("")
+            for m in CFG_TEST_MOD_RE.finditer(mask_literals("\n".join(strip_rust_comments(text)), RUST_TOKENS_RE)):
+                if requires_test(m[1]):
+                    test_modules.update((base / f"{m[2]}.rs", base / m[2] / "mod.rs"))
+        for p, text in texts.items():
+            if p in test_modules:
+                continue
             rel = p.relative_to(root).as_posix()
-            found.extend(scan_rust_file(rel, p.read_text(encoding="utf-8", errors="replace")))
+            found.extend(scan_rust_file(rel, text))
 
     plugins_dir = root / "crates/mare-plugin/preset/plugins"
     if plugins_dir.is_dir():
@@ -236,89 +244,67 @@ def scan_tree(root: pathlib.Path, gaps: list[tuple[str, str, str]] | None = None
 
 def run_self_tests() -> int:
     class SelfTests(unittest.TestCase):
-        def test_rule1_rust_write_atomic_mode(self) -> None:
+        def test_quoted_comment_markers_do_not_hide_or_corrupt_calls(self) -> None:
+            rust = "crates/demo/src/lib.rs"
+            for prefix in ['let url = "https://example.com";', 'let url = r#"https://example.com"#;', "let ch = '/';"]:
+                self.assertEqual(len(scan_rust_file(rust, prefix + ' write_atomic(p, b"x", None);')), 1)
+            self.assertEqual(scan_rust_file(rust, 'write_atomic(p, "https://example.com", WriteMode::Private);'), [])
+            lua = "crates/mare-plugin/preset/plugins/demo.lua"
+            for prefix in ['local flag = "--flag";', "local flag = '--flag';", 'local flag = [=[--flag]=];']:
+                self.assertEqual(len(scan_lua_file(lua, prefix + ' mare.fs.write(mare.paths.state, "{}", {})')), 1)
+            self.assertEqual(scan_lua_file(lua, 'mare.fs.write(mare.paths.state, "--flag", {mode = 384})'), [])
+
+        def test_quoted_arguments_cannot_spoof_or_break_mode_checks(self) -> None:
+            rust = "crates/demo/src/lib.rs"
+            self.assertEqual(scan_rust_file(rust, 'write_atomic(p, "https://e.test/a,b", WriteMode::Private);'), [])
+            self.assertEqual(len(scan_rust_file(rust, 'write_atomic(p, "https://e.test/,WriteMode::Private", None);')), 1)
+            lua = "crates/mare-plugin/preset/plugins/demo.lua"
+            self.assertEqual(len(scan_lua_file(lua, 'mare.fs.write(mare.paths.state, "-- mode = 384", {})')), 1)
+            self.assertEqual(scan_rust_file(rust, '/* outer /* inner */ write_atomic(p, b"x", None); */'), [])
+
+        def test_cfg_test_submodules_do_not_hide_production_modules(self) -> None:
             with tempfile.TemporaryDirectory() as tmp:
                 root = pathlib.Path(tmp)
-                src = root / "crates/demo/src/lib.rs"
-                src.parent.mkdir(parents=True)
+                src = root / "crates/demo/src"
+                src.mkdir(parents=True)
+                (src / "lib.rs").write_text('#[cfg(test)] mod helper;\n#[cfg(all(unix, test))] mod platform;\n#[cfg(not(test))] mod production;\n#[cfg(any(unix, test))] mod mixed;\nconst EXAMPLE: &str = "#[cfg(test)] mod production;";\n', encoding="utf-8")
+                for name in ("helper", "platform", "production", "mixed"):
+                    (src / f"{name}.rs").write_text('write_atomic(p, b"x", None);\n', encoding="utf-8")
+                violations, _ = scan_tree(root, [])
+                self.assertEqual([v.path for v in violations], ["crates/demo/src/mixed.rs", "crates/demo/src/production.rs"])
 
-                src.write_text(
-                    'fn f(p: &std::path::Path) { let _ = write_atomic(p, b"x", None); }\n',
-                    encoding="utf-8",
-                )
-                v, _ = scan_tree(root, [])
-                self.assertEqual(len(v), 1)
-                self.assertEqual(v[0].rule, "rust-write-atomic-mode")
+        def test_rust_test_file_conventions(self) -> None:
+            body = 'write_atomic(p, b"x", None);'
+            for path in ("crates/demo/src/tests.rs", "crates/demo/src/parser_tests/helper.rs"):
+                self.assertEqual(scan_rust_file(path, body), [])
+            self.assertEqual(scan_rust_file("crates/demo/src/helper.rs", "#![cfg(test)]\n" + body), [])
+            self.assertEqual(len(scan_rust_file("crates/demo/src/helper.rs", "mod test_only {\n#![cfg(test)]\n}\n" + body)), 1)
 
-                src.write_text(
-                    'fn f(p: &std::path::Path) { let _ = write_atomic(p, b"x", None); // persist-ok: intentional\n}\n',
-                    encoding="utf-8",
-                )
-                v, _ = scan_tree(root, [])
-                self.assertEqual(v, [])
-
-                src.write_text(
-                    'fn f(p: &std::path::Path) { let _ = write_atomic(p, b"x", WriteMode::Private); }\n',
-                    encoding="utf-8",
-                )
-                v, _ = scan_tree(root, [])
-                self.assertEqual(v, [])
+        def test_rule1_rust_write_atomic_mode(self) -> None:
+            rel = "crates/demo/src/lib.rs"
+            self.assert_lint(rel, 'write_atomic(p, b"x", None);', ["rust-write-atomic-mode"])
+            self.assert_lint(rel, 'write_atomic(p, b"x", None); // persist-ok: intentional', [])
+            self.assert_lint(rel, 'write_atomic(p, b"x", WriteMode::Private);', [])
 
         def test_rule2_lua_state_cache_no_mode(self) -> None:
-            with tempfile.TemporaryDirectory() as tmp:
-                root = pathlib.Path(tmp)
-                lua = root / "crates/mare-plugin/preset/plugins/demo.lua"
-                lua.parent.mkdir(parents=True)
-
-                lua.write_text(
-                    'mare.fs.write(mare.paths.state .. "/x.json", "{}", { atomic = true })\n',
-                    encoding="utf-8",
-                )
-                v, _ = scan_tree(root, [])
-                self.assertEqual(len(v), 1)
-                self.assertEqual(v[0].rule, "lua-state-cache-no-mode")
-
-                lua.write_text(
-                    'mare.fs.write(mare.paths.cache .. "/x.json", "{}", { atomic = true }) -- persist-ok: test waiver\n',
-                    encoding="utf-8",
-                )
-                v, _ = scan_tree(root, [])
-                self.assertEqual(v, [])
-
-                lua.write_text(
-                    'mare.fs.write(mare.paths.state .. "/x.json", "{}", { atomic = true, mode = 384 })\n',
-                    encoding="utf-8",
-                )
-                v, _ = scan_tree(root, [])
-                self.assertEqual(v, [])
+            rel = "crates/mare-plugin/preset/plugins/demo.lua"
+            self.assert_lint(rel, 'mare.fs.write(mare.paths.state .. "/x.json", "{}", { atomic = true })', ["lua-state-cache-no-mode"])
+            self.assert_lint(rel, 'mare.fs.write(mare.paths.cache, "{}", {}) -- persist-ok: test waiver', [])
+            self.assert_lint(rel, 'mare.fs.write(mare.paths.state, "{}", { atomic = true, mode = 384 })', [])
 
         def test_rule3_lua_session_version_literal(self) -> None:
+            rel = "crates/mare-plugin/preset/plugins/sess.lua"
+            self.assert_lint(rel, 'local hdr = { type = "session", version = 2, id = "1" }', ["lua-session-version-literal"])
+            self.assert_lint(rel, 'local hdr = { type = "session", version = 2 } -- persist-ok: fixture test', [])
+            self.assert_lint(rel, 'local hdr = { type = "session", version = mare.store.format_version }', [])
+
+        def assert_lint(self, rel: str, text: str, expected: list[str]) -> None:
             with tempfile.TemporaryDirectory() as tmp:
                 root = pathlib.Path(tmp)
-                lua = root / "crates/mare-plugin/preset/plugins/sess.lua"
-                lua.parent.mkdir(parents=True)
-
-                lua.write_text(
-                    'local hdr = { type = "session", version = 2, id = "1" }\n',
-                    encoding="utf-8",
-                )
-                v, _ = scan_tree(root, [])
-                self.assertEqual(len(v), 1)
-                self.assertEqual(v[0].rule, "lua-session-version-literal")
-
-                lua.write_text(
-                    'local hdr = { type = "session", version = 2, id = "1" } -- persist-ok: fixture test\n',
-                    encoding="utf-8",
-                )
-                v, _ = scan_tree(root, [])
-                self.assertEqual(v, [])
-
-                lua.write_text(
-                    'local hdr = { type = "session", version = mare.store.format_version, id = "1" }\n',
-                    encoding="utf-8",
-                )
-                v, _ = scan_tree(root, [])
-                self.assertEqual(v, [])
+                path = root / rel
+                path.parent.mkdir(parents=True)
+                path.write_text(text + "\n", encoding="utf-8")
+                self.assertEqual([v.rule for v in scan_tree(root, [])[0]], expected)
 
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(SelfTests)
     res = unittest.TextTestRunner(verbosity=2).run(suite)

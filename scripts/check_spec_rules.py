@@ -10,6 +10,37 @@ import unittest
 
 STEP_CALL_RE = re.compile(r'\bstep\s+"([^"]+)"')
 BACKTICK_RE = re.compile(r"`([^`]+)`")
+RUST_TOKENS_RE = re.compile(r'''(?P<string>(?:br|r)(?P<hash>\#*)".*?"(?P=hash)|(?:b|c)?"(?:\\.|[^"\\])*"|b?'(?:\\.|[^'\\])')|(?P<comment>//[^\n]*|/\*.*?\*/)''', re.S)
+INVENTORY_TESTS = {
+    "lua spec inventory": ("crates/mare-cli/tests/suite/lua_specs.rs", r"lua_spec_inventory\s*\(", "'lua_spec_inventory' test not found"),
+    "replay corpus": ("crates/mare-cli/tests/suite/replay_corpus/mod.rs", r"replay_corpus_\w*\s*\(", "replay corpus tests not found"),
+}
+
+
+def mask_literals(text: str, tokens: re.Pattern[str]) -> str:
+    return tokens.sub(lambda m: re.sub(r"[^\n]", " ", m.group()) if m.group("string") else m.group(), text)
+
+
+def strip_rust_comments(text: str) -> list[str]:
+    out, pos = [], 0
+    while m := RUST_TOKENS_RE.search(text, pos):
+        out.append(text[pos : m.start()])
+        end = m.end()
+        if m.group("comment") and text.startswith("/*", m.start()):
+            depth, end = 1, m.start() + 2
+            while depth and end < len(text):
+                opening, closing = text.find("/*", end), text.find("*/", end)
+                if closing < 0:
+                    end = len(text)
+                    break
+                if 0 <= opening < closing:
+                    depth, end = depth + 1, opening + 2
+                else:
+                    depth, end = depth - 1, closing + 2
+        part = text[m.start() : end]
+        out.append(re.sub(r"[^\n]", " ", part) if m.group("comment") else part)
+        pos = end
+    return ("".join(out) + text[pos:]).splitlines()
 
 
 def strip_cn_parens(text: str) -> str:
@@ -49,15 +80,7 @@ def parse_371_rows(spec_text: str) -> list[dict]:
                 in_table = True
                 continue
             if in_table and cols[0].isdigit():
-                rows.append(
-                    {
-                        "id": cols[0],
-                        "rule": cols[1],
-                        "means": cols[2],
-                        "platform": cols[3],
-                        "status": cols[4],
-                    }
-                )
+                rows.append(dict(zip(("id", "rule", "means", "platform", "status"), cols)))
         elif in_table and line.strip() == "":
             break
     return rows
@@ -111,15 +134,11 @@ def check_spec_rules(
     m11_status = parse_m11_status(spec_text)
     pending_rows = [r["id"] for r in rows if "执行待落地" in r["status"]]
     if "已定稿" in m11_status and pending_rows:
-        errors.append(
-            f"§3.7 M11 is marked '已定稿' while §3.7.1 still has pending rows: {', '.join(pending_rows)}"
-        )
+        errors.append(f"§3.7 M11 is marked '已定稿' while §3.7.1 still has pending rows: {', '.join(pending_rows)}")
 
     landed_rows = [r for r in rows if "已落地" in r["status"]]
     if not landed_rows:
-        errors.append(
-            "§3.7.1 has 0 rows marked '已落地'; spec rules check cannot pass with nothing active"
-        )
+        errors.append("§3.7.1 has 0 rows marked '已落地'; spec rules check cannot pass with nothing active")
         return errors
 
     table_results: dict[str, str] | None = None
@@ -135,19 +154,13 @@ def check_spec_rules(
             if "release.yml" in means:
                 rel_wf = root / ".github" / "workflows" / "release.yml"
                 if not rel_wf.is_file() or "gate:" not in rel_wf.read_text(encoding="utf-8"):
-                    errors.append(
-                        f"§3.7.1 #{rid}: marked 已落地 but .github/workflows/release.yml has no gate job"
-                    )
+                    errors.append(f"§3.7.1 #{rid}: marked 已落地 but .github/workflows/release.yml has no gate job")
             elif "commit evidence" in means:
                 ev_script = root / "scripts" / "check_commit_evidence.py"
                 if not ev_script.is_file():
-                    errors.append(
-                        f"§3.7.1 #{rid}: marked 已落地 but scripts/check_commit_evidence.py is missing"
-                    )
+                    errors.append(f"§3.7.1 #{rid}: marked 已落地 but scripts/check_commit_evidence.py is missing")
                 if not re.search(r'\b(?:advisory_)?step\s+"commit evidence"', accept_text):
-                    errors.append(
-                        f"§3.7.1 #{rid}: 'commit evidence' step not found in {accept_rel}"
-                    )
+                    errors.append(f"§3.7.1 #{rid}: 'commit evidence' step not found in {accept_rel}")
             else:
                 errors.append(
                     f"§3.7.1 #{rid}: marked 已落地 with platform '—' but has no recognized enforcement check"
@@ -161,35 +174,13 @@ def check_spec_rules(
             continue
 
         for step_name in step_names:
-            if step_name == "lua spec inventory":
-                lua_specs = root / "crates" / "mare-cli" / "tests" / "suite" / "lua_specs.rs"
-                if not lua_specs.is_file() or "fn lua_spec_inventory(" not in lua_specs.read_text(
-                    encoding="utf-8"
-                ):
-                    errors.append(
-                        f"§3.7.1 #{rid}: 'lua_spec_inventory' test not found in crates/mare-cli/tests/suite/lua_specs.rs"
-                    )
-                    continue
-                if "nextest" not in accept_steps:
-                    errors.append(
-                        f"§3.7.1 #{rid}: 'nextest' step required for {step_name!r} not found in {accept_rel}"
-                    )
-                elif table_results is not None and platform_applies(row["platform"], platform):
-                    res = table_results.get("nextest")
-                    if res != "pass":
-                        errors.append(
-                            f"§3.7.1 #{rid}: step 'nextest' (for {step_name!r}) on {platform} has result {res!r} (expected 'pass')"
-                        )
-                continue
-
-            if step_name == "replay corpus":
-                replay_mod = root / "crates" / "mare-cli" / "tests" / "suite" / "replay_corpus" / "mod.rs"
-                if not replay_mod.is_file() or "fn replay_corpus_" not in replay_mod.read_text(
-                    encoding="utf-8"
-                ):
-                    errors.append(
-                        f"§3.7.1 #{rid}: replay corpus tests not found in crates/mare-cli/tests/suite/replay_corpus/mod.rs"
-                    )
+            if step_name in INVENTORY_TESTS:
+                rel, name_pattern, missing = INVENTORY_TESTS[step_name]
+                source = root / rel
+                text = source.read_text(encoding="utf-8") if source.is_file() else ""
+                code = mask_literals("\n".join(strip_rust_comments(text)), RUST_TOKENS_RE)
+                if not re.search(rf"(?m)^\s*(?:pub\s+)?(?:async\s+)?fn\s+{name_pattern}", code):
+                    errors.append(f"§3.7.1 #{rid}: {missing} in {rel}")
                     continue
                 if "nextest" not in accept_steps:
                     errors.append(
@@ -399,7 +390,10 @@ class SpecRulesSelfTests(unittest.TestCase):
 
             lua_specs = root / "crates" / "mare-cli" / "tests" / "suite" / "lua_specs.rs"
             lua_specs.parent.mkdir(parents=True, exist_ok=True)
-            lua_specs.write_text("#[test]\nfn lua_spec_inventory() {}\n", encoding="utf-8")
+            for comment in ("// fn lua_spec_inventory() {}\n", "/*\nfn lua_spec_inventory() {}\n*/\n", "/* outer /* inner */\nfn lua_spec_inventory() {}\n*/\n"):
+                lua_specs.write_text(comment, encoding="utf-8")
+                self.assertTrue(any("lua_spec_inventory" in e for e in check_spec_rules(root, table_path=table, platform="linux")))
+            lua_specs.write_text("#[test]\npub async fn lua_spec_inventory() {}\n", encoding="utf-8")
             self.assertEqual(check_spec_rules(root, table_path=table, platform="linux"), [])
 
     def test_replay_corpus_and_manual_recipes_enforced(self):
@@ -418,8 +412,11 @@ class SpecRulesSelfTests(unittest.TestCase):
 
             replay_mod = root / "crates" / "mare-cli" / "tests" / "suite" / "replay_corpus" / "mod.rs"
             replay_mod.parent.mkdir(parents=True, exist_ok=True)
-            replay_mod.write_text("#[tokio::test]\nasync fn replay_corpus_demo() {}\n", encoding="utf-8")
             (root / "justfile").write_text("record:\n\ttrue\nlive *args:\n\ttrue\n", encoding="utf-8")
+            for comment in ("// fn replay_corpus_demo() {}\n", "/*\nfn replay_corpus_demo() {}\n*/\n", "/* outer /* inner */\nfn replay_corpus_demo() {}\n*/\n"):
+                replay_mod.write_text(comment, encoding="utf-8")
+                self.assertTrue(any("replay corpus tests" in e for e in check_spec_rules(root, table_path=table, platform="linux")))
+            replay_mod.write_text("#[tokio::test]\npub async fn replay_corpus_demo() {}\n", encoding="utf-8")
             self.assertEqual(check_spec_rules(root, table_path=table, platform="linux"), [])
 
     def test_repo_real_spec_rules_pass(self):

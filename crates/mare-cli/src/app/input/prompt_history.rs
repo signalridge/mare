@@ -13,8 +13,42 @@ fn load_history() -> Vec<String> {
 }
 
 fn append_history(s: &str) {
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(history_path()) {
+    append_history_at(&history_path(), s);
+}
+
+fn append_history_at(path: &std::path::Path, s: &str) {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
+        && mare_shared::private::create_dir_all(dir).is_err()
+    {
+        return;
+    }
+    if let Ok(mut f) = mare_shared::private::open(std::fs::OpenOptions::new().create(true).append(true), path) {
         let _ = writeln!(f, "{}", serde_json::to_string(s).unwrap_or_default());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn prompt_history_creates_a_private_file_in_an_existing_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("history.jsonl");
+        append_history_at(&path, "a private prompt");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "\"a private prompt\"\n");
+    }
+
+    #[test]
+    fn prompt_history_creates_a_private_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let path = dir.join("history.jsonl");
+        append_history_at(&path, "a private prompt");
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }
 

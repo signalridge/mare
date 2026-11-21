@@ -44,23 +44,41 @@ static PENDING_REPORT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(
 /// Write the pending crash report to `<state>/crashes/<time>/report.txt` (once); returns its path.
 pub(crate) fn write_crash_report() -> Option<std::path::PathBuf> {
     let mut last = LAST_PANIC_REPORT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(report) = PENDING_REPORT.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        let stamp =
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-        let dir = mare_shared::paths::crash_dir().join(stamp.to_string());
-        if std::fs::create_dir_all(&dir).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-            }
-            let path = dir.join("report.txt");
-            if std::fs::write(&path, report).is_ok() {
-                *last = Some(path);
-            }
-        }
+    if let Some(report) = PENDING_REPORT.lock().unwrap_or_else(|e| e.into_inner()).take()
+        && let Some(path) = write_crash_report_in(&mare_shared::paths::crash_dir(), &report)
+    {
+        *last = Some(path);
     }
     last.clone()
+}
+
+fn write_crash_report_in(crash_root: &std::path::Path, report: &str) -> Option<std::path::PathBuf> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let dir = crash_root.join(stamp.to_string());
+    let path = dir.join("report.txt");
+    if mare_shared::private::create_dir_all(&dir).is_ok()
+        && mare_shared::paths::write_atomic(&path, report.as_bytes(), mare_shared::paths::WriteMode::Private).is_ok()
+    {
+        return Some(path);
+    }
+    None
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn diagnostics_crash_report_creates_private_file_and_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let crashes = root.path().join("crashes");
+        let path = write_crash_report_in(&crashes, "private backtrace").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(&crashes).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "private backtrace");
+    }
 }
 
 /// Dropped while the main thread unwinds out of `main` (a fatal panic outside the TUI): writes

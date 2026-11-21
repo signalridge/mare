@@ -95,8 +95,11 @@ fn reclaim_in(dir: &Path, key: &str, own_pid: u32, alive: &dyn Fn(u32) -> bool) 
 /// marker is written before the push goes out.
 fn push_bytes_in(dir: &Path, key: &str, own_pid: u32, alive: &dyn Fn(u32) -> bool) -> Vec<u8> {
     let stale = reclaim_in(dir, key, own_pid, alive);
-    let _ = std::fs::create_dir_all(dir);
-    let _ = std::fs::write(marker_path(dir, key, own_pid), b"");
+    let _ = mare_shared::private::create_dir_all(dir);
+    let _ = mare_shared::private::open(
+        std::fs::OpenOptions::new().create(true).write(true).truncate(true),
+        &marker_path(dir, key, own_pid),
+    );
     let mut b = KITTY_POP.repeat(stale);
     b.extend_from_slice(KITTY_PUSH);
     b
@@ -133,6 +136,20 @@ mod tests {
     }
 
     const OWN: u32 = 1000;
+
+    #[cfg(unix)]
+    #[test]
+    fn kitty_marker_creates_private_directory_and_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("kitty");
+        push_bytes_in(&dir, "dev_ttys003", OWN, &|_| false);
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(marker_path(&dir, "dev_ttys003", OWN)).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 
     #[test]
     fn a_dead_process_marker_is_popped_once_before_our_push() {

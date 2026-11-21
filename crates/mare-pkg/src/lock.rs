@@ -32,7 +32,7 @@ pub(crate) fn checkout_lock_path(checkout_dir: &Path) -> PathBuf {
 /// stops the wait promptly.
 pub(crate) fn acquire_file_lock(path: &Path) -> Result<ProcessLockGuard> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
+        mare_shared::private::create_dir_all(dir)?;
     }
     let f = mare_shared::private::open(
         std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false),
@@ -226,6 +226,19 @@ pub(crate) fn lock_file_exists() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_creates_private_parent_and_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("packages/.locks");
+        let path = dir.join("checkout.lock");
+        let _guard = acquire_file_lock(&path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(dir.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    }
 
     #[test]
     fn read_lock_rejects_missing_or_unsupported_version() {
