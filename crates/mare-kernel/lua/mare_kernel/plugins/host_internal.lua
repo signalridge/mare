@@ -76,5 +76,21 @@ return function(prims)
 		return call_internal(self, "take_fork_verified_images", "session")
 	end
 
+	function HostInternalService:caller_owner()
+		return call_internal(self, "caller_owner", "session")
+	end
+
+	function HostInternalService:loaded_sessions()
+		return call_internal(self, "loaded_sessions", "session")
+	end
+
+	function HostInternalService:validate_workspace_root(path)
+		return call_internal(self, "validate_workspace_root", "session", path)
+	end
+
+	function HostInternalService:replace_workspace_dirs(dirs)
+		return call_internal(self, "replace_workspace_dirs", "session", dirs)
+	end
+
 	return HostInternalService
 end

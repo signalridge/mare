@@ -137,9 +137,15 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
             &h,
             r#"
             ENTRY_EVENTS = {}
+            FORGED_ITEM_EVENTS = 0
+            C.cordis:on("session/recorded", function(ev)
+                if type(ev) == "table" and type(ev.entry) == "table" then
+                    table.insert(ENTRY_EVENTS, ev.entry)
+                end
+            end)
             C.cordis:on("item/completed", function(ev)
                 if ev.item and ev.item.type == "custom" then
-                    table.insert(ENTRY_EVENTS, ev.item.entry)
+                    FORGED_ITEM_EVENTS = FORGED_ITEM_EVENTS + 1
                 end
             end)
             U:register_entry_renderer("milestone/v1", {
@@ -181,7 +187,8 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
             &h,
             r#"
             assert(#A:list_messages().data == 0, "custom entries must never enter model context")
-            assert(#ENTRY_EVENTS == 3, "expected 3 item/completed custom entry events")
+            assert(#ENTRY_EVENTS == 3, "expected 3 session/recorded custom entry events")
+            assert(FORGED_ITEM_EVENTS == 0, "custom entries must not forge item/completed events")
             local r = A:wait(A:prompt("only-user-prompt").turn_id)
             assert(not r.error, tostring(r.error))
             return S:info().path, r.text

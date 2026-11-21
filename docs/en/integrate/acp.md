@@ -92,7 +92,7 @@ The `kind` of a tool call is `read` for `read`, `edit` for `write`, `edit` and `
 ## Limitations
 
 - **No session modes.** The server does not advertise ACP session modes and does not implement `session/set_mode`.
-- **No additional directories.** A nonempty `additionalDirectories` is refused by `session/new`, `session/load`, and `session/resume`.
+- **Additional directories on `session/new` only.** `session/new` accepts `additionalDirectories` (existing physical directories outside `cwd`, revalidated on resume); a nonempty `additionalDirectories` is refused on `session/load` and `session/resume`.
 - **No audio prompts.** Audio blocks and embedded binary resources are refused.
 - **No client file or terminal methods.** mare reads and writes files and runs commands itself. It does not call the editor's `fs/*` or `terminal/*` methods.
 - **No authentication step.** `initialize` returns no auth methods.

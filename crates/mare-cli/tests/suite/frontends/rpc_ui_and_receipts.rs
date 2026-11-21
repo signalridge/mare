@@ -1071,11 +1071,11 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
         .as_str()
         .unwrap()
         .to_string();
-    let entries = c.call_raw("session.list_items", json!({ "session_id": cur }), |_| json!(null));
+    let entries = c.call_raw("session.list_records", json!({ "session_id": cur, "kind": "ui/card" }), |_| json!(null));
     let entries_str = entries["result"]["data"].to_string();
-    assert!(entries_str.contains("Saved Card"), "persistent card missing from session.list_items: {entries_str}");
-    assert!(!entries_str.contains("Temp Card"), "temporary card leaked into session.list_items: {entries_str}");
-    assert!(!entries_str.contains("ephemeral-banner"), "ui.print leaked into session.list_items: {entries_str}");
+    assert!(entries_str.contains("Saved Card"), "persistent card missing from session.list_records: {entries_str}");
+    assert!(!entries_str.contains("Temp Card"), "temporary card leaked into session.list_records: {entries_str}");
+    assert!(!entries_str.contains("ephemeral-banner"), "ui.print leaked into session.list_records: {entries_str}");
 
     c.shutdown_and_wait();
 }

@@ -48,6 +48,89 @@ fn is_non_tree_type(kind: Option<&str>) -> bool {
     matches!(kind, Some("session" | "label" | "name" | "leaf" | "state" | "model" | "prune" | "tool_state" | "custom"))
 }
 
+/// A semantic item and the journal entry that introduced it. Control records are not items.
+#[derive(Clone, Debug)]
+pub(super) struct SemanticItem {
+    pub seq: usize,
+    pub value: Value,
+}
+
+pub(super) fn semantic_items(entries: &[Value]) -> Vec<SemanticItem> {
+    let mut results = HashMap::new();
+    for entry in entries {
+        if entry["type"] == "message"
+            && entry["message"]["role"] == "tool_result"
+            && let Some(call_id) = entry["message"]["tool_call_id"].as_str()
+        {
+            results.entry(call_id).or_insert(entry);
+        }
+    }
+    let mut seen_calls = HashSet::new();
+    let mut items = Vec::new();
+    for (seq, entry) in entries.iter().enumerate() {
+        if entry["type"] != "message" {
+            continue;
+        }
+        let Some(entry_id) = entry["id"].as_str().filter(|id| !id.is_empty()) else { continue };
+        let message = &entry["message"];
+        let Some(role) = message["role"].as_str() else { continue };
+        if role == "tool_result" {
+            continue;
+        }
+        let kind = match role {
+            "user" => "user_message",
+            "assistant" => "assistant_message",
+            _ => "custom",
+        };
+        let mut message_item = json!({ "item_id": entry_id, "entry_id": entry_id, "type": kind, "message": message });
+        if let Some(parent) = entry["parent"].as_str() {
+            message_item["parent_entry_id"] = json!(parent);
+        }
+        items.push(SemanticItem { seq, value: message_item });
+        if role != "assistant" {
+            continue;
+        }
+        let calls =
+            message["tool_calls"].as_array().into_iter().flatten().chain(
+                message["content"].as_array().into_iter().flatten().filter(|block| block["type"] == "tool_call"),
+            );
+        for call in calls {
+            let Some(call_id) = call["id"].as_str().filter(|id| !id.is_empty()) else { continue };
+            if !seen_calls.insert(call_id.to_owned()) {
+                continue;
+            }
+            let mut item = json!({
+                "item_id": call_id, "entry_id": entry_id, "type": "tool_call", "call_id": call_id, "call": call,
+            });
+            if let Some(result) = results.get(call_id) {
+                if let Some(id) = result["id"].as_str() {
+                    item["result_entry_id"] = json!(id);
+                }
+                item["message"] = result["message"].clone();
+            }
+            items.push(SemanticItem { seq, value: item });
+        }
+    }
+    items
+}
+
+pub(super) fn install(lua: &mlua::Lua, store: &mlua::Table) -> Result<()> {
+    store.set(
+        "project_items",
+        lua.create_function(|lua, value: mlua::Value| {
+            let entries =
+                mare_shared::lua::strict_lua_to_json_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?;
+            let entries = entries.as_array().ok_or_else(|| mlua::Error::external("entries must be an array"))?;
+            let items: Vec<Value> = semantic_items(entries).into_iter().map(|item| item.value).collect();
+            mare_shared::lua::json_to_lua_lossless_bounded(
+                lua,
+                &Value::Array(items),
+                mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES,
+            )
+        })?,
+    )
+}
+
 pub fn project(entries: &[Value]) -> Result<Projection> {
     let len = entries.len();
     let mut surfaces = vec![Surface::LogOnly; len];

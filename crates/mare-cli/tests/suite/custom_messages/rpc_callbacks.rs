@@ -98,6 +98,7 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
             &mut events,
         );
         assert_eq!(rec["result"]["durable"], true, "{rec}");
+        assert!(rec["result"]["record_id"].is_string() && rec["result"].get("item_id").is_none(), "{rec}");
 
         let app = rpc_call_collecting(
             &mut rpc,
@@ -196,8 +197,18 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
         let entries =
             rpc_call_collecting(&mut rpc, "session.list_items", json!({ "session_id": resumed_sid }), &mut events);
         let entry_arr = entries["result"]["data"].as_array().unwrap();
-        assert!(entry_arr.iter().any(|e| e["type"] == "custom" && e["kind"] == "rpc/entry"), "{entries}");
-        assert!(entry_arr.iter().any(|e| e["type"] == "message" && e["message"]["role"] == "custom"), "{entries}");
+        assert!(!entry_arr.iter().any(|e| e["kind"] == "rpc/entry"), "{entries}");
+        assert!(entry_arr.iter().any(|e| e["type"] == "custom" && e["message"]["role"] == "custom"), "{entries}");
+        let records = rpc_call_collecting(
+            &mut rpc,
+            "session.list_records",
+            json!({ "session_id": resumed_sid, "kind": "rpc/entry" }),
+            &mut events,
+        );
+        assert!(
+            records["result"]["data"].as_array().unwrap().iter().any(|data| data["k"] == "display-only"),
+            "{records}"
+        );
 
         let started = rpc_call_collecting(
             &mut rpc,
@@ -216,10 +227,10 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
         assert_eq!(prompt["result"]["text"], "echo: after-rpc-custom", "{prompt}");
 
         assert!(
-            events.iter().any(|e| e["type"] == "item/completed"
+            !events.iter().any(|e| e["type"] == "item/completed"
                 && e["data"]["item"]["type"] == "custom"
                 && e["data"]["item"]["kind"] == "rpc/entry"),
-            "expected custom item/completed notification for rpc/entry in RPC stream: {events:?}"
+            "session records must not be published as item notifications: {events:?}"
         );
         assert!(
             events.iter().any(|e| e["type"] == "item/completed"

@@ -120,11 +120,13 @@ pub fn page_sorted(
     }
     let phrase = format!("\"{}\"", sanitize(query).replace('"', "\"\""));
     let order_by = match order {
-        SortOrder::Relevance => "match_count DESC,codepoint_length ASC,event_time DESC,session_id ASC,seq DESC",
-        SortOrder::CreatedDesc => "created_at DESC,match_count DESC,session_id ASC,seq DESC",
-        SortOrder::CreatedAsc => "created_at ASC,match_count DESC,session_id ASC,seq DESC",
-        SortOrder::UpdatedDesc => "updated_at DESC,match_count DESC,session_id ASC,seq DESC",
-        SortOrder::UpdatedAsc => "updated_at ASC,match_count DESC,session_id ASC,seq DESC",
+        SortOrder::Relevance => {
+            "match_count DESC,codepoint_length ASC,event_time DESC,session_id ASC,seq DESC,ordinal ASC"
+        }
+        SortOrder::CreatedDesc => "created_at DESC,match_count DESC,session_id ASC,seq DESC,ordinal ASC",
+        SortOrder::CreatedAsc => "created_at ASC,match_count DESC,session_id ASC,seq DESC,ordinal ASC",
+        SortOrder::UpdatedDesc => "updated_at DESC,match_count DESC,session_id ASC,seq DESC,ordinal ASC",
+        SortOrder::UpdatedAsc => "updated_at ASC,match_count DESC,session_id ASC,seq DESC,ordinal ASC",
     };
     let base = "WITH matched AS (SELECT ordinal,session_id,seq,event_time,codepoint_length,created_at,updated_at,highlight(docs,0,?1,?2) AS marked FROM docs WHERE docs MATCH ?3), scored AS (SELECT *, (length(CAST(marked AS BLOB))-length(CAST(replace(marked,?1,'') AS BLOB)))/length(CAST(?1 AS BLOB)) AS match_count FROM matched)";
     let select = if grouped {

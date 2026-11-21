@@ -1053,7 +1053,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `durable` | `boolean` | yes |  |
-| `item_id` | `string` | yes |  |
+| `record_id` | `string` | yes |  |
 
 #### `session.archive`
 
@@ -1122,6 +1122,7 @@ Result: `mare.Session`
 | `item_id` | `string` | yes |  |
 | `max_bytes` | `integer` |  |  |
 | `offset` | `integer` |  |  |
+| `session_id` | `string` | yes |  |
 
 Result:
 
@@ -1129,14 +1130,14 @@ Result:
 |---|---|---|---|
 | `chunk` | `string` |  |  |
 | `chunk_offset` | `integer` |  |  |
-| `event` | `any` |  |  |
 | `generation` | `string` | yes |  |
-| `neighbors` | `{ event_id: string, seq: integer, summary: string, type: string }[]` | yes |  |
+| `item` | `object` |  |  |
+| `item_id` | `string` | yes |  |
+| `neighbors` | `{ item_id: string, type: string }[]` | yes |  |
 | `next_offset` | `integer` |  |  |
 | `seq` | `integer` | yes |  |
 | `session_id` | `string` | yes |  |
 | `total_bytes` | `integer` |  |  |
-| `truncated` | `boolean` |  |  |
 
 #### `session.label_item`
 
@@ -1159,6 +1160,7 @@ Result:
 |---|---|---|---|
 | `all` | `boolean` |  |  |
 | `archived` | `boolean` |  |  |
+| `cursor` | `string` |  |  |
 | `cwd` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `loaded` | `boolean` |  |  |
@@ -1169,12 +1171,14 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `mare.Session[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.list_items`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `branch` | `"current" \| "all"` |  |  |
+| `cursor` | `string` |  |  |
 | `direction` | `"asc" \| "desc"` |  |  |
 | `limit` | `integer` |  |  |
 | `types` | `string[]` |  |  |
@@ -1186,13 +1190,16 @@ Result:
 |---|---|---|---|
 | `data` | `object[]` | yes |  |
 | `leaf_id` | `string` |  |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.list_records`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `branch` | `"current" \| "all"` |  |  |
+| `cursor` | `string` |  |  |
 | `kind` | `string` | yes |  |
+| `limit` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
 
 Result:
@@ -1200,6 +1207,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `any[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.load`
 
@@ -1229,6 +1237,7 @@ Result: `mare.Session`
 | `cursor` | `string` |  |  |
 | `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
 | `filters` | `object` |  |  |
+| `limit` | `integer` |  |  |
 | `query` | `string` |  |  |
 | `sort_direction` | `"asc" \| "desc"` |  |  |
 | `sort_key` | `"relevance" \| "created_at" \| "updated_at"` |  |  |
@@ -1239,10 +1248,10 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `cursor` | `string` |  |  |
+| `data` | `object[]` | yes |  |
 | `generation` | `string` | yes |  |
-| `hits` | `object[]` | yes |  |
 | `incomplete` | `boolean` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.search_items`
 
@@ -1251,6 +1260,7 @@ Result:
 | `cursor` | `string` |  |  |
 | `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
 | `filters` | `object` |  |  |
+| `limit` | `integer` |  |  |
 | `query` | `string` |  |  |
 | `session_id` | `string` | yes |  |
 | `sort_direction` | `"asc" \| "desc"` |  |  |
@@ -1262,10 +1272,10 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `cursor` | `string` |  |  |
+| `data` | `object[]` | yes |  |
 | `generation` | `string` | yes |  |
-| `hits` | `object[]` | yes |  |
 | `incomplete` | `boolean` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.snapshot`
 
@@ -1304,9 +1314,8 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `event_id` | `string` |  |  |
-| `seq` | `integer` |  |  |
-| `session_id` | `string` |  |  |
+| `item_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
 
 Result:
 
@@ -1315,11 +1324,12 @@ Result:
 | `availability` | `string` | yes |  |
 | `derived_event_seqs` | `integer[]` | yes |  |
 | `entry_id` | `string` |  |  |
-| `event_id` | `string` | yes |  |
 | `incomplete` | `boolean` | yes |  |
+| `item_id` | `string` | yes |  |
 | `replaced_by` | `integer` |  |  |
 | `replaced_event_seqs` | `integer[]` | yes |  |
 | `replacement_chain` | `integer[]` | yes |  |
+| `result_entry_id` | `string` |  |  |
 | `role` | `string` |  |  |
 | `seq` | `integer` | yes |  |
 | `session_id` | `string` | yes |  |
@@ -1737,7 +1747,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `name` | `string` | yes |  |
+| `theme` | `string` | yes |  |
 
 Result: `mare.ThemeSnapshot`
 

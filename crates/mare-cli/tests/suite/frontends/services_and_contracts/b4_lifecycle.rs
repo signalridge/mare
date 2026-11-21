@@ -341,12 +341,44 @@ fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
     peer.call("initialize", json!({ "protocolVersion": initialized["protocolVersion"] }));
     let peer_list = peer.call("agent.list_queue", json!({ "session_id": session }));
     assert_eq!(peer_list["result"]["data"].as_array().map(Vec::len), Some(2), "{peer_list}");
+    let denied_update = peer
+        .call("agent.update_queued", json!({ "session_id": session, "input_id": follow_id, "input": "not granted" }));
+    assert_eq!(denied_update["error"]["data"]["code"], "denied", "{denied_update}");
     let denied_remove = peer.call("agent.delete_queued", json!({ "session_id": session, "input_id": follow_id }));
     assert_eq!(denied_remove["error"]["data"]["code"], "denied", "{denied_remove}");
     let denied_clear = peer.call("agent.cancel", json!({ "session_id": session }));
     assert_eq!(denied_clear["error"]["data"]["code"], "denied", "{denied_clear}");
 
-    client.call("agent.delete_queued", json!({ "session_id": session, "input_id": follow_id }));
+    // Grant each operation independently; a grant to one must not authorize the other.
+    client
+        .call("options.set", json!({ "values": { "peer": { "allow": ["agent.list_queue", "agent.update_queued"] } } }));
+    let edited = peer.call(
+        "agent.update_queued",
+        json!({ "session_id": session, "input_id": follow_id, "input": "edited by peer", "lane": "steer" }),
+    );
+    assert_eq!(edited["result"]["input_id"], follow_id, "{edited}");
+    assert_eq!(edited["result"]["text"], "edited by peer", "{edited}");
+    assert_eq!(edited["result"]["lane"], "steer", "{edited}");
+    client.wait_event("queue/changed");
+    let after_update = client.call("agent.list_queue", json!({ "session_id": session }));
+    assert!(
+        after_update["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["input_id"] == follow_id && item["text"] == "edited by peer" && item["lane"] == "steer"),
+        "{after_update}"
+    );
+    let denied_remove = peer.call("agent.delete_queued", json!({ "session_id": session, "input_id": follow_id }));
+    assert_eq!(denied_remove["error"]["data"]["code"], "denied", "{denied_remove}");
+
+    client
+        .call("options.set", json!({ "values": { "peer": { "allow": ["agent.list_queue", "agent.delete_queued"] } } }));
+    let denied_update = peer
+        .call("agent.update_queued", json!({ "session_id": session, "input_id": follow_id, "input": "not granted" }));
+    assert_eq!(denied_update["error"]["data"]["code"], "denied", "{denied_update}");
+    let removed = peer.call("agent.delete_queued", json!({ "session_id": session, "input_id": follow_id }));
+    assert_eq!(removed["result"], json!({}), "{removed}");
     let queue_ev = client.wait_event("queue/changed");
     assert_eq!(queue_ev["data"]["follow"].as_array().map(Vec::len), Some(0), "{queue_ev}");
 
@@ -357,9 +389,10 @@ fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
     let unknown = client.call_err("agent.delete_queued", json!({ "session_id": session, "input_id": "missing-id" }));
     assert_eq!(unknown["data"]["code"], "agent.unknown_input", "{unknown}");
 
-    let cleared = client.call("agent.cancel", json!({ "session_id": session }));
-    assert_eq!(cleared["removed"].as_array().map(Vec::len), Some(1), "{cleared}");
-    assert_eq!(cleared["removed"][0]["input_id"], steer_id, "{cleared}");
+    client.call("options.set", json!({ "values": { "peer": { "allow": ["agent.list_queue", "agent.cancel"] } } }));
+    let cleared = peer.call("agent.cancel", json!({ "session_id": session, "clear_queue": true }));
+    assert_eq!(cleared["result"]["removed"].as_array().map(Vec::len), Some(1), "{cleared}");
+    assert_eq!(cleared["result"]["removed"][0]["input_id"], steer_id, "{cleared}");
     let clear_ev = client.wait_event("queue/changed");
     assert_eq!(clear_ev["data"]["steer"].as_array().map(Vec::len), Some(0), "{clear_ev}");
     assert_eq!(client.call("agent.list_queue", json!({ "session_id": session }))["data"], json!([]));

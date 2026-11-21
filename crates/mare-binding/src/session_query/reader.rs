@@ -1,13 +1,30 @@
 //! Event-level reading with neighborhood summaries and UTF-8 bounded chunking.
-use mare_shared::lua::{json_to_lua, rt_err};
+use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, json_to_lua_lossless_bounded, rt_err};
 use mlua::{Lua, Table};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::corpus::corpus_with_live;
 use super::{
-    CancelOnDrop, Corpus, INLINE_EVENT_LIMIT, Position, Read, clip, decode, digest, encode, parse_live, scope, text,
+    CancelOnDrop, Corpus, INLINE_EVENT_LIMIT, Position, Read, ReadItem, clip, decode, digest, encode, parse_live,
+    scope, text,
 };
+
+fn chunk_bounds(encoded: &str, offset: Option<usize>, max_bytes: Option<usize>) -> mlua::Result<(usize, usize)> {
+    let off = offset.unwrap_or(0);
+    if off >= encoded.len() && !(off == 0 && encoded.is_empty()) {
+        return Err(super::query_err("QUERY_INVALID_CURSOR: chunk offset exceeds content size"));
+    }
+    if !encoded.is_char_boundary(off) {
+        return Err(super::query_err("QUERY_INVALID_CURSOR: chunk offset must align on UTF-8 boundary"));
+    }
+    let max_bytes = max_bytes.unwrap_or(INLINE_EVENT_LIMIT).clamp(16, INLINE_EVENT_LIMIT);
+    let mut end = off.saturating_add(max_bytes).min(encoded.len());
+    while end > off && !encoded.is_char_boundary(end) {
+        end -= 1;
+    }
+    Ok((off, end))
+}
 
 #[cfg(test)]
 pub(super) fn read(mut c: Corpus, args: Read) -> mlua::Result<Value> {
@@ -57,18 +74,7 @@ pub(super) fn read_projected(
 
     if args.offset.is_some() || args.max_bytes.is_some() {
         let total = encoded.len();
-        let off = args.offset.unwrap_or(0);
-        if off >= total && !(off == 0 && total == 0) {
-            return Err(super::query_err("QUERY_INVALID_CURSOR: chunk offset exceeds event size"));
-        }
-        if !encoded.is_char_boundary(off) {
-            return Err(super::query_err("QUERY_INVALID_CURSOR: chunk offset must align on UTF-8 boundary"));
-        }
-        let max_bytes = args.max_bytes.unwrap_or(INLINE_EVENT_LIMIT).clamp(16, INLINE_EVENT_LIMIT);
-        let mut slice_end = (off + max_bytes).min(total);
-        while slice_end > off && !encoded.is_char_boundary(slice_end) {
-            slice_end -= 1;
-        }
+        let (off, slice_end) = chunk_bounds(&encoded, args.offset, args.max_bytes)?;
         let chunk = &encoded[off..slice_end];
         let next_offset = (slice_end < total).then_some(slice_end);
         return Ok(json!({
@@ -96,6 +102,64 @@ pub(super) fn read_projected(
     }))
 }
 
+pub(super) fn read_item_projected(
+    c: &mut Corpus,
+    args: ReadItem,
+    projector: &crate::projection::JsonProjector,
+) -> mlua::Result<Value> {
+    if args.session_id.is_empty() || args.item_id.is_empty() {
+        return Err(super::coded_err("invalid_arguments", "session_id and item_id are required"));
+    }
+    let entries = c
+        .sessions
+        .iter_mut()
+        .find(|e| e[0]["id"] == args.session_id)
+        .ok_or_else(|| super::coded_err("unavailable", "session unavailable in this workspace"))?;
+    let generation = digest(entries);
+    for entry in entries.iter_mut() {
+        projector.project_json(entry);
+    }
+    let items = crate::session_surface::semantic_items(entries);
+    let pos = items
+        .iter()
+        .position(|item| item.value["item_id"] == args.item_id)
+        .ok_or_else(|| super::coded_err("session.unknown_item", "item unavailable in this session"))?;
+    let (before, after) = (args.before.unwrap_or(0), args.after.unwrap_or(0));
+    if before > 10 || after > 10 {
+        return Err(super::coded_err("invalid_arguments", "item neighborhood must be 0..10"));
+    }
+    let start = pos.saturating_sub(before);
+    let end = pos.saturating_add(after).saturating_add(1).min(items.len());
+    let neighbors: Vec<_> = (start..end)
+        .filter(|index| *index != pos)
+        .map(|index| {
+            let item = &items[index].value;
+            json!({ "item_id": item["item_id"], "type": item["type"] })
+        })
+        .collect();
+    let item = &items[pos];
+    let encoded = serde_json::to_string(&item.value).map_err(rt_err)?;
+    if args.offset.is_some() || args.max_bytes.is_some() {
+        let (off, end) = chunk_bounds(&encoded, args.offset, args.max_bytes)?;
+        let mut result = json!({
+            "session_id": args.session_id, "item_id": args.item_id, "generation": generation, "seq": item.seq,
+            "chunk": &encoded[off..end], "chunk_offset": off, "total_bytes": encoded.len(),
+            "neighbors": if off == 0 { neighbors } else { Vec::new() },
+        });
+        if end < encoded.len() {
+            result["next_offset"] = json!(end);
+        }
+        return Ok(result);
+    }
+    if encoded.len() > INLINE_EVENT_LIMIT {
+        return Err(super::query_err("QUERY_EVENT_TOO_LARGE: item exceeds 64 KiB inline limit"));
+    }
+    Ok(json!({
+        "session_id": args.session_id, "item_id": args.item_id, "generation": generation, "seq": item.seq,
+        "item": item.value, "neighbors": neighbors,
+    }))
+}
+
 pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
     store.set(
         "read_event",
@@ -120,6 +184,31 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                 .await
                 .map_err(rt_err)??;
                 json_to_lua(&lua, &result)
+            }
+        })?,
+    )?;
+    store.set(
+        "read_item",
+        lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
+            let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
+            let guard = CancelOnDrop(cancel.clone());
+            let prepared: mlua::Result<_> = (|| {
+                let live = parse_live(&lua, &opts)?;
+                let args: ReadItem = super::parse_args(&lua, mlua::Value::Table(args))?;
+                let source = scope(&lua)?;
+                let projector = crate::projection::JsonProjector::from_lua(&lua)?;
+                Ok((args, source, live, projector))
+            })();
+            async move {
+                let _guard = guard;
+                let (args, source, live, projector) = prepared?;
+                let result = tokio::task::spawn_blocking(move || {
+                    let mut corpus = corpus_with_live(&source, &cancel, Some(&args.session_id), None, &live)?;
+                    read_item_projected(&mut corpus, args, &projector)
+                })
+                .await
+                .map_err(rt_err)??;
+                json_to_lua_lossless_bounded(&lua, &result, HISTORY_LOSSLESS_MAX_NODES)
             }
         })?,
     )

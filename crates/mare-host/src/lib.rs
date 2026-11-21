@@ -45,6 +45,27 @@ pub use ui_shell::{UiAttachment, UiShellState};
 pub use web_registry::{AssetResolve, WebListenerInfo, WebRegistry, WebRouteRequest, WebRouteResponse};
 pub use workspace::{WorkspaceId, WorkspaceRegistry, WorkspaceSnapshot, WorkspaceState};
 
+/// Snapshot entry for one loaded session across a multi-host coordinator (`HostManager`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedSessionEntry {
+    pub session_id: String,
+    pub session_epoch: Option<String>,
+}
+
+tokio::task_local! {
+    static LOADED_SESSIONS: Vec<LoadedSessionEntry>;
+}
+
+/// Run `f` with a snapshot of loaded sessions across all managed hosts.
+pub async fn scope_loaded_sessions<F: std::future::Future>(entries: Vec<LoadedSessionEntry>, f: F) -> F::Output {
+    LOADED_SESSIONS.scope(entries, f).await
+}
+
+/// Snapshot of loaded sessions provided by a multi-host coordinator, or `None` for single-host.
+pub fn current_loaded_sessions() -> Option<Vec<LoadedSessionEntry>> {
+    LOADED_SESSIONS.try_with(Clone::clone).ok()
+}
+
 /// What the interactive frontend gets when startup is about to install packages
 /// ([`Host::with_ui_first_frame`]): answer `shown` once its input frame is on screen; `progress`
 /// then carries the installation's progress lines for the activity area (SPEC §3.3) and closes

@@ -129,7 +129,7 @@ return function(D)
 			warn("sandbox additional writable directory no longer exists: " .. path)
 		end
 	end
-	local function sandbox_apply(mode)
+	local function sandbox_apply(mode, dropped_roots, quiet)
 		capture_sandbox_base()
 		local target = mode or sandbox_base or nil
 		local omitted = {}
@@ -142,7 +142,9 @@ return function(D)
 				if type(mode[key]) == "table" then
 					local roots = {}
 					for _, path in ipairs(mode[key]) do
-						if type(path) == "string" and mare.proc.sandbox.root_missing(path) then
+						if dropped_roots and dropped_roots[path] then
+							-- Already revalidated and warned while restoring workspace/dirs.
+						elseif type(path) == "string" and mare.proc.sandbox.root_missing(path) then
 							omitted[#omitted + 1] = path
 						else
 							roots[#roots + 1] = path
@@ -155,7 +157,7 @@ return function(D)
 		local before_generation = mare.proc.sandbox.generation()
 		local before_policy = mare.proc.sandbox.current()
 		local ok, pol = pcall(critical_call, mare.proc.sandbox.set_current, target)
-		local emit_changed = true
+		local emit_changed = not quiet
 		if not ok then
 			local failure = pol
 			if
@@ -199,36 +201,44 @@ return function(D)
 					end
 					pol = after
 					emit_changed = false
-					warn(
-						"session sandbox mode not restored: "
-							.. tostring(failure)
-							.. "; Lua and host setters failed before mutation; retained the known default policy: "
-							.. tostring(host_fallback)
-					)
+					if not quiet then
+						warn(
+							"session sandbox mode not restored: "
+								.. tostring(failure)
+								.. "; Lua and host setters failed before mutation; retained the known default policy: "
+								.. tostring(host_fallback)
+						)
+					end
 				else
 					pol = host_fallback
 					sandbox_base = host_fallback or false
 					sandbox_base_snapshot = host_snapshot or false
-					warn(
-						"session sandbox mode not restored: "
-							.. tostring(failure)
-							.. "; restored the default policy through the captured host PolicyUd snapshot after Lua fallback failed: "
-							.. tostring(fallback)
-					)
-					for _, path in ipairs(omitted_default or {}) do
-						warn("sandbox additional writable directory no longer exists: " .. path)
+					if not quiet then
+						warn(
+							"session sandbox mode not restored: "
+								.. tostring(failure)
+								.. "; restored the default policy through the captured host PolicyUd snapshot after Lua fallback failed: "
+								.. tostring(fallback)
+						)
+						for _, path in ipairs(omitted_default or {}) do
+							warn("sandbox additional writable directory no longer exists: " .. path)
+						end
 					end
 				end
 			else
 				pol = fallback
-				warn("session sandbox mode not restored: " .. tostring(failure) .. "; using the default policy")
+				if not quiet then
+					warn("session sandbox mode not restored: " .. tostring(failure) .. "; using the default policy")
+				end
 			end
 		end
 		for _, path in ipairs(omitted) do
 			if not mare.proc.sandbox.root_missing(path) then
 				error("sandbox additional writable directory changed during restoration: " .. path, 0)
 			end
-			warn("sandbox additional writable directory no longer exists: " .. path)
+			if not quiet then
+				warn("sandbox additional writable directory no longer exists: " .. path)
+			end
 		end
 		if emit_changed then
 			ctx.bus:emit("sandbox/changed", { policy = pol })
@@ -258,9 +268,59 @@ return function(D)
 			warn(settings.cwd_warning)
 		end
 		S.shell_cwd = settings.shell_cwd
-		S.sandbox_mode = settings.sandbox
+		local before_ws = mare.workspace.dirs()
+		if
+			type(settings.workspace_dirs) == "table"
+			and #settings.workspace_dirs > 0
+			and (settings.sandbox or sandbox_base ~= nil)
+		then
+			local pre_drop = {}
+			for _, path in ipairs(settings.workspace_dirs) do
+				if type(path) == "string" and path ~= "" then
+					pre_drop[path] = true
+				end
+			end
+			sandbox_apply(settings.sandbox, pre_drop, true)
+		end
+		local kept_dirs, dropped_roots, seen_dirs = {}, {}, {}
+		if type(settings.workspace_dirs) == "table" then
+			for _, path in ipairs(settings.workspace_dirs) do
+				if
+					type(path) == "string"
+					and path ~= ""
+					and ctx.host_internal
+					and ctx.host_internal.validate_workspace_root
+				then
+					local canon, verr = ctx.host_internal:validate_workspace_root(path)
+					if canon then
+						if not seen_dirs[canon] then
+							seen_dirs[canon] = true
+							kept_dirs[#kept_dirs + 1] = canon
+						end
+					else
+						dropped_roots[path] = true
+						warn(
+							("additional workspace directory is no longer valid and was removed: %s (%s)"):format(
+								path,
+								tostring(verr)
+							)
+						)
+					end
+				end
+			end
+		end
+		S.workspace_dirs = #kept_dirs > 0 and kept_dirs or nil
+		if ctx.host_internal and ctx.host_internal.replace_workspace_dirs then
+			local after_ws = ctx.host_internal:replace_workspace_dirs(kept_dirs)
+			if not same_state(before_ws, after_ws) then
+				ctx.bus:emit("workspace/changed", { dirs = after_ws })
+			end
+		end
 		if settings.sandbox or sandbox_base ~= nil then
-			sandbox_apply(settings.sandbox)
+			local applied = sandbox_apply(settings.sandbox, dropped_roots)
+			S.sandbox_mode = settings.sandbox and (applied or { level = "danger-full-access" }) or nil
+		else
+			S.sandbox_mode = nil
 		end
 		if D.follow.llm() then
 			local rec = settings.model
@@ -624,6 +684,14 @@ return function(D)
 		D.store.publish(lease, snapshot, revision, {})
 		return D.store.finish_switch(lease, function(attempt)
 			attempt(function()
+				S.workspace_dirs = nil
+				if ctx.host_internal and ctx.host_internal.replace_workspace_dirs then
+					local before_ws = mare.workspace.dirs()
+					local after_ws = ctx.host_internal:replace_workspace_dirs({})
+					if not same_state(before_ws, after_ws) then
+						ctx.bus:emit("workspace/changed", { dirs = after_ws })
+					end
+				end
 				if sandbox_base ~= nil then
 					sandbox_apply(nil)
 				end
@@ -745,21 +813,188 @@ return function(D)
 	end
 	--- set_sandbox_mode(spec) -> policy | nil (unconfined): switch this session's sandbox policy
 	--- (`mare.proc.sandbox.set_current` spec). Logged in the session, effective from the next
-	--- call, restored on resume. Errors on an invalid spec (e.g. a bad extra root).
+	--- call, restored on resume. Errors on an invalid spec (e.g. a bad extra root) or persist failure.
 	function session.set_sandbox_mode(_, _, spec)
 		capture_sandbox_base()
-		local pol = mare.proc.sandbox.set_current(spec)
-		S.sandbox_mode = pol or { level = "danger-full-access" }
-		add({
-			type = "custom",
-			kind = "sandbox/mode",
-			data = S.sandbox_mode,
-			provenance = "session-host",
-			at = S.leaf or false,
-			timestamp = mare.task.now(),
-		}, S.file ~= nil)
-		ctx.bus:emit("sandbox/changed", { policy = pol })
-		return pol
+		local validated = mare.proc.sandbox.snapshot_policy(spec)
+		local mode_record = validated or { level = "danger-full-access" }
+		local _, prev_snap = mare.proc.sandbox.snapshot_current()
+		local prev_mode = S.sandbox_mode
+		local applied_pol
+		local ok, err = add(
+			{
+				type = "custom",
+				kind = "sandbox/mode",
+				data = mode_record,
+				provenance = "session-host",
+				at = S.leaf or false,
+				timestamp = mare.task.now(),
+			},
+			S.file ~= nil,
+			S.file ~= nil,
+			nil,
+			function()
+				local ok_set, pol_or_err = pcall(mare.proc.sandbox.set_current, spec)
+				if not ok_set then
+					pcall(restore_sandbox_base, prev_snap or false)
+					S.sandbox_mode = prev_mode
+					error(pol_or_err, 0)
+				end
+				applied_pol = pol_or_err
+				S.sandbox_mode = applied_pol or { level = "danger-full-access" }
+			end
+		)
+		if not ok then
+			error("session write failed: " .. tostring(err), 0)
+		end
+		ctx.bus:emit("sandbox/changed", { policy = applied_pol })
+		return applied_pol
+	end
+
+	local function build_extended_sandbox_spec(cur_pol, added_dirs)
+		local spec = {
+			level = cur_pol.level,
+			cwd = cur_pol.cwd,
+			exclude_tmpdir_env_var = cur_pol.exclude_tmpdir_env_var,
+			exclude_slash_tmp = cur_pol.exclude_slash_tmp,
+			readable = cur_pol.readable and table.copy(cur_pol.readable) or {},
+			deny_read = cur_pol.deny_read and table.copy(cur_pol.deny_read) or {},
+			restrict_read = cur_pol.restrict_read,
+			reads_pinned = cur_pol.reads_pinned,
+			profile = cur_pol.profile,
+			network = cur_pol.network,
+			unix_sockets = cur_pol.unix_sockets and table.copy(cur_pol.unix_sockets) or nil,
+			accept_partial = cur_pol.accept_partial and table.copy(cur_pol.accept_partial) or nil,
+		}
+		if cur_pol.write ~= nil then
+			local roots = table.copy(cur_pol.write)
+			for _, dir_path in ipairs(added_dirs) do
+				roots[#roots + 1] = dir_path
+			end
+			spec.write = roots
+		else
+			local roots = cur_pol.writable and table.copy(cur_pol.writable) or {}
+			for _, dir_path in ipairs(added_dirs) do
+				roots[#roots + 1] = dir_path
+			end
+			spec.writable = roots
+		end
+		return spec
+	end
+
+	--- add_workspace_dirs(dirs) -> { dirs, sandbox? }: atomically validate, persist, and publish
+	--- additional workspace directories (and extend `workspace-write` sandbox roots when active).
+	function session.add_workspace_dirs(_, _, dirs)
+		local lib = require("mare_lib")
+		if type(dirs) ~= "table" then
+			lib.fail("invalid_arguments", "add_workspace_dirs requires an array of directory paths")
+		end
+		if
+			not (
+				ctx.host_internal
+				and ctx.host_internal.validate_workspace_root
+				and ctx.host_internal.replace_workspace_dirs
+			)
+		then
+			lib.fail("unavailable", "workspace host capability is unavailable")
+		end
+		capture_sandbox_base()
+		local current_dirs = mare.workspace.dirs()
+		local cwd_canon = current_dirs[1] or mare.cwd
+		local next_extra = S.workspace_dirs and table.copy(S.workspace_dirs) or {}
+		local seen = { [cwd_canon] = true }
+		for _, existing in ipairs(next_extra) do
+			seen[existing] = true
+		end
+		local added = {}
+		for _, raw in ipairs(dirs) do
+			if type(raw) ~= "string" or raw == "" then
+				lib.fail("invalid_arguments", "workspace directory path must be a non-empty string")
+			end
+			local canon, verr = ctx.host_internal:validate_workspace_root(raw)
+			if not canon then
+				lib.fail("invalid_arguments", tostring(verr))
+			end
+			if not seen[canon] then
+				seen[canon] = true
+				next_extra[#next_extra + 1] = canon
+				added[#added + 1] = canon
+			end
+		end
+		if #added == 0 then
+			return { dirs = mare.workspace.dirs(), sandbox = mare.proc.sandbox.current() }
+		end
+		local cur_pol = mare.proc.sandbox.current()
+		local candidate_spec, candidate_pol
+		if cur_pol and cur_pol.level == "workspace-write" then
+			candidate_spec = build_extended_sandbox_spec(cur_pol, added)
+			local snap_pol = mare.proc.sandbox.snapshot_policy(candidate_spec)
+			if type(snap_pol) ~= "table" or snap_pol.level ~= "workspace-write" then
+				lib.fail("denied", "sandbox ceiling rejected additional workspace directory")
+			end
+			for _, added_dir in ipairs(added) do
+				if not mare.proc.sandbox.within(added_dir, snap_pol.roots or {}) then
+					lib.fail(
+						"denied",
+						"additional workspace directory is outside the active sandbox ceiling: " .. added_dir
+					)
+				end
+			end
+			candidate_pol = snap_pol
+		end
+		local now = mare.task.now()
+		local batch = {
+			{
+				type = "custom",
+				kind = "workspace/dirs",
+				data = { dirs = next_extra },
+				provenance = "session-host",
+				at = S.leaf or false,
+				timestamp = now,
+			},
+		}
+		if candidate_pol ~= nil then
+			batch[#batch + 1] = {
+				type = "custom",
+				kind = "sandbox/mode",
+				data = candidate_pol,
+				provenance = "session-host",
+				at = S.leaf or false,
+				timestamp = now,
+			}
+		end
+		local prev_extra = S.workspace_dirs and table.copy(S.workspace_dirs) or {}
+		local _, prev_snap = mare.proc.sandbox.snapshot_current()
+		local prev_mode = S.sandbox_mode
+		local applied_dirs, applied_pol
+		local ok, err = D.store.add_batch(batch, nil, function()
+			applied_dirs = ctx.host_internal:replace_workspace_dirs(next_extra)
+			if candidate_spec ~= nil then
+				local ok_sb, pol_or_err = pcall(mare.proc.sandbox.set_current, candidate_spec)
+				if not ok_sb then
+					pcall(ctx.host_internal.replace_workspace_dirs, ctx.host_internal, prev_extra)
+					pcall(restore_sandbox_base, prev_snap or false)
+					S.workspace_dirs = #prev_extra > 0 and prev_extra or nil
+					S.sandbox_mode = prev_mode
+					error(pol_or_err, 0)
+				end
+				applied_pol = pol_or_err
+				S.sandbox_mode = applied_pol or { level = "danger-full-access" }
+			end
+			S.workspace_dirs = next_extra
+		end, {
+			persist = S.file ~= nil,
+			sync = S.file ~= nil,
+			allow_readonly = true,
+		})
+		if not ok then
+			lib.fail("persist_failed", "session write failed: " .. tostring(err))
+		end
+		ctx.bus:emit("workspace/changed", { dirs = applied_dirs })
+		if candidate_spec ~= nil then
+			ctx.bus:emit("sandbox/changed", { policy = applied_pol })
+		end
+		return { dirs = applied_dirs, sandbox = applied_pol or mare.proc.sandbox.current() }
 	end
 	-- Optional internal hook for the permissions plugin: set the host's configured baseline before
 	-- applying its initial preset, even when the session service was loaded first with no policy.

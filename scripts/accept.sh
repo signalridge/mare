@@ -99,11 +99,41 @@ target_dir=${CARGO_TARGET_DIR:-target}
 mkdir -p "$target_dir" || exit 2
 target_dir=$(cd "$target_dir" && pwd -P) || exit 2
 export CARGO_TARGET_DIR="$target_dir"
-# Socket fixtures append their own directory/name: keep this independent of potentially
-# long Cargo target paths while avoiding the system /tmp filesystem.
-temp_root="$HOME/mare-tmp"
-(umask 077; mkdir -p "$temp_root") || exit 2
+# Socket fixtures append their own directory/name: keep their root short and on tmpfs.
+if [ "${MARE_ACCEPT_TMPDIR+x}" = x ]; then
+	[ -n "$MARE_ACCEPT_TMPDIR" ] || { echo 'accept: MARE_ACCEPT_TMPDIR is empty' >&2; exit 2; }
+	temp_root=$MARE_ACCEPT_TMPDIR
+elif [ -n "${TMPDIR:-}" ]; then
+	temp_root=$TMPDIR
+elif [ "$(uname -s)" = Linux ]; then
+	temp_root=/mnt/riku-tmp
+else
+	temp_root=${TEMP:-${TMP:-/tmp}}
+fi
+case "$(uname -s)" in
+	MINGW*|MSYS*|CYGWIN*|Windows_NT) temp_root=$(cygpath -u "$temp_root") || exit 2 ;;
+esac
+case "$temp_root" in /*) ;; *) echo 'accept: temporary root must be absolute' >&2; exit 2 ;; esac
+[ -d "$temp_root" ] && [ -w "$temp_root" ] || { echo 'accept: temporary root is not a writable directory' >&2; exit 2; }
 temp_root=$(cd "$temp_root" && pwd -P) || exit 2
+case "$temp_root" in /dev|/dev/*) echo 'accept: /dev is not a test temporary root' >&2; exit 2 ;; esac
+check_temp_ancestors() (
+	ancestor=$1
+	while :; do
+		if [ -e "$ancestor/.git" ] || [ -L "$ancestor/.git" ]; then
+			echo "accept: .git at or above temporary root: $ancestor/.git" >&2
+			exit 2
+		fi
+		[ "$ancestor" = / ] && break
+		ancestor=${ancestor%/*}
+		[ -n "$ancestor" ] || ancestor=/
+	done
+)
+check_temp_ancestors "$temp_root" || exit 2
+if [ "$(uname -s)" = Linux ]; then
+	fs_type=$(stat -f -c %T "$temp_root") || exit 2
+	[ "$fs_type" = tmpfs ] || { echo "accept: temporary root is not tmpfs: $temp_root ($fs_type)" >&2; exit 2; }
+fi
 free_kb=$(df -Pk "$target_dir" 2>/dev/null | awk 'NR==2 {print $4}')
 if [ -n "${free_kb:-}" ] && [ "$free_kb" -lt $((min_gb * 1024 * 1024)) ]; then
 	echo "accept: only $((free_kb / 1024 / 1024)) GB free under $target_dir (need $min_gb GB);" \
@@ -116,30 +146,80 @@ outdir="$HOME/.cache/mare-dev/acceptance"
 mkdir -p "$outdir"
 day=$(date +%Y-%m-%d)
 report="$outdir/$day.md"
+temp_identity() {
+	case "$(uname -s)" in
+		Darwin|*BSD) stat -f '%d:%i' "$1" ;;
+		*) stat -c '%d:%i' "$1" ;;
+	esac
+}
 work=$(mktemp -d "$temp_root/mare-accept.XXXXXX") || exit 2
-case "$work" in */mare-accept.*) ;; *)
+case "$work" in "$temp_root"/mare-accept.??????) ;; *)
 	echo "unexpected temp dir: $work" >&2
 	exit 2
 	;;
 esac
+run_tmp=
+work_identity=
+run_identity=
 # Invoked through EXIT trap below.
 # shellcheck disable=SC2329
 cleanup_accept() {
 	rc=$?
-	if [ -f "$work/faux_target" ]; then
-		faux_path=$(cat "$work/faux_target" 2>/dev/null || true)
-		if [ -n "$faux_path" ] && ! rm -rf "$faux_path"; then
-			echo "accept: failed to remove faux target dir: $faux_path" >&2
+	if [ -n "$work_identity" ] && [ ! -L "$work" ] && [ "$(temp_identity "$work" 2>/dev/null || :)" = "$work_identity" ]; then
+		if [ -f "$work/faux_target" ]; then
+			faux_path=$(cat "$work/faux_target" 2>/dev/null || true)
+			if [ -n "$faux_path" ] && ! rm -rf "$faux_path"; then
+				echo "accept: failed to remove faux target dir: $faux_path" >&2
+				[ "$rc" -eq 0 ] && rc=1
+			fi
+		fi
+		if ! rm -rf "$work"; then
+			echo "accept: failed to remove temporary directory: $work" >&2
+			[ "$rc" -eq 0 ] && rc=1
+		fi
+	elif [ -e "$work" ] || [ -L "$work" ]; then
+		echo "accept: temporary directory changed; left untouched: $work" >&2
+		[ "$rc" -eq 0 ] && rc=1
+	fi
+	if [ -n "$run_tmp" ]; then
+		if [ -n "$run_identity" ] && [ ! -L "$run_tmp" ] && [ "$(temp_identity "$run_tmp" 2>/dev/null || :)" = "$run_identity" ]; then
+			if ! rm -rf "$run_tmp"; then
+				echo "accept: failed to remove temporary directory: $run_tmp" >&2
+				[ "$rc" -eq 0 ] && rc=1
+			fi
+		elif [ -e "$run_tmp" ] || [ -L "$run_tmp" ]; then
+			echo "accept: temporary directory changed; left untouched: $run_tmp" >&2
 			[ "$rc" -eq 0 ] && rc=1
 		fi
 	fi
-	rm -rf "$work" "${run_tmp:-}"
 	exit "$rc"
 }
 trap cleanup_accept EXIT
+verify_owned_temp() {
+	[ -d "$1" ] && [ ! -L "$1" ] || { echo "accept: temporary directory changed: $1" >&2; return 2; }
+	[ "$(temp_identity "$1")" = "$2" ] || { echo "accept: temporary directory changed: $1" >&2; return 2; }
+	physical=$(cd "$1" && pwd -P) || return 2
+	parent=${physical%/*}
+	[ -n "$parent" ] || parent=/
+	[ "$physical" = "$1" ] && [ "$parent" = "$temp_root" ] || {
+		echo "accept: temporary directory escaped its root: $1" >&2
+		return 2
+	}
+	check_temp_ancestors "$physical"
+}
+work_identity=$(temp_identity "$work") || exit 2
+verify_owned_temp "$work" "$work_identity" || exit 2
 # Own a short namespace: siblings may belong to concurrent acceptance or dev work.
 # Keep report bookkeeping outside it so every leftover child resource is a failure.
-run_tmp=$(mktemp -d "$temp_root/XXXXXX") || exit 2
+created_tmp=$(mktemp -d "$temp_root/XXXXXX") || exit 2
+case "$created_tmp" in "$temp_root"/??????) run_tmp=$created_tmp ;; *)
+	echo "unexpected temp dir: $created_tmp" >&2
+	exit 2
+	;;
+esac
+[ "$work" != "$run_tmp" ] || { echo 'accept: temporary directories are not distinct' >&2; exit 2; }
+run_identity=$(temp_identity "$run_tmp") || exit 2
+verify_owned_temp "$work" "$work_identity" && verify_owned_temp "$run_tmp" "$run_identity" || exit 2
 export MARE_TMPDIR="$run_tmp" TMPDIR="$run_tmp" TEMP="$run_tmp" TMP="$run_tmp"
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -716,7 +796,7 @@ fi
 step "temporary-file cleanup" check_tmp_leaks
 
 case "$(uname -s)" in
-	MINGW*|MSYS*|CYGWIN*|Windows_NT) skip "python inventory" "linux/macos only" ;;
+	MINGW*|MSYS*|CYGWIN*|Windows_NT) na "python inventory" "linux/macos only" ;;
 	*)
 		step "python inventory selftest" python3 scripts/check_python.py --self-test
 		step "python inventory" python3 scripts/check_python.py

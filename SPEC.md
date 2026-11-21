@@ -1026,9 +1026,9 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 包管理和项目信任 | 第 3.3 节 |
 | TUI | 渲染器、组件、输入框、弹窗、组件区、主题机制、快捷键分发和配置（`/hotkeys`） |
 | 会话存储格式 | JSONL 会话树（id 和 parent），支持追加、读取、分叉 |
-| 运行模式 | 交互式 TUI、headless（`mare -p`）、JSON 事件流输出；RPC 模式和 ACP 服务（第二阶段）。JSON 事件流（`mare --json`）是稳定的公开契约：第一行是 `session` 记录（`protocol_version`、`id`、`path`、`cwd`、`model`，调用方据此 `mare -r` 续接）；中间只输出注册表里 `expose = both` 的事件（第 5.8.3 节，`mare rpc schema` 一并导出），插件内部事件不外泄；公开载荷必须是可无损编码的 JSON，编码失败时不入事件日志、发射方收到错误；进程内对象走 `expose = spi` 的事件；失败时先输出结构化的 `turn.failed {error}`；最后一行固定是 `settled {text, usage, error, exit_code, reason}`（照 pi 的 `agent_settled` 和 Codex `exec --json` 的 turn/item 事件）。扩展点：插件在自己契约的 `events` 里声明 `expose = both`，事件即进入公开事件流（headless 和 RPC 一致）；记录里新增字段不破坏旧的读取方 |
-| 后台任务事件 | `jobs/changed` 是公开 JSON 事件；带进程句柄的完整 job 对象通过仅进程内的 `jobs/internal-changed` 事件提供。进程内事件不进入 headless 或 RPC，任意选中的公开扩展字段若不能无损编码则订阅明确失败。 |
-| 模型事件 | `model/changed` 是只含 `ref`、`provider`、`id` 的公开 JSON 事件；完整模型对象及可执行参数映射通过仅进程内的 `llm/model-changed` 事件提供。进程内事件不进入 headless 或 RPC，任意选中的公开扩展字段若不能无损编码则订阅明确失败。 |
+| 运行模式 | 交互式 TUI、headless（`mare -p`）、JSON 事件流输出；RPC 模式和 ACP 服务（第二阶段）。JSON 事件流（`mare --json`）是稳定的公开契约：第一行是 `session` 记录（`protocol_version`、`id`、`path`、`cwd`、`model`，调用方据此 `mare -r` 续接）；中间只输出注册表里 `expose = both` 的事件（第 5.8.3 节，`mare rpc schema` 一并导出），插件内部事件不外泄；公开载荷必须是可无损编码的 JSON；普通单向事件编码失败或超限时不入日志、不占 seq，向匹配的流消费者记 dropped，进程内监听照常执行且不向发射方抛错；进程内对象走 `expose = spi` 的事件；失败时先输出结构化的 `turn.failed {error}`；最后一行固定是 `settled {text, usage, error, exit_code, reason}`（照 pi 的 `agent_settled` 和 Codex `exec --json` 的 turn/item 事件）。扩展点：插件在自己契约的 `events` 里声明 `expose = both`，事件即进入公开事件流（headless 和 RPC 一致）；记录里新增字段不破坏旧的读取方 |
+| 后台任务事件 | `jobs/changed` 是公开 JSON 事件；带进程句柄的完整 job 对象通过仅进程内的 `jobs/internal-changed` 事件提供。进程内事件不进入 headless 或 RPC，任意选中的公开扩展字段若不能无损编码，受影响事件不入日志并按第 5.8.3 节计 dropped。 |
+| 模型事件 | `model/changed` 是只含 `ref`、`provider`、`id` 的公开 JSON 事件；完整模型对象及可执行参数映射通过仅进程内的 `llm/model-changed` 事件提供。进程内事件不进入 headless 或 RPC，任意选中的公开扩展字段若不能无损编码，受影响事件不入日志并按第 5.8.3 节计 dropped。 |
 | 工具结果事件 | `agent/tool-result` 在工具结果追加到当前运行的内存消息后发出，按模型调用顺序，包含 `call`、模型可见的 `message`（`tool_call_id` 与 call.id 对应）、`result_status`（`success`、`error`、`denied`、`cancelled`、`persist-failed`）和 `execution_status = "unknown"`。`denied` 表示调用未获准或未通过执行前检查；`cancelled` 表示调用被取消；`persist-failed` 表示结果消息或完成标记未能持久化；这些状态不证明工具副作用是否发生。普通工具错误为 `error`。会话所有权改变导致结果无法追加时运行失败且不发该结果；异常中断时缺失的结果未确认。原有 `agent/tool-end` 是截断策略处理后的执行结果，仍在提交前发出，拒绝等路径可缺失。 |
 | agent 运行器原语 | 在新的 Lua VM 和 task 里跑一个独立的 agent loop，支持等待、取消、事件流。子代理、workflow、团队都建在它上面 |
 | 子会话存储 | 子代理的对话存成会话目录下 `agents/` 里的子会话，格式和普通会话相同，共用读写、flock 和索引；正在写入的子会话也能被 transcript 浮层实时打开（第 5.12 节） |
@@ -1184,7 +1184,7 @@ MCP 输入回调由当前 agent 请求拥有：`agent/end` 在成功、失败或
 - **验收**：`read-only / auto / full-access` × 网络可控与否 × 有无已接受的 PARTIAL，各跑：写工具被拒、`apply_patch` 被拒、shell 写文件失败而联网不变、越级被拒、`subagent` 被拒（含父级已有持久 allow 规则的情况）、终端被拒、自报只读的 MCP 工具照样询问、已有“本会话允许”的 MCP 工具照样询问。
 - **以后再做**：plan 期间开放子代理与终端，前提是有一个父级审批与共享规则都抬不动的约束，单独设计；MVP 不做跨 VM 不可抬高的 plan 约束。
 
-会话查询公开原语（C7）：`mare.store.search_sessions`、`mare.store.search_events`、`mare.store.read_event`、`mare.store.trace_session`、`mare.store.trace_event` 仅可在工具执行上下文调用，cwd 来自调用，不接路径/cwd；目录及候选逐一受冻结读策略约束，拒读元数据不写入结果。直接读取严格一致的有界日志快照（支持 `.jsonl` 与 `.jsonl.gz`，可选 `live_sessions` 叠加实时会话及 `step_bound` 可见性），不借后台宿主/SQLite 索引权限；最多 10000 候选项、32 层 native 存储容器、32 MiB 选中 corpus、8 MiB/file、20 命中/页；超预算明确 `QUERY_BUDGET_EXCEEDED`。命中含 `event_id`、原始记录 `seq`（header=0）、正文字符位置及 `surface`（`current` / `shadowed` / `log-only`）；稳定游标绑定授权 corpus `generation` 与查询/过滤条件，变化明确报错而非套用旧 offset。仅把已授权一致快照的正文建立到临时内存 FTS5 `unicode61`，支持 `title_query`、`sort_key`、`sort_direction` 与多维 `filters`/`event_filters`。精读支持邻域（前后各最多 10 条）及 UTF-8 边界分块（`offset`/`max_bytes`，单事件未分块超 64 KiB 明确 `QUERY_EVENT_TOO_LARGE`）。`trace_session` 与 `trace_event` 分别返回仅基于已授权 header 的祖先/后代谱系（拒读父级只给匿名 boundary）及事件 surface/压缩替换与派生关系。跳过源显式 `incomplete`；未知/跨 cwd/拒读目标不泄漏 ID、标题或路径。RPC `session.search_sessions`、`session.search_events`、`session.read_event`、`session.trace_session`、`session.trace_event` 使用同一公开 API，以当前 host cwd 及会话 sandbox 创建执行上下文，自动注入 `session.live_snapshot()`，采用 camelCase wire 类型，peer 默认不开放。
+会话查询公开原语（C7）：`mare.store.search_sessions`、`search_events`、`search_items`、`read_event`、`read_item`、`trace_session`、`trace_event`、`trace_item` 仅可在工具执行上下文调用，cwd 来自调用，不接路径/cwd；目录及候选逐一受冻结读策略约束，拒读元数据不写入结果。直接读取严格一致的有界日志快照（支持 `.jsonl` 与 `.jsonl.gz`，可选带会话代次的 `live_sessions` 和 `step_bound` 可见性），不借后台宿主/SQLite 索引权限；最多 10000 候选项、32 层 native 存储容器、32 MiB 选中 corpus、8 MiB/file，分页默认 20 条且可指定正整数 `limit`；超预算明确 `QUERY_BUDGET_EXCEEDED`。分页结果使用 `{data, next_cursor?}`，令牌绑定授权作用域、corpus 代次及查询/过滤条件，变化明确报错而非套用旧 offset。原始事件查询返回 `event_id`、日志 `seq`（header=0）、正文字符位置和 `surface`；语义 item 查询返回 `item_id` 与对应 `entry_id`，两种标识不能互换。`mare.store.project_items` 是对调用方提供的记录做纯投影，不读取宿主文件。仅把已授权一致快照的正文建立到临时内存 FTS5 `unicode61`，支持 `title_query`、`sort_key`、`sort_direction` 与多维 `filters`/`event_filters`。精读支持邻域（前后各最多 10 条）及 UTF-8 边界分块（`offset`/`max_bytes`，未分块超 64 KiB 明确 `QUERY_EVENT_TOO_LARGE`）。`trace_session` 返回已授权 header 的祖先/后代谱系；`trace_event` 与 `trace_item` 分别追踪原始事件及语义 item 的 surface 和压缩替换关系。跳过源显式 `incomplete`；未知/跨 cwd/拒读目标不泄漏 ID、标题或路径。RPC `session.search`、`session.search_items`、`session.get_item`、`session.trace`、`session.trace_item` 使用同一公开语义，以目标 host cwd 及会话 sandbox 创建执行上下文，自动注入 `session.live_snapshot()`，线上字段使用 snake_case。
 
 不做：分享链接（`/share`）、Web UI，以及 dsh 里所有 Web、客户端、桌面端相关的插件。第二次调查时也决定不做：续接时恢复原来的目录和模型、缓存预热、`/fast` 服务层级、按 thinking 等级调采样参数、委托给 Claude Code 或 Codex 的子代理、每个会话一个 worktree、从 Claude Code 或 Codex 导入。决策批 3（2026-11-16）另定不做：**实时音频会话**（随 API6 命名迁移删除空壳：RPC `realtime.start` / `append` / `stop`、`realtime/*` 事件与 `realtime.audio_delta` 通知、实时类型与语音列表、Lua 侧 `realtime` 服务类型，以及能力协商里的 `capabilities.media` 与顶层 `video`、`realtime` 字段；以后若要实时音频，做成 extras 插件，由契约派生 RPC 与事件），`/voice` 同样不做；`--restore`（`-c` 能接着被中断的主回合，但不恢复当时在跑的子代理，子代理对话不是可恢复会话，MVP 接受这个差异）；`--session-dir`（MVP）、`mare export`、`mare review` 子命令；默认的 `deny_read` 清单、核心的权限模式叠加原语、用工具的 `access` 声明做并发调度、把批准写进项目目录、任何“信任整棵目录树”的入口。**音视频输入的识别与明确拒绝保留**：附件与内容类型里的 `video`、`audio` 取值和 unsupported 错误留着（错误文案里的 “realtime” 改成 “audio”）；验收：prompt 的附件与内容两个入口，分别用 `kind`、文件扩展名、MIME、`data:` URL、base64 五种方式给出视频和音频，都得到明确的 unsupported 错误，没有一种落进图片或普通文件分支。
 
@@ -1453,7 +1453,7 @@ end
 
 **五、事件投递**
 
-- Headless JSON、RPC 连接、ACP 都是会话事件日志上的游标加过滤器（第 5.8.3 节第五部分）；必达还是可丢读事件声明的 `delivery`，不另列名单。headless 是固定游标：日志满时 `required` 事件让生产方等待，`lossy` 事件按 `retain` 补发或以 `dropped` 计数。其他游标落后被淘汰时收到 `lagged` 并重新建立基线，不断开连接。不能编码成 JSON 的值不入日志，发射方收到错误，不替换成 null 或静默省略。
+- Headless JSON、RPC 连接、ACP 都是会话事件日志上的游标加过滤器（第 5.8.3 节第五部分）；必达还是可丢读事件声明的 `delivery`，不另列名单。headless 是固定游标：日志满时 `required` 事件让生产方等待，`lossy` 事件按 `retain` 补发或以 `dropped` 计数。其他游标落后被淘汰时收到 `lagged` 并重新建立基线，不断开连接。普通单向事件不能编码为 JSON 或超过大小上限时不入日志、不占 seq，向本会收到该事件的流消费者记 dropped；进程内监听照常执行，不向普通发射方抛错，也不替换成 null 或静默省略。双向 RPC、远程 hook 和 policy 仍严格校验编码并按各自语义返回错误或拒绝。
 - `--rpc` 主 stdio 的 stdin EOF 或读取错误等同连接关闭：取消活动回合、结束待回复回调并关闭 RPC 服务。peer EOF 只断开该 peer，不取消共享回合；一次性提示使用 headless `-p`。
 - Headless JSON 的 `session`、`turn.failed`、`settled` 和流记录 `snapshot`、`lagged`、`dropped` 是保留记录名；插件事件不能用这些名字伪造控制记录。
 
@@ -2200,7 +2200,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 
 - **能替换**：`theme-default` 是普通插件，主题包可以整体替换；`ui.Logo`（`bitmap`、`render`、`compact`、`lines`）和提示符都是可以覆盖的 Lua 组件和选项；
 - **能接入**：`theme/palette`（waterfall）在混色之后、生成命名样式之前改写调色板；背景变化发 `ui/background {dark, r, g, b}`；
-- **主题服务**：可替换 `theme` 契约提供 `list/get/inspect/register/select/preview/cancel_preview/override`（`list` 返回 `{data}`；`register`/`override` 在 Lua 返回释放函数、对 JSON 调用方返回 `{registration_id}`，没有按名字移除的方法），通过调用者生命周期回收注册、覆盖层和未确认预览；变更发 `theme/changed`。快照和组件是 JSON 数据，Lua、子代理和 headless 复用同一公开服务；RPC 方法 `theme.*` 由契约派生（第 5.8.1 节），不增加主题专用宿主分发。重复名、非法配色和未知选择在提交前拒绝；持久化失败保留原选择。
+- **主题服务**：可替换 `theme` 契约提供 `list/get/inspect/register/select/preview/cancel_preview/register_override`（`preview` 的 JSON 参数为 `{theme}`，`list` 返回 `{data}`；`register`/`register_override` 在 Lua 返回释放函数、对 JSON 调用方返回 `{registration_id}`，没有按名字移除的方法），通过调用者生命周期回收注册、覆盖层和未确认预览；变更发 `theme/changed`。快照和组件是 JSON 数据，Lua、子代理和 headless 复用同一公开服务；RPC 方法 `theme.*` 由契约派生（第 5.8.1 节），不增加主题专用宿主分发。重复名、非法配色和未知选择在提交前拒绝；持久化失败保留原选择。
 - **自动主题对**：`flavor="auto"` 按真实 OSC11 背景选择 `flavor_dark` 或 `flavor_light`，默认 dark/light；单主题支持双变体。预览不写选项或状态，Esc 撤回，确认保存；启动时允许同一初始化周期中稍后注册的持久化主题恢复。切换清除旧主题独有样式，显式 `ui.style` 保持最高优先级。
 - **语法与检查**：主题声明可提供 `syntax` tmTheme XML，包 `themes/*.tmTheme` 也可直接发现；公开 `ui.syntax_theme(document, validate_only?)` 验证后发布，限制 1 MiB。scope、diff scope、ANSI/base16 索引和终端默认色保留原义；缓存含实际主题身份，流式 checkpoint 重建，历史通过已有有界 reflow 重绘。palette-only 包使用语义 scope fallback，不冒充上游完整语法映射。`icons` 声明可打印 glyph 替换并随主题撤回；`inspect` 含内置、动态与 override-only token。
 
@@ -3017,7 +3017,8 @@ WezTerm lua-api-crates/time-funcs/src/lib.rs:151-177；私有原子写复用本�
 #### Scoped fenced-code presenters
 
 The replaceable `ui` service adds `markdown_presenter(language, {render,preview?,timeout_ms?})`,
-`markdown_document(id, source, opts?)`, snapshot/cancel/forget and presenter-list methods.
+`render_markdown(document_id, source, opts?)`, `get_markdown`, `cancel_markdown`,
+`delete_markdown` and `list_markdown_presenters`; `markdown_presenter` remains Lua-only.
 Registration stacks are caller-owned and disposal restores the previous provider. Documents
 are scoped to caller ctx identity; matching source/profile occurrences retain in-flight work,
 while changed/removed occurrences cancel and reject late results. A native-parser start offset

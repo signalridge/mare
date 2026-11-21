@@ -534,6 +534,41 @@ async fn start_host(
     Ok(host)
 }
 
+fn map_additional_directories_error(err: anyhow::Error) -> AcpErr {
+    let msg = err.to_string();
+    let code = err.chain().find_map(|cause| {
+        if let Some(mare_kernel::ServiceCallError::Coded(ev)) = cause.downcast_ref::<mare_kernel::ServiceCallError>() {
+            return Some(ev.code.as_str());
+        }
+        if let Some(coded) = cause.downcast_ref::<mare_shared::errors::Coded>() {
+            return Some(coded.code);
+        }
+        if let Some(lua) = cause.downcast_ref::<mlua::Error>()
+            && let Some(coded) = lua.downcast_ref::<mare_shared::errors::Coded>()
+        {
+            return Some(coded.code);
+        }
+        None
+    });
+    match code {
+        Some("invalid_arguments" | "denied" | mare_binding::ossandbox::SANDBOX_INVALID_ROOT) => {
+            AcpErr::InvalidParams(msg)
+        }
+        _ => AcpErr::Internal(msg),
+    }
+}
+
+async fn apply_additional_directories(host: &Host, dirs: &[PathBuf]) -> Result<(), AcpErr> {
+    if dirs.is_empty() {
+        return Ok(());
+    }
+    let dir_strings: Vec<String> = dirs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    if let Err(err) = call_service(host, "session", "add_workspace_dirs", vec![json!(dir_strings)]).await {
+        return Err(map_additional_directories_error(err).with_projector(host));
+    }
+    Ok(())
+}
+
 async fn finish_acp_session(
     manager: &std::rc::Rc<HostManager>,
     rt: &mare_host::SessionRuntime,
@@ -571,10 +606,6 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
     while let Some(req) = rx.recv().await {
         match req {
             Req::NewSession { cwd, additional_directories, mcp_servers, conn, reply } => {
-                if !additional_directories.is_empty() {
-                    let _ = reply.send(Err(AcpErr::InvalidParams("additionalDirectories is not supported".into())));
-                    continue;
-                }
                 let cwd = match resolve_cwd(&cwd, &opts.cwd) {
                     Ok(c) => c,
                     Err(e) => {
@@ -582,6 +613,14 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         continue;
                     }
                 };
+                let validated_dirs =
+                    match mare_binding::workspace::validate_additional_dirs(&cwd, &additional_directories) {
+                        Ok(dirs) => dirs,
+                        Err(e) => {
+                            let _ = reply.send(Err(AcpErr::InvalidParams(e)));
+                            continue;
+                        }
+                    };
                 let mcp = match translate_mcp_servers(&mcp_servers, &cwd) {
                     Ok(m) => m,
                     Err(e) => {
@@ -591,6 +630,15 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 };
                 match start_host(&opts, cwd, mcp, None, strict_config).await {
                     Ok(host) => {
+                        if reply.is_closed() {
+                            host.shutdown().await;
+                            continue;
+                        }
+                        if let Err(err) = apply_additional_directories(&host, &validated_dirs).await {
+                            host.shutdown().await;
+                            let _ = reply.send(Err(err));
+                            continue;
+                        }
                         let projector = mare_shared::wire_projection::hook(host.lua());
                         let rt = match manager.register_host(host, None, false).await {
                             Ok(rt) => rt,
@@ -843,4 +891,34 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
     manager.shutdown_all().await;
     let _ = proto.join();
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn additional_directories_error_mapping_uses_structured_codes() {
+        for (code, message, expect_invalid_params) in [
+            ("invalid_arguments", "not a directory", true),
+            ("denied", "sandbox ceiling rejected", true),
+            (mare_binding::ossandbox::SANDBOX_INVALID_ROOT, "symlink rejected", true),
+            ("session.persist_failed", "permission denied writing journal", false),
+            ("internal", "unexpected invalid state", false),
+        ] {
+            let err = anyhow::Error::new(mare_kernel::ServiceCallError::Coded(mare_kernel::ErrorValue {
+                code: code.to_owned(),
+                message: message.to_owned(),
+                data: None,
+            }));
+            let mapped = map_additional_directories_error(err);
+            assert_eq!(
+                matches!(mapped, AcpErr::InvalidParams(_)),
+                expect_invalid_params,
+                "unexpected mapping for code={code}"
+            );
+        }
+        let uncoded = anyhow::anyhow!("session write failed: permission denied");
+        assert!(matches!(map_additional_directories_error(uncoded), AcpErr::Internal(_)));
+    }
 }

@@ -6,11 +6,6 @@ return {
 	inject = { "query" },
 	apply = function(ctx)
 		local function with_coverage(result, live)
-			-- The storage primitive currently returns `cursor`; query providers expose `next_cursor`.
-			if result.cursor ~= nil then
-				result.next_cursor = result.cursor
-				result.cursor = nil
-			end
 			result.coverage = { persisted = true, live = live }
 			return result
 		end

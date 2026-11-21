@@ -44,6 +44,7 @@ pub(super) struct Search {
     pub event_filters: Option<EventFilters>,
     pub session_id: Option<String>,
     pub cursor: Option<String>,
+    pub limit: Option<usize>,
     pub step_bound: Option<bool>,
 }
 
@@ -51,6 +52,17 @@ pub(super) struct Search {
 #[serde(deny_unknown_fields)]
 pub(super) struct Read {
     pub event_id: String,
+    pub before: Option<usize>,
+    pub after: Option<usize>,
+    pub offset: Option<usize>,
+    pub max_bytes: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReadItem {
+    pub session_id: String,
+    pub item_id: String,
     pub before: Option<usize>,
     pub after: Option<usize>,
     pub offset: Option<usize>,
@@ -70,6 +82,7 @@ pub(super) struct TraceEventArgs {
 pub(super) struct LiveSessionInput {
     pub path: String,
     pub entries: Vec<Value>,
+    pub session_epoch: String,
     #[serde(default)]
     pub step_boundary: Option<usize>,
 }
@@ -101,6 +114,7 @@ pub(super) struct Corpus {
 #[derive(Debug)]
 pub(super) struct SourceScope {
     pub cwd: String,
+    pub owner: String,
     pub dir: PathBuf,
     pub policy: Option<crate::ossandbox::Policy>,
 }
@@ -137,7 +151,8 @@ pub(super) fn scope(lua: &Lua) -> mlua::Result<SourceScope> {
     let cwd = active.as_ref().map_or(cwd, |a| a.cwd.to_string_lossy().into_owned());
     let dir = mare_shared::paths::sessions_dir().join(mare_store::cwd_slug(Path::new(&cwd)));
     crate::exec_ctx::check_process_path(lua, "read", &dir.to_string_lossy())?;
-    Ok(SourceScope { cwd, dir, policy: active.map(|a| a.policy) })
+    let owner = mare_shared::authority::current_caller_owner().unwrap_or_else(|| "host".to_string());
+    Ok(SourceScope { cwd, owner, dir, policy: active.map(|a| a.policy) })
 }
 
 pub(super) fn parse_live(lua: &Lua, opts: &Option<Table>) -> mlua::Result<Vec<LiveSessionInput>> {

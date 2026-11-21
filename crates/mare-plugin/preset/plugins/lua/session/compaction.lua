@@ -60,6 +60,16 @@ return function(D)
 				timestamp = mare.task.now(),
 			}
 		end
+		if type(S.workspace_dirs) == "table" and #S.workspace_dirs > 0 then
+			batch[#batch + 1] = {
+				type = "custom",
+				kind = "workspace/dirs",
+				data = { dirs = S.workspace_dirs },
+				provenance = "session-host",
+				at = id,
+				timestamp = mare.task.now(),
+			}
+		end
 		local live = {}
 		for _, e in ipairs(path_to(S.leaf)) do
 			if S.prunes[e.id] then

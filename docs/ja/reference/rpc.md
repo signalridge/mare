@@ -1053,7 +1053,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `durable` | `boolean` | はい |  |
-| `item_id` | `string` | はい |  |
+| `record_id` | `string` | はい |  |
 
 #### `session.archive`
 
@@ -1122,6 +1122,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `item_id` | `string` | はい |  |
 | `max_bytes` | `integer` |  |  |
 | `offset` | `integer` |  |  |
+| `session_id` | `string` | はい |  |
 
 結果:
 
@@ -1129,14 +1130,14 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `chunk` | `string` |  |  |
 | `chunk_offset` | `integer` |  |  |
-| `event` | `any` |  |  |
 | `generation` | `string` | はい |  |
-| `neighbors` | `{ event_id: string, seq: integer, summary: string, type: string }[]` | はい |  |
+| `item` | `object` |  |  |
+| `item_id` | `string` | はい |  |
+| `neighbors` | `{ item_id: string, type: string }[]` | はい |  |
 | `next_offset` | `integer` |  |  |
 | `seq` | `integer` | はい |  |
 | `session_id` | `string` | はい |  |
 | `total_bytes` | `integer` |  |  |
-| `truncated` | `boolean` |  |  |
 
 #### `session.label_item`
 
@@ -1159,6 +1160,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `all` | `boolean` |  |  |
 | `archived` | `boolean` |  |  |
+| `cursor` | `string` |  |  |
 | `cwd` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `loaded` | `boolean` |  |  |
@@ -1169,12 +1171,14 @@ Release one registration this connection holds; answered once it is withdrawn.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `mare.Session[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.list_items`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `branch` | `"current" \| "all"` |  |  |
+| `cursor` | `string` |  |  |
 | `direction` | `"asc" \| "desc"` |  |  |
 | `limit` | `integer` |  |  |
 | `types` | `string[]` |  |  |
@@ -1186,13 +1190,16 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `data` | `object[]` | はい |  |
 | `leaf_id` | `string` |  |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.list_records`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `branch` | `"current" \| "all"` |  |  |
+| `cursor` | `string` |  |  |
 | `kind` | `string` | はい |  |
+| `limit` | `integer` |  |  |
 | `session_id` | `string` | はい |  |
 
 結果:
@@ -1200,6 +1207,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `any[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.load`
 
@@ -1229,6 +1237,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `cursor` | `string` |  |  |
 | `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
 | `filters` | `object` |  |  |
+| `limit` | `integer` |  |  |
 | `query` | `string` |  |  |
 | `sort_direction` | `"asc" \| "desc"` |  |  |
 | `sort_key` | `"relevance" \| "created_at" \| "updated_at"` |  |  |
@@ -1239,10 +1248,10 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `cursor` | `string` |  |  |
+| `data` | `object[]` | はい |  |
 | `generation` | `string` | はい |  |
-| `hits` | `object[]` | はい |  |
 | `incomplete` | `boolean` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.search_items`
 
@@ -1251,6 +1260,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `cursor` | `string` |  |  |
 | `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
 | `filters` | `object` |  |  |
+| `limit` | `integer` |  |  |
 | `query` | `string` |  |  |
 | `session_id` | `string` | はい |  |
 | `sort_direction` | `"asc" \| "desc"` |  |  |
@@ -1262,10 +1272,10 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `cursor` | `string` |  |  |
+| `data` | `object[]` | はい |  |
 | `generation` | `string` | はい |  |
-| `hits` | `object[]` | はい |  |
 | `incomplete` | `boolean` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.snapshot`
 
@@ -1304,9 +1314,8 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `event_id` | `string` |  |  |
-| `seq` | `integer` |  |  |
-| `session_id` | `string` |  |  |
+| `item_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
 
 結果:
 
@@ -1315,11 +1324,12 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `availability` | `string` | はい |  |
 | `derived_event_seqs` | `integer[]` | はい |  |
 | `entry_id` | `string` |  |  |
-| `event_id` | `string` | はい |  |
 | `incomplete` | `boolean` | はい |  |
+| `item_id` | `string` | はい |  |
 | `replaced_by` | `integer` |  |  |
 | `replaced_event_seqs` | `integer[]` | はい |  |
 | `replacement_chain` | `integer[]` | はい |  |
+| `result_entry_id` | `string` |  |  |
 | `role` | `string` |  |  |
 | `seq` | `integer` | はい |  |
 | `session_id` | `string` | はい |  |
@@ -1737,7 +1747,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `name` | `string` | はい |  |
+| `theme` | `string` | はい |  |
 
 結果: `mare.ThemeSnapshot`
 

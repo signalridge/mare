@@ -117,6 +117,20 @@ function AgentSpi:messages() end
 ---@param ... any
 ---@return any
 function HostInternal:run_query(fn, ...) end
+--- Stable caller owner identifier for binding pagination cursors under identical policies.
+---@return string
+function HostInternal:caller_owner() end
+--- Multi-host snapshot of `{ session_id, session_epoch? }` entries for `session.list`, or `nil` in single-host mode.
+---@return { session_id: string, session_epoch?: string }[]?
+function HostInternal:loaded_sessions() end
+--- Validate one additional workspace root against physical, protected, and sandbox ceiling rules (built-in `session` only).
+---@param path string
+---@return string? canonical_path, string? err
+function HostInternal:validate_workspace_root(path) end
+--- Atomically replace extra workspace directories while keeping `cwd` permanent (built-in `session` only).
+---@param dirs string[]
+---@return string[]
+function HostInternal:replace_workspace_dirs(dirs) end
 
 ---@class cordis.Context
 ---@field host_internal? mare.host.Internal

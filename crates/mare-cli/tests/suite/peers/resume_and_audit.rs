@@ -367,7 +367,7 @@ fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
             .as_array()
             .expect("session.list_items data array")
             .iter()
-            .filter(|e| e["type"] == "message")
+            .filter(|e| e["message"].is_object())
             .count();
         assert_eq!(
             messages, 0,
@@ -486,9 +486,9 @@ fn peer_session_list_and_primary_session_mutations() {
         ("session.delete", json!({ "session_id": sid })),
         ("session.search", json!({ "query": "hello" })),
         ("session.search_items", json!({ "session_id": sid, "query": "hello" })),
-        ("session.get_item", json!({ "item_id": "invalid" })),
+        ("session.get_item", json!({ "session_id": sid, "item_id": "invalid" })),
         ("session.trace", json!({ "session_id": sid })),
-        ("session.trace_item", json!({ "session_id": sid, "seq": 1 })),
+        ("session.trace_item", json!({ "session_id": sid, "item_id": "invalid" })),
         ("session.fork", json!({ "session_id": sid })),
         ("session.close", json!({ "session_id": sid })),
         ("session.rewind", json!({ "session_id": sid })),

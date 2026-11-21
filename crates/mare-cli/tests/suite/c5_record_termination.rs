@@ -348,9 +348,10 @@ fn b18c_session_items_records_and_agent_list_messages() {
     assert!(!items_all.to_string().contains("top-secret-b18c"), "secret leaked in session.list_items: {items_all}");
 
     let items_filtered =
-        rpc.call_raw("session.list_items", json!({ "session_id": s1_id, "types": ["message"] }), |_| json!(null));
+        rpc.call_raw("session.list_items", json!({ "session_id": s1_id, "types": ["user_message"] }), |_| json!(null));
+    assert!(!items_filtered["result"]["data"].as_array().unwrap().is_empty(), "{items_filtered}");
     for it in items_filtered["result"]["data"].as_array().unwrap() {
-        assert_eq!(it["type"], "message", "{it}");
+        assert_eq!(it["type"], "user_message", "{it}");
     }
 
     let add_rec = rpc.call_raw(
@@ -363,8 +364,14 @@ fn b18c_session_items_records_and_agent_list_messages() {
         }),
         |_| json!(null),
     );
-    assert!(add_rec["result"]["item_id"].is_string(), "{add_rec}");
+    assert!(add_rec["result"]["record_id"].is_string() && add_rec["result"].get("item_id").is_none(), "{add_rec}");
     assert_eq!(add_rec["result"]["durable"], true, "{add_rec}");
+    let record_as_item = rpc.call_raw(
+        "session.get_item",
+        json!({ "session_id": s1_id, "item_id": add_rec["result"]["record_id"] }),
+        |_| json!(null),
+    );
+    assert_eq!(record_as_item["error"]["data"]["code"], "session.unknown_item", "{record_as_item}");
 
     let list_rec = rpc.call_raw(
         "session.list_records",

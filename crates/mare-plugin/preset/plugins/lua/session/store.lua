@@ -171,6 +171,7 @@ return function(D)
 		S.msg_count = 0
 		S.preview = nil
 		S.sandbox_mode = nil
+		S.workspace_dirs = nil
 		S.model_recs = {}
 		S.initial_model_recorded = nil
 		S.prunes = {} -- entry id -> replacement content (pruned tool outputs)

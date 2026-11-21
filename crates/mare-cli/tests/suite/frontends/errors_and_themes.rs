@@ -264,7 +264,7 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
     hidden(&client.call_err("llm.login", json!({ "provider": "errp", "key": "k" })), "llm.login");
 
     for (method, params) in
-        [("theme.select", json!({ "theme": "no-such-theme" })), ("theme.preview", json!({ "name": "no-such-theme" }))]
+        [("theme.select", json!({ "theme": "no-such-theme" })), ("theme.preview", json!({ "theme": "no-such-theme" }))]
     {
         let error = client.call_err(method, params);
         assert_eq!(error["data"], json!({ "code": "theme.unknown_theme" }), "{method}: {error}");
@@ -352,9 +352,14 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
         assert!(!models["result"]["data"].is_null(), "access = peer is grantable");
         let reg = peer.call("theme.register", json!({ "definition": { "name": "connection-owned", "palette": {} } }));
         assert!(reg.get("error").is_none(), "{reg}");
-        let prev = peer.call("theme.preview", json!({ "name": "connection-owned" }));
+        let prev = peer.call("theme.preview", json!({ "theme": "connection-owned" }));
         assert!(prev.get("error").is_none(), "{prev}");
         assert_eq!(client.call("theme.get", json!({}))["active"], "connection-owned");
+        client.call("options.set", json!({ "values": { "peer": { "allow": ["services.list", "theme.register", "registrations.release", "llm.list_models", "llm.logout"] } } }));
+        let denied = peer.call("theme.preview", json!({ "theme": "dark" }));
+        assert_eq!(denied["error"]["data"]["code"], "denied", "{denied}");
+        assert_eq!(client.call("theme.get", json!({}))["active"], "connection-owned");
+        client.call("options.set", json!({ "values": { "peer": { "allow": ["services.list", "theme.register", "theme.preview", "registrations.release", "llm.list_models", "llm.logout"] } } }));
         client.events.clear();
     }
     client.wait_event("theme/changed");
@@ -373,9 +378,9 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
         assert!(init.get("error").is_none(), "{init}");
         let reg = peer2.call("theme.register", json!({ "definition": { "name": "peer-owned", "palette": {} } }));
         assert!(reg.get("error").is_none(), "{reg}");
-        let prev = peer2.call("theme.preview", json!({ "name": "peer-owned" }));
+        let prev = peer2.call("theme.preview", json!({ "theme": "peer-owned" }));
         assert!(prev.get("error").is_none(), "{prev}");
-        client.call("theme.preview", json!({ "name": "dark" }));
+        client.call("theme.preview", json!({ "theme": "dark" }));
         client.events.clear();
     }
     client.wait_event("theme/changed");
@@ -407,9 +412,12 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
     let reg_keys: Vec<&str> = registered.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(reg_keys, vec!["registration_id"], "{registered}");
 
-    let preview = client.call("theme.preview", json!({ "name": "rpc-custom" }));
+    let preview = client.call("theme.preview", json!({ "theme": "rpc-custom" }));
     assert!(preview["active"] == "rpc-custom" && preview["preference"] == before["preference"], "{preview}");
     assert_eq!(preview["icons"]["file"], "F");
+    let legacy = client.call_err("theme.preview", json!({ "name": "dark" }));
+    assert_eq!(legacy["data"]["code"], "invalid_arguments", "{legacy}");
+    assert_eq!(client.call("theme.get", json!({}))["preview"], "rpc-custom");
 
     let restored = client.call("theme.cancel_preview", json!({}));
     assert!(restored["active"] == before["active"] && restored["styles"].get("RpcOnly").is_none(), "{restored}");

@@ -187,6 +187,7 @@ return function(D)
 			if
 				e.type == "model"
 				or e.kind == "sandbox/mode"
+				or e.kind == "workspace/dirs"
 				or e.kind == "working-directory/change"
 				or e.kind == "permission/preset"
 			then
@@ -196,17 +197,19 @@ return function(D)
 		return out
 	end
 	local function settings_for(leaf)
-		local model, sandbox, cwd
+		local model, sandbox, cwd, workspace_dirs
 		for _, e in ipairs(settings_events(leaf)) do
 			if e.type == "model" then
 				model = e
 			elseif e.kind == "sandbox/mode" and e.provenance == "session-host" then
 				sandbox = e.data
+			elseif e.kind == "workspace/dirs" and e.provenance == "session-host" and type(e.data) == "table" then
+				workspace_dirs = e.data.dirs
 			elseif e.kind == "working-directory/change" and type(e.data) == "table" then
 				cwd = e.data.to
 			end
 		end
-		return { model = model, sandbox = sandbox, cwd = cwd }
+		return { model = model, sandbox = sandbox, cwd = cwd, workspace_dirs = workspace_dirs }
 	end
 
 	local function apply_entries(entries, defer_hydration)
@@ -240,6 +243,10 @@ return function(D)
 			elseif e.type == "custom" and e.kind == "sandbox/mode" then
 				if e.provenance == "session-host" then
 					S.sandbox_mode = e.data
+				end
+			elseif e.type == "custom" and e.kind == "workspace/dirs" then
+				if e.provenance == "session-host" and type(e.data) == "table" then
+					S.workspace_dirs = e.data.dirs
 				end
 			elseif e.type == "custom" and e.kind == "agent/queue" then
 				if e.provenance == "session-host" then

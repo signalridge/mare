@@ -13,12 +13,56 @@ use super::{ASKPASS_SOCK_ENV, Network, Policy};
 use crate::netproxy::NetPolicy;
 use crate::realpath::{expand, gitdir_from_file, resolve};
 
-fn push_with_target(out: &mut Vec<PathBuf>, path: PathBuf) -> mlua::Result<()> {
+fn push_with_target(out: &mut Vec<PathBuf>, path: PathBuf) -> std::io::Result<()> {
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-        out.push(resolve(&path).map_err(rt_err)?);
+        out.push(resolve(&path)?);
     }
     out.push(path);
     Ok(())
+}
+
+fn push_root_protected(out: &mut Vec<PathBuf>, root: &Path) -> std::io::Result<()> {
+    let git = root.join(".git");
+    if mare_shared::git::marker_present(root) {
+        if git.is_file()
+            && let Some(gitdir) = gitdir_from_file(&git)
+        {
+            out.push(resolve(&gitdir)?);
+        }
+        push_with_target(out, git)?;
+    }
+    push_with_target(out, root.join(".mare"))?;
+    Ok(())
+}
+
+fn project_resource_protected(root: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut v = vec![];
+    let rr = mare_shared::project::resource_root(root);
+    if let Some(mare) = rr.mare_dir() {
+        push_with_target(&mut v, mare)?;
+    }
+    if let Some(proj_root) = rr.root {
+        let mcp = proj_root.join(".mcp.json");
+        match std::fs::symlink_metadata(&mcp) {
+            Ok(_) => push_with_target(&mut v, mcp)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // A missing `<root>/.mcp.json` is not protected because bwrap only
+                // synthesizes a missing `.mare` (`bwrap_guard/mod.rs:664`); MCP project
+                // servers still need their own approval.
+            }
+            Err(_) => v.push(mcp),
+        }
+    }
+    Ok(v)
+}
+
+/// Protected subpaths inside `root` (`.mare`, `.git` + worktree gitdir, resource root `.mare`, `.mcp.json`).
+pub(crate) fn root_protected_subpaths(root: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let root = resolve(root)?;
+    let mut out = vec![];
+    push_root_protected(&mut out, &root)?;
+    out.extend(project_resource_protected(&root)?);
+    Ok(dedup(out))
 }
 
 impl Policy {
@@ -100,26 +144,7 @@ impl Policy {
                 v.dedup();
                 v
             },
-            project_protected: {
-                let mut v = vec![];
-                let rr = mare_shared::project::resource_root(cwd);
-                if let Some(mare) = rr.mare_dir() {
-                    push_with_target(&mut v, mare)?;
-                }
-                if let Some(proj_root) = rr.root {
-                    let mcp = proj_root.join(".mcp.json");
-                    match std::fs::symlink_metadata(&mcp) {
-                        Ok(_) => push_with_target(&mut v, mcp)?,
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            // A missing `<root>/.mcp.json` is not protected because bwrap only
-                            // synthesizes a missing `.mare` (`bwrap_guard/mod.rs:664`); MCP project
-                            // servers still need their own approval.
-                        }
-                        Err(_) => v.push(mcp),
-                    }
-                }
-                v
-            },
+            project_protected: project_resource_protected(cwd).map_err(rt_err)?,
         };
         p.writable = p.compute_writable();
         Ok(p)
@@ -309,6 +334,7 @@ impl Policy {
     pub fn protected_subpaths(&self) -> Vec<PathBuf> {
         let mut out = vec![];
         for root in self.workspace_roots() {
+<<<<<<< HEAD
             let git = root.join(".git");
             if mare_shared::git::marker_present(&root) {
                 if git.is_file()
@@ -323,6 +349,20 @@ impl Policy {
             if push_with_target(&mut out, root.join(".mare")).is_err() {
                 out.push(root.clone());
             }
+||||||| 14c2057d
+            let git = root.join(".git");
+            if mare_shared::git::marker_present(&root) {
+                if git.is_file()
+                    && let Some(gitdir) = gitdir_from_file(&git)
+                {
+                    out.push(gitdir);
+                }
+                push_with_target(&mut out, git);
+            }
+            push_with_target(&mut out, root.join(".mare"));
+=======
+            push_root_protected(&mut out, &root);
+>>>>>>> 3d6a6588
         }
         // Protect `<root>/.mare` and existing `<root>/.mcp.json` whenever the resource root is
         // inside (or equal to) a writable workspace root (`dedup` collapses workspace `.mare`).

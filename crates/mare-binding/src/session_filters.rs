@@ -128,6 +128,16 @@ impl EventFilters {
         Ok(())
     }
     pub fn accepts_with_surface(&self, e: &Value, seq: usize, surface: Option<&str>) -> mlua::Result<bool> {
+        self.accepts_with_surface_and_type(e, seq, surface, None)
+    }
+
+    pub fn accepts_with_surface_and_type(
+        &self,
+        e: &Value,
+        seq: usize,
+        surface: Option<&str>,
+        event_type: Option<&str>,
+    ) -> mlua::Result<bool> {
         if self.seq_from.is_some_and(|f| seq < f) || self.seq_to.is_some_and(|t| seq > t) {
             return Ok(false);
         }
@@ -140,7 +150,11 @@ impl EventFilters {
                 return Ok(false);
             }
         }
-        Ok(self.event_types.as_ref().is_none_or(|types| types.iter().any(|kind| e["type"] == *kind)))
+        let actual_type = event_type.or_else(|| e["type"].as_str());
+        Ok(self
+            .event_types
+            .as_ref()
+            .is_none_or(|types| actual_type.is_some_and(|t| types.iter().any(|kind| t == kind))))
     }
 }
 

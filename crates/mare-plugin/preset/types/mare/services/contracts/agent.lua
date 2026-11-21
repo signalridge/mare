@@ -230,7 +230,7 @@ return {
 			update_queued = {
 				doc = "Update the content and/or lane of one queued input item.",
 				expose = "both",
-				access = "primary",
+				access = "peer",
 				scope = "session",
 				params = object({
 					input_id = string,
@@ -244,7 +244,7 @@ return {
 			delete_queued = {
 				doc = "Remove one queued input item by `input_id`.",
 				expose = "both",
-				access = "primary",
+				access = "peer",
 				scope = "session",
 				params = object({ input_id = string }, { "input_id" }),
 				order = { "input_id" },
