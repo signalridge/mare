@@ -2,6 +2,13 @@
 
 use crate::app::*;
 
+/// The shared terminal response budget (Codex `terminal_probe::DEFAULT_TIMEOUT`).
+pub(super) const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+
+// The write queue has its own bound; it is not part of the terminal response budget.
+#[cfg(unix)]
+const PROBE_FLUSH_TIMEOUT: Duration = Duration::from_millis(100);
+
 impl App {
     /// Terminal capabilities: static table + probe answers + the user's `terminal_caps` entries,
     /// stored for `mare.ui.caps()` and passed through the `ui/caps` waterfall (SPEC §6.4.1).
@@ -153,30 +160,34 @@ impl App {
 /// on macOS ttys). Runs once, before the event reader starts.
 #[cfg(unix)]
 pub(in crate::app) fn read_probe() -> ProbeReply {
-    // the query is queued behind earlier frames: make sure it is out before the deadline starts
-    mare_tui::out::wait_idle(Duration::from_millis(100));
-    // one batch, 100ms (Codex terminal_probe.rs)
-    let deadline = Instant::now() + Duration::from_millis(100);
+    // Give the queued query a bounded flush window before starting the response deadline.
+    mare_tui::out::wait_idle(PROBE_FLUSH_TIMEOUT);
+    read_probe_from_fd(0)
+}
+
+#[cfg(unix)]
+fn read_probe_from_fd(fd: libc::c_int) -> ProbeReply {
+    let deadline = Instant::now() + PROBE_TIMEOUT;
     let mut buf: Vec<u8> = Vec::with_capacity(128);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             break;
         }
-        // SAFETY: plain select(2) on fd 0 with a stack fd_set and timeval
+        // SAFETY: plain select(2) on the input fd with a stack fd_set and timeval
         let ready = unsafe {
             let mut set: libc::fd_set = std::mem::zeroed();
             libc::FD_ZERO(&mut set);
-            libc::FD_SET(0, &mut set);
+            libc::FD_SET(fd, &mut set);
             let mut tv = libc::timeval { tv_sec: 0, tv_usec: left.as_micros().min(999_999) as _ };
-            libc::select(1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), &mut tv)
+            libc::select(fd + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), &mut tv)
         };
         if ready <= 0 {
             break;
         }
         let mut chunk = [0u8; 512];
         // SAFETY: reading into a stack buffer of the given length
-        let n = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
+        let n = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len()) };
         if n <= 0 {
             break;
         }
@@ -235,5 +246,31 @@ pub(in crate::app) fn image_protocol(
     match probe {
         Some(p) => detect(var, p.xtversion.as_deref(), &p.da1),
         None => mare_tui::image::detect_env(var).unwrap_or(Protocol::None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_timeout_matches_codex() {
+        assert_eq!(PROBE_TIMEOUT, Duration::from_millis(250));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_reads_replies_and_replays_typed_bytes_at_the_fence() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(b"h\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\i\x1b[12;1R\x1b[?62;22c").unwrap();
+        let (rgb, probe, typed) = read_probe_from_fd(reader.as_raw_fd());
+        assert_eq!(rgb, Some([28, 28, 28]));
+        assert_eq!(probe.cursor_row, Some(12));
+        assert_eq!(probe.da1, vec![62, 22]);
+        assert_eq!(typed, b"hi");
     }
 }

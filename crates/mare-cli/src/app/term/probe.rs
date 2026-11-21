@@ -1,6 +1,6 @@
 //! Terminal initialization and post-first-frame capability probing.
 
-use super::caps::{ProbeReply, hyperlinks_by_env, image_protocol, read_probe};
+use super::caps::{PROBE_TIMEOUT, ProbeReply, hyperlinks_by_env, image_protocol, read_probe};
 use super::term_guard::TermGuard;
 use crate::app::*;
 
@@ -78,7 +78,7 @@ pub(in crate::app) fn start_probe(
             let wl = mare_tui::term_input::query_whitelisted(&|k| std::env::var(k).ok());
             let query = mare_tui::term_input::probe_query(osc11, wl);
             return Some(tokio::task::spawn_blocking(move || {
-                let buf = mare_tui::winprobe::probe(&query, Duration::from_millis(100)).unwrap_or_default();
+                let buf = mare_tui::winprobe::probe(&query, PROBE_TIMEOUT).unwrap_or_default();
                 let rgb = mare_tui::term_input::parse_osc11(&String::from_utf8_lossy(&buf))
                     .or_else(|| if osc11 { mare_tui::winprobe::console_background() } else { None });
                 let typed = mare_tui::term_input::strip_replies(&buf);
