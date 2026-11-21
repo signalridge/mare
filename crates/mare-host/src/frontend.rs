@@ -117,20 +117,60 @@ impl Host {
         })
     }
 
-    async fn call_agent_internal(
+    async fn call_agent_routed(
         &self,
-        method: &str,
+        public_method: &str,
+        spi_method: &str,
         input: Option<&str>,
-        opts: serde_json::Value,
+        mut opts: serde_json::Value,
+        cancel: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<serde_json::Value> {
-        let mut mv = MultiValue::new();
-        if let Some(text) = input {
-            mv.push_back(Value::String(self.lua().create_string(text)?));
+        if Self::has_internal_agent_opts(&opts) {
+            if matches!(public_method, "prompt" | "continue")
+                && self.kernel.service_method(AGENT_SERVICE, public_method).is_none()
+                && let Some(reason) = self.blocked_reason()
+            {
+                return Ok(serde_json::json!({ "text": "", "error": reason, "not_sent": true }));
+            }
+            if let Some(ref cancel_token) = cancel {
+                tokio::select! {
+                    biased;
+                    _ = cancel_token.cancelled() => anyhow::bail!("cancelled"),
+                    _ = self.kernel.reload_barrier() => {}
+                }
+            }
+            let mut mv = MultiValue::new();
+            if let Some(text) = input {
+                mv.push_back(Value::String(self.lua().create_string(text)?));
+            }
+            let opts_val = mare_shared::lua::json_to_lua_lossless(self.lua(), &opts)?;
+            if let Some(ref cancel_token) = cancel
+                && let Value::Table(ref t) = opts_val
+            {
+                t.set("cancel", self.lua().create_userdata(mare_binding::task::Token(cancel_token.clone()))?)?;
+            }
+            mv.push_back(opts_val);
+            let call = async {
+                let reply = self.call_service(AGENT_SERVICE, spi_method, mv).await?;
+                let first = reply.into_iter().next().unwrap_or(Value::Nil);
+                Ok::<serde_json::Value, anyhow::Error>(mare_shared::lua::lua_to_json(self.lua(), first)?)
+            };
+            if let Some(cancel_token) = cancel {
+                tokio::select! {
+                    biased;
+                    _ = cancel_token.cancelled() => anyhow::bail!("cancelled"),
+                    res = call => res,
+                }
+            } else {
+                call.await
+            }
+        } else {
+            let mut args = opts.as_object_mut().map(std::mem::take).unwrap_or_default();
+            if let Some(text) = input {
+                args.insert("input".into(), serde_json::Value::String(text.to_string()));
+            }
+            self.call_agent_with_cancel(public_method, serde_json::Value::Object(args), cancel).await
         }
-        mv.push_back(mare_shared::lua::json_to_lua_lossless(self.lua(), &opts)?);
-        let reply = self.call_service(AGENT_SERVICE, method, mv).await?;
-        let first = reply.into_iter().next().unwrap_or(Value::Nil);
-        Ok(mare_shared::lua::lua_to_json(self.lua(), first)?)
     }
 
     async fn wait_if_started(&self, reply: serde_json::Value, wait: bool) -> Result<serde_json::Value> {
@@ -148,18 +188,7 @@ impl Host {
     /// Run one prompt to completion (returns Turn). When `opts.wait == Some(false)` returns accepted immediately.
     pub async fn prompt(&self, text: &str, mut opts: serde_json::Value) -> Result<serde_json::Value> {
         let wait = opts.as_object_mut().and_then(|o| o.remove("wait")).and_then(|v| v.as_bool()).unwrap_or(true);
-        let reply = if Self::has_internal_agent_opts(&opts) {
-            if self.kernel.service_method(AGENT_SERVICE, "prompt").is_none()
-                && let Some(reason) = self.blocked_reason()
-            {
-                return Ok(serde_json::json!({ "text": "", "error": reason, "not_sent": true }));
-            }
-            self.call_agent_internal("submit", Some(text), opts).await?
-        } else {
-            let mut args = opts.as_object().cloned().unwrap_or_default();
-            args.insert("input".into(), serde_json::Value::String(text.to_string()));
-            self.call_agent("prompt", serde_json::Value::Object(args)).await?
-        };
+        let reply = self.call_agent_routed("prompt", "submit", Some(text), opts, None).await?;
         self.wait_if_started(reply, wait).await
     }
 
@@ -171,17 +200,7 @@ impl Host {
     /// Continue an interrupted turn from the existing context with prompt options.
     pub async fn continue_turn_with(&self, mut opts: serde_json::Value) -> Result<serde_json::Value> {
         let wait = opts.as_object_mut().and_then(|o| o.remove("wait")).and_then(|v| v.as_bool()).unwrap_or(true);
-        let reply_res = if Self::has_internal_agent_opts(&opts) {
-            if self.kernel.service_method(AGENT_SERVICE, "continue").is_none()
-                && let Some(reason) = self.blocked_reason()
-            {
-                return Ok(serde_json::json!({ "text": "", "error": reason, "not_sent": true }));
-            }
-            self.call_agent_internal("resume", None, opts).await
-        } else {
-            let args = opts.as_object().cloned().unwrap_or_default();
-            self.call_agent("continue", serde_json::Value::Object(args)).await
-        };
+        let reply_res = self.call_agent_routed("continue", "resume", None, opts, None).await;
         let reply = match reply_res {
             Ok(reply) => reply,
             Err(err) => {
@@ -212,16 +231,7 @@ impl Host {
 
     /// Queue a steering message with explicit options (e.g. `source`).
     pub async fn steer_with(&self, text: &str, opts: serde_json::Value) -> Result<()> {
-        if Self::has_internal_agent_opts(&opts) {
-            let reply = self.call_agent_internal("steer_input", Some(text), opts).await?;
-            if let Some(error) = reply.get("error") {
-                anyhow::bail!("agent.steer: {error}");
-            }
-            return Ok(());
-        }
-        let mut args = opts.as_object().cloned().unwrap_or_default();
-        args.insert("input".into(), serde_json::Value::String(text.to_string()));
-        self.call_agent("steer", serde_json::Value::Object(args)).await.map(|_| ())
+        self.call_agent_routed("steer", "steer_input", Some(text), opts, None).await.map(|_| ())
     }
 
     /// `steer_with`, abandoned when `cancel` fires.
@@ -231,20 +241,7 @@ impl Host {
         opts: serde_json::Value,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<()> {
-        tokio::select! {
-            _ = self.kernel.reload_barrier() => {}
-            _ = cancel.cancelled() => anyhow::bail!("cancelled"),
-        }
-        if Self::has_internal_agent_opts(&opts) {
-            let reply = self.call_agent_internal("steer_input", Some(text), opts).await?;
-            if let Some(error) = reply.get("error") {
-                anyhow::bail!("agent.steer: {error}");
-            }
-            return Ok(());
-        }
-        let mut args = opts.as_object().cloned().unwrap_or_default();
-        args.insert("input".into(), serde_json::Value::String(text.to_string()));
-        self.call_agent_with_cancel("steer", serde_json::Value::Object(args), Some(cancel)).await.map(|_| ())
+        self.call_agent_routed("steer", "steer_input", Some(text), opts, Some(cancel)).await.map(|_| ())
     }
 
     pub async fn follow_up(&self, text: &str) -> Result<()> {
@@ -252,39 +249,23 @@ impl Host {
     }
 
     /// Queue a follow-up via `agent.prompt` (queues when busy).
-    pub async fn follow_up_with(&self, text: &str, opts: serde_json::Value) -> Result<()> {
-        if Self::has_internal_agent_opts(&opts) {
-            let mut internal_opts = opts.as_object().cloned().unwrap_or_default();
-            internal_opts.insert("when_busy".into(), serde_json::Value::String("queue".to_string()));
-            self.call_agent_internal("submit", Some(text), serde_json::Value::Object(internal_opts)).await.map(|_| ())
-        } else {
-            let mut args = opts.as_object().cloned().unwrap_or_default();
-            args.insert("input".into(), serde_json::Value::String(text.to_string()));
-            args.insert("when_busy".into(), serde_json::Value::String("queue".to_string()));
-            self.call_agent("prompt", serde_json::Value::Object(args)).await.map(|_| ())
+    pub async fn follow_up_with(&self, text: &str, mut opts: serde_json::Value) -> Result<()> {
+        if let Some(obj) = opts.as_object_mut() {
+            obj.insert("when_busy".into(), serde_json::Value::String("queue".to_string()));
         }
+        self.call_agent_routed("prompt", "submit", Some(text), opts, None).await.map(|_| ())
     }
 
     pub async fn follow_up_with_cancel(
         &self,
         text: &str,
-        opts: serde_json::Value,
+        mut opts: serde_json::Value,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<()> {
-        tokio::select! {
-            _ = self.kernel.reload_barrier() => {}
-            _ = cancel.cancelled() => anyhow::bail!("cancelled"),
+        if let Some(obj) = opts.as_object_mut() {
+            obj.insert("when_busy".into(), serde_json::Value::String("queue".to_string()));
         }
-        if Self::has_internal_agent_opts(&opts) {
-            let mut internal_opts = opts.as_object().cloned().unwrap_or_default();
-            internal_opts.insert("when_busy".into(), serde_json::Value::String("queue".to_string()));
-            self.call_agent_internal("submit", Some(text), serde_json::Value::Object(internal_opts)).await.map(|_| ())
-        } else {
-            let mut args = opts.as_object().cloned().unwrap_or_default();
-            args.insert("input".into(), serde_json::Value::String(text.to_string()));
-            args.insert("when_busy".into(), serde_json::Value::String("queue".to_string()));
-            self.call_agent_with_cancel("prompt", serde_json::Value::Object(args), Some(cancel)).await.map(|_| ())
-        }
+        self.call_agent_routed("prompt", "submit", Some(text), opts, Some(cancel)).await.map(|_| ())
     }
 
     pub async fn abort(&self) -> Result<()> {

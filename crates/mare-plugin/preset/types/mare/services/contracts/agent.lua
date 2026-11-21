@@ -93,12 +93,12 @@ return {
 				doc = "the active turn id did not match expected_turn_id",
 				data = object({ turn_id = string }, { "turn_id" }),
 			},
-			no_pending_work = { doc = "no interrupted turn or queued follow-ups to continue" },
+			no_pending_work = { doc = "no interrupted turn or queued inputs to continue" },
 			rejected = { doc = "admission refused the turn in the current state or model configuration" },
 		},
 		methods = {
 			prompt = {
-				doc = "Submit user input to the agent; starts a turn when idle, or handles busy state via `when_busy` (`queue` default, or `reject`).",
+				doc = "Submit user input to the agent (queued inputs enter follow_up by default, or steer via `agent.steer`); starts a turn when idle, or handles busy state via `when_busy` (`queue` default, or `reject`).",
 				expose = "both",
 				access = "peer",
 				scope = "session",
@@ -161,7 +161,7 @@ return {
 				}, { "removed" }),
 			},
 			continue = {
-				doc = "Resume an interrupted turn or run queued follow-ups.",
+				doc = "Resume an interrupted turn or run queued inputs (`steer` and `follow_up`).",
 				expose = "both",
 				access = "peer",
 				scope = "session",

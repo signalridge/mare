@@ -22,12 +22,12 @@
 | | |
 |---|---|
 | `ctx.agent:cancel(opts)` | Cancel or halt the active turn (optionally checking `turn_id` and/or clearing queued inputs) and return any removed queued items. |
-| `ctx.agent:continue(opts)` | Resume an interrupted turn or run queued follow-ups. |
+| `ctx.agent:continue(opts)` | Resume an interrupted turn or run queued inputs (`steer` and `follow_up`). |
 | `ctx.agent:delete_queued(input_id)` | Remove one queued input item by `input_id`. |
 | `ctx.agent:get()` | Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `model`, `effort`, `activity`). |
 | `ctx.agent:list_messages(opts)` | Current conversation messages visible to the model (optionally paginated by cursor and limit). |
 | `ctx.agent:list_queue()` | Queued inputs in delivery order (steer items first, then follow-ups; image metadata only). |
-| `ctx.agent:prompt(input, opts)` | Submit user input to the agent; starts a turn when idle, or handles busy state via `when_busy` (`queue` default, or `reject`). |
+| `ctx.agent:prompt(input, opts)` | Submit user input to the agent (queued inputs enter follow_up by default, or steer via `agent.steer`); starts a turn when idle, or handles busy state via `when_busy` (`queue` default, or `reject`). |
 | `ctx.agent:steer(input, opts)` | Inject steering input into the currently running turn. |
 | `ctx.agent:update_queued(input_id, opts)` | Update the content and/or lane of one queued input item. |
 | `ctx.agent:wait(turn_id, opts)` | Block until the specified (or active) turn settles and return its `Turn` snapshot. |

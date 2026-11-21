@@ -680,7 +680,7 @@ local function agent_continue(s, self, caller, opts)
 		run_opts[k] = v
 	end
 	if not self.interrupted(self, caller) then
-		if #s.A.follow > 0 then
+		if #s.A.steer > 0 or #s.A.follow > 0 then
 			run_opts.queued = true
 		else
 			lib.fail("agent.no_pending_work", "nothing to continue")
@@ -695,8 +695,11 @@ local function agent_continue(s, self, caller, opts)
 		lib.fail("invalid_arguments", schema_err)
 	end
 	local turn_id = claim_prompt(s, run_opts)
-	s.ctx.bus:emit("agent/start", { text = nil, continue = not run_opts.queued or nil, turn_id = turn_id })
+	if s.ctx and s.ctx.host_internal and s.ctx.host_internal.mark_committed then
+		s.ctx.host_internal:mark_committed()
+	end
 	s.ctx:spawn(function()
+		s.ctx.bus:emit("agent/start", { text = nil, continue = not run_opts.queued or nil, turn_id = turn_id })
 		local ok, res = pcall(s.run, nil, run_opts)
 		ok, res = complete_run(s, ok, res)
 		s.A.busy = false

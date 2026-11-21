@@ -10,7 +10,7 @@ local M = {}
 ---@return {duplicate?: boolean, removed: ({content?: table[], images: {data?: string, mime: string, path?: string, size?: integer}[], input_id: string, lane: "steer"|"follow_up", text: string})[], turn_id?: string}
 function M:cancel(opts) end
 
---- Resume an interrupted turn or run queued follow-ups.
+--- Resume an interrupted turn or run queued inputs (`steer` and `follow_up`).
 ---@param opts? {effort?: string, expected_session?: {session_epoch: string, session_id: string}, output_schema?: table, source?: string, system?: string, tools?: (string|table)[]}
 ---@return {turn_id: string}
 function M:continue(opts) end
@@ -33,7 +33,7 @@ function M:list_messages(opts) end
 ---@return {data: ({content?: table[], images: {data?: string, mime: string, path?: string, size?: integer}[], input_id: string, lane: "steer"|"follow_up", text: string})[]}
 function M:list_queue() end
 
---- Submit user input to the agent; starts a turn when idle, or handles busy state via `when_busy` (`queue` default, or `reject`).
+--- Submit user input to the agent (queued inputs enter follow_up by default, or steer via `agent.steer`); starts a turn when idle, or handles busy state via `when_busy` (`queue` default, or `reject`).
 ---@param input string|({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[]
 ---@param opts? {effort?: string, expected_session?: {session_epoch: string, session_id: string}, output_schema?: table, request_id?: string, source?: string, system?: string, tools?: (string|table)[], when_busy?: "queue"|"reject"}
 ---@return {duplicate?: boolean, input_id?: string, status: "started"|"queued", turn_id?: string}

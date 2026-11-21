@@ -2728,3 +2728,372 @@ async fn agent_public_methods_strip_internal_opts_while_spi_accepts_them() {
     })
     .await;
 }
+
+#[test]
+fn agent_continue_executes_retained_steer_after_cancel_without_clearing_queue() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let work = root.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let script = root.path().join("faux.json");
+    std::fs::write(&script, json!([{ "text": "steer-completed" }]).to_string()).unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+
+    let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, &work);
+    let held_hook: std::rc::Rc<std::cell::RefCell<Option<Value>>> = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let held_slot = std::rc::Rc::clone(&held_hook);
+    client.on_method = Some(Box::new(move |_c, msg| {
+        if msg["method"] == "callback.call"
+            && msg["params"]["arguments"]["event"] == "request/ready"
+            && held_slot.borrow().is_none()
+        {
+            *held_slot.borrow_mut() = Some(msg["id"].clone());
+            return true;
+        }
+        false
+    }));
+
+    let init = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let session = init["session_id"].as_str().expect("session_id").to_string();
+    client.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }));
+    client.call("events.subscribe", json!({ "include": ["agent/*"] }));
+
+    let started = client.call("agent.prompt", json!({ "session_id": session, "input": "hold turn 1" }));
+    let turn1 = started["turn_id"].as_str().expect("turn_id").to_string();
+    while held_hook.borrow().is_none() {
+        let msg = client.read();
+        client.dispatch(msg);
+    }
+
+    let steered = client
+        .call("agent.steer", json!({ "session_id": session, "input": "retained steer", "expected_turn_id": turn1 }));
+    assert!(steered["input_id"].is_string(), "{steered}");
+    client.wait_event("agent/queue");
+
+    let cancelled =
+        client.call("agent.cancel", json!({ "session_id": session, "turn_id": turn1, "clear_queue": false }));
+    assert_eq!(cancelled["turn_id"], turn1, "{cancelled}");
+    let held_id = held_hook.borrow_mut().take().unwrap();
+    client.send(json!({ "id": held_id, "result": { "decision": "deny", "reason": "aborted" } }));
+    client.wait_event("agent/end");
+
+    let queue = client.call("agent.list_queue", json!({ "session_id": session }));
+    assert_eq!(queue["data"].as_array().map(Vec::len), Some(1), "{queue}");
+    assert_eq!(queue["data"][0]["lane"], "steer", "{queue}");
+
+    let cont = client.call("agent.continue", json!({ "session_id": session }));
+    let cont_turn = cont["turn_id"].as_str().expect("continue turn_id").to_string();
+    let held_id2 = loop {
+        if let Some(id) = held_hook.borrow_mut().take() {
+            break id;
+        }
+        let msg = client.read();
+        client.dispatch(msg);
+    };
+    client.send(json!({ "id": held_id2, "result": { "decision": "allow" } }));
+    let done = client.call("agent.wait", json!({ "session_id": session, "turn_id": cont_turn }));
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["text"], "steer-completed", "{done}");
+    assert_eq!(client.call("agent.list_queue", json!({ "session_id": session }))["data"], json!([]));
+    let msgs = client.call("agent.list_messages", json!({ "session_id": session }));
+    assert!(msgs.to_string().contains("retained steer"), "retained steer must run on continue: {msgs}");
+
+    client.shutdown_and_wait();
+}
+
+#[tokio::test]
+async fn agent_continue_cancel_during_agent_start_hook_does_not_stick_busy() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env
+            .host()
+            .faux(json!([{ "text": "seed-ok" }, { "text": "resumed-after-continue" }, { "text": "fresh-prompt-ok" }]))
+            .build()
+            .await;
+        expose(&host);
+        let lua = host.lua().clone();
+
+        exec(
+            &host,
+            r#"
+            local t1 = A:prompt("seed").turn_id
+            A:wait(t1)
+            -- Retain a follow-up item cleanly via SPI queue_only without waking an idle turn.
+            A:submit("queued for continue", { queue_only = true })
+            "#,
+        )
+        .await;
+
+        let start_entered = std::sync::Arc::new(tokio::sync::Notify::new());
+        let start_release = std::sync::Arc::new(tokio::sync::Notify::new());
+        let se = start_entered.clone();
+        let sr = start_release.clone();
+        let hook = lua
+            .create_async_function(move |_lua, _: mlua::MultiValue| {
+                let se = se.clone();
+                let sr = sr.clone();
+                async move {
+                    se.notify_one();
+                    sr.notified().await;
+                    Ok(())
+                }
+            })
+            .unwrap();
+        lua.globals().set("HOLD_AGENT_START", hook).unwrap();
+        exec(&host, r#"C.cordis:on("agent/start", function() HOLD_AGENT_START() end)"#).await;
+
+        let (client, server) = tokio::io::duplex(65536);
+        let (sr_io, sw_io) = tokio::io::split(server);
+        let server_task = tokio::task::spawn_local(mare_cli::rpc::serve(
+            host.clone(),
+            sr_io,
+            sw_io,
+            true,
+            std::future::pending(),
+        ));
+        let (cr, mut cw) = tokio::io::split(client);
+        let mut cr = BufReader::new(cr).lines();
+
+        async fn send(w: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>, v: Value) {
+            let line = format!("{}\n", serde_json::to_string(&v).unwrap());
+            w.write_all(line.as_bytes()).await.unwrap();
+        }
+        async fn recv_id(
+            r: &mut tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+            id: i64,
+        ) -> Value {
+            loop {
+                let line = r.next_line().await.unwrap().unwrap();
+                let v: Value = serde_json::from_str(&line).unwrap();
+                if v.get("id").and_then(Value::as_i64) == Some(id) {
+                    return v;
+                }
+            }
+        }
+
+        send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+        let init = recv_id(&mut cr, 1).await;
+        let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
+
+        // Call `agent.continue`, wait until `agent/start` listener blocks, then send $/cancelRequest.
+        send(&mut cw, json!({ "jsonrpc": "2.0", "id": 2, "method": "agent.continue", "params": { "session_id": session_id } })).await;
+        start_entered.notified().await;
+        send(&mut cw, json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": 2 } })).await;
+        let cont_res = recv_id(&mut cr, 2).await;
+        start_release.notify_one();
+
+        assert!(
+            cont_res.get("error").is_none(),
+            "agent.continue must mark_committed before spawning agent/start so $/cancelRequest never aborts mid-claim: {cont_res}"
+        );
+        let cont_turn = cont_res["result"]["turn_id"].as_str().expect("turn_id").to_string();
+        send(
+            &mut cw,
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "agent.wait", "params": { "session_id": session_id, "turn_id": cont_turn } }),
+        )
+        .await;
+        let wait_res = recv_id(&mut cr, 3).await;
+        assert_eq!(wait_res["result"]["status"], "completed", "{wait_res}");
+
+        send(&mut cw, json!({ "jsonrpc": "2.0", "id": 4, "method": "agent.get", "params": { "session_id": session_id } })).await;
+        let got = recv_id(&mut cr, 4).await;
+        assert_eq!(got["result"]["busy"], false, "agent.get().busy must return false: {got}");
+
+        send(
+            &mut cw,
+            json!({ "jsonrpc": "2.0", "id": 5, "method": "agent.prompt", "params": { "session_id": session_id, "input": "fresh", "when_busy": "reject" } }),
+        )
+        .await;
+        let fresh = recv_id(&mut cr, 5).await;
+        assert_eq!(fresh["result"]["status"], "started", "{fresh}");
+
+        drop(cw);
+        drop(cr);
+        let _ = server_task.await;
+        host.shutdown().await;
+    })
+    .await;
+}
+
+#[test]
+fn rpc_and_peer_reject_spi_methods_and_internal_fields_on_steer_and_continue() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let work = root.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let env = std::collections::BTreeMap::from([("MARE_HOME".to_string(), home.display().to_string())]);
+
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--yolo", "--model", "faux/echo"], &env, &work);
+    let init = client.call("initialize", json!({}));
+    let session = init["session_id"].as_str().expect("session_id").to_string();
+
+    let spi_names = ["submit", "steer_input", "resume", "rewrite_queued", "messages"];
+    let rpc_methods = init["capabilities"]["methods"].as_array().unwrap();
+    for name in spi_names {
+        let full = format!("agent.{name}");
+        assert!(!rpc_methods.iter().any(|m| m == &full), "{full} must not appear in initialize capabilities");
+    }
+    let listed = client.call("services.list", json!({}));
+    let agent_entry = listed.as_array().unwrap().iter().find(|s| s["name"] == "agent").expect("agent service");
+    let exported = agent_entry["methods"].as_object().unwrap();
+    for name in spi_names {
+        assert!(!exported.contains_key(name), "agent.{name} SPI must not appear in services.list");
+    }
+
+    client.call(
+        "options.set",
+        json!({ "values": { "peer": { "allow": [
+            "agent.submit",
+            "agent.steer_input",
+            "agent.resume",
+            "agent.rewrite_queued",
+            "agent.messages",
+            "agent.steer",
+            "agent.continue"
+        ] } } }),
+    );
+    let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+    peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+
+    for name in spi_names {
+        let wire_method = format!("agent.{name}");
+        let direct_primary = client.call_err(&wire_method, json!({ "session_id": session }));
+        assert_eq!(direct_primary["code"], -32601, "primary direct {wire_method}: {direct_primary}");
+        let direct_peer = peer.call(&wire_method, json!({ "session_id": session }));
+        assert_eq!(direct_peer["error"]["code"], -32601, "peer direct {wire_method}: {direct_peer}");
+
+        let svc_primary = client.call_err(
+            "services.call",
+            json!({ "service": "agent", "method": name, "arguments": { "session_id": session } }),
+        );
+        assert_eq!(svc_primary["code"], -32601, "primary services.call {wire_method}: {svc_primary}");
+        let svc_peer = peer.call(
+            "services.call",
+            json!({ "service": "agent", "method": name, "arguments": { "session_id": session } }),
+        );
+        assert_eq!(svc_peer["error"]["code"], -32601, "peer services.call {wire_method}: {svc_peer}");
+    }
+
+    for (field, val) in [
+        ("turn_id", json!("forged")),
+        ("images", json!([{ "type": "image", "mime": "image/png", "data": "AQID" }])),
+        ("custom_message", json!({ "type": "t", "content": "c" })),
+    ] {
+        let mut args = json!({ "session_id": session, "input": "hi" });
+        args[field] = val;
+        let err = client.call_err("agent.steer", args.clone());
+        assert_eq!(err["code"], -32602, "primary agent.steer `{field}`: {err}");
+        let peer_res = peer.call("agent.steer", args);
+        assert_eq!(peer_res["error"]["code"], -32602, "peer agent.steer `{field}`: {peer_res}");
+    }
+
+    for (field, val) in [
+        ("messages", json!([])),
+        ("history_model", json!("faux/echo")),
+        ("queued", json!(true)),
+        ("transition_id", json!("t1")),
+    ] {
+        let mut args = json!({ "session_id": session });
+        args[field] = val;
+        let err = client.call_err("agent.continue", args.clone());
+        assert_eq!(err["code"], -32602, "primary agent.continue `{field}`: {err}");
+        let peer_res = peer.call("agent.continue", args);
+        assert_eq!(peer_res["error"]["code"], -32602, "peer agent.continue `{field}`: {peer_res}");
+    }
+
+    drop(peer);
+    client.shutdown_and_wait();
+}
+
+#[tokio::test]
+async fn host_spi_cancel_propagates_to_follow_up_and_steer() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+
+        exec(
+            &h,
+            r#"
+            ENTERED_TX, ENTERED_RX = mare.task.channel()
+            CAPTURED_CANCEL_TYPES = {}
+            local orig_submit = A.submit
+            A.submit = function(self, input, opts, ...)
+                CAPTURED_CANCEL_TYPES[#CAPTURED_CANCEL_TYPES + 1] = type(opts and opts.cancel)
+                ENTERED_TX:send(true)
+                opts.cancel:wait()
+                return orig_submit(self, input, opts, ...)
+            end
+            local orig_steer = A.steer_input
+            A.steer_input = function(self, input, opts, ...)
+                CAPTURED_CANCEL_TYPES[#CAPTURED_CANCEL_TYPES + 1] = type(opts and opts.cancel)
+                ENTERED_TX:send(true)
+                opts.cancel:wait()
+                return orig_steer(self, input, opts, ...)
+            end
+            "#,
+        )
+        .await;
+
+        let tok_follow = tokio_util::sync::CancellationToken::new();
+        let h_c = h.clone();
+        let tf_c = tok_follow.clone();
+        let follow_task = tokio::task::spawn_local(async move {
+            h_c.follow_up_with_cancel(
+                "spi cancelled follow",
+                json!({ "source": "peer", "peer_message": true, "queue_only": true }),
+                tf_c,
+            )
+            .await
+        });
+        exec(&h, "assert(ENTERED_RX:recv())").await;
+        tok_follow.cancel();
+        let follow_err = tokio::time::timeout(std::time::Duration::from_secs(2), follow_task)
+            .await
+            .expect("follow_up_with_cancel should unblock when cancelled")
+            .unwrap()
+            .unwrap_err();
+        assert!(follow_err.to_string().contains("cancelled"), "{follow_err}");
+
+        let tok_steer = tokio_util::sync::CancellationToken::new();
+        let h_s = h.clone();
+        let ts_s = tok_steer.clone();
+        let steer_task = tokio::task::spawn_local(async move {
+            h_s.steer_with_cancel("spi cancelled steer", json!({ "source": "peer", "peer_message": true }), ts_s).await
+        });
+        exec(&h, "assert(ENTERED_RX:recv())").await;
+        tok_steer.cancel();
+        let steer_err = tokio::time::timeout(std::time::Duration::from_secs(2), steer_task)
+            .await
+            .expect("steer_with_cancel should unblock when cancelled")
+            .unwrap()
+            .unwrap_err();
+        assert!(steer_err.to_string().contains("cancelled"), "{steer_err}");
+
+        // Reload barrier must also abort immediately when cancel fires.
+        let _reload = h.kernel.reload_hold();
+        let pre_cancel = tokio_util::sync::CancellationToken::new();
+        pre_cancel.cancel();
+        let reload_err = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            h.follow_up_with_cancel("held", json!({ "peer_message": true, "queue_only": true }), pre_cancel),
+        )
+        .await
+        .expect("reload barrier must cancel cleanly")
+        .unwrap_err();
+        assert!(reload_err.to_string().contains("cancelled"), "{reload_err}");
+        drop(_reload);
+
+        let captured: String = eval(&h, "return table.concat(CAPTURED_CANCEL_TYPES, ',')").await;
+        assert_eq!(captured, "userdata,userdata");
+        assert_eq!(eval::<i64>(&h, "return #A:list_queue().data").await, 0);
+        h.shutdown().await;
+    })
+    .await;
+}

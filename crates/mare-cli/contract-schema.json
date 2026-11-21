@@ -116,7 +116,7 @@
     }
   },
   "agent.continue": {
-    "description": "Resume an interrupted turn or run queued follow-ups.",
+    "description": "Resume an interrupted turn or run queued inputs (`steer` and `follow_up`).",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -404,7 +404,7 @@
     }
   },
   "agent.prompt": {
-    "description": "Submit user input to the agent; starts a turn when idle, or handles busy state via `when_busy` (`queue` default, or `reject`).",
+    "description": "Submit user input to the agent (queued inputs enter follow_up by default, or steer via `agent.steer`); starts a turn when idle, or handles busy state via `when_busy` (`queue` default, or `reject`).",
     "params": {
       "additionalProperties": false,
       "properties": {
