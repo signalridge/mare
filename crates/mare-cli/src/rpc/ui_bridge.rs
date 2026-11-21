@@ -306,11 +306,16 @@ pub(super) async fn rpc_send_editor(
     };
     let (draft_text, draft_atts) = host.shell.peek_editor();
     let preview_text = text.as_deref().unwrap_or(draft_text.as_str());
-    if preview_text.trim().is_empty() && sp_attachments.is_empty() && draft_atts.is_empty() {
+    if preview_text.trim().is_empty() && sp_attachments.is_empty() {
         if allow_empty_from_keymap {
             return json!({ "empty_reason": "editor buffer is empty" });
         }
-        return coded_result("invalid_arguments", "submitted editor text must not be empty");
+        let msg = if draft_atts.is_empty() {
+            "submitted editor text must not be empty"
+        } else {
+            "attachment-only editor submission requires attachment payloads (`attachments`)"
+        };
+        return coded_result("invalid_arguments", msg);
     }
     let mut opts = if !sp_attachments.is_empty() {
         let Some(ref conn) = caller_conn else {
@@ -327,11 +332,8 @@ pub(super) async fn rpc_send_editor(
         json!({})
     };
 
-    let (submitted, taken_atts, next) = host.shell.take_editor_submit(Some(session_id), text);
+    let (submitted, _taken_atts, next) = host.shell.take_editor_submit(Some(session_id), text);
     rpc.broadcast_editor_state(session_id, host, &next);
-    if !taken_atts.is_empty() {
-        opts["editor_attachments"] = serde_json::to_value(&taken_atts).unwrap_or(J::Null);
-    }
     opts["source"] = json!(if caller_conn.as_ref().is_some_and(|c| !c.is_owner()) { "peer" } else { "rpc" });
 
     let lua = host.lua();

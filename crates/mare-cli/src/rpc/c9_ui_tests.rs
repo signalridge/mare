@@ -609,7 +609,8 @@ async fn tdd_editor_submit_validates_before_clearing_draft_and_preserves_attachm
             assert_eq!(err["error"]["code"], -32602, "{err}");
             assert!(!rt.host.shell.editor_is_empty(), "draft must survive failed validation!");
 
-            // Attachments set in shell must be preserved and accepted even with empty text when submitted via `ui.send_editor`.
+            // Metadata-only shell.editor_attachments with empty text and no `attachments` payload MUST refuse
+            // `invalid_arguments` and preserve the shell draft and attachment metadata.
             rt.host
                 .shell
                 .update_editor_input(
@@ -629,8 +630,50 @@ async fn tdd_editor_submit_validates_before_clearing_draft_and_preserves_attachm
                 .unwrap();
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":11,"method":"ui.send_editor","params":{"session_id":sid}}))
                 .await;
-            let ok_att = read_reply(&mut cr, 11).await;
-            assert!(ok_att.get("error").is_none(), "attachment-only draft should submit cleanly: {ok_att}");
+            let meta_only_err = read_reply(&mut cr, 11).await;
+            assert_eq!(
+                meta_only_err["error"]["code"], -32602,
+                "metadata-only empty submission must refuse invalid_arguments: {meta_only_err}"
+            );
+            assert_eq!(meta_only_err["error"]["data"]["code"], "invalid_arguments", "{meta_only_err}");
+            assert_eq!(rt.host.shell.peek_editor().1.len(), 1, "metadata attachments must survive refused submit");
+
+            // Submitting `ui.send_editor` with real `{ data, mime }` attachment payload routes via `build_input_opts`
+            // into the agent message history / events and clears the shell attachment metadata on success.
+            let png_b64 =
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "attachments": [{ "kind": "image", "mime": "image/png", "data": png_b64 }]
+                    }
+                }),
+            )
+            .await;
+            let mut saw_image_event = false;
+            let ok_att = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 12 {
+                    break msg;
+                }
+                if msg["method"] == "event" && msg.to_string().contains(png_b64) {
+                    saw_image_event = true;
+                }
+            };
+            assert!(ok_att.get("error").is_none(), "real attachment submission failed: {ok_att}");
+            assert!(rt.host.shell.peek_editor().1.is_empty(), "submitted shell attachment metadata must be cleared");
+            let msgs = call_service(&rt.host, "agent", "messages", vec![]).await.unwrap();
+            let msgs_str = serde_json::to_string(&msgs).unwrap();
+            assert!(
+                msgs_str.contains(png_b64) && msgs_str.contains("image/png"),
+                "agent messages must contain submitted image block via build_input_opts: {msgs}"
+            );
+            assert!(saw_image_event, "submitted image payload must reach emitted session events");
 
             drop(cw);
             drop(cr);
@@ -671,12 +714,16 @@ async fn tdd_responder_false_takeover_receives_updates_without_double_delivery()
 
             rt.host.lua().load(r#"mare.ui.set_widget("w2", "above-editor", mare.ui.Line("hello"), 1)"#).exec().unwrap();
             let mut updates = 0;
+            let mut ui_widgets = 0;
             while let Ok(msg) = tokio::time::timeout(Duration::from_millis(300), rpc_read(&mut cr2)).await {
                 if msg["method"] == "ui.component.update" && msg["params"]["component"] == "widget:w2" {
                     updates += 1;
+                } else if msg["method"] == "ui.widget" {
+                    ui_widgets += 1;
                 }
             }
             assert_eq!(updates, 1, "responder=false takeover must receive ui.component.update once");
+            assert_eq!(ui_widgets, 0, "responder=false takeover must not receive ui.widget");
 
             drop(cw2);
             drop(cr2);
