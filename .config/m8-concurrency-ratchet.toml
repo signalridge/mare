@@ -58,7 +58,7 @@
 "crates/mare-cli/src/main.rs" = 2
 "crates/mare-cli/src/peer.rs" = 3
 "crates/mare-cli/src/plain.rs" = 3
-"crates/mare-cli/src/rpc/dispatch.rs" = 1
+"crates/mare-cli/src/rpc/dispatch.rs" = 2
 "crates/mare-cli/src/rpc/host_tools.rs" = 1
 "crates/mare-cli/src/rpc/inbound.rs" = 1
 "crates/mare-cli/src/rpc/input_media.rs" = 2

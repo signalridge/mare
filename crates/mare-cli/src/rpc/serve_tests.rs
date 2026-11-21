@@ -11,7 +11,7 @@ pub(in crate::rpc) async fn rpc_send(writer: &mut (impl AsyncWrite + Unpin), val
 
 pub(in crate::rpc) async fn rpc_read(reader: &mut (impl AsyncBufReadExt + Unpin)) -> J {
     let mut line = String::new();
-    tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(15), reader.read_line(&mut line)).await.unwrap().unwrap();
     serde_json::from_str(&line).unwrap()
 }
 

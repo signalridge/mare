@@ -38,11 +38,7 @@ def scan(root: Path, files: list[Path], rule: dict, what: str) -> list[dict]:
 
 
 def service_names(root: Path) -> set[str]:
-    paths = sorted(
-        path.relative_to(root)
-        for path in (root / CONTRACTS).glob("*.lua")
-        if path.name not in {"schema.lua", "events.lua"}
-    )
+    paths = sorted(p.relative_to(root) for p in (root / CONTRACTS).glob("*.lua") if p.name not in {"schema.lua", "events.lua"})
     if not paths or CONTRACTS / "names.lua" not in paths:
         raise ValueError(f"built-in service contracts missing in {CONTRACTS}")
     rule = {
@@ -248,18 +244,15 @@ class CoreLiteralTests(unittest.TestCase):
 
     def test_checkout_with_tests_in_parent_path_is_scanned(self) -> None:
         root = self.root / "tests" / "checkout"
-        contracts = root / CONTRACTS
-        contracts.mkdir(parents=True)
-        (contracts / "names.lua").write_text('return { ["agent"] = {} }\n')
+        (root / CONTRACTS).mkdir(parents=True)
+        (root / CONTRACTS / "names.lua").write_text('return { ["agent"] = {} }\n')
         source = root / "crates/mare-kernel/src/probe.rs"
         source.parent.mkdir(parents=True)
         source.write_text('const S: &str = "agent";\n')
         (root / "crates/mare-host/src").mkdir(parents=True)
-        baseline = root / BASELINE
-        baseline.parent.mkdir(parents=True)
-        baseline.write_text("")
+        (root / BASELINE).parent.mkdir(parents=True)
+        (root / BASELINE).write_text("")
         self.assertTrue(any("probe.rs:agent" in error for error in check_repo(root)))
-
 
     def test_base_monotonicity_rejects_growth_and_allows_shrink(self) -> None:
         self.source.write_text('fn probe() { let _ = "agent"; }\n')
