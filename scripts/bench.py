@@ -1,22 +1,10 @@
 #!/usr/bin/env python3
 """Isolated, offline mare performance probes (SPEC §6.7); `--check` checks validity only."""
 
-import argparse
-import fcntl
-import json
-import math
-import os
-import pty
-import re
-import select
-import shutil
-import socket
-import statistics
-import struct
-import subprocess
-import tempfile
-import threading
-import time
+import argparse, fcntl, json, math
+import os, pty, re, select
+import shutil, socket, statistics, struct
+import subprocess, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -135,8 +123,7 @@ def rpc(home, pid, method, params):
         client.connect(path)
         with client.makefile("rwb") as stream:
             def call(number, name, arguments):
-                stream.write(json.dumps({"jsonrpc": "2.0", "id": number, "method": name, "params": arguments}).encode() + b"\n")
-                stream.flush()
+                stream.write(json.dumps({"jsonrpc": "2.0", "id": number, "method": name, "params": arguments}).encode() + b"\n"); stream.flush()
                 for _ in range(100):
                     line = stream.readline()
                     if not line: raise RuntimeError("peer closed before its reply")
@@ -149,14 +136,14 @@ def rpc(home, pid, method, params):
             init = call(1, "initialize", {"protocolVersion": "3.0", "capabilities": {}})
             if init.get("protocolVersion") != "3.0": raise RuntimeError("peer did not negotiate protocol 3.0")
             return call(2, method, params)
-def wait_ready(action, fd):
-    deadline, last = time.monotonic() + 20, None
+def wait_ready(action, fd, timeout=20):
+    deadline, last = time.monotonic() + timeout, None
     while time.monotonic() < deadline:
         try:
             return action()
         except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
             last = exc
-            drain(fd, 0.05)
+            drain(fd, 0.02)
     raise RuntimeError(f"readiness check timed out: {last}")
 def write_long_session(home, cwd, turns=100):
     slug = "--" + "".join(c if c.isalnum() or c in "._" else "-" for c in cwd.lstrip("/")) + "--"
@@ -192,8 +179,7 @@ def verify_replay(home, pid):
         args = {"session_id": session_id, "limit": 100, **({"cursor": cursor} if cursor else {})}
         page = rpc(home, pid, "agent.list_messages", args)
         if not isinstance(page.get("data"), list): raise TypeError("agent.list_messages returned no data array")
-        rows.extend(page["data"])
-        cursor = page.get("next_cursor")
+        rows.extend(page["data"]); cursor = page.get("next_cursor")
         if not cursor: break
         if cursor in seen or len(rows) > 200 or len(seen) >= 200: raise RuntimeError("invalid message pagination")
         seen.add(cursor)
@@ -207,13 +193,12 @@ def bench_startup(home, cwd):
         try:
             ready, _ = read_until(fd, INPUT_BOX, 10)
             elapsed = (time.monotonic() - start) * 1000
-            drain(fd, 0.15)
-        finally:
-            kill(pid, fd)
-        if not ready: raise RuntimeError(f"startup sample {i} did not draw the input box")
+            if not ready: raise RuntimeError(f"startup sample {i} did not draw the input box")
+            loads = wait_ready(lambda: plugin_loads(path), fd, 2)
+        finally: kill(pid, fd)
         if i < 0: continue
         times.append(elapsed)
-        for name, ms in plugin_loads(path).items(): samples.setdefault(name, []).append(ms)
+        for name, ms in loads.items(): samples.setdefault(name, []).append(ms)
     if not times or any(k not in samples for k in ("agent (builtin)", "llm (builtin)", "provider-faux (builtin)", "session (builtin)", "tools (builtin)")) or any(len(v) != RUNS for v in samples.values()): raise RuntimeError("missing startup or per-plugin timing samples")
     return statistics.median(times), samples
 def bench_idle(home, cwd):
@@ -224,8 +209,7 @@ def bench_idle(home, cwd):
         rss, before = proc_status(pid, "VmRSS"), cpu_ms(pid)
         drain(fd, 10)
         return rss, cpu_ms(pid) - before
-    finally:
-        kill(pid, fd)
+    finally: kill(pid, fd)
 def bench_replay(home, cwd):
     path = write_long_session(home, os.path.realpath(cwd))
     start = time.monotonic()
@@ -238,8 +222,7 @@ def bench_replay(home, cwd):
             raise RuntimeError("replay tail did not render")
         wait_ready(lambda: verify_replay(home, pid), fd)
         return proc_status(pid, "VmRSS"), proc_status(pid, "VmHWM"), resume_ms
-    finally:
-        kill(pid, fd)
+    finally: kill(pid, fd)
 def bench_frames(home, cwd):
     start, end = "MARE_BENCH_STREAM_STARTED", "MARE_BENCH_STREAM_FINISHED"
     text = start + "\n\n" + "\n\n".join(
@@ -250,15 +233,15 @@ def bench_frames(home, cwd):
     pid, fd = spawn([], home, cwd, {"MARE_FAUX_SCRIPT": script, "MARE_FRAME_LOG": log, "MARE_LOG": "debug"})
     try:
         if not read_until(fd, INPUT_BOX, 10)[0]: raise RuntimeError("stream benchmark did not draw the input box")
+        wait_ready(lambda: rpc(home, pid, "status.get", {}), fd)
         os.write(fd, b"go")
-        if not read_until(fd, b"go", 5, plain=True)[0]: raise RuntimeError("stream prompt was not echoed")
+        if not read_until(fd, "❯ go".encode(), 5, plain=True)[0]: raise RuntimeError("stream prompt was not echoed")
         os.write(fd, b"\r")
         if not read_until(fd, start.encode(), 10, plain=True)[0]: raise RuntimeError("stream did not start")
         initial = len(Path(log).read_text().split())
         completed, _ = read_until(fd, end.encode(), 30, plain=True)
         drain(fd, 0.25)
-    finally:
-        kill(pid, fd)
+    finally: kill(pid, fd)
     values = [int(x) / 1000 for x in Path(log).read_text().split()[initial:]]
     if not completed or len(values) < 100: raise RuntimeError(f"incomplete stream: completed={completed}, frames={len(values)}")
     logpath = f"{home}/state/log/mare.log"
@@ -297,9 +280,8 @@ class ProbeHandler(BaseHTTPRequestHandler):
 def bench_headless(home, cwd):
     server = HTTPServer(("127.0.0.1", 0), ProbeHandler)
     server.requests, server.proceed = [], threading.Event()
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
-    thread.start()
-    process = None
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True); thread.start()
+    process, stderr, stderr_thread = None, bytearray(), None
     try:
         skill = f"{home}/.agents/skills/bench-probe"
         os.makedirs(skill, exist_ok=True)
@@ -310,7 +292,10 @@ def bench_headless(home, cwd):
         start, tracker, token, settled, session_seen = time.monotonic(), TurnCPU(), None, None, False
         process = subprocess.Popen([BIN, "-p", "--json", "--stream-deltas", "--no-session", "--no-approve", "BENCH_REQUEST"],
                                    cwd=cwd, env=child_env(home), stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        def capture_stderr():
+            while chunk := process.stderr.read(4096): stderr[:] = (stderr + chunk)[-4096:]
+        stderr_thread = threading.Thread(target=capture_stderr, daemon=True); stderr_thread.start()
         buf, deadline = b"", time.monotonic() + 40
         while time.monotonic() < deadline and settled is None:
             if not select.select([process.stdout], [], [], 0.1)[0]: continue
@@ -318,8 +303,7 @@ def bench_headless(home, cwd):
             if not chunk: break
             buf += chunk
             while b"\n" in buf:
-                line, buf = buf.split(b"\n", 1)
-                event = json.loads(line)
+                line, buf = buf.split(b"\n", 1); event = json.loads(line)
                 kind, data = event.get("type"), event.get("data", {})
                 if kind in ("turn/started", "turn/completed"):
                     tracker.feed(event, cpu_ms(process.pid))
@@ -335,32 +319,45 @@ def bench_headless(home, cwd):
                     if data.get("exit_code") != 0 or data.get("text") != "BENCH_REPLY":
                         raise RuntimeError("headless result did not complete with the expected answer")
                     settled = time.monotonic()
-        if process.wait(timeout=5) != 0 or not session_seen or not server.requests or token is None or settled is None:
+        if process.wait(timeout=5) != 0 or not session_seen or token is None or settled is None:
             raise RuntimeError("incomplete headless benchmark")
+        if len(server.requests) != 1: raise RuntimeError(f"expected exactly one request, got {len(server.requests)}")
         arrived, path, body = server.requests[0]
         if not path.endswith("/chat/completions") or not start <= arrived <= token <= settled:
             raise RuntimeError("invalid first-request timing or endpoint")
         validate_request(body)
         return (arrived - start) * 1000, (token - start) * 1000, (settled - start) * 1000, tracker.result()
+    except Exception as exc:
+        if process and process.poll() is None: process.kill()
+        if process: process.wait()
+        if stderr_thread: stderr_thread.join()
+        raise RuntimeError(f"{exc}; stderr: {stderr.decode(errors='replace')}") from exc
     finally:
         server.proceed.set()
         if process and process.poll() is None:
             process.kill()
             process.wait()
         if process and process.stdout: process.stdout.close()
-        server.shutdown()
-        thread.join()
-        server.server_close()
+        if stderr_thread: stderr_thread.join()
+        if process and process.stderr: process.stderr.close()
+        server.shutdown(); thread.join(); server.server_close()
 def bench_reload(home, cwd):
-    init = f"{home}/config/init.lua"
-    config = Path(init).read_text()
+    init = Path(home) / "config/init.lua"; config = init.read_text()
+    log = Path(home) / "reload.log"; log.unlink(missing_ok=True)
+    plugins = Path(home) / "config/plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    (plugins / "bench-reload.lua").write_text(
+        'return { name = "bench-reload", apply = function(ctx)\n'
+        'ctx:on("reload/done", function(r)\n'
+        f'assert(mare.fs.write({json.dumps(str(log), ensure_ascii=False)}, tostring(#(r.reloaded or {{}})) .. "\\n", {{ append = true }}))\n'
+        'end) end }\n')
     pid, fd = spawn([], home, cwd)
     times, cpus, failures = [], [], []
     try:
         if not read_until(fd, INPUT_BOX, 10)[0]: raise RuntimeError("reload benchmark did not draw the input box")
         current = wait_ready(lambda: rpc(home, pid, "options.get", {"keys": ["reduce_motion"]})["reduce_motion"], fd)
         if not isinstance(current, bool): raise TypeError("reload benchmark did not reach a readable configuration")
-        for _ in range(RUNS):
+        for i in range(RUNS):
             desired = not current
             Path(init).write_text(config + f"mare.setup {{ reduce_motion = {str(desired).lower()} }}\n")
             try:
@@ -368,8 +365,12 @@ def bench_reload(home, cwd):
                 if not read_until(fd, b"/reload", 5, plain=True)[0]: raise RuntimeError("reload command did not appear")
                 before, start = cpu_ms(pid), time.monotonic()
                 os.write(fd, b"\r")
-                complete, output = read_until(fd, b"plugin(s)", 30, plain=True)
-                if not complete or not re.search(rb"Reloaded\s+[1-9][0-9]* plugin\(s\)", screen_text(output)):
+                deadline, lines = time.monotonic() + 30, []
+                while time.monotonic() < deadline:
+                    drain(fd, 0.02)
+                    lines = log.read_text().splitlines(keepends=True) if log.exists() else []
+                    if len(lines) > i and lines[i].endswith("\n"): break
+                if len(lines) <= i or not lines[i].endswith("\n") or int(lines[i]) <= 0:
                     raise RuntimeError("reload completion barrier was not observed")
                 actual = rpc(home, pid, "options.get", {"keys": ["reduce_motion"]})["reduce_motion"]
                 if actual is not desired: raise RuntimeError("reload did not apply the changed configuration")
@@ -379,8 +380,7 @@ def bench_reload(home, cwd):
             except (OSError, RuntimeError, KeyError, ValueError) as exc:
                 failures.append(str(exc))
                 break
-    finally:
-        kill(pid, fd)
+    finally: kill(pid, fd)
     return times, cpus, failures
 def valid_numbers(values): return bool(values) and all(isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 for v in values)
 def main():
