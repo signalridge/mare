@@ -431,6 +431,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn child_startup_events_use_assigned_session_identity() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let tmp = TempDir::new();
+                let scope = crate::agent_tree::Scope::root(&serde_json::json!({})).unwrap();
+                let child = Host::new_child(
+                    opts(tmp.path().to_path_buf(), Mode::Child),
+                    None,
+                    Default::default(),
+                    scope,
+                    None,
+                    "child-startup-id".into(),
+                )
+                .await
+                .unwrap();
+
+                let (id, epoch) = child.kernel.event_log().session_identity();
+                assert_eq!(id.as_deref(), Some("child-startup-id"));
+                assert!(epoch.ends_with(":1"), "startup must retain its initial epoch: {epoch}");
+                assert_eq!(mare_binding::peers::session_cell(child.lua()).get().as_deref(), Some("child-startup-id"));
+
+                let mut replay = child
+                    .kernel
+                    .subscribe_cursor(
+                        mare_kernel::SessionTarget::Exact("child-startup-id".into()),
+                        Some(&epoch),
+                        Some(0),
+                        false,
+                        Arc::new(|_| Some(true)),
+                        None,
+                    )
+                    .cursor;
+                let mut found_approval = false;
+                while let Ok(Some(record)) = replay.try_recv() {
+                    if let mare_kernel::CursorRecord::Event { event, .. } = record
+                        && event.name == "approval/changed"
+                    {
+                        assert_eq!(event.session_id.as_deref(), Some("child-startup-id"));
+                        assert_eq!(event.session_epoch, epoch);
+                        found_approval = true;
+                    }
+                }
+                assert!(found_approval, "startup approval event must be replayable in the child epoch");
+                child.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn parent_to_child_explicit_net_approver_delegation_is_isolated() {
         let local = tokio::task::LocalSet::new();
         local

@@ -233,14 +233,25 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
     if args.cancel.is_cancelled() {
         return Err(super::ChildError::Cancelled);
     }
-    let mut child_args = args.spec.clone();
-    if let Some(obj) = child_args.as_object_mut() {
-        for key in
-            ["session_id", "child_session_id", "parent_session", "resume", "continue", "fork_session", "session_new"]
-        {
-            obj.remove(key);
+    let mut child_args = serde_json::Map::new();
+    for key in [
+        "agent_label",
+        "persona",
+        "sections",
+        "system",
+        "params",
+        "permission",
+        "permission_ceiling",
+        "approval_policy",
+        "approval_policy_ceilings",
+        "approval_review_required",
+        "required_services",
+    ] {
+        if let Some(value) = args.spec.get(key) {
+            child_args.insert(key.into(), value.clone());
         }
     }
+    child_args.insert("no_session".into(), serde_json::Value::Bool(args.transcript.is_none()));
     let startup = Host::new_child(
         HostOptions {
             cwd: args.cwd,
@@ -248,7 +259,7 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
             config: args.config,
             load_init: false,
             project_trusted: false,
-            args: child_args,
+            args: serde_json::Value::Object(child_args),
             no_user_plugins: false,
         },
         args.parent_policy,

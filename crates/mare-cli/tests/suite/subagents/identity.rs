@@ -311,6 +311,15 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
                   activity_session_id = act and act.session_id or nil,
                   start_id = start_id,
                   public_session_id = public_session_id,
+                  arg_child_session_id = mare.args.child_session_id,
+                  arg_no_session = mare.args.no_session,
+                  ephemeral = sinfo and sinfo.ephemeral == true or false,
+                  session_name = sinfo and sinfo.name or nil,
+                  arg_name = mare.args.name,
+                  arg_trust = mare.args.trust,
+                  arg_approve_mcps = mare.args.approve_mcps,
+                  arg_agent_label = mare.args.agent_label,
+                  arg_permission = mare.args.permission,
                 })
               end)
             end,
@@ -330,10 +339,14 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
             local a = mare.subagent.spawn({
               prompt = "check identity",
               cwd = CWD,
+              name = "child-display-name",
               no_session = true,
+              permission = "read-only",
               child_session_id = "forged-child-id",
               session_id = "forged-session-id-12345",
               parent_session = "forged-parent-id",
+              trust = "trusted",
+              approve_mcps = true,
             })
             local seen
             while true do
@@ -352,6 +365,14 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
             assert(binding and binding.child_session_id == child_id)
             assert(seen.public_session_id == child_id,
               "public child session id must match host: " .. tostring(seen.public_session_id))
+            assert(seen.arg_no_session == false and seen.ephemeral == false,
+              "persisted child must not be ephemeral")
+            assert(seen.arg_child_session_id == nil and seen.arg_name == nil
+              and seen.arg_trust == nil and seen.arg_approve_mcps == nil,
+              "spawn metadata must not leak into child startup args")
+            assert(seen.arg_agent_label == "child-display-name" and seen.arg_permission == "read-only",
+              "child agent label and permission must remain available")
+            assert(seen.session_name == nil, "agent name must not become the child session name")
             return child_id, seen.session_id, seen.activity_session_id, seen.start_id
         "#,
         )
@@ -373,6 +394,7 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
             local a = mare.subagent.spawn({
               prompt = "check ephemeral identity",
               cwd = CWD,
+              no_session = false,
               session_id = "forged-session-id-99999",
             })
             local seen
@@ -387,6 +409,8 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
             local info = assert(listed[1])
             assert(seen.public_session_id == info.session_id,
               "public ephemeral child session id must match host: " .. tostring(seen.public_session_id))
+            assert(seen.arg_no_session == true and seen.ephemeral == true,
+              "child without a transcript must be ephemeral")
             return info.session_id, seen.session_id, seen.activity_session_id
         "#,
         )
@@ -395,6 +419,67 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
         assert_eq!(eph_sid, eph_expected);
         assert_eq!(eph_act, eph_expected);
         h_ephem.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn child_user_session_replacement_uses_public_child_identity() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pdir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("child-replacement-probe.lua"),
+            r#"return {
+              name = "child-replacement-probe", inject = { "bus", "session" },
+              apply = function(ctx)
+                if mare.mode ~= "child" then return end
+                local id_at_start = mare.args.session_id
+                ctx:on("agent/start", function()
+                  local session = ctx.session:info()
+                  local status = mare.plugins.status("session")
+                  ctx.bus:emit("probe/child-replacement", {
+                    from_args = id_at_start,
+                    from_service = session and session.id,
+                    origin = status and status.origin,
+                  })
+                end)
+              end,
+            }"#,
+        )
+        .unwrap();
+        // Start the parent with the built-in provider, then install the user replacement for the child.
+        let h = env.host().user_plugins().no_session().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        std::fs::write(
+            pdir.join("session.lua"),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/session_replacement.lua")),
+        )
+        .unwrap();
+
+        let (host_id, public_id, service_id, origin): (String, Option<String>, String, String) = eval(
+            &h,
+            r#"
+            local child = mare.subagent.spawn({ prompt = "check replacement", cwd = CWD })
+            local seen
+            while true do
+              local ev = child:next_event()
+              if not ev then break end
+              if ev.name == "probe/child-replacement" then seen = ev.payload break end
+            end
+            local done = child:wait()
+            assert(seen, "replacement session did not start: " .. mare.json.encode(done or {}))
+            assert(done and done.text == "done", "child failed: " .. mare.json.encode(done or {}))
+            return assert(mare.subagent.list()[1]).session_id, seen.from_args, seen.from_service, seen.origin
+        "#,
+        )
+        .await;
+        assert_eq!(origin, "user", "the child must use the user-provided session service");
+        assert_eq!(public_id.as_deref(), Some(host_id.as_str()));
+        assert_eq!(service_id, host_id);
+        h.shutdown().await;
     })
     .await
 }

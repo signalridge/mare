@@ -176,6 +176,11 @@ impl Host {
             mare_shared::profile::mark("packages");
         }
         let kernel = Kernel::new(lua, config.clone())?;
+        if opts.mode == Mode::Child {
+            let id = opts.args.get("session_id").and_then(serde_json::Value::as_str).map(str::to_owned);
+            mare_binding::peers::session_cell(kernel.lua()).set(id.clone());
+            kernel.set_session_identity(id);
+        }
         let contracts: mlua::Table = kernel
             .lua()
             .load(mare_plugin::service_contracts_lua().as_ref())
