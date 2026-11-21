@@ -90,9 +90,9 @@ STRINGS = {
     "lua.source": {"en": "Defined in", "zh": "定义于", "ja": "定義元"},
     "rpc.title": {"en": "RPC reference", "zh": "RPC 参考", "ja": "RPC リファレンス"},
     "rpc.intro": {
-        "en": "Every method, notification and callback of `mare --rpc`, taken from `mare rpc schema`. Field names are camelCase. How a session runs over RPC, with examples, is in [JSON-RPC](../integrate/rpc.md).",
-        "zh": "`mare --rpc` 的全部方法、通知和回调，取自 `mare rpc schema`。字段名使用 camelCase。会话如何经 RPC 运行以及示例见 [JSON-RPC](../integrate/rpc.md)。",
-        "ja": "`mare --rpc` のすべてのメソッド、通知、コールバック。`mare rpc schema` から抽出しています。フィールド名は camelCase です。RPC でのセッションの流れと例は [JSON-RPC](../integrate/rpc.md) を参照してください。",
+        "en": "Every method, notification and callback of `mare --rpc`, taken from `mare rpc schema`. Field names follow each schema (envelope/handshake fields use camelCase; `session_id`, `registration_id`, and contract service methods use snake_case). How a session runs over RPC, with examples, is in [JSON-RPC](../integrate/rpc.md).",
+        "zh": "`mare --rpc` 的全部方法、通知和回调，取自 `mare rpc schema`。字段名以各条目 schema 为准（信封与握手字段使用 camelCase；`session_id`、`registration_id` 与契约服务方法使用 snake_case）。会话如何经 RPC 运行以及示例见 [JSON-RPC](../integrate/rpc.md)。",
+        "ja": "`mare --rpc` のすべてのメソッド、通知、コールバック。`mare rpc schema` から抽出しています。フィールド名は各スキーマに従います（エンベロープやハンドシェイクのフィールドは camelCase、`session_id`・`registration_id`・コントラクトサービスメソッドは snake_case です）。RPC でのセッションの流れと例は [JSON-RPC](../integrate/rpc.md) を参照してください。",
     },
     "rpc.version": {
         "en": "Protocol version",

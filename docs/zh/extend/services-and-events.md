@@ -126,9 +126,9 @@ return {
 
 | 服务 | 提供者 | 作用 |
 |---|---|---|
-| `agent` | `agent` | 运行智能体循环：`prompt`、`steer`、`follow_up`、`abort`、`busy`、`messages`。 |
+| `agent` | `agent` | 运行智能体循环：`prompt`、`try_prompt`、`steer`、`follow_up`、`abort`、`busy`、`list_messages`。 |
 | `llm` | `llm` | provider 注册表、模型目录和参数：`current`、`set_model`、`resolve`、`recent`、`cycle_param`。 |
-| `session` | `session` | 磁盘上的会话树：`info`、`new`、`load`、`fork`、`list`、`entries`、`record`、`records`。 |
+| `session` | `session` | 磁盘上的会话树：`info`、`create`、`load`、`fork`、`list`、`list_items`、`add_record`、`list_records`。 |
 | `context` | `context` | 系统提示词组装：`section`、`remove`、`variable`、`system_prompt`、`skills`、`templates`。 |
 | `compact` | `compact` | 分阶段的上下文压缩：`run`、`register_stage`、`measure`、`threshold`。 |
 | `tools` | `tools` | 工具注册表和唯一受保护的执行路径：`register`、`shadow`、`command`、`get`、`list`、`execute`、`disable`、`enable`。 |
@@ -159,11 +159,11 @@ ctx:on("model/changed", function(ev)
 end)
 ```
 
-waterfall 的监听器收到当前值和事件的其他参数，最后一个参数是 `next`。`next(value)` 用该值运行后面的监听器（`next()` 保持当前值）并返回它们的结果；监听器的返回值就是结果。不调用 `next` 的监听器在此结束整条链。
+监听器统一接收 `(data, ev)`。对于 waterfall，`ev.next(data)` 用该载荷表运行后面的监听器（`ev.next()` 保持当前值）并返回它们的结果；监听器的返回值就是结果。不调用 `ev.next` 的监听器在此结束整条链。
 
 ```lua
-ctx:on("context/system", function(text, model, next)
-  return next(text .. "\nAnswer in English.")
+ctx:on("context/system", function(data, ev)
+  return ev.next({ text = data.text .. "\nAnswer in English.", model = data.model })
 end)
 ```
 
@@ -226,10 +226,10 @@ end)
 |---|---|---|
 | `app/ready` | 通知 | UI 已就绪。 |
 | `app/shutdown` | 通知 | 正常退出；会等待监听器。 |
-| `session/start` | 通知 | `{ id, path, resumed }` |
+| `session/started` | 通知 | `{ id, path, resumed }` |
 | `agent/step-ready` | 策略 | `{ id, step, cancel, turn_id }`，每次模型请求之前；deny 会停止本次运行。 |
 | `agent/step-committed` | 通知 | `{ id, step, turn_id }`，某一步的参与者状态提交之后。 |
-| `agent/settled` | 通知 | `{ turn_id, busy }`，在该次运行的 `agent/end` 监听器全部返回之后发出；另一次运行或外层 `agent/end` 派发仍在进行时 `busy` 为 true。 |
+| `agent/settled` | 通知 | `{ turn_id, busy }`，在该次运行的 `turn/completed` 监听器全部返回之后发出；另一次运行或外层 `turn/completed` 派发仍在进行时 `busy` 为 true。 |
 | `agent/turn-stopping` | bail | 返回一条消息可使循环继续。 |
 | `request/prepare` | 受检通知 | `{ model, cancel }`，在一个提示词的第一个请求之前。错误会停止请求。 |
 | `request/ready` | 策略 | 拒绝会停止请求：显示为 `not sent: <reason>`。 |
@@ -252,7 +252,7 @@ end)
 | `theme/palette` | waterfall | 在构建样式之前调整某个风格的调色板。 |
 | `ui/caps` | waterfall | 添加或覆盖终端能力。 |
 | `ui/commit:before` | waterfall | 即将进入回滚缓冲区的 `{ lines }`。 |
-| `pkg/done` | 通知 | 包操作之后的 `{ action, ok }`。 |
+| `pkg/completed` | 通知 | 包操作之后的 `{ action, name?, status }`。 |
 | `reload/done` | 通知 | `/reload` 之后的 `{ added, removed, replaced, reloaded, notices }`。 |
 | `kernel/reloaded` | 通知 | 插件已重新加载。 |
 | `kernel/error` | 通知 | `{ message, plugin, event, what, error }`：监听器、任务、定时器或销毁钩子失败。 |

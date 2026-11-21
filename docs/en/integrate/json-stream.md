@@ -24,7 +24,7 @@ Each line has two keys:
 
 | Key | Meaning |
 |---|---|
-| `type` | `session`, an event name, `lagged`, `turn.failed` or `settled`. |
+| `type` | `session`, an event name, `lagged`, `dropped`, `turn.failed` or `settled`. |
 | `data` | The record payload, always an object. |
 
 Readers should ignore keys they do not know. New fields are added without notice and do not change the meaning of existing ones.
@@ -54,26 +54,23 @@ Internal plugin events never appear. A plugin can add its own names to the strea
 mare.setup { public_events = { "myplugin/done", "workflow/*" } }
 ```
 
-Built-in events are checked against their schemas before delivery. Payloads must be plain JSON. A plugin event that uses a reserved name (`session`, `turn.failed`, `settled`, `lagged`) fails the run with a stream error. Print the payload schemas with `mare rpc schema`; the stream's own records are under its `headless` key.
+Built-in events are checked against their schemas before delivery. Payloads must be plain JSON. A plugin event that uses a reserved name (`session`, `turn.failed`, `settled`, `lagged`, `dropped`) fails the run with a stream error. Print the payload schemas with `mare rpc schema`; the stream's own records are under its `headless` key.
 
-`agent/tool-result` is the model-visible result of a tool call. Its `result_status` is `success`, `error`, `denied`, `cancelled` or `persist-failed`. Those statuses do not say whether side effects happened. `agent/tool-end` is an earlier and possibly truncated result, and some paths skip it.
+When a tool call finishes, `item/completed` carries an item with `item.type == "tool_call"`, `call`, `message`, `result_status` (`"success"`, `"error"`, `"denied"`, `"cancelled"` or `"persist-failed"`), and `execution_status`. Those statuses do not say whether side effects happened.
 
 ### Item level and deltas
 
-By default the stream is item level: starts, finished messages, tool calls and their results, and usage. Two events are left out because they fire per chunk:
+By default the stream omits `ignorable` delta and advisory events (such as `item/delta`, which fires per chunk of text, reasoning, or tool output) and delivers lifecycle boundaries and completed items (`turn/*`, `step/*`, `item/started`, `item/completed`).
 
-- `agent/stream`: text, reasoning and tool-call deltas.
-- `agent/tool-update`: incremental tool progress.
-
-Add `--stream-deltas` to include them:
+Add `--stream-deltas` to include ignorable events such as `item/delta`:
 
 ```sh
-mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="agent/stream" and .data.type=="text_delta") | .data.delta'
+mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="item/delta" and .data.kind=="text") | .data.delta'
 ```
 
-### `lagged`
+### `lagged` and `dropped`
 
-`{"type":"lagged","data":{"skipped":N}}` says that N best-effort events were dropped because the reader was slower than mare. It is written before the next event that was kept, and a final count is written before the terminal record. The events that define the transcript are never dropped: `agent/stream`, `agent/message`, `agent/tool-result`, `agent/turn-end` and `agent/end` wait for room instead.
+`{"type":"lagged","data":{"from_seq":A,"to_seq":B}}` reports a contiguous sequence range skipped because the reader was slower than mare, and `{"type":"dropped","data":{"count":N}}` counts unretained `lossy` or refused events omitted under pressure. Events with `delivery = "required"` (`turn/*`, `step/*`, `item/started`, `item/delta`, `item/completed`, `subagent/*`) wait for room instead of being dropped silently.
 
 ### `turn.failed`
 
@@ -130,7 +127,7 @@ Follow tool calls as they finish:
 
 ```sh
 mare --json "Update the changelog" \
-  | jq -r 'select(.type == "agent/tool-end") | "tool: \(.data.call.name)"'
+  | jq -r 'select(.type == "item/completed" and .data.item.type == "tool_call") | "tool: \(.data.item.name)"'
 ```
 
 Show only the outcome:
@@ -158,8 +155,8 @@ for line in proc.stdout:
     kind, data = record["type"], record["data"]
     if kind == "session":
         print("session", data.get("id"), data["cwd"])
-    elif kind == "agent/tool-end":
-        print("tool", data["call"].get("name"))
+    elif kind == "item/completed" and (data.get("item") or {}).get("type") == "tool_call":
+        print("tool", data["item"].get("name"))
     elif kind == "settled":
         settled = data
 code = proc.wait()

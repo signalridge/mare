@@ -610,7 +610,7 @@ pub struct CompactParams {
     pub instructions: Option<String>,
 }
 
-/// Interrupt the active turn and cancel any pending `tool.call`.
+/// Interrupt the active turn and cancel any pending `callback.call`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AbortParams {
@@ -815,7 +815,7 @@ pub struct StreamFailedParams {
 /// Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and headless streams.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct EventParams {
-    /// kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end`
+    /// kernel event name, e.g. `turn/started`, `item/delta`, `item/completed`, `turn/completed`
     #[serde(rename = "type")]
     pub kind: String,
     /// session the event belongs to

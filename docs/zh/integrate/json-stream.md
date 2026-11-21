@@ -24,7 +24,7 @@ mare --json "Run the tests and fix any failures"
 
 | 键 | 含义 |
 |---|---|
-| `type` | `session`、事件名称、`lagged`、`turn.failed` 或 `settled`。 |
+| `type` | `session`、事件名称、`lagged`、`dropped`、`turn.failed` 或 `settled`。 |
 | `data` | 记录的载荷，始终是对象。 |
 
 读取方应忽略不认识的键。新字段会不经通知地添加，且不会改变现有字段的含义。
@@ -54,26 +54,23 @@ mare --json "Run the tests and fix any failures"
 mare.setup { public_events = { "myplugin/done", "workflow/*" } }
 ```
 
-内置事件在送达之前会按其 schema 检查。载荷必须是纯 JSON。使用保留名称（`session`、`turn.failed`、`settled`、`lagged`）的插件事件会使运行因流错误而失败。用 `mare rpc schema` 打印载荷的 schema；流本身的记录在其 `headless` 键之下。
+内置事件在送达之前会按其 schema 检查。载荷必须是纯 JSON。使用保留名称（`session`、`turn.failed`、`settled`、`lagged`、`dropped`）的插件事件会使运行因流错误而失败。用 `mare rpc schema` 打印载荷的 schema；流本身的记录在其 `headless` 键之下。
 
-`agent/tool-result` 是工具调用对模型可见的结果。其 `result_status` 为 `success`、`error`、`denied`、`cancelled` 或 `persist-failed`。这些状态并不说明副作用是否发生。`agent/tool-end` 是较早的、可能被截断的结果，而且有些路径会跳过它。
+工具调用结束时，`item/completed` 携带 `item.type == "tool_call"` 的条目，包含 `call`、`message`、`result_status`（`success`、`error`、`denied`、`cancelled` 或 `persist-failed`）与 `execution_status`。这些状态并不说明副作用是否发生。
 
 ### 条目级别与增量
 
-默认情况下，流是条目级别的：开始、完成的消息、工具调用及其结果，以及用量。有两个事件被省略，因为它们按块触发：
+默认情况下，流会略过按块触发的 `ignorable` 增量/通知事件（如文本、推理和工具输出的 `item/delta`），只输出生命周期边界与条目事件（`turn/*`、`step/*`、`item/started`、`item/completed`）。
 
-- `agent/stream`：文本、推理和工具调用的增量。
-- `agent/tool-update`：工具的增量进度。
-
-加上 `--stream-deltas` 可以包含它们：
+加上 `--stream-deltas` 可以包含 `item/delta` 等 `ignorable` 事件：
 
 ```sh
-mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="agent/stream" and .data.type=="text_delta") | .data.delta'
+mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="item/delta" and .data.kind=="text") | .data.delta'
 ```
 
-### `lagged`
+### `lagged` 与 `dropped`
 
-`{"type":"lagged","data":{"skipped":N}}` 表示因为读取方比 mare 慢，有 N 个尽力而为的事件被丢弃。它写在下一个被保留的事件之前，并且在终结记录之前会写入最终计数。决定对话记录的事件从不被丢弃：`agent/stream`、`agent/message`、`agent/tool-result`、`agent/turn-end` 和 `agent/end` 会等待空位。
+`{"type":"lagged","data":{"from_seq":A,"to_seq":B}}` 表示读取方比 mare 慢导致游标跳过的连续序号范围；`{"type":"dropped","data":{"count":N}}` 表示在背压或拒绝策略下被丢弃的未保留 `lossy` 事件计数。`delivery = "required"` 的事件（`turn/*`、`step/*`、`item/started`、`item/delta`、`item/completed`、`subagent/*`）会等待空位而不会被静默丢弃。
 
 ### `turn.failed`
 
@@ -130,7 +127,7 @@ exit "$code"
 
 ```sh
 mare --json "Update the changelog" \
-  | jq -r 'select(.type == "agent/tool-end") | "tool: \(.data.call.name)"'
+  | jq -r 'select(.type == "item/completed" and .data.item.type == "tool_call") | "tool: \(.data.item.name)"'
 ```
 
 只显示结果：
@@ -158,8 +155,8 @@ for line in proc.stdout:
     kind, data = record["type"], record["data"]
     if kind == "session":
         print("session", data.get("id"), data["cwd"])
-    elif kind == "agent/tool-end":
-        print("tool", data["call"].get("name"))
+    elif kind == "item/completed" and (data.get("item") or {}).get("type") == "tool_call":
+        print("tool", data["item"].get("name"))
     elif kind == "settled":
         settled = data
 code = proc.wait()

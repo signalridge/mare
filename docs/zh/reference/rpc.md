@@ -1,6 +1,6 @@
 # RPC 参考
 
-`mare --rpc` 的全部方法、通知和回调，取自 `mare rpc schema`。字段名使用 camelCase。会话如何经 RPC 运行以及示例见 [JSON-RPC](../integrate/rpc.md)。
+`mare --rpc` 的全部方法、通知和回调，取自 `mare rpc schema`。字段名以各条目 schema 为准（信封与握手字段使用 camelCase；`session_id`、`registration_id` 与契约服务方法使用 snake_case）。会话如何经 RPC 运行以及示例见 [JSON-RPC](../integrate/rpc.md)。
 
 > 本页由 `scripts/gen_docs.py` 从代码生成，请勿手工修改。说明文字来自代码，保持英文。
 
@@ -10,7 +10,7 @@
 
 ### `abort`
 
-Interrupt the active turn and cancel any pending `tool.call`.
+Interrupt the active turn and cancel any pending `callback.call`.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -1949,7 +1949,7 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `type` | `string` | 是 | kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end` |
+| `type` | `string` | 是 | kernel event name, e.g. `turn/started`, `item/delta`, `item/completed`, `turn/completed` |
 | `session_id` | `string \| null` |  | session the event belongs to |
 | `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
 | `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |

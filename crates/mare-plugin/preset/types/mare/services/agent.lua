@@ -153,7 +153,7 @@ local AgentService = {}
 function AgentService:prompt(text, opts) end
 --- Atomically reserve a distinct whole run only for this exact session incarnation.
 --- Synchronous admission; never queues or injects text when busy/stale/rejected.
---- started owns a fresh turn_id; agent/start and agent/end carry that ID.
+--- started owns a fresh turn_id; turn/started and turn/completed carry that ID.
 --- Use session:info() for identity. Ephemeral sessions are supported; read-only,
 --- unstable, switching, poisoned or persistence-faulted sessions reject admission.
 --- Automatic admission is rejected while a cancelled run is settling; a later explicit resume may try again.

@@ -18,7 +18,7 @@ stdin を閉じる (または読み取りエラーが起きる) と、セッシ�
 mare rpc schema > mare-rpc.schema.json
 ```
 
-出力はカタログであり、メッセージ全体の単一のスキーマではありません。最上位のキーは `envelope`、`methods`、`callbacks`、`notifications`、`errors`、`headless` と、`protocolVersion` です。エントリ同士は `$ref` で参照し合うため、完全なカタログに対して解決してください。RPC のパラメーターと結果のフィールド名は camelCase です。
+出力はカタログであり、メッセージ全体の単一のスキーマではありません。最上位のキーは `envelope`、`methods`、`callbacks`、`notifications`、`clientNotifications`、`errors`、`headless` と、`protocolVersion` です。エントリ同士は `$ref` で参照し合うため、完全なカタログに対して解決してください。フィールド名は各スキーマに従います（JSON-RPC エンベロープやハンドシェイク・`prompt` のフィールド `protocolVersion`・`callbackTimeoutMs`・`turnId` は camelCase、`session_id`・`registration_id`・イベント・コントラクトサービスメソッドは snake_case です）。
 
 ## 最小のクライアント
 
@@ -89,7 +89,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
   "protocolVersion":"3.0",
   "client":{"name":"my-host","version":"1.0"},
-  "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"services":false},
+  "capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":false},
   "callbackTimeoutMs":30000,
   "approvalTimeoutMs":120000}}
 ```
@@ -98,43 +98,44 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 |---|---|
 | `protocolVersion` | `major.minor`。不正な値や異なるメジャーバージョンは `unsupported_version` で失敗します。省略すると、サーバーの現在のバージョンが選ばれます（[RPC リファレンス](../reference/rpc.md) を参照）。 |
 | `client` | `{name, version?}`。情報提供用。 |
-| `capabilities` | 応答できるコールバック: `tools`、`hooks`、`ui`、`approvals`、`services`。すべて既定は `false` です。mare は、宣言していないコールバックを送りません。 |
+| `capabilities` | 応答できるコールバック: `callbacks`（ツール、フック、サービス、プロバイダー、Web、レンダラー向けの統一 `callback.call`）、`ui`、`approvals`、`elicitation`。すべて既定は `false` です。mare は、宣言していないコールバックを送りません。 |
 | `callbackTimeoutMs` | 通常のコールバックの期限（ミリ秒）。既定は 30000、`1..=3600000` にクランプ。 |
 | `approvalTimeoutMs` | 人による承認の期限。指定しない場合、承認は期限なしで待ちます。 |
 
-結果には、バージョン、`server` (`{name, version}`)、`capabilities` が含まれます。
+結果には、`protocolVersion`、`server` (`{name, version}`)、`capabilities`、および起動時に開かれた場合は `session` が含まれます。
 
 | フィールド | 意味 |
 |---|---|
 | `methods` | この接続が呼び出せる、ホストから mare へのメソッド。 |
-| `callbacks` | 宣言した機能のうち有効なもの。ピア接続では、`ui` と `approvals` は `false` です。 |
+| `callbacks` | 宣言した機能のうち有効なもの。ピア接続では、`ui`、`approvals`、`elicitation` は `false` です。 |
+| `session` | 起動時セッション情報（`id`、`session_epoch`、`path`、`name`、`leaf`）。セッションスコープのメソッドにはこの `id` を `session_id` として渡します。 |
 
-マイナーバージョンでは、任意のフィールド、メソッド、イベントが追加されます。何かを削除または名前変更する場合は、メジャーバージョンが上がります。
+マイナーバージョンでは、任意のフィールド、メソッド、イベントが追加されます。何かを削除または名前変更する場合は、メジャーバージョンが上がります。`3.0` に `2.x` 互換レイヤーはありません（[2.x → 3.0 移行ガイド](#2x--30-移行ガイド) を参照）。
 
 ## ホストから mare へのメソッド
 
 | グループ | メソッド |
 |---|---|
-| セッション | `session.new`、`session.resume` `{session}`、`session.fork` `{beforeEntry?}`、`session.list` `{all?}`、`session.messages`、`session.entries` |
-| プロンプト | `prompt`、`steer` `{text}`、`follow_up` `{text}`、`abort`、`compact` `{instructions?}` |
-| 状態 | `state.get`、`status.get`、`models.list`、`commands.run` `{line}` |
+| セッション | `session.create`、`session.load` `{session_id}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_entry?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
+| プロンプト | `prompt`、`prompt.try`、`steer` `{text}`、`follow_up` `{text}`、`abort`、`compact` `{instructions?}`、`agent.list_messages` `{session_id}`、`agent.queue_*` |
+| 状態 | `state.get`、`state.snapshot`、`state.compare_exchange`、`status.get`、`models.list`、`flags.list`、`flags.get`、`workspace.get` `{cwd}`、`workspace.set_trust` `{cwd, trusted, save?}`、`commands.run` `{line}` |
 | オプション | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
-| 拡張 | `events.list`、`events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |
-| サービス | `services.list`、`services.call`、`services.register`、`services.unregister`、`registrations.release`。コントラクトのリモートメソッドはすべて `service.method` として提供（`theme.*`、`llm.*`、`usage.get`。`mare rpc schema` を参照） |
-| 出力の復元 | `spill.list_backends`、`spill.save`、`spill.read`、`spill.remove` |
+| 拡張 | `events.list`、`events.subscribe` `{session_id?, session_epoch?, last_seq?, include?, exclude?}`、`baseline.read`、`tools.register` `{tools, scope?, session_id?}`、`hooks.subscribe` `{event, callbacks: ["handle"], ...}`、`providers.register` |
+| サービス | `services.list`、`services.register`、`registrations.release` `{registration_id}`。コントラクトのリモートメソッドはすべて直接 `service.method` として提供（`theme.*`、`llm.*`、`usage.get`、`web.*`、`ui.*`。`mare rpc schema` を参照） |
+| 出力の復元 | `spill.list_backends`、`spill.save`、`spill.read`、`spill.delete` |
 | ライフサイクル | `initialize`、`shutdown` |
 | ピア | `peer.info`、`peer.message` ([ピアソケット](#ピアソケット) を参照) |
 
 ### プロンプト
 
-`prompt` は `{text, attachments?, content?, wait?, requestId?}` を受け取り、`{started, queued, turnId?, result?}` を返します。
+`prompt` は `{session_id?, text, attachments?, content?, wait?, requestId?, outputSchema?}` を受け取り、`{started, queued, turnId?, result?}` を返します。
 
-- `wait` がない場合、レスポンスはすぐに返り、進捗は `event` 通知で追います。`wait: true` の場合は、ターンの後にレスポンスが届き、`result` に `{text, messages, usage, error?}` が入ります。
+- `wait` がない場合、レスポンスはすぐに返り、進捗は `event` 通知で追います。`wait: true` の場合は、ターンの後にレスポンスが届き、`result` に `{text, messages, usage, structured?, error?}` が入ります。
 - エージェントがビジーの場合、プロンプトはフォローアップとしてキューに入ります。`queued: true` で、`turnId` はありません。
 - `attachments` の項目は `{kind?, path?, data?, mime?, url?, name?}` で、`kind` は `file`、`image`、`video`、`audio` のいずれかです。動画または音声の入力は `unsupported` で失敗します。
 - `requestId` は、セッションごとに呼び出しを冪等にします。同じ内容で繰り返すと、最初の `turnId` が `duplicate: true` とともに返り、ターンは開始されません。同じ ID で内容が異なると、`request_id_conflict` で失敗します。空の ID や 1024 UTF-8 バイトを超える ID は、何も実行される前に `-32602` で拒否されます。
 
-`steer` は、実行中のターンにテキストを注入します。`follow_up` は、ターンの後に実行されるようテキストをキューに入れます。`abort` はターンを中断し、保留中の `tool.call` をすべて取り消します。
+`steer` は、実行中のターンにテキストを注入します。`follow_up` は、ターンの後に実行されるようテキストをキューに入れます。`abort` はターンを中断し、保留中の `callback.call` をすべて取り消します。
 
 ### オプション
 
@@ -148,11 +149,11 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
    "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}]}}
 ```
 
-登録したツールは、組み込みのツールと並びます。`capabilities.tools: true` が必要で、mare は `tool.call` (後述) を呼び出して応答します。接続が登録したツールとフックは、切断時に削除されます。
+登録したツールは組み込みのツールと並び、`{ids}` を返します。`capabilities.callbacks: true` が必要で、mare は `callback.call`（`callback: "execute"`、`arguments: {name, callId, arguments, idempotencyKey?, cwd?}`）を呼び出して `{content, isError?, terminate?}` を期待します。実行中の途中経過は、保留中 `callback.call` の JSON-RPC リクエスト `id` を使って `callback.update {id, partial}` 通知で送ります。解除には `registrations.release {registration_id}`（戻り値 `{}`）を使い、接続が切断された際も登録は削除されます。
 
 ### フック
 
-`hooks.subscribe {event, priority?, prepend?, timeout_ms?, callbacks: ["handle"]}` の購読には `capabilities.callbacks: true` が必要で、`{registration_id}` を返します（`registrations.release` で解除します）。`prepend: true`（または `priority > 0`）は先に登録されたリスナーより前に置きます。`agent/queue` と `status/changed` は `emit`、`request/prepare` は `serial`、`request/build`、`tool/result`、`tool/rewrite` は `waterfall` です。`request/ready`、`tool/before`、`tool/approval`、`net/approval` などの判断点は `policy` です。すべてのモードが `callback.call`（`callback: "handle"`、`arguments: {event, mode, args}`）で配送されます。
+`hooks.subscribe {event, priority?, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` の購読には `capabilities.callbacks: true` が必要で、`{registration_id}` を返します（`registrations.release` で解除します）。`prepend: true`（または `priority > 0`）は先に登録されたリスナーより前に置きます。`agent/queue` と `status/changed` は `emit`、`request/prepare` は `serial`、`request/build`、`tool/result`、`tool/rewrite` は `waterfall` です。`request/ready`、`tool/before`、`tool/approval`、`net/approval` などの判断点は `policy` です。すべてのモードが `callback.call`（`callback: "handle"`、`arguments: {event, mode, args}`）で配送されます。
 
 ## mare からのコールバック
 
@@ -160,15 +161,16 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 
 | コールバック | パラメーター | 結果 |
 |---|---|---|
-| `tool.call` | `{name, callId, arguments}` | `{content, isError?, terminate?}`。`content` は文字列、または `{type:"text", text}` と `{type:"image", data, mime}` のブロックのリストです。`content` がない、または不正な場合は、空の成功ではなくツールエラーになります。ツールバッチのすべての結果が `terminate: true` を設定した場合、モデルに再度問い合わせずに実行を停止します（`agent/turn-stopping` が最終決定します）。 |
-| `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision, amendment?, reason?}` |
-| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, arguments}` | 宣言された戻り値（`null`、`{"next":true}`、`{"value":...}`） |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | 登録時に宣言された戻り値（ツールは `{content, isError?, terminate?}` — バッチのすべてが `terminate: true` なら `agent/turn-stopping` が続行しない限り停止、フックは `null`・`{"next":true}`・`{"value":...}`、サービス/プロバイダー/Web/レンダラーは宣言済み JSON 結果） |
+| `approval.request` | `{kind: "tool"\|"network", approvalId?, callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?, requestedPermissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
+| `mcp.elicitation` | `{server, requestId?, mode?, message, requestedSchema?, url?, elicitationId?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = 取り消し) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (`null` = 取り消し) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
-| `service.call` | `{registrationId, service, method, arguments, callerId?}` | 宣言された JSON の結果 |
+| `ui.editor` | `{title, prefill}` | `{text}` (`null` = 取り消し) |
+| `ui.questions` | `{questions}` | `{answers}` |
 
-長時間実行される `tool.call` では、`{callId, partial}` という `tool.update` 通知を送ります。`partial` は `{"output": "..."}` のようなオブジェクトです。
+長時間実行される `callback.call`（ホストツールや登録プロバイダーのストリームなど）では、クライアントから mare へ `callback.update` 通知 `{id, partial}` を送ります。`id` は実行中の `callback.call` リクエスト `id`、`partial` は JSON 値（ツールでは `{"output": "..."}` のようなオブジェクト）です。
 
 ### 承認
 
@@ -206,6 +208,7 @@ mare はコールバックがもうアクティブでなくなると、 `$/cance
 | `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` は `prompt` の結果と一致します。`seq` は `(session_id, session_epoch)` ごとに連続増加します。 |
 | `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | `mode = "baseline"` の `events.subscribe` 応答直後、またはカーソル追い出し時の `lagged` 直後に送られます。 |
 | `lagged` | `{from_seq, to_seq}` | 新しい `snapshot` を再作成する前の追い出し範囲。 |
+| `dropped` | `{count}` | ストリームから省略された未保持 `lossy` または拒否イベントの件数。 |
 | `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` は `idle`、`working`、`blocked` のいずれか。`events.subscribe` にかかわらずすべての接続に送られ、`events.subscribe` で購読することもできます。最後に見たものより小さい `seq` は無視してください。 |
 | `ui.notify` | `{text, ...}` | ユーザー向けのメッセージ。 |
 | `stream.failed` | `{error}` | イベントストリームが不完全で、接続は閉じられます。 |
@@ -286,3 +289,18 @@ printf 'see the diff in /tmp/x.patch' | mare peer send --to main
 ```
 
 `--to` には、ソケットのパスまたは登録されたセッション名を指定します。省略すると、mare は `$MARE_PEER_SOCKET` を使います。これは、mare のセッションが起動したツールとフックが継承します。コマンドは結果のステータス (`held`、`delivered`、`handled`) を出力し、受信側がメッセージを受け入れた場合は 0 で終了します。テキストは引数から、引数がない場合は stdin から取得されます。
+
+## 2.x → 3.0 移行ガイド
+
+プロトコル `3.0` は破壊的変更であり、`2.x` 互換レイヤーはありません。
+
+| 項目 | 3.0 で廃止 | 3.0 の新しい形 |
+|---|---|---|
+| ハンドシェイク | `"protocolVersion": "2.x"`、`capabilities.{tools, hooks, services}` | `"protocolVersion": "3.0"`、`capabilities.callbacks: true`（登録コールバックを一括有効化）。`initialize` は起動時セッションを `session` に返します。 |
+| 逆方向コールバック | `tool.call`、`hook.call`、`hook.notify`、`hooks.next`、`service.call`、`provider.stream`、`web.call`、`message.validate`、`message.render`、`entry.render`、`markdown.transform_call` | `callback.call {registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` に統一 |
+| ストリーム途中経過 | `tool.update`、`provider.stream_delta` | 実行中 `callback.call` の `id` を指定するクライアント通知 `callback.update {id, partial}` |
+| 登録解除 | `tools.unregister`、`hooks.unregister`、`services.unregister`、`events.unsubscribe`、`fs.unwatch` 等と `{removed}` 戻り値 | `registrations.release {registration_id}` に統一（戻り値 `{}`、`EmptyResult`） |
+| サービス呼び出し | `services.call {service, method, arguments}` | すべてのリモートコントラクトメソッドを直接 `service.method` として呼び出す |
+| セッションとアドレッシング | `session.new`、`session.resume`、`session.entries`、`session.messages`、`session.record`、`session.records`、`generation` | `session.create`、`session.load`、`session.list_items`、`agent.list_messages`、`session.add_record`、`session.list_records`。`session_id` を明示し、再同期には `session_epoch` + `seq` を使用 |
+| イベント語彙 | `agent/start`、`agent/end`、`agent/turn-*`、`agent/message*`、`agent/tool-*`、`agent/stream`、`agent/error`、`llm/retry`、`session/entry`、`session/start`、`pkg/done` | `turn/started`、`turn/completed`、`step/*`、`item/{started,delta,completed}`、`queue/changed`、`subagent/*`、`session/started`、`pkg/completed`。Lua リスナーは `(data, ev)` と `ev.next(...)` に統一 |
+| ピア | `peer.client_*`、`peer.idle_*`、`peer.notify_when_idle` | `events.subscribe` 経由の `status/changed` と `status.get` |

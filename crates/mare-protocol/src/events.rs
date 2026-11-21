@@ -163,7 +163,7 @@ impl JsonSchema for NonEmptyString {
     }
 }
 
-/// Core call identity on `agent/tool-result`; additional fields remain open to providers/plugins.
+/// Core call identity on a `tool_call` result (`item/completed`); additional fields remain open to providers/plugins.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ToolResultCall {
     pub id: NonEmptyString,
@@ -172,14 +172,14 @@ pub struct ToolResultCall {
     pub extra: Extra,
 }
 
-/// Role of the model-visible message submitted on `agent/tool-result`.
+/// Role of the model-visible message submitted on a `tool_call` result (`item/completed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ToolResultRole {
     #[serde(rename = "tool_result")]
     ToolResult,
 }
 
-/// Model-visible tool result message on `agent/tool-result`; extra fields remain open to plugins.
+/// Model-visible tool result message on a `tool_call` result (`item/completed`); extra fields remain open to plugins.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ToolResultMessage {
     pub role: ToolResultRole,
@@ -189,7 +189,7 @@ pub struct ToolResultMessage {
     pub extra: Extra,
 }
 
-/// Terminal `agent/tool-result` event payload enforcing call/message shape and ID correspondence.
+/// Terminal `tool_call` result payload (`item/completed`) enforcing call/message shape and ID correspondence.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ToolResult {
     pub call: ToolResultCall,
