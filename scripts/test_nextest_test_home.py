@@ -19,11 +19,26 @@ WRAPPER = Path(__file__).with_name("nextest_test_home.py")
 
 class TestHomeWrapper(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(
-            prefix="mare-wrapper-tests-", dir=os.environ.get("MARE_TMPDIR")
-        )
+        if os.name == "nt":
+            base = os.environ.get("MARE_TMPDIR")
+        else:
+            exclusions = nextest_test_home._home_exclusions(os.environ)
+            raw_base = os.environ.get("MARE_TMPDIR")
+            base = None
+            if raw_base and os.path.isabs(raw_base):
+                try:
+                    candidate = Path(raw_base).resolve(strict=True)
+                    if candidate.is_dir() and not any(
+                        nextest_test_home._within(candidate, root) for root in exclusions
+                    ):
+                        base = str(candidate)
+                except OSError:
+                    base = None
+            if base is None:
+                base = str(nextest_test_home._home_parent(os.environ, exclusions))
+        self.temp = tempfile.TemporaryDirectory(prefix="mare-wrapper-tests-", dir=base)
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.parent = self.root / "tmp"
         self.parent.mkdir()
         self.fake_home = self.root / "fake-user"
@@ -475,6 +490,7 @@ print(root)
             "D:(A;OICI;FR;;;WD)",
             "D:(A;IO;FR;;;WD)",
             "D:(A;OICI;GA;;;CO)",
+            "D:(A;CIOI;GA;;;CO)",
             "D:(OA;;FR;;;WD)",
             "D:(XA;;FR;;;WD;(TRUE))",
         ]:

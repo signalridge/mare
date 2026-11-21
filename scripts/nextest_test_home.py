@@ -105,10 +105,7 @@ def _temp_parent(env):
     parent = Path(raw).resolve(strict=True)
     if not parent.is_dir():
         raise ValueError("temporary root is not a directory")
-    homes = [
-        Path(value) for value in (env.get("HOME"), env.get("USERPROFILE")) if value
-    ]
-    homes.append(_system_home())
+    homes = _user_homes(env)
     protected = list(_configured_mare_dirs(env))
     for home in homes:
         protected += [
@@ -148,15 +145,18 @@ def _darwin_user_temp():
     return path.resolve()
 
 
+def _user_homes(env):
+    homes = [Path(env[key]) for key in ("HOME", "USERPROFILE") if env.get(key)]
+    homes.append(_system_home())
+    return homes
+
+
 def _home_exclusions(env):
     roots = [
         Path("/tmp").resolve(),
         Path(__file__).resolve().parent.parent,
-        _system_home().resolve(),
+        *(home.resolve() for home in _user_homes(env)),
     ]
-    roots.extend(
-        Path(env[key]).resolve() for key in ("HOME", "USERPROFILE") if env.get(key)
-    )
     roots.extend(path.resolve() for path in _configured_mare_dirs(env))
     darwin = _darwin_user_temp()
     if darwin is not None:
@@ -204,7 +204,7 @@ def _validate_windows_dacl(sddl, user, owner, canonical):
         if (
             sid in ("SY", "BA")
             or (sid == "OW" and owner in trusted)
-            or (sid == "CO" and "IO" in fields[1])
+            or (sid == "CO" and "IO" in {fields[1][i : i + 2] for i in range(0, len(fields[1]), 2)})
         ):
             continue
         if canonical(sid) not in trusted:
@@ -609,6 +609,9 @@ def _run_doctests(args):
             raise ValueError("--doc accepts only --manifest-path with an absolute path")
         manifest = args
     env = os.environ.copy()
+    # Sub-commands run with ephemeral XDG_CACHE_HOME dirs; disable the mbx cargo shim so it does
+    # not point target/ at a deleted cache dir or leave background GC files behind during cleanup.
+    env["MBX_DISABLE"] = "1"
     existing = env.get("CARGO_ENCODED_RUSTDOCFLAGS")
     flags = existing.split("\x1f") if existing else env.get("RUSTDOCFLAGS", "").split()
     if any(flag.startswith("--test-runtool") for flag in flags):
