@@ -205,11 +205,7 @@ pub(super) async fn serve_inner<R, W>(
             if conn.fiber_uid.get().is_some_and(|uid| ev_json.get("owner").and_then(J::as_u64) == Some(uid))
                 && let Some(presentation) = ev_json.get("presentation")
             {
-                let mut projected = presentation.clone();
-                if let Ok(projector) = mare_binding::projection::JsonProjector::from_lua(lua) {
-                    projector.project_json(&mut projected);
-                }
-                conn.notify(methods::MARKDOWN_CHANGED, projected);
+                conn.notify(methods::MARKDOWN_CHANGED, presentation.clone());
             }
             Ok(())
         }) && let Err(error) =

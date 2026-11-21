@@ -165,9 +165,9 @@ impl Host {
         startup::session_info_for_kernel(&self.kernel)
     }
 
-    /// Project secrets and asynchronously emit a `ui/print` observation event.
+    /// Asynchronously emit a `ui/print` observation event.
     pub fn spawn_ui_print(&self, text: &str) {
-        let payload = ui_wait::ui_print_payload(&self.kernel, text);
+        let payload = ui_wait::ui_print_payload(text);
         let kernel = self.kernel.clone();
         tokio::task::spawn_local(async move {
             kernel.emit_json("ui/print", payload).await;

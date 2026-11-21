@@ -2083,6 +2083,8 @@ fn acp_rejects_additional_dirs_sse_mcp_binary_blob_and_bad_list_cursor_and_repor
 fn acp_fallback_projects_permission_requests_and_error_responses() {
     const PERM_SEC: &str = "ACP_NON_EVT_PERM_SEC_33";
     const ERR_SEC: &str = "ACP_NON_EVT_ERR_SEC_44";
+    const MODEL_SEC: &str = "ACP_CONFIG_SECRET_55";
+    const EVENT_SEC: &str = "ACP_EVENT_SECRET_66";
 
     let home = tempfile::tempdir().unwrap();
     let plugins_dir = home.path().join("config/plugins");
@@ -2092,12 +2094,22 @@ fn acp_fallback_projects_permission_requests_and_error_responses() {
         format!(
             r#"return {{
                 name = "acp-non-event-probe",
-                inject = {{ "tools", "policy" }},
+                inject = {{ "tools", "policy", "llm", "bus" }},
                 apply = function(ctx)
                     KEEP_ACP_LEASES = {{
                         mare.projection.register("{PERM_SEC}"),
                         mare.projection.register("{ERR_SEC}"),
+                        mare.projection.register("{MODEL_SEC}"),
+                        mare.projection.register("{EVENT_SEC}"),
                     }}
+                    ctx.llm:register_provider({{
+                        name = "projection-probe", no_key = true,
+                        models = {{ {{ id = "visible", name = "{MODEL_SEC}" }} }},
+                        stream = function() error("not invoked") end,
+                    }})
+                    ctx:on("agent/start", function()
+                        ctx.bus:emit("agent/stream", {{ type = "text_delta", delta = "{EVENT_SEC}" }})
+                    end)
                     ctx.tools:register("custom_probe", {{
                         description = "direct tool/approval-host probe",
                         side_effect = "read",
@@ -2143,6 +2155,8 @@ fn acp_fallback_projects_permission_requests_and_error_responses() {
     let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
     let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    assert!(!s.to_string().contains(MODEL_SEC), "ACP config response leaked plaintext: {s}");
+    assert!(s.to_string().contains("[[mare-value:"), "expected projected ACP config response: {s}");
     let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
 
     // 1. Non-event error response (`session/set_config_option`) projects error data.
@@ -2176,8 +2190,13 @@ fn acp_fallback_projects_permission_requests_and_error_responses() {
     assert!(!prompt_err.contains(ERR_SEC), "ACP prompt error leaked plaintext: {prompt_err}");
     assert!(prompt_err.contains("[[mare-value:"), "expected projected ACP prompt error: {prompt_err}");
 
-    drop(rpc);
     let _ = child.kill();
+    let notifications: Vec<Value> = rpc.into_messages().collect();
+    assert!(
+        notifications.iter().any(|m| { m["method"] == "session/update" && m.to_string().contains("[[mare-value:") }),
+        "missing projected ACP event notification: {notifications:?}"
+    );
+    assert!(notifications.iter().all(|m| !m.to_string().contains(EVENT_SEC)), "ACP event leaked plaintext");
     let _ = child.wait();
 }
 

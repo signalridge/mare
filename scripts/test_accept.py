@@ -69,7 +69,7 @@ class AcceptanceTempTests(unittest.TestCase):
                     (scripts / "check_no_js_in_tests.sh").write_text("exit 0\n")
                     (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
                     for py_stub in (
-                        "check_seams.py",
+                        "check_seams.py", "check_projection_boundaries.py",
                         "check_file_size.py",
                         "check_spec_rules.py",
                         "check_m8_concurrency.py",
@@ -1091,7 +1091,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
         (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
         for py_name in (
             "check_lua_public_api.py",
-            "check_seams.py",
+            "check_seams.py", "check_projection_boundaries.py",
             "check_file_size.py",
             "test_accept.py",
             "test_gen_docs.py",
@@ -1511,7 +1511,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 (scripts / "check_coverage_floors.py").write_text("import sys; sys.exit(0)\n")
                 # baseline triage is not under test here (test_release_mode… runs the real one)
                 (scripts / "triage.py").write_text("import sys; sys.exit(0)\n")
-                for name in ("check_seams.py", "check_file_size.py", "check_spec_rules.py", "check_exec_ctx_ratchet.py", "check_core_literals.py", "check_persist.py", "check_m8_concurrency.py"):
+                for name in ("check_seams.py", "check_projection_boundaries.py", "check_file_size.py", "check_spec_rules.py", "check_exec_ctx_ratchet.py", "check_core_literals.py", "check_persist.py", "check_m8_concurrency.py"):
                     (scripts / name).write_text("import sys; sys.exit(0)\n")
 
                 commands = root / "bin"
@@ -1682,7 +1682,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             f"#!/bin/sh\n"
             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
             'case "$1" in\n'
-            '  scripts/test_accept.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_exec_ctx_ratchet.py|scripts/check_core_literals.py|scripts/check_persist.py|scripts/check_ui_ratchet.py|scripts/check_m8_concurrency.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
+            '  scripts/test_accept.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_exec_ctx_ratchet.py|scripts/check_core_literals.py|scripts/check_persist.py|scripts/check_ui_ratchet.py|scripts/check_m8_concurrency.py|scripts/check_projection_boundaries.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
             f'  *) exec "{sys.executable}" "$@" ;;\n'
             "esac\n"
         )
@@ -1815,7 +1815,7 @@ if "--rpc" in sys.argv:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("(release): PASS", result.stdout)
             for step_name in (
-                "seam inventory",
+                "seam inventory", "projection boundaries",
                 "file size",
                 "release tests compile",
                 "release seams inert",

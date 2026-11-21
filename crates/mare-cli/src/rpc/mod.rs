@@ -489,17 +489,7 @@ impl Conn {
         }
         let projected;
         let outbound = if let Some(proj) = mare_shared::wire_projection::active_projector(self.host.lua()) {
-            let mut copy = m.clone();
-            if let Some(params) = &mut copy.params {
-                proj.project_json(params);
-            }
-            if let Some(result) = &mut copy.result {
-                proj.project_json(result);
-            }
-            if let Some(err) = &mut copy.error {
-                err.project_with(|s| proj.project_str(s), |data| proj.project_json(data));
-            }
-            projected = copy;
+            projected = project_message(m, &proj);
             &projected
         } else {
             m
@@ -664,6 +654,23 @@ impl Conn {
         }
     }
 }
+
+fn project_message(m: &Message, proj: &mare_shared::wire_projection::WireProjector) -> Message {
+    let mut copy = m.clone();
+    if let Some(params) = &mut copy.params {
+        proj.project_json(params);
+    }
+    if let Some(result) = &mut copy.result {
+        proj.project_json(result);
+    }
+    if let Some(err) = &mut copy.error {
+        err.project_with(|s| proj.project_str(s), |data| proj.project_json(data));
+    }
+    copy
+}
+
+#[cfg(test)]
+mod projection_tests;
 
 async fn wait_callback(
     rx: oneshot::Receiver<Result<J, proto::RpcError>>,

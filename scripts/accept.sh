@@ -419,10 +419,12 @@ esac
 case "$spec_platform" in
 	linux|macos)
 		step "seam inventory" sh -c 'python3 scripts/check_seams.py --self-test && python3 scripts/check_seams.py'
+		step "projection boundaries" sh -c 'python3 scripts/check_projection_boundaries.py --self-test && python3 scripts/check_projection_boundaries.py'
 		step "file size" sh -c 'python3 scripts/check_file_size.py --self-test && python3 scripts/check_file_size.py'
 		;;
 	*)
 		na "seam inventory" "linux/macos only"
+		na "projection boundaries" "linux/macos only"
 		na "file size" "linux/macos only"
 		;;
 esac

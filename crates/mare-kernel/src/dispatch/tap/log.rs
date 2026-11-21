@@ -45,9 +45,16 @@ pub(super) struct PendingRetained {
     pub(super) name: String,
     pub(super) payload: Value,
     pub(super) session_epoch: String,
-    pub(super) turn_id: Option<String>,
     pub(super) ignorable: bool,
     pub(super) encoded_bytes: usize,
+    pub(super) projected: Option<ProjectedPayload>,
+}
+
+pub(super) struct ProjectedPayload {
+    pub(super) value: Value,
+    projector: Option<mare_shared::wire_projection::WireProjector>,
+    revision: u64,
+    active: bool,
 }
 
 pub(super) struct EventLogState {
@@ -133,19 +140,9 @@ pub(super) fn encode_wire_event(
     turn_id: Option<&str>,
     ignorable: bool,
     data: &Value,
-    apply_projector: bool,
 ) -> Result<Arc<str>, String> {
     let session_id = st.session_id.as_deref();
     let session_epoch = &st.session_epoch;
-    let projected_data;
-    let data = if apply_projector && let Some(proj) = st.wire_projector.active() {
-        let mut copy = data.clone();
-        proj.project_json(&mut copy);
-        projected_data = copy;
-        &projected_data
-    } else {
-        data
-    };
     let mut buf = Vec::with_capacity(128);
     let write_field = |buf: &mut Vec<u8>, key: &str, val: &str| -> Result<(), serde_json::Error> {
         buf.extend_from_slice(key.as_bytes());
@@ -342,37 +339,84 @@ pub(super) fn flush_retained_locked(st: &mut EventLogState, reserve_bytes: Optio
         let needed = head.encoded_bytes + reserve;
         evict_unpinned(st, needed, limit_cap.saturating_sub(extra_slot), limit_bytes);
         if st.entries.len() + extra_slot < limit_cap && st.total_bytes.saturating_add(needed) <= limit_bytes {
-            let item = st.pending_retained.remove(0);
-            commit_entry_locked(st, &item.name, &item.payload, item.ignorable, None);
+            let mut item = st.pending_retained.remove(0);
+            if let CommitOutcome::Full(needed) =
+                commit_entry_locked(st, &item.name, &item.payload, item.ignorable, reserve_bytes, &mut item.projected)
+            {
+                item.encoded_bytes = needed;
+                st.pending_retained.insert(0, item);
+                break;
+            }
         } else {
             break;
         }
     }
 }
 
+pub(super) enum CommitOutcome {
+    Committed,
+    Full(usize),
+    Dropped,
+}
+
+pub(super) fn project_payload(st: &EventLogState, payload: &Value, cache: &mut Option<ProjectedPayload>) {
+    let projector = st.wire_projector.get();
+    let revision = projector.as_ref().map_or(0, |p| p.revision());
+    let active = projector.as_ref().is_some_and(|p| p.is_active());
+    let current = cache.as_ref().is_some_and(|cached| {
+        cached.revision == revision
+            && cached.active == active
+            && match (&cached.projector, &projector) {
+                (None, None) => true,
+                (Some(old), Some(new)) => old.same_registry(new),
+                _ => false,
+            }
+    });
+    if !current {
+        let mut value = cache.as_ref().map_or_else(|| payload.clone(), |cached| cached.value.clone());
+        if let Some(proj) = projector.as_ref().filter(|_| active) {
+            proj.project_json(&mut value);
+        }
+        *cache = Some(ProjectedPayload { value, projector, revision, active });
+    }
+}
+
+/// Project only when an event can be committed, so deferred events see current registrations.
 pub(super) fn commit_entry_locked(
     st: &mut EventLogState,
     event: &str,
     payload: &Value,
     ignorable: bool,
-    pre_encoded: Option<Arc<str>>,
-) {
+    reserve_bytes: Option<usize>,
+    cache: &mut Option<ProjectedPayload>,
+) -> CommitOutcome {
+    project_payload(st, payload, cache);
+    let payload = &cache.as_ref().expect("projection cache initialized").value;
+    let seq = st.next_seq;
+    let turn_id = derive_turn_id(st, event, payload);
+    let wire_json = match encode_wire_event(st, event, seq, turn_id.as_deref(), ignorable, payload) {
+        Ok(wire) => wire,
+        Err(_) => {
+            record_drop_for_matching_locked(st, event);
+            return CommitOutcome::Dropped;
+        }
+    };
+    let needed = wire_json.len();
+    if needed > st.limits.max_event_bytes || needed > st.limits.max_bytes {
+        record_drop_for_matching_locked(st, event);
+        return CommitOutcome::Dropped;
+    }
+    let extra_slot = usize::from(reserve_bytes.is_some());
+    let reserved = reserve_bytes.unwrap_or(0);
+    let capacity = st.limits.capacity.saturating_sub(extra_slot);
+    let max_bytes = st.limits.max_bytes;
+    evict_unpinned(st, needed.saturating_add(reserved), capacity, max_bytes);
+    if !has_room(st, needed.saturating_add(reserved), capacity, max_bytes) {
+        return CommitOutcome::Full(needed);
+    }
     if event == "agent/start" {
         st.active_turn_id = payload.get("turn_id").and_then(Value::as_str).map(str::to_string);
     }
-
-    let seq = st.next_seq;
-    let turn_id = derive_turn_id(st, event, payload);
-    let wire_json = match pre_encoded {
-        Some(wire) => wire,
-        None => match encode_wire_event(st, event, seq, turn_id.as_deref(), ignorable, payload, true) {
-            Ok(wire) => wire,
-            Err(_) => {
-                record_drop_for_matching_locked(st, event);
-                return;
-            }
-        },
-    };
 
     st.next_seq += 1;
     let offset = st.tail_offset;
@@ -406,4 +450,5 @@ pub(super) fn commit_entry_locked(
             c.wake.notify_waiters();
         }
     }
+    CommitOutcome::Committed
 }

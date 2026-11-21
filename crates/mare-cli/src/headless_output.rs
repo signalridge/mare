@@ -6,6 +6,8 @@
 //! platform stdout duplicate, flush complete lines and report I/O errors without logging.
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/Codex-Apache-2.0.txt.
 
+use mare_shared::wire_projection::WireProjector;
+use serde_json::Value;
 use std::fs::File;
 use std::io::{self, Write};
 use tokio::sync::{mpsc, oneshot};
@@ -14,10 +16,18 @@ type Record = (String, oneshot::Sender<io::Result<()>>);
 
 pub(crate) struct Output {
     sender: mpsc::Sender<Record>,
+    projector: Option<WireProjector>,
+}
+
+pub(crate) enum Line {
+    Json(Value),
+    Text(String),
+    /// Events are already projected on entry to the session log.
+    Event(String),
 }
 
 impl Output {
-    pub fn new() -> io::Result<Self> {
+    pub fn new(projector: Option<WireProjector>) -> io::Result<Self> {
         // Use an owned duplicate, not stdout().lock(): a blocked writer must not hold the
         // process-wide stdio lock during shutdown, and must not occupy Tokio's blocking pool.
         #[cfg(unix)]
@@ -32,10 +42,13 @@ impl Output {
         };
         #[cfg(not(any(unix, windows)))]
         let file = std::io::stdout();
-        Self::from_writer(file)
+        Self::from_writer(file, projector)
     }
 
-    pub(crate) fn from_writer<W: Write + Send + 'static>(mut file: W) -> io::Result<Self> {
+    pub(crate) fn from_writer<W: Write + Send + 'static>(
+        mut file: W,
+        projector: Option<WireProjector>,
+    ) -> io::Result<Self> {
         let (sender, mut receiver) = mpsc::channel::<Record>(1);
         std::thread::Builder::new().name("mare-headless-stdout".into()).spawn(move || {
             while let Some((line, done)) = receiver.blocking_recv() {
@@ -48,10 +61,20 @@ impl Output {
                 }
             }
         })?;
-        Ok(Self { sender })
+        Ok(Self { sender, projector })
     }
 
-    pub async fn line(&self, line: String) -> io::Result<()> {
+    pub async fn line(&self, line: Line) -> io::Result<()> {
+        let line = match line {
+            Line::Json(mut value) => {
+                if let Some(projector) = &self.projector {
+                    projector.project_json(&mut value);
+                }
+                value.to_string()
+            }
+            Line::Text(text) => self.project_text(&text),
+            Line::Event(text) => text,
+        };
         let (done, acknowledged) = oneshot::channel();
         // Normally one record is outstanding at a time, but cancelling `run_inner` on
         // `--timeout` can leave a record queued in the channel while the timeout path
@@ -63,11 +86,19 @@ impl Output {
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "headless writer unavailable"))?;
         acknowledged.await.map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "headless writer stopped"))?
     }
+
+    fn project_text(&self, text: &str) -> String {
+        self.projector.as_ref().map_or_else(|| text.to_owned(), |p| p.project_str(text))
+    }
+
+    pub fn stderr(&self, text: &str) {
+        eprintln!("{}", self.project_text(text));
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Output;
+    use super::{Line, Output};
     use std::io::{self, Write};
     use std::sync::{Arc, Mutex, mpsc};
     use tokio::sync::oneshot;
@@ -96,15 +127,42 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn output_projects_json_and_text_at_the_writer_boundary() {
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        lua.globals().set("mare", mare.clone()).unwrap();
+        mare_binding::projection::install(&lua, &mare).unwrap();
+        let secret = "HEADLESS_SECRET_42\nquoted\"value";
+        lua.globals().set("SECRET", secret).unwrap();
+        let _lease: mlua::Value = lua.load("return mare.projection.register(SECRET)").eval().unwrap();
+        let projector = mare_shared::wire_projection::hook(&lua).unwrap();
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let output =
+            Output::from_writer(GatedWriter { lines: bytes.clone(), entered: None, release: None }, Some(projector))
+                .unwrap();
+
+        output.line(Line::Json(serde_json::json!({ "type": "settled", "data": { "error": secret } }))).await.unwrap();
+        output.line(Line::Text(format!("failure: {secret}"))).await.unwrap();
+        output.line(Line::Event("already projected event".into())).await.unwrap();
+
+        let written = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
+        assert!(!written.contains(secret), "headless output leaked registered text: {written}");
+        let mut lines = written.lines();
+        let record: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert!(record["data"]["error"].as_str().unwrap().contains("[[mare-value:"));
+        assert!(lines.next().unwrap().contains("[[mare-value:"));
+        assert_eq!(lines.next(), Some("already projected event"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn cancelling_in_flight_write_does_not_drop_terminal_records() {
         let (entered_tx, entered_rx) = oneshot::channel();
         let (release_tx, release_rx) = mpsc::sync_channel(1);
         let buf = Arc::new(Mutex::new(Vec::new()));
-        let output = Output::from_writer(GatedWriter {
-            lines: buf.clone(),
-            entered: Some(entered_tx),
-            release: Some(release_rx),
-        })
+        let output = Output::from_writer(
+            GatedWriter { lines: buf.clone(), entered: Some(entered_tx), release: Some(release_rx) },
+            None,
+        )
         .unwrap();
 
         // First write enters the writer thread and blocks at the deterministic gate.
@@ -119,14 +177,15 @@ mod tests {
         entered_rx.await.unwrap();
 
         // Second write fills the capacity-1 channel and is then cancelled (simulating --timeout).
-        let cancelled = tokio::time::timeout(std::time::Duration::ZERO, output.line("event-2".into())).await;
+        let cancelled =
+            tokio::time::timeout(std::time::Duration::ZERO, output.line(Line::Event("event-2".into()))).await;
         assert!(cancelled.is_err());
 
         // Unblock the writer thread, then emit the terminal records.
         release_tx.send(()).unwrap();
         first.await.unwrap();
-        output.line("turn.failed".into()).await.unwrap();
-        output.line("settled".into()).await.unwrap();
+        output.line(Line::Event("turn.failed".into())).await.unwrap();
+        output.line(Line::Event("settled".into())).await.unwrap();
 
         let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         let lines: Vec<&str> = written.lines().collect();

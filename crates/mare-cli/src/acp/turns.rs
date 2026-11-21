@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use mare_shared::wire_projection::WireProjector;
 use serde_json::Value as J;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -58,8 +59,9 @@ impl TurnCancels {
 
 pub(super) fn spawn_prompt_forwarder(
     mut cursor: mare_kernel::EventCursor,
-    updates: mpsc::Sender<J>,
+    updates: mpsc::Sender<(J, Option<WireProjector>)>,
     stop_tap: CancellationToken,
+    projector: Option<WireProjector>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let forward = |rec: mare_kernel::CursorRecord| -> Option<J> {
@@ -84,7 +86,7 @@ pub(super) fn spawn_prompt_forwarder(
                 rec = cursor.recv() => {
                     let Some(rec) = rec else { break; };
                     if let Some(u) = forward(rec)
-                        && updates.send(u).await.is_err()
+                        && updates.send((u, projector.clone())).await.is_err()
                     {
                         break;
                     }
@@ -92,7 +94,7 @@ pub(super) fn spawn_prompt_forwarder(
                 _ = stop_tap.cancelled() => {
                     while let Ok(Some(rec)) = cursor.try_recv() {
                         if let Some(u) = forward(rec)
-                            && updates.send(u).await.is_err()
+                            && updates.send((u, projector.clone())).await.is_err()
                         {
                             break;
                         }
@@ -138,9 +140,9 @@ mod tests {
         let log = mare_kernel::EventLog::new();
         let cursor = log.open_cursor(std::sync::Arc::new(|_| Some(true)));
         // Bounded updates channel with capacity 2 so the forwarder blocks on send().
-        let (utx, mut urx) = mpsc::channel::<J>(2);
+        let (utx, mut urx) = mpsc::channel::<(J, Option<WireProjector>)>(2);
         let stop_tap = CancellationToken::new();
-        let fwd = spawn_prompt_forwarder(cursor, utx, stop_tap.clone());
+        let fwd = spawn_prompt_forwarder(cursor, utx, stop_tap.clone(), None);
         let total = 12usize;
         for i in 0..total {
             push_text_event(&log, i).await;
@@ -148,7 +150,7 @@ mod tests {
         let drain_task =
             tokio::spawn(async move { drain_prompt_forwarder(&stop_tap, fwd, PROMPT_DRAIN_TIMEOUT).await });
         let mut received = Vec::new();
-        while let Some(u) = urx.recv().await {
+        while let Some((u, _)) = urx.recv().await {
             received.push(u["content"]["text"].as_str().unwrap().to_string());
         }
         assert_eq!(drain_task.await.unwrap(), Ok(()));
@@ -164,9 +166,9 @@ mod tests {
     async fn drain_reports_updates_still_blocked_at_the_deadline() {
         let log = mare_kernel::EventLog::new();
         let cursor = log.open_cursor(std::sync::Arc::new(|_| Some(true)));
-        let (utx, _urx_never_read) = mpsc::channel::<J>(1);
+        let (utx, _urx_never_read) = mpsc::channel::<(J, Option<WireProjector>)>(1);
         let stop_tap = CancellationToken::new();
-        let fwd = spawn_prompt_forwarder(cursor, utx, stop_tap.clone());
+        let fwd = spawn_prompt_forwarder(cursor, utx, stop_tap.clone(), None);
         for i in 0..3 {
             push_text_event(&log, i).await;
         }
@@ -179,9 +181,9 @@ mod tests {
     async fn prompt_forwarder_exits_promptly_on_disconnect() {
         let log = mare_kernel::EventLog::new();
         let cursor = log.open_cursor(std::sync::Arc::new(|_| Some(true)));
-        let (utx, urx) = mpsc::channel::<J>(1);
+        let (utx, urx) = mpsc::channel::<(J, Option<WireProjector>)>(1);
         let stop_tap = CancellationToken::new();
-        let fwd = spawn_prompt_forwarder(cursor, utx, stop_tap.clone());
+        let fwd = spawn_prompt_forwarder(cursor, utx, stop_tap.clone(), None);
         push_text_event(&log, 0).await;
         drop(urx);
         let res =

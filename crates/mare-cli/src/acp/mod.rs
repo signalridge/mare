@@ -5,6 +5,7 @@
 mod approvals;
 mod helpers;
 mod turns;
+mod wire;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,13 +32,16 @@ use mare_shared::ui::Mode;
 use crate::rpc::call_service;
 use helpers::{
     config_options, extract_prompt, find_session, image_refusal, list_sessions, messages_to_updates, resolve_cwd,
-    same_directory, send_update, set_config_option, translate_mcp_servers,
+    same_directory, set_config_option, translate_mcp_servers,
 };
+use mare_shared::wire_projection::WireProjector;
 use turns::{PROMPT_DRAIN_TIMEOUT, TurnCancels, drain_prompt_forwarder, spawn_prompt_forwarder};
+use wire::{send_reply, send_update};
 
 enum AcpErr {
     InvalidParams(String),
     Internal(String),
+    Scoped(Box<Self>, WireProjector),
 }
 
 impl AcpErr {
@@ -45,16 +49,18 @@ impl AcpErr {
         match self {
             Self::InvalidParams(msg) => agent_client_protocol::Error::invalid_params().data(msg),
             Self::Internal(msg) => agent_client_protocol::Error::internal_error().data(msg),
+            Self::Scoped(error, projector) => wire::project_error(error.into_rpc(), &projector),
         }
     }
 
-    fn project(self, host: &Host) -> Self {
-        let Some(proj) = mare_shared::wire_projection::active_projector(host.lua()) else {
-            return self;
-        };
-        match self {
-            Self::InvalidParams(msg) => Self::InvalidParams(proj.project_str(&msg)),
-            Self::Internal(msg) => Self::Internal(proj.project_str(&msg)),
+    fn with_projector(self, host: &Host) -> Self {
+        self.with_hook(mare_shared::wire_projection::hook(host.lua()))
+    }
+
+    fn with_hook(self, projector: Option<WireProjector>) -> Self {
+        match projector {
+            Some(projector) => Self::Scoped(Box::new(self), projector),
+            None => self,
         }
     }
 }
@@ -62,7 +68,11 @@ impl AcpErr {
 struct RestoredSession {
     config_options: Vec<SessionConfigOption>,
     updates: Vec<J>,
+    projector: Option<WireProjector>,
 }
+
+type NewSessionReply = Result<(String, Vec<SessionConfigOption>, Option<WireProjector>), AcpErr>;
+type ConfigReply = Result<(Vec<SessionConfigOption>, Option<WireProjector>), AcpErr>;
 
 enum Req {
     NewSession {
@@ -70,7 +80,7 @@ enum Req {
         additional_directories: Vec<PathBuf>,
         mcp_servers: Vec<McpServer>,
         conn: ConnectionTo<Client>,
-        reply: oneshot::Sender<Result<(String, Vec<SessionConfigOption>), AcpErr>>,
+        reply: oneshot::Sender<NewSessionReply>,
     },
     RestoreSession {
         session_id: String,
@@ -84,7 +94,7 @@ enum Req {
     ListSessions {
         cwd: Option<PathBuf>,
         cursor: Option<String>,
-        reply: oneshot::Sender<Result<ListSessionsResponse, AcpErr>>,
+        reply: oneshot::Sender<Result<(ListSessionsResponse, Vec<WireProjector>), AcpErr>>,
     },
     CloseSession {
         session: String,
@@ -94,14 +104,14 @@ enum Req {
         session: String,
         config_id: String,
         value: SessionConfigOptionValue,
-        reply: oneshot::Sender<Result<Vec<SessionConfigOption>, AcpErr>>,
+        reply: oneshot::Sender<ConfigReply>,
     },
     Prompt {
         session: String,
         text: String,
         images: Vec<J>,
         content: Vec<J>,
-        updates: mpsc::Sender<J>,
+        updates: mpsc::Sender<(J, Option<WireProjector>)>,
         /// the session's turn token when the protocol thread accepted the prompt
         turn_cancel: CancellationToken,
         reply: oneshot::Sender<Result<String, AcpErr>>,
@@ -125,16 +135,6 @@ where
     }
 }
 
-fn send_reply<T>(responder: Responder<T>, res: Result<T, AcpErr>) -> agent_client_protocol::Result<()>
-where
-    T: serde::Serialize + JsonRpcResponse,
-{
-    match res {
-        Ok(val) => responder.respond(val),
-        Err(err) => responder.respond_with_error(err.into_rpc()),
-    }
-}
-
 fn channel_closed<T>(responder: Responder<T>) -> agent_client_protocol::Result<()>
 where
     T: serde::Serialize + JsonRpcResponse,
@@ -155,7 +155,7 @@ fn handle_restore_request<T, F>(
     make_response: F,
 ) -> agent_client_protocol::Result<()>
 where
-    T: serde::Serialize + JsonRpcResponse + Send + 'static,
+    T: serde::Serialize + serde::de::DeserializeOwned + JsonRpcResponse + Send + 'static,
     F: FnOnce(Vec<SessionConfigOption>) -> T + Send + 'static,
 {
     let (rtx, rrx) = oneshot::channel();
@@ -179,12 +179,13 @@ where
     tokio::spawn(async move {
         let _ = match rrx.await {
             Ok(Ok(restored)) => {
-                for u in restored.updates {
-                    send_update(&conn, &session_id, u);
+                let RestoredSession { config_options, updates, projector } = restored;
+                for u in updates {
+                    send_update(&conn, &session_id, u, projector.as_slice());
                 }
-                responder.respond(make_response(restored.config_options))
+                send_reply(responder, Ok(make_response(config_options)), projector.as_slice())
             }
-            Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+            Ok(Err(e)) => send_reply(responder, Err(e), &[]),
             Err(_) => channel_closed(responder),
         };
     });
@@ -249,8 +250,10 @@ async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_prot
                 // busy session actor never holds up later messages (other requests, cancels)
                 tokio::spawn(async move {
                     let _ = match rrx.await {
-                        Ok(Ok((id, opts))) => responder.respond(NewSessionResponse::new(id).config_options(opts)),
-                        Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+                        Ok(Ok((id, opts, projector))) => {
+                            send_reply(responder, Ok(NewSessionResponse::new(id).config_options(opts)), projector.as_slice())
+                        }
+                        Ok(Err(e)) => send_reply(responder, Err(e), &[]),
                         Err(_) => channel_closed(responder),
                     };
                 });
@@ -302,7 +305,8 @@ async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_prot
                 // busy session actor never holds up later messages (other requests, cancels)
                 tokio::spawn(async move {
                     let _ = match rrx.await {
-                        Ok(res) => send_reply(responder, res),
+                        Ok(Ok((res, projectors))) => send_reply(responder, Ok(res), &projectors),
+                        Ok(Err(e)) => send_reply(responder, Err(e), &[]),
                         Err(_) => channel_closed(responder),
                     };
                 });
@@ -325,8 +329,8 @@ async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_prot
                 // sessions' requests or approval replies
                 tokio::spawn(async move {
                     let _ = match rrx.await {
-                        Ok(Ok(())) => responder.respond(CloseSessionResponse::new()),
-                        Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+                        Ok(Ok(())) => send_reply(responder, Ok(CloseSessionResponse::new()), &[]),
+                        Ok(Err(e)) => send_reply(responder, Err(e), &[]),
                         Err(_) => channel_closed(responder),
                     };
                 });
@@ -354,8 +358,10 @@ async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_prot
                 // change) never blocks other sessions' requests, approvals, or cancel
                 tokio::spawn(async move {
                     let _ = match rrx.await {
-                        Ok(Ok(opts)) => responder.respond(SetSessionConfigOptionResponse::new(opts)),
-                        Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+                        Ok(Ok((opts, projector))) => {
+                            send_reply(responder, Ok(SetSessionConfigOptionResponse::new(opts)), projector.as_slice())
+                        }
+                        Ok(Err(e)) => send_reply(responder, Err(e), &[]),
                         Err(_) => channel_closed(responder),
                     };
                 });
@@ -373,7 +379,7 @@ async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_prot
                 // taken in dispatch order: a later `session/cancel` covers this prompt even before
                 // the session actor starts it; an unknown session gets a token nobody cancels
                 let turn_cancel = prompt_cancels.current(&session).unwrap_or_default();
-                let (utx, mut urx) = mpsc::channel::<J>(mare_kernel::SESSION_LOG_CAPACITY);
+                let (utx, mut urx) = mpsc::channel::<(J, Option<WireProjector>)>(mare_kernel::SESSION_LOG_CAPACITY);
                 let (rtx, mut rrx) = oneshot::channel();
                 let Some(responder) = try_enqueue_req(
                     &tx_prompt,
@@ -395,23 +401,23 @@ async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_prot
                 tokio::spawn(async move {
                     let stop = loop {
                         tokio::select! {
-                            Some(u) = urx.recv() => send_update(&conn, &session, u),
+                            Some((u, projector)) = urx.recv() => send_update(&conn, &session, u, projector.as_slice()),
                             r = &mut rrx => break r.unwrap_or_else(|_| Err(AcpErr::Internal("mare: prompt task ended unexpectedly".into()))),
                         }
                     };
-                    while let Ok(u) = urx.try_recv() {
-                        send_update(&conn, &session, u);
+                    while let Ok((u, projector)) = urx.try_recv() {
+                        send_update(&conn, &session, u, projector.as_slice());
                     }
                     let stop = match stop {
                         Ok(s) => s,
-                        Err(err) => return responder.respond_with_error(err.into_rpc()),
+                        Err(err) => return send_reply(responder, Err(err), &[]),
                     };
                     let reason = match stop.as_str() {
                         "cancelled" => StopReason::Cancelled,
                         "max_tokens" => StopReason::MaxTokens,
                         _ => StopReason::EndTurn,
                     };
-                    responder.respond(PromptResponse::new(reason))
+                    send_reply(responder, Ok(PromptResponse::new(reason)), &[])
                 });
                 Ok(())
             },
@@ -493,25 +499,25 @@ async fn start_host(
     };
     let host = Host::new(o).await.map_err(|e| AcpErr::Internal(e.to_string()))?;
     if let Err(msg) = crate::report_config_warnings(&host, strict_config) {
-        let err = AcpErr::InvalidParams(msg).project(&host);
+        let err = AcpErr::InvalidParams(msg).with_projector(&host);
         host.shutdown().await;
         return Err(err);
     }
     if let Some(msg) = host.config_error() {
-        let err = AcpErr::Internal(msg).project(&host);
+        let err = AcpErr::Internal(msg).with_projector(&host);
         host.shutdown().await;
         return Err(err);
     }
     crate::report_plugin_warnings(&host);
     if let Err(e) = crate::settle_headless_trust(&host).await {
-        let err = AcpErr::Internal(format!("{e:#}")).project(&host);
+        let err = AcpErr::Internal(format!("{e:#}")).with_projector(&host);
         host.shutdown().await;
         return Err(err);
     }
     if resume.is_some()
         && let Some(err) = crate::headless::resume_error(&host).await
     {
-        let err = AcpErr::InvalidParams(err).project(&host);
+        let err = AcpErr::InvalidParams(err).with_projector(&host);
         host.shutdown().await;
         return Err(err);
     }
@@ -525,7 +531,7 @@ async fn finish_acp_session(
     cancels: &TurnCancels,
 ) -> std::result::Result<Vec<SessionConfigOption>, AcpErr> {
     if let Err(e) = approvals::install(&rt.host, &rt.session_id, conn, rt.cancel.clone()) {
-        let err = AcpErr::Internal(e.to_string()).project(&rt.host);
+        let err = AcpErr::Internal(e.to_string()).with_projector(&rt.host);
         let _ = manager.close_session(&rt.session_id).await;
         return Err(err);
     }
@@ -575,21 +581,23 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 };
                 match start_host(&opts, cwd, mcp, None, strict_config).await {
                     Ok(host) => {
+                        let projector = mare_shared::wire_projection::hook(host.lua());
                         let rt = match manager.register_host(host, None, false).await {
                             Ok(rt) => rt,
                             Err(SessionError::MissingSessionId) => {
                                 let _ = reply
-                                    .send(Err(AcpErr::Internal("session service did not return a session id".into())));
+                                    .send(Err(AcpErr::Internal("session service did not return a session id".into())
+                                        .with_hook(projector.clone())));
                                 continue;
                             }
                             Err(e) => {
-                                let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
+                                let _ = reply.send(Err(AcpErr::Internal(e.to_string()).with_hook(projector.clone())));
                                 continue;
                             }
                         };
-                        let res = finish_acp_session(&manager, &rt, &conn, &cancels)
-                            .await
-                            .map(|cfg_opts| (rt.session_id.clone(), cfg_opts));
+                        let res = finish_acp_session(&manager, &rt, &conn, &cancels).await.map(|cfg_opts| {
+                            (rt.session_id.clone(), cfg_opts, mare_shared::wire_projection::hook(rt.host.lua()))
+                        });
                         let _ = reply.send(res);
                     }
                     Err(e) => {
@@ -610,9 +618,10 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     }
                 };
                 match manager.session(&session_id) {
-                    Ok(_) => {
-                        let _ =
-                            reply.send(Err(AcpErr::InvalidParams(SessionError::AlreadyLoaded(session_id).to_string())));
+                    Ok(entry) => {
+                        let error = AcpErr::InvalidParams(SessionError::AlreadyLoaded(session_id).to_string())
+                            .with_projector(&entry.host);
+                        let _ = reply.send(Err(error));
                         continue;
                     }
                     Err(e @ SessionError::Closing(_)) => {
@@ -644,23 +653,26 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 let path_str = persisted.path.to_string_lossy().into_owned();
                 match start_host(&opts, cwd, mcp, Some(&path_str), strict_config).await {
                     Ok(host) => {
+                        let projector = mare_shared::wire_projection::hook(host.lua());
                         let rt = match manager.register_host(host, Some(&session_id), false).await {
                             Ok(rt) => rt,
                             Err(SessionError::SessionIdMismatch { .. }) => {
-                                let _ = reply.send(Err(AcpErr::Internal("resumed session id mismatch".into())));
+                                let _ = reply
+                                    .send(Err(AcpErr::Internal("resumed session id mismatch".into())
+                                        .with_hook(projector.clone())));
                                 continue;
                             }
                             Err(e) => {
-                                let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
+                                let _ = reply.send(Err(AcpErr::Internal(e.to_string()).with_hook(projector.clone())));
                                 continue;
                             }
                         };
-                        let mut updates = if replay {
+                        let updates = if replay {
                             match call_service(&rt.host, "agent", "messages", vec![]).await {
                                 Ok(J::Array(msgs)) => messages_to_updates(&msgs),
                                 Ok(_) => Vec::new(),
                                 Err(e) => {
-                                    let err = AcpErr::Internal(e.to_string()).project(&rt.host);
+                                    let err = AcpErr::Internal(e.to_string()).with_projector(&rt.host);
                                     let _ = manager.close_session(&rt.session_id).await;
                                     let _ = reply.send(Err(err));
                                     continue;
@@ -669,14 +681,12 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         } else {
                             Vec::new()
                         };
-                        if let Some(proj) = mare_shared::wire_projection::active_projector(rt.host.lua()) {
-                            for u in &mut updates {
-                                proj.project_json(u);
-                            }
-                        }
-                        let res = finish_acp_session(&manager, &rt, &conn, &cancels)
-                            .await
-                            .map(|cfg_opts| RestoredSession { config_options: cfg_opts, updates });
+                        let res =
+                            finish_acp_session(&manager, &rt, &conn, &cancels).await.map(|cfg_opts| RestoredSession {
+                                config_options: cfg_opts,
+                                updates,
+                                projector: mare_shared::wire_projection::hook(rt.host.lua()),
+                            });
                         let _ = reply.send(res);
                     }
                     Err(e) => {
@@ -686,7 +696,17 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
             }
             Req::ListSessions { cwd, cursor, reply } => {
                 let active = manager.active_and_closing_ids();
-                let res = list_sessions(cwd.as_deref(), cursor.as_deref(), &active).map_err(AcpErr::InvalidParams);
+                let projectors: Vec<WireProjector> = active
+                    .iter()
+                    .filter_map(|id| manager.session(id).ok())
+                    .filter_map(|rt| mare_shared::wire_projection::hook(rt.host.lua()))
+                    .collect();
+                let res = match list_sessions(cwd.as_deref(), cursor.as_deref(), &active) {
+                    Ok(result) => Ok((result, projectors)),
+                    Err(error) => Err(projectors
+                        .into_iter()
+                        .fold(AcpErr::InvalidParams(error), |error, projector| error.with_hook(Some(projector)))),
+                };
                 let _ = reply.send(res);
             }
             Req::CloseSession { session, reply } => {
@@ -694,17 +714,21 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     let _ = reply.send(Err(AcpErr::Internal(SessionError::ShuttingDown.to_string())));
                     continue;
                 }
-                if let Err(err) = manager.session(&session) {
-                    let msg = match err {
-                        SessionError::Closing(_) => format!("session is already closing: {session}"),
-                        SessionError::NotLoaded(_) => format!("unknown session `{session}`"),
-                        other => other.to_string(),
-                    };
-                    let _ = reply.send(Err(AcpErr::InvalidParams(msg)));
-                    continue;
-                }
+                let entry = match manager.session(&session) {
+                    Ok(entry) => entry,
+                    Err(err) => {
+                        let msg = match err {
+                            SessionError::Closing(_) => format!("session is already closing: {session}"),
+                            SessionError::NotLoaded(_) => format!("unknown session `{session}`"),
+                            other => other.to_string(),
+                        };
+                        let _ = reply.send(Err(AcpErr::InvalidParams(msg)));
+                        continue;
+                    }
+                };
+                let projector = mare_shared::wire_projection::hook(entry.host.lua());
                 if let Err(err) = manager.begin_close(&session, true, move |res| {
-                    let _ = reply.send(res.map_err(AcpErr::Internal));
+                    let _ = reply.send(res.map_err(|error| AcpErr::Internal(error).with_hook(projector)));
                 }) {
                     tracing::error!("unexpected begin_close failure for `{session}`: {err}");
                 } else {
@@ -716,22 +740,27 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
                     continue;
                 };
+                let projector = mare_shared::wire_projection::hook(entry.host.lua());
                 match entry.enqueue_config(move |host| async move {
                     set_config_option(&host, &config_id, &value)
                         .await
-                        .map_err(|e| AcpErr::InvalidParams(e).project(&host))
+                        .map(|options| (options, mare_shared::wire_projection::hook(host.lua())))
+                        .map_err(|e| AcpErr::InvalidParams(e).with_projector(&host))
                 }) {
                     Ok(rx) => {
                         tokio::task::spawn_local(async move {
                             let res = match rx.await {
                                 Ok(res) => res,
-                                Err(_) => Err(AcpErr::Internal("session config worker closed".into())),
+                                Err(_) => {
+                                    Err(AcpErr::Internal("session config worker closed".into()).with_hook(projector))
+                                }
                             };
                             let _ = reply.send(res);
                         });
                     }
                     Err(_) => {
-                        let _ = reply.send(Err(AcpErr::Internal("session config worker closed".into())));
+                        let _ = reply
+                            .send(Err(AcpErr::Internal("session config worker closed".into()).with_hook(projector)));
                     }
                 }
             }
@@ -751,14 +780,15 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     if !images.is_empty()
                         && let Err(err) = image_refusal(&host).await
                     {
-                        let _ = reply.send(Err(err.project(&host)));
+                        let _ = reply.send(Err(err.with_projector(&host)));
                         return;
                     }
                     let cursor = host
                         .kernel
                         .open_cursor(std::sync::Arc::new(|name| helpers::handles_event(name).then_some(true)));
                     let stop_tap = CancellationToken::new();
-                    let fwd = spawn_prompt_forwarder(cursor, updates, stop_tap.clone());
+                    let projector = mare_shared::wire_projection::hook(host.lua());
+                    let fwd = spawn_prompt_forwarder(cursor, updates, stop_tap.clone(), projector);
                     let mut prompt_opts = json!({ "source": "acp" });
                     if !images.is_empty() {
                         prompt_opts["images"] = json!(images);
@@ -797,7 +827,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         Ok(()) => stop,
                         Err(e) => Err(AcpErr::Internal(e)),
                     };
-                    let _ = reply.send(stop.map_err(|e| e.project(&host)));
+                    let _ = reply.send(stop.map_err(|e| e.with_projector(&host)));
                 });
             }
         }

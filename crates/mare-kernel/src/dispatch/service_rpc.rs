@@ -655,7 +655,7 @@ impl Kernel {
             self.release_undelivered_registration(name, definition.spec.registration, result).await;
             return Err(err);
         }
-        let mut result = if definition.spec.registration {
+        let result = if definition.spec.registration {
             let held =
                 self.hold_registration(caller, name, result, lifetime.as_ref().map(|(id, _)| id.clone())).await?;
             lifetime_guard.0 = None;
@@ -670,9 +670,6 @@ impl Kernel {
             json
         };
         definition.response.validate(&json!({"value": result})).map_err(ServiceCallError::Result)?;
-        if !definition.spec.registration {
-            mare_shared::wire_projection::project_json(self.lua(), &mut result);
-        }
         Ok(result)
     }
 
@@ -1146,7 +1143,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn call_service_export_validates_raw_result_before_projecting_at_exit() {
+    async fn call_service_export_validates_and_returns_raw_result_for_transport_projection() {
         use std::sync::{Arc, atomic::AtomicBool};
 
         struct NoopByteStream;
@@ -1224,12 +1221,12 @@ mod tests {
                     .unwrap();
                 let _seq = k.register_admitted(provider, "bounded-svc", Value::Table(value), admitted).unwrap();
 
-                // Raw value "S4" passes `enum = { "S4" }` validation before exit projection produces the marker.
+                // Raw value "S4" is validated here; its transport owns the wire projection.
                 let out = k
                     .call_service_export(caller, None, "bounded-svc", "short_ok", json!({}), CancellationToken::new())
                     .await
                     .expect("valid raw result must not fail maxLength schema after projection");
-                assert_eq!(out["text"], marker);
+                assert_eq!(out["text"], "S4");
 
                 // Genuinely oversized raw value still fails result validation.
                 let err = k

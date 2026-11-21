@@ -223,6 +223,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let r_str = Arc::clone(&state_val.0);
     let r_bytes = Arc::clone(&state_val.0);
     let r_stream = Arc::clone(&state_val.0);
+    let revisions = state_val.1.clone();
     let projector = mare_shared::wire_projection::WireProjector::new(
         has_entries,
         Arc::new(move |value| {
@@ -239,6 +240,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         }),
         Arc::new(move || Box::new(stream::ByteStream::new(Arc::clone(&r_stream)))),
     )
+    .with_revision(Arc::new(move || *revisions.borrow()))
     .with_key_check(Arc::new(move |value| {
         let Some(r) = snapshot_if_nonempty(&r_keys) else { return Ok(()) };
         JsonProjector::from_registry(r).check_json_keys(value)

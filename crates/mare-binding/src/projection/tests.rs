@@ -6,6 +6,8 @@ async fn revision_events_coalesce_and_close_or_cancel_wakes_receivers() {
     let mare = lua.create_table().unwrap();
     install(&lua, &mare).unwrap();
     lua.globals().set("mare", mare).unwrap();
+    let wire = mare_shared::wire_projection::hook(&lua).unwrap();
+    assert_eq!(wire.revision(), 0);
     let token = tokio_util::sync::CancellationToken::new();
     token.cancel();
     lua.globals().set("cancelled", crate::task::Token(token)).unwrap();
@@ -22,6 +24,7 @@ async fn revision_events_coalesce_and_close_or_cancel_wakes_receivers() {
     .exec_async()
     .await
     .unwrap();
+    assert_eq!(wire.revision(), lua.load("return mare.projection.revision()").eval::<u64>().unwrap());
 }
 
 #[test]

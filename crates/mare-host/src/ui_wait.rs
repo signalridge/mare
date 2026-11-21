@@ -39,13 +39,9 @@ fn active_session_id(kernel: &mare_kernel::Kernel) -> Option<String> {
     info.get::<Option<String>>("id").ok().flatten()
 }
 
-pub(crate) fn ui_print_payload(kernel: &mare_kernel::Kernel, text: &str) -> serde_json::Value {
+pub(crate) fn ui_print_payload(text: &str) -> serde_json::Value {
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let mut payload = serde_json::json!({ "text": text, "lines": lines });
-    if let Ok(projector) = mare_binding::projection::JsonProjector::from_lua(kernel.lua()) {
-        projector.project_json(&mut payload);
-    }
-    payload
+    serde_json::json!({ "text": text, "lines": lines })
 }
 
 pub(crate) fn mare_ui_table(lua: &mlua::Lua) -> mlua::Result<Table> {
@@ -65,7 +61,7 @@ impl Host {
             let k = k.clone();
             let is_print = phase == "print";
             let print_payload = if is_print {
-                info.as_string().and_then(|s| s.to_str().ok().map(|v| ui_print_payload(&k, &v)))
+                info.as_string().and_then(|s| s.to_str().ok().map(|v| ui_print_payload(&v)))
             } else {
                 None
             };

@@ -267,6 +267,7 @@ version = 2
 "crates/mare-cli/src/acp/helpers.rs" = 0.00
 "crates/mare-cli/src/acp/mod.rs" = 1.80
 "crates/mare-cli/src/acp/turns.rs" = 97.83
+"crates/mare-cli/src/acp/wire.rs" = 88.88
 "crates/mare-cli/src/alloc.rs" = 80.00
 "crates/mare-cli/src/app/constructor.rs" = 100.00
 "crates/mare-cli/src/app/editor_bridge.rs" = 0.00

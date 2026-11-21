@@ -1,7 +1,7 @@
 //! Zero-overhead out-of-process wire projection hook stored in Lua `app_data`.
 //!
 //! Populated once by `mare_binding::projection::install` and read by core out-of-process
-//! exit points (`encode_wire_event`, `service_rpc`, RPC `Conn::send`, `proc_rpc`, `headless`).
+//! exit points (the event log, RPC `Conn::send`, process streams, headless, and ACP).
 //! When no sensitive values have ever been registered in the VM, `has_entries` is `false` so
 //! callers skip locking and JSON traversal completely.
 
@@ -18,6 +18,7 @@ type JsonKeyCheckFn = Arc<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
 type StrProjectFn = Arc<dyn Fn(&str) -> String + Send + Sync>;
 type BytesProjectFn = Arc<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;
 type StreamFactoryFn = Arc<dyn Fn() -> Box<dyn ByteStreamProjector> + Send + Sync>;
+type RevisionFn = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// Bounded stateful byte-stream projector for chunked out-of-process pipes/PTYs.
 pub trait ByteStreamProjector: Send {
@@ -63,6 +64,7 @@ pub struct WireProjector {
     str_fn: StrProjectFn,
     bytes_fn: BytesProjectFn,
     stream_fn: StreamFactoryFn,
+    revision_fn: RevisionFn,
 }
 
 impl WireProjector {
@@ -73,12 +75,34 @@ impl WireProjector {
         bytes_fn: BytesProjectFn,
         stream_fn: StreamFactoryFn,
     ) -> Self {
-        Self { has_entries, json_fn, key_check_fn: Arc::new(|_| Ok(())), str_fn, bytes_fn, stream_fn }
+        Self {
+            has_entries,
+            json_fn,
+            key_check_fn: Arc::new(|_| Ok(())),
+            str_fn,
+            bytes_fn,
+            stream_fn,
+            revision_fn: Arc::new(|| 0),
+        }
     }
 
     pub fn with_key_check(mut self, key_check_fn: JsonKeyCheckFn) -> Self {
         self.key_check_fn = key_check_fn;
         self
+    }
+
+    /// Track changes to the existing projection registry while an event waits to be committed.
+    pub fn with_revision(mut self, revision_fn: RevisionFn) -> Self {
+        self.revision_fn = revision_fn;
+        self
+    }
+
+    pub fn revision(&self) -> u64 {
+        (self.revision_fn)()
+    }
+
+    pub fn same_registry(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.json_fn, &other.json_fn)
     }
 
     #[inline]

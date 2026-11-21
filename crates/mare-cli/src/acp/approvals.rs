@@ -87,16 +87,19 @@ pub(super) fn install(
     session_cancel: CancellationToken,
 ) -> anyhow::Result<()> {
     let lua = host.lua();
+    let projector = mare_shared::wire_projection::hook(lua);
     // voters of the host's fiber (CK-3 steps 3, 4)
     let (ctx, owner) = (host.kernel.host_ctx()?, host.kernel.host_owner()?);
     for (event, kind) in [("tool/approval-host", "tool"), ("net/approval-host", "network")] {
         let conn = conn.clone();
         let sid = session_id.to_string();
         let session_cancel = session_cancel.clone();
+        let projector = projector.clone();
         let f = lua.create_async_function(move |lua, args: MultiValue| {
             let conn = conn.clone();
             let sid = sid.clone();
             let session_cancel = session_cancel.clone();
+            let projector = projector.clone();
             async move {
                 let vote = |decision: &str,
                             grant: Option<&str>,
@@ -142,14 +145,10 @@ pub(super) fn install(
                 let cancel = projected.cancel_token;
                 let mut a = projected.json_args;
                 a.resize(3, J::Null);
-                // Keep `a` intact for `approval_binding` verification while projecting outbound ACP fields.
-                let mut display_args = J::Array(a.clone());
-                mare_shared::wire_projection::project_json(&lua, &mut display_args);
-                let display_slice = display_args.as_array().map(Vec::as_slice).unwrap_or(&a);
-                let tool_call = build_tool_call_update(kind, display_slice);
-                let (options, allow_always_offered) = permission_options(kind, display_slice);
+                let tool_call = build_tool_call_update(kind, &a);
+                let (options, allow_always_offered) = permission_options(kind, &a);
                 let req = RequestPermissionRequest::new(sid, tool_call, options);
-                let fut = conn.send_request(req).block_task();
+                let fut = super::wire::request_permission(&conn, req, projector.as_slice());
                 let res = if let Some(cancel) = cancel {
                     tokio::select! {
                         biased;

@@ -1115,13 +1115,14 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
 
 /// SPEC §6.9 & §5.8.3 (C9-2): interrupted/dropped waits still pair `interaction/requested` and
 /// `interaction/resolved`, `resolved.session_id` matches `requested.session_id` even after a
-/// mid-wait session switch, and non-RPC `mare.ui.print` wrapper emits one projected `ui/print`.
+/// mid-wait session switch, and `ui/print` is projected at the event log boundary.
 #[tokio::test]
 async fn c9_interaction_interrupt_session_switch_and_tui_print_projection() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().user_plugins().no_session().build().await;
         expose(&h);
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|name| (name == "ui/print").then_some(true)));
         let ok: bool = eval(
             &h,
             r##"
@@ -1170,18 +1171,27 @@ async fn c9_interaction_interrupt_session_switch_and_tui_print_projection() {
             assert(reqs[2].session_id == before_sid, "requested session_id mismatch: " .. tostring(reqs[2].session_id))
             assert(ress[2].session_id == before_sid, "resolved session_id must match requested: " .. tostring(ress[2].session_id))
 
-            -- 3) Non-RPC `mare.ui.print` wrapper emits exactly one `ui/print` with secrets projected.
+            -- 3) The in-process listener receives the original payload.
             _G.KEEP_TUI_SECRET = mare.projection.register("TUI_PRINT_SECRET_77")
             mare.ui.print(mare.ui.Line("tui-msg TUI_PRINT_SECRET_77"))
             print_rx:recv()
             assert(#prints == 1, "expected exactly 1 ui/print event, got " .. #prints)
             assert(prints[1].text:find("tui-msg", 1, true), "missing tui-msg: " .. tostring(prints[1].text))
-            assert(not prints[1].text:find("TUI_PRINT_SECRET_77", 1, true), "ui/print leaked secret: " .. tostring(prints[1].text))
+            assert(prints[1].text:find("TUI_PRINT_SECRET_77", 1, true), "in-process ui/print lost its original payload")
             return true
             "##,
         )
         .await;
         assert!(ok);
+        let mut wire_prints = Vec::new();
+        while let Some(record) = cursor.try_recv().unwrap() {
+            if let mare_kernel::CursorRecord::Event { event, selected: true } = record {
+                wire_prints.push(event);
+            }
+        }
+        assert_eq!(wire_prints.len(), 1);
+        assert!(wire_prints[0].wire_json.contains("[[mare-value:"));
+        assert!(!wire_prints[0].wire_json.contains("TUI_PRINT_SECRET_77"), "{}", wire_prints[0].wire_json);
         h.shutdown().await;
     })
     .await

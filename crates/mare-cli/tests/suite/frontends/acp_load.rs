@@ -7,6 +7,7 @@ use super::*;
 
 #[test]
 fn acp_load_session_advertises_capability_replays_history_and_continues() {
+    const REPLAY_SECRET: &str = "ACP_REPLAY_SECRET_77";
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let cwd = dunce::canonicalize(work.path()).unwrap();
@@ -18,7 +19,7 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
         home.path(),
         json!([
             {
-                "thinking": "checking note",
+                "thinking": format!("checking note {REPLAY_SECRET}"),
                 "tool_calls": [{ "name": "read", "arguments": { "path": "note.txt" } }]
             },
             { "text": "readme says hello" },
@@ -68,6 +69,14 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
     let _ = child.wait();
 
     // Restart a fresh ACP process against the same MARE_HOME and load the persisted session.
+    // The value was stored before registration; replay must project it at the ACP send boundary.
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("replay-secret.lua"),
+        format!(r#"return {{ name = "replay-secret", apply = function() KEEP_REPLAY_SECRET = mare.projection.register("{REPLAY_SECRET}") end }}"#),
+    )
+    .unwrap();
     let mut child2 = acp_in_home(home.path(), json!([{ "text": "continued after load" }]), &[], &[]);
     let mut rpc2 = LineRpc::new(BufReader::new(child2.stdout.take().unwrap()), child2.stdin.take().unwrap());
     let init2 = rpc2.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
@@ -100,7 +109,9 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
         "{updates:?}"
     );
     assert_eq!(updates[0]["content"], json!({ "type": "text", "text": "read note" }));
-    assert_eq!(updates[1]["content"], json!({ "type": "text", "text": "checking note" }));
+    let replayed_thought = updates[1]["content"]["text"].as_str().unwrap();
+    assert!(replayed_thought.starts_with("checking note [[mare-value:"), "{replayed_thought}");
+    assert!(!replayed_thought.contains(REPLAY_SECRET), "replay leaked registered text: {replayed_thought}");
     assert_eq!(updates[2]["kind"], "read");
     assert_eq!(updates[2]["status"], "in_progress");
     assert_eq!(updates[2]["rawInput"], json!({ "path": "note.txt" }));

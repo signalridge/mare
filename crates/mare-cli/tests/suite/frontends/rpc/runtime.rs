@@ -898,6 +898,7 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
     use base64::Engine as _;
 
     const ERR_SEC: &str = "RPC_ERR_SEC_11";
+    const ERR_DATA_SEC: &str = "RPC_ERR_DATA_SEC_12";
     const PROC_SEC: &str = "SPLIT_SEC_RET_22";
     const PLAIN_SEC: &str = "PLAIN_HEADLESS_SEC_33";
     const RESUME_SEC: &str = "RESUME_ERR_SEC_44";
@@ -916,7 +917,10 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
                 inject = {{ "proc" }},
                 contracts = {{
                     ["err_probe"] = {{
-                        errors = {{ refused = {{ doc = "coded error carrying secret" }} }},
+                        errors = {{ refused = {{ doc = "coded error carrying secret", data = {{
+                            type = "object", properties = {{ detail = {{ type = "string" }} }},
+                            required = {{ "detail" }}, additionalProperties = false,
+                        }} }} }},
                         methods = {{
                             boom = {{
                                 doc = "fail with raw secret",
@@ -967,7 +971,7 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
                         Svc.super.constructor(self, c, "err_probe")
                     end
                     function Svc:boom()
-                        lib.fail("err_probe.refused", "failed {ERR_SEC}")
+                        lib.fail("err_probe.refused", "failed {ERR_SEC}", {{ detail = "{ERR_DATA_SEC}" }})
                     end
                     function Svc:spawn_split(params)
                         local proc = ctx:get("proc")
@@ -990,6 +994,7 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
                     end
                     KEEP_LEASES = {{
                         mare.projection.register("{ERR_SEC}"),
+                        mare.projection.register("{ERR_DATA_SEC}"),
                         mare.projection.register("{PROC_SEC}"),
                         mare.projection.register("{PLAIN_SEC}"),
                         mare.projection.register("{RESUME_SEC}"),
@@ -1024,7 +1029,9 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
     let boom_str = boom.to_string();
     assert!(boom.get("error").is_some(), "expected error response: {boom}");
     assert!(!boom_str.contains(ERR_SEC), "RPC error leaked plaintext: {boom}");
+    assert!(!boom_str.contains(ERR_DATA_SEC), "RPC error data leaked plaintext: {boom}");
     assert!(boom_str.contains("[[mare-value:"), "expected projection placeholder in RPC error: {boom}");
+    assert!(boom["error"]["data"]["data"]["detail"].as_str().unwrap().contains("[[mare-value:"), "{boom}");
 
     let py = "import sys\nsys.stdout.write('marker-0123456789abcdef SPLIT_SEC_')\nsys.stdout.flush()\nsys.stdin.readline()\nsys.stdout.write('RET_22 done\\n')\nsys.stdout.flush()\n";
     let spawn_res = rpc.call(

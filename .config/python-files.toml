@@ -48,6 +48,11 @@ category = "check"
 max_lines = 347
 
 [[file]]
+path = "scripts/check_projection_boundaries.py"
+category = "check"
+max_lines = 105
+
+[[file]]
 path = "scripts/check_python.py"
 category = "check"
 max_lines = 304

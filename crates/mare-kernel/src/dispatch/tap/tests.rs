@@ -2,6 +2,16 @@ use super::*;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
+struct NoopByteStream;
+impl mare_shared::wire_projection::ByteStreamProjector for NoopByteStream {
+    fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+        chunk.to_vec()
+    }
+    fn finish(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+}
+
 #[tokio::test]
 async fn headless_filter_can_select_a_later_event() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -134,6 +144,62 @@ async fn lossy_retain_coalesces_while_blocked_and_unretained_counts_dropped() {
     assert!(
         matches!(last.record, HeadlessRecord::Event(ev) if ev.name == "status/changed" && ev.payload["state"] == "idle")
     );
+}
+
+#[tokio::test]
+async fn required_event_larger_than_log_is_dropped_without_waiting_for_pinned_cursor() {
+    let log = EventLog::with_limits(EventLogLimits {
+        capacity: 2,
+        max_bytes: 300,
+        max_event_bytes: 2000,
+        block_limit: Duration::from_secs(5),
+    });
+    let (handle, _cursor) =
+        log.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
+    log.admit_json("agent/turn-end", serde_json::json!({ "n": 1 })).await.unwrap();
+    let mut oversized = Box::pin(log.admit_json("agent/turn-end", serde_json::json!({ "text": "x".repeat(500) })));
+    assert!(poll_once(oversized.as_mut()).is_ready(), "an event larger than the log must never block");
+    assert!(handle.failed().is_none(), "an oversized event must not fail a healthy consumer");
+}
+
+#[tokio::test]
+async fn waiting_required_event_rechecks_size_when_projection_revision_changes() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    let log = EventLog::with_limits(EventLogLimits {
+        capacity: 1,
+        max_bytes: 300,
+        max_event_bytes: 2000,
+        block_limit: Duration::from_secs(5),
+    });
+    let revision = Arc::new(AtomicU64::new(1));
+    let for_projection = revision.clone();
+    let for_revision = revision.clone();
+    log.set_wire_projector(
+        mare_shared::wire_projection::WireProjector::new(
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(move |value| {
+                if for_projection.load(Ordering::SeqCst) > 1
+                    && let Some(Value::String(text)) = value.get_mut("text")
+                {
+                    *text = text.replace("LATER", &"x".repeat(500));
+                }
+            }),
+            Arc::new(str::to_owned),
+            Arc::new(<[u8]>::to_vec),
+            Arc::new(|| Box::new(NoopByteStream)),
+        )
+        .with_revision(Arc::new(move || for_revision.load(Ordering::SeqCst))),
+    );
+    let (handle, _cursor) =
+        log.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
+    log.admit_json("agent/turn-end", serde_json::json!({ "n": 1 })).await.unwrap();
+    let mut waiting = Box::pin(log.admit_json("agent/turn-end", serde_json::json!({ "text": "LATER" })));
+    assert!(poll_once(waiting.as_mut()).is_pending());
+    revision.store(2, Ordering::SeqCst);
+    log.inner.space_wake.notify_waiters();
+    assert!(poll_once(waiting.as_mut()).is_ready(), "new projected size must be checked before failing a consumer");
+    assert!(handle.failed().is_none());
 }
 
 #[tokio::test]
@@ -281,18 +347,7 @@ async fn wire_projector_skips_when_inactive_and_redacts_tap_payload_when_active(
         }),
         Arc::new(|s| s.to_owned()),
         Arc::new(|b| b.to_vec()),
-        Arc::new(|| {
-            struct NoopStream;
-            impl mare_shared::wire_projection::ByteStreamProjector for NoopStream {
-                fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
-                    chunk.to_vec()
-                }
-                fn finish(&mut self) -> Vec<u8> {
-                    Vec::new()
-                }
-            }
-            Box::new(NoopStream)
-        }),
+        Arc::new(|| Box::new(NoopByteStream)),
     );
     log.set_wire_projector(projector);
     let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
@@ -316,26 +371,19 @@ async fn wire_projector_skips_when_inactive_and_redacts_tap_payload_when_active(
 
 #[tokio::test]
 async fn kernel_binds_projector_slot_eagerly_for_pure_rust_admit_and_pending_retained_flush() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    struct NoopByteStream;
-    impl mare_shared::wire_projection::ByteStreamProjector for NoopByteStream {
-        fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
-            chunk.to_vec()
-        }
-        fn finish(&mut self) -> Vec<u8> {
-            Vec::new()
-        }
-    }
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     // Kernel::new before wire_projection::install must still project pure-Rust admit_json calls.
     let kernel = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
     let flag = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let json_calls = Arc::clone(&calls);
     mare_shared::wire_projection::install(
         kernel.lua(),
         mare_shared::wire_projection::WireProjector::new(
             Arc::clone(&flag),
-            Arc::new(|val| {
+            Arc::new(move |val| {
+                json_calls.fetch_add(1, Ordering::SeqCst);
                 if let Some(obj) = val.as_object_mut()
                     && let Some(Value::String(s)) = obj.get_mut("message")
                 {
@@ -373,4 +421,103 @@ async fn kernel_binds_projector_slot_eagerly_for_pure_rust_admit_and_pending_ret
     let HeadlessRecord::Event(ev2) = direct.record else { panic!("expected direct event") };
     assert!(!ev2.wire_json.contains("PURE_RUST_SEC"), "direct wire leaked: {}", ev2.wire_json);
     assert!(ev2.wire_json.contains("[[mare-value:rust]]"), "direct wire not projected: {}", ev2.wire_json);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "each committed event must be projected exactly once");
+}
+
+#[tokio::test]
+async fn retained_event_projection_expansion_waits_without_reprojecting() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let log = EventLog::new();
+    log.set_limits(EventLogLimits { capacity: 2, max_bytes: 600, max_event_bytes: 600, ..EventLogLimits::default() });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    log.set_wire_projector(mare_shared::wire_projection::WireProjector::new(
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(move |value| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            if let Some(Value::String(text)) = value.get_mut("message") {
+                *text = text.replace("SECRET", &"x".repeat(450));
+            }
+        }),
+        Arc::new(str::to_owned),
+        Arc::new(<[u8]>::to_vec),
+        Arc::new(|| Box::new(NoopByteStream)),
+    ));
+    let (_tap, mut cursor) = log.open_headless_cursor(Arc::new(|name| {
+        Some(HeadlessSelection { selected: true, required: name == "agent/start" })
+    }));
+    log.admit_json("agent/start", serde_json::json!({ "turn_id": "t" })).await.unwrap();
+    log.admit_json("status/changed", serde_json::json!({ "message": "SECRET" })).await.unwrap();
+    let _ = cursor.recv().await.unwrap();
+    let retained = cursor.recv().await.unwrap();
+    let HeadlessRecord::Event(event) = retained.record else { panic!("expected retained event") };
+    assert!(!event.wire_json.contains("SECRET"), "{}", event.wire_json);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "each event is projected once even when expansion delays it");
+}
+
+#[tokio::test]
+async fn retained_event_reprojects_if_registry_changes_before_commit() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    let log = EventLog::new();
+    log.set_limits(EventLogLimits { capacity: 2, max_bytes: 600, max_event_bytes: 600, ..EventLogLimits::default() });
+    let revision = Arc::new(AtomicU64::new(1));
+    let for_projection = revision.clone();
+    let for_revision = revision.clone();
+    log.set_wire_projector(
+        mare_shared::wire_projection::WireProjector::new(
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(move |value| {
+                if let Some(Value::String(text)) = value.get_mut("message") {
+                    *text = text.replace("FIRST", &"x".repeat(440));
+                    if for_projection.load(Ordering::SeqCst) > 1 {
+                        *text = text.replace("LATER", "[redacted]");
+                    }
+                }
+            }),
+            Arc::new(str::to_owned),
+            Arc::new(<[u8]>::to_vec),
+            Arc::new(|| Box::new(NoopByteStream)),
+        )
+        .with_revision(Arc::new(move || for_revision.load(Ordering::SeqCst))),
+    );
+    let (_tap, mut cursor) = log.open_headless_cursor(Arc::new(|name| {
+        Some(HeadlessSelection { selected: true, required: name == "agent/start" })
+    }));
+    log.admit_json("agent/start", serde_json::json!({ "turn_id": "t" })).await.unwrap();
+    log.admit_json("status/changed", serde_json::json!({ "message": "FIRST LATER" })).await.unwrap();
+    revision.store(2, Ordering::SeqCst);
+    let _ = cursor.recv().await.unwrap();
+    let retained = cursor.recv().await.unwrap();
+    let HeadlessRecord::Event(event) = retained.record else { panic!("expected retained event") };
+    assert!(!event.wire_json.contains("LATER"), "late registered value leaked: {}", event.wire_json);
+    assert!(event.wire_json.contains("[redacted]"), "{}", event.wire_json);
+}
+
+#[tokio::test]
+async fn projected_event_may_fit_when_raw_secret_exceeds_wire_limit() {
+    use std::sync::atomic::AtomicBool;
+
+    let log = EventLog::new();
+    log.set_limits(EventLogLimits { capacity: 2, max_bytes: 1024, max_event_bytes: 250, ..EventLogLimits::default() });
+    let secret = "s".repeat(300);
+    let raw = secret.clone();
+    log.set_wire_projector(mare_shared::wire_projection::WireProjector::new(
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(move |value| {
+            if let Some(Value::String(text)) = value.get_mut("text") {
+                *text = text.replace(&raw, "[redacted]");
+            }
+        }),
+        Arc::new(str::to_owned),
+        Arc::new(<[u8]>::to_vec),
+        Arc::new(|| Box::new(NoopByteStream)),
+    ));
+    let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
+    log.admit_json("agent/tool-start", serde_json::json!({ "text": secret })).await.unwrap();
+    let Some(CursorRecord::Event { event, .. }) = cursor.try_recv().unwrap() else {
+        panic!("an event under the wire limit after projection must be admitted");
+    };
+    assert_eq!(event.payload["text"], "[redacted]");
 }

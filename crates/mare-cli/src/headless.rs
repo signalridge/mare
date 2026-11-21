@@ -22,17 +22,17 @@ fn stdout_closed() -> bool {
 }
 
 /// Runtime-owned records are serialized/flushed on the dedicated bounded writer.
-async fn write_out(output: &crate::headless_output::Output, text: &str) {
+async fn write_out(output: &crate::headless_output::Output, line: crate::headless_output::Line) {
     if stdout_closed() {
         return;
     }
-    if output.line(text.to_owned()).await.is_err() {
+    if output.line(line).await.is_err() {
         STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
 async fn write_line(output: &crate::headless_output::Output, kind: &str, data: Value) {
-    write_out(output, &json!({ "type": kind, "data": data }).to_string()).await;
+    write_out(output, crate::headless_output::Line::Json(json!({ "type": kind, "data": data }))).await;
 }
 
 // Argument parsing can run before any runtime exists. These few usage records have no
@@ -214,15 +214,15 @@ pub async fn run(
     timeout: Option<std::time::Duration>,
     output_schema: Option<serde_json::Value>,
 ) -> Result<i32> {
-    let output = crate::headless_output::Output::new()?;
+    let output = crate::headless_output::Output::new(mare_shared::wire_projection::hook(host.lua()))?;
     let run = run_inner(host.clone(), prompt, json, stream_deltas, output_schema, &output);
     if let Some(timeout) = timeout {
         match tokio::time::timeout(timeout, run).await {
             Ok(result) => result,
             Err(_) => {
                 crate::signals::begin_forceable_shutdown(Outcome::Timeout.code());
-                eprintln!(
-                    "mare: --timeout reached — cancelling the turn; output may be incomplete if the reader is blocked"
+                output.stderr(
+                    "mare: --timeout reached — cancelling the turn; output may be incomplete if the reader is blocked",
                 );
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(2), host.abort()).await;
                 crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);
@@ -340,7 +340,7 @@ impl HeadlessRunState {
             }
             mare_protocol::events::validate_builtin(&ev.name, &ev.payload)
                 .map_err(|e| anyhow::anyhow!("invalid built-in event {}: {e}", ev.name))?;
-            write_out(output, &ev.wire_json).await;
+            write_out(output, crate::headless_output::Line::Event(ev.wire_json.to_string())).await;
         }
         Ok(())
     }
@@ -356,25 +356,18 @@ struct TurnLoopResult {
 async fn handle_resume_error(host: &Host, json: bool, output: &crate::headless_output::Output) -> Result<Option<i32>> {
     // `--resume <unknown>` / `-c` with nothing to continue: an error (exit 1), never a silent
     // new session (SPEC §5.3.2)
-    let Some(mut err) = resume_error(host).await else {
+    let Some(err) = resume_error(host).await else {
         return Ok(None);
     };
-    let proj = mare_shared::wire_projection::active_projector(host.lua());
-    if let Some(ref proj) = proj {
-        err = proj.project_str(&err);
-    }
     if json {
-        let mut session = serde_json::to_value(session_record(host).await)?;
-        if let Some(ref proj) = proj {
-            proj.project_json(&mut session);
-        }
+        let session = serde_json::to_value(session_record(host).await)?;
         write_line(output, "session", session).await;
         let s =
             headless::Settled { error: Some(err.clone()), exit_code: 1, reason: "error".into(), ..Default::default() };
         write_line(output, "turn.failed", json!({ "error": err })).await;
         write_line(output, "settled", serde_json::to_value(&s).unwrap_or_default()).await;
     }
-    eprintln!("mare: {err}");
+    output.stderr(&format!("mare: {err}"));
     host.shutdown().await;
     Ok(Some(1))
 }
@@ -475,7 +468,7 @@ async fn run_turn_loop(
                 forced = Some(Outcome::Interrupted);
                 if interrupts == 1 {
                     crate::signals::begin_forceable_shutdown(130);
-                    eprintln!("mare: interrupted — cancelling the turn (interrupt again to exit)");
+                    output.stderr("mare: interrupted — cancelling the turn (interrupt again to exit)");
                     if abort.is_none() {
                         abort = Some(schedule_abort(host.clone()));
                     }
@@ -723,7 +716,7 @@ async fn emit_settled_and_denials(
     } else if !invalid_output
         && ((settled.exit_code == Outcome::SaveFailed.code() && !settled.text.is_empty()) || res_ok)
     {
-        write_out(output, &settled.text).await;
+        write_out(output, crate::headless_output::Line::Text(settled.text.clone())).await;
     }
     if stdout_closed() {
         return Ok(STDOUT_CLOSED_CODE);
@@ -732,25 +725,25 @@ async fn emit_settled_and_denials(
     if !denials.is_empty() {
         let n = denials.len();
         let (s, were) = if n == 1 { ("", "was") } else { ("s", "were") };
-        eprintln!("mare: {n} approval{s} {were} needed and nobody could answer (denied)");
+        output.stderr(&format!("mare: {n} approval{s} {were} needed and nobody could answer (denied)"));
         for d in denials {
-            eprintln!("{d}");
+            output.stderr(d);
         }
     }
     if let Some(w) = notes.save_warning
         && settled.exit_code != Outcome::SaveFailed.code()
     {
-        eprintln!("mare: warning: {w}");
+        output.stderr(&format!("mare: warning: {w}"));
     }
     if let Some(e) = &settled.error {
         if settled.exit_code == Outcome::SaveFailed.code() {
-            eprintln!("mare: warning: {e}");
+            output.stderr(&format!("mare: warning: {e}"));
         } else {
-            eprintln!("mare: {e}");
+            output.stderr(&format!("mare: {e}"));
         }
     }
     if let Some(hint) = notes.resume_hint {
-        eprintln!("{hint}");
+        output.stderr(hint);
     }
     Ok(settled.exit_code)
 }
@@ -768,8 +761,7 @@ async fn run_inner(
     }
     let (tap, mut rx) = setup_tap(&host, json, stream_deltas);
     if json {
-        let mut rec = serde_json::to_value(session_record(&host).await)?;
-        mare_shared::wire_projection::project_json(host.lua(), &mut rec);
+        let rec = serde_json::to_value(session_record(&host).await)?;
         write_line(output, "session", rec).await;
     }
     let mut tap_failure = tap.failure.clone();
@@ -806,29 +798,13 @@ async fn run_inner(
     if !event_failed && !stdout_closed() {
         drain_ready(&mut rx, &mut state, output, &mut res).await;
     }
-    let wire_projector = mare_shared::wire_projection::hook(host.lua());
     drop(host);
     if stdout_closed() {
         tracing::info!("headless: stdout closed — the turn was stopped");
         return Ok(STDOUT_CLOSED_CODE);
     }
-    let (mut settled, invalid_output, mut save_warning) =
+    let (settled, invalid_output, save_warning) =
         build_settled(&res, forced, state.approval_abort, &mut state.run_cost);
-    if let Some(proj) = wire_projector.as_ref().filter(|p| p.is_active()) {
-        settled.text = proj.project_str(&settled.text);
-        if let Some(err) = settled.error.as_mut() {
-            *err = proj.project_str(err);
-        }
-        if let Some(structured) = settled.structured.as_mut() {
-            proj.project_json(structured);
-        }
-        if let Some(usage) = settled.usage.as_mut() {
-            proj.project_json(usage);
-        }
-        if let Some(warn) = save_warning.as_mut() {
-            *warn = proj.project_str(warn);
-        }
-    }
     let notes = StderrNotes { save_warning: save_warning.as_deref(), resume_hint: resume_hint.as_deref() };
     emit_settled_and_denials(output, json, res.is_ok(), invalid_output, &settled, &state.denials, notes).await
 }

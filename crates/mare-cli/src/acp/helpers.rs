@@ -4,12 +4,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use agent_client_protocol::Client;
-use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     ContentBlock, EmbeddedResourceResource, ListSessionsResponse, McpServer, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectGroup, SessionConfigSelectOption,
-    SessionConfigSelectOptions, SessionInfo, SessionNotification,
+    SessionConfigSelectOptions, SessionInfo,
 };
 use serde_json::{Map, Value as J, json};
 
@@ -19,13 +17,6 @@ use super::AcpErr;
 use crate::rpc::call_service;
 
 const DEFAULT_PAGE_SIZE: usize = 100;
-
-/// Serialize `update` into a `SessionNotification` for `session` and ignore closed-channel sends.
-pub(super) fn send_update(conn: &ConnectionTo<Client>, session: &str, update: J) {
-    if let Ok(n) = serde_json::from_value::<SessionNotification>(json!({ "sessionId": session, "update": update })) {
-        let _ = conn.send_notification(n);
-    }
-}
 
 /// Resolve and validate a workspace `cwd` (falling back to `default_cwd` when empty).
 pub(super) fn resolve_cwd(cwd: &Path, default_cwd: &Path) -> Result<PathBuf, String> {
@@ -449,14 +440,6 @@ pub(super) async fn config_options(host: &Host) -> Vec<SessionConfigOption> {
                 )
                 .category(SessionConfigOptionCategory::ThoughtLevel),
             );
-        }
-    }
-    if let Some(proj) = mare_shared::wire_projection::active_projector(host.lua())
-        && let Ok(mut json) = serde_json::to_value(&out)
-    {
-        proj.project_json(&mut json);
-        if let Ok(projected) = serde_json::from_value(json) {
-            out = projected;
         }
     }
     out

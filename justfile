@@ -16,6 +16,8 @@ lint:
     python3 scripts/check_lua_public_api.py
     python3 scripts/check_core_literals.py --self-test
     python3 scripts/check_core_literals.py
+    python3 scripts/check_projection_boundaries.py --self-test
+    python3 scripts/check_projection_boundaries.py
     python3 scripts/check_ui_ratchet.py --self-test
     python3 scripts/check_ui_ratchet.py
     python3 scripts/check_exec_ctx_ratchet.py --self-test
