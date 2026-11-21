@@ -4,7 +4,7 @@ use serde_json::Value;
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct MarkdownPresentation {
-    pub id: String,
+    pub document_id: String,
     pub source: String,
     pub revision: u64,
     pub generation: u64,

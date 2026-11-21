@@ -502,7 +502,7 @@ pub(super) async fn set_config_option(
             if !known {
                 return Err(format!("unknown model option: {val}"));
             }
-            call_service(host, "llm", "set_model", vec![J::String(val), json!({ "scope": "session" })])
+            call_service(host, "llm", "set_model", vec![J::String(val), json!({ "target": "session" })])
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -512,7 +512,7 @@ pub(super) async fn set_config_option(
             if !known {
                 return Err(format!("unknown reasoning effort: {val}"));
             }
-            call_service(host, "llm", "set_effort", vec![J::String(val), json!({ "persistence": "session" })])
+            call_service(host, "llm", "set_effort", vec![J::String(val), json!({ "target": "session" })])
                 .await
                 .map_err(|e| e.to_string())?;
         }

@@ -17,12 +17,6 @@ function M:get() end
 ---@return {data: ({label: string, name: string, origin: string, variants: ("dark"|"light")[]})[]}
 function M:list() end
 
---- An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement.
----@param id string
----@param styles table<string, {bg?: string, bold?: boolean, dim?: boolean, fg?: string, italic?: boolean, reverse?: boolean, strike?: boolean, underline?: boolean}>
----@return fun() dispose releases this registration
-function M:override(id, styles) end
-
 --- Preview a theme. Affects rendering only, never the preference; ends with its caller.
 ---@param name string
 ---@return mare.ThemeSnapshot
@@ -33,8 +27,14 @@ function M:preview(name) end
 ---@return fun() dispose releases this registration
 function M:register(definition) end
 
+--- An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement.
+---@param layer_id string
+---@param styles table<string, {bg?: string, bold?: boolean, dim?: boolean, fg?: string, italic?: boolean, reverse?: boolean, strike?: boolean, underline?: boolean}>
+---@return fun() dispose releases this registration
+function M:register_override(layer_id, styles) end
+
 --- Validate, optionally save atomically, then publish the selection. save defaults to false (process only); init.lua still wins on the next start.
----@param name string
+---@param theme string
 ---@param opts? {save?: boolean}
 ---@return mare.ThemeSnapshot
-function M:select(name, opts) end
+function M:select(theme, opts) end

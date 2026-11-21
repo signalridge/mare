@@ -727,8 +727,7 @@ end}
     let relayed = peer.call("relay.logout", json!({ "provider": "openai" }));
     assert!(relayed.get("error").is_some() && relayed["error"].to_string().contains("denied"), "{relayed}");
 
-    let effort =
-        peer.call("llm.set_effort", json!({ "effort": "high", "persistence": "session", "session_id": session }));
+    let effort = peer.call("llm.set_effort", json!({ "effort": "high", "target": "session", "session_id": session }));
     assert_eq!(effort.get("result"), Some(&json!({})), "{effort}");
 
     let relayed = peer.call("relay.logout_later", json!({ "provider": "openai" }));
@@ -1194,7 +1193,14 @@ fn status_get_uses_contract_validation_and_peer_default() {
         "primary initialize missing status.get: {init}"
     );
     let st = client.call("status.get", json!({}));
-    assert!(st["state"].is_string() && st["seq"].is_u64() && st["pid"].is_u64(), "{st}");
+    assert!(
+        st["state"].is_string()
+            && st["seq"].is_u64()
+            && st["pid"].is_u64()
+            && st["session"]["session_id"].is_string()
+            && st["session"].get("id").is_none(),
+        "{st}"
+    );
 
     let err = client.call_err("status.get", json!({ "unexpected": 1 }));
     assert_eq!(err["data"]["code"], json!("invalid_arguments"), "unexpected param must fail contract schema: {err}");

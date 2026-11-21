@@ -97,7 +97,7 @@ async fn herdr_example_reports_and_releases_the_correct_pane() {
         let (report, session, release): (Vec<String>, Vec<String>, Vec<String>) = eval(
             &h,
             r#"local s = { state = "idle", message = "", seq = 10,
-                    session = { id = "session-1", path = "/session.jsonl", resume = { "mare", "-r", "session-1" } } }
+                    session = { session_id = "session-1", path = "/session.jsonl", resume = { "mare", "-r", "session-1" } } }
                local hooks = mare.config.status_hooks
                return hooks[1].cmd(s), hooks[2].cmd(s), hooks[3].cmd(s)"#,
         )

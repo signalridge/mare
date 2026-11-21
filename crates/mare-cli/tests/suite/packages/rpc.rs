@@ -1,5 +1,5 @@
 //! RPC & resource discovery tests for `pkg.{list,install,update,remove}`
-//! and Lua `mare.pkg.{dirs,manifest,install,update,remove}` / `ctx.pkg`.
+//! and Lua `mare.pkg.{dirs,manifest,install,update,uninstall}` / `ctx.pkg`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -56,7 +56,7 @@ extensions = ["custom-ext"]
 
     // 1. `pkg.list` lists installed package, commit, parsed `mare-pkg.toml` manifest, and roots.
     let status = rpc.call("pkg.list", json!({}));
-    let pkgs = status["packages"].as_array().unwrap();
+    let pkgs = status["data"].as_array().unwrap();
     assert_eq!(pkgs.len(), 1, "{status}");
     assert_eq!(pkgs[0]["name"], "me/demo");
     assert_eq!(pkgs[0]["installed"], true);
@@ -101,16 +101,16 @@ extensions = ["custom-ext"]
     assert!(upd["log"].is_array(), "{upd}");
     assert!(upd.get("ok").is_none(), "contract drops legacy `ok` field: {upd}");
     let status_after = rpc.call("pkg.list", json!({}));
-    let second_commit = status_after["packages"][0]["commit"].as_str().unwrap().to_string();
+    let second_commit = status_after["data"][0]["commit"].as_str().unwrap().to_string();
     assert_ne!(first_commit, second_commit);
 
-    // 4. Active enabled package cannot be removed by `pkg.remove`; failure is a coded error `pkg.failed` with `data.log`.
-    let rem_active = rpc.call_err("pkg.remove", json!({ "name": "me/demo" }));
+    // 4. Active enabled package cannot be removed by `pkg.uninstall`; failure is a coded error `pkg.failed` with `data.log`.
+    let rem_active = rpc.call_err("pkg.uninstall", json!({ "name": "me/demo" }));
     assert_eq!(rem_active["code"], -32000, "{rem_active}");
     assert_eq!(rem_active["data"]["code"], "pkg.failed", "{rem_active}");
     assert!(rem_active["data"]["data"]["log"].is_array(), "{rem_active}");
 
-    // 5. Disable package and reload, then `pkg.remove` cleans the checkout cleanly.
+    // 5. Disable package and reload, then `pkg.uninstall` cleans the checkout cleanly.
     std::fs::write(
         &init_lua,
         format!(
@@ -122,11 +122,11 @@ extensions = ["custom-ext"]
     rpc.shutdown_and_wait();
 
     let mut rpc2 = spawn_pkg_rpc(home.path(), &[], &[]);
-    let rem = rpc2.call("pkg.remove", json!({ "name": "me/demo" }));
+    let rem = rpc2.call("pkg.uninstall", json!({ "name": "me/demo" }));
     assert!(rem["log"].is_array(), "{rem}");
     let after_rem = rpc2.call("pkg.list", json!({}));
-    assert_eq!(after_rem["packages"][0]["installed"], false, "{after_rem}");
-    assert_eq!(after_rem["packages"][0]["disabled"], true, "{after_rem}");
+    assert_eq!(after_rem["data"][0]["installed"], false, "{after_rem}");
+    assert_eq!(after_rem["data"][0]["disabled"], true, "{after_rem}");
     assert!(!Path::new(&checkout_dir).exists(), "checkout should be removed from disk");
     rpc2.shutdown_and_wait();
 
@@ -147,7 +147,7 @@ extensions = ["custom-ext"]
     assert!(!Path::new(&checkout_dir).exists());
 
     let missing_status = rpc3.call("pkg.list", json!({}));
-    assert_eq!(missing_status["packages"][0]["installed"], false, "{missing_status}");
+    assert_eq!(missing_status["data"][0]["installed"], false, "{missing_status}");
     let missing_dirs = rpc3.call("pkg.list", json!({ "kind": "extensions" }));
     assert_eq!(missing_dirs["dirs"], json!([]), "{missing_dirs}");
 
@@ -157,9 +157,9 @@ extensions = ["custom-ext"]
     assert!(Path::new(&checkout_dir).join("plugins/demo-plugin/init.lua").is_file());
 
     let restored_status = rpc3.call("pkg.list", json!({}));
-    assert_eq!(restored_status["packages"][0]["installed"], true, "{restored_status}");
-    assert_eq!(restored_status["packages"][0]["disabled"], false, "{restored_status}");
-    assert_eq!(restored_status["packages"][0]["manifest"]["version"], "0.1.0", "{restored_status}");
+    assert_eq!(restored_status["data"][0]["installed"], true, "{restored_status}");
+    assert_eq!(restored_status["data"][0]["disabled"], false, "{restored_status}");
+    assert_eq!(restored_status["data"][0]["manifest"]["version"], "0.1.0", "{restored_status}");
 
     let restored_dirs = rpc3.call("pkg.list", json!({ "kind": "extensions" }));
     let dirs_arr = restored_dirs["dirs"].as_array().unwrap();
@@ -170,7 +170,7 @@ extensions = ["custom-ext"]
 }
 
 #[tokio::test]
-async fn lua_pkg_dirs_manifest_and_install_update_remove() {
+async fn lua_pkg_dirs_manifest_and_install_update_uninstall() {
     local(async {
         let env = TestEnv::new().await;
         let repo = package_repo(
@@ -213,8 +213,9 @@ async fn lua_pkg_dirs_manifest_and_install_update_remove() {
 
         let ok_upd: bool = eval(&h, "return mare.pkg.update('me/probe').ok").await;
         assert!(ok_upd);
-        let ok_rem: bool = eval(&h, "return mare.pkg.remove('me/probe').ok").await;
+        let ok_rem: bool = eval(&h, "return mare.pkg.uninstall('me/probe').ok").await;
         assert!(!ok_rem, "enabled package should refuse clean");
+        assert!(eval::<bool>(&h, "return mare.pkg.remove == nil").await, "retired remove alias must be absent");
 
         // Contract service calls on `ctx.pkg`: list, update, and coded error on failed remove.
         global(&h, "PKG", h.service_table("pkg").unwrap());
@@ -223,9 +224,9 @@ async fn lua_pkg_dirs_manifest_and_install_update_remove() {
             r#"
             local listed = PKG:list("skills")
             local upd = PKG:update("me/probe")
-            local ok, err = pcall(function() return PKG:remove("me/probe") end)
-            assert(not ok, "expected pkg:remove of active package to raise")
-            return #listed.packages, #listed.dirs, type(upd.log) == "table", err.code
+            local ok, err = pcall(function() return PKG:uninstall("me/probe") end)
+            assert(not ok, "expected pkg:uninstall of active package to raise")
+            return #listed.data, #listed.dirs, type(upd.log) == "table", err.code
             "#,
         )
         .await;
@@ -338,7 +339,7 @@ fn rpc_pkg_corrupt_lock_and_no_plugins_boundaries() {
     let st = rpc.call_err("pkg.list", json!({}));
     assert_eq!(st["code"], -32603, "{st}");
 
-    for method in ["pkg.update", "pkg.install", "pkg.remove"] {
+    for method in ["pkg.update", "pkg.install", "pkg.uninstall"] {
         let res = rpc.call_err(method, json!({ "name": "me/rpc-edge" }));
         assert_eq!(res["data"]["code"], "pkg.failed", "{method} must fail on corrupt lock: {res}");
         assert!(res["message"].as_str().unwrap_or("").contains("corrupt"), "{method}: {res}");
@@ -351,7 +352,7 @@ fn rpc_pkg_corrupt_lock_and_no_plugins_boundaries() {
     std::fs::write(&lock_path, valid_lock).unwrap();
     let mut rpc_np = spawn_pkg_rpc(home.path(), &["--no-plugins"], &[]);
     let st_np = rpc_np.call("pkg.list", json!({}));
-    assert_eq!(st_np["packages"], json!([]), "{st_np}");
+    assert_eq!(st_np["data"], json!([]), "{st_np}");
     assert_eq!(st_np["dirs"], json!([]), "{st_np}");
     let dirs_np = rpc_np.call("pkg.list", json!({ "kind": "skills" }));
     assert_eq!(dirs_np["dirs"], json!([]), "{dirs_np}");
@@ -362,7 +363,7 @@ fn rpc_pkg_corrupt_lock_and_no_plugins_boundaries() {
     rpc_np.shutdown_and_wait();
 }
 
-/// SPEC D16: `pkg.install`, `pkg.update`, and `pkg.remove` are `primary`-only and cannot be
+/// SPEC D16: `pkg.install`, `pkg.update`, and `pkg.uninstall` are `primary`-only and cannot be
 /// granted to a peer even under wildcard `peer.allow = { "pkg.*", "*" }`; only `pkg.list` is `peer`.
 /// Ref: dsh `packages/experimental/liveshare/src/endpoint-classification.ts:165-179`.
 #[test]
@@ -376,7 +377,7 @@ fn rpc_pkg_peer_access_requires_grant() {
     let mut primary = RpcClient::spawn(&["--rpc", "--peer", "--no-session"], &env, home.path());
     let initialized = primary.call("initialize", json!({ "protocolVersion": "2.0" }));
     let advertised = initialized["capabilities"]["methods"].as_array().unwrap();
-    for m in ["pkg.list", "pkg.install", "pkg.update", "pkg.remove"] {
+    for m in ["pkg.list", "pkg.install", "pkg.update", "pkg.uninstall"] {
         assert!(advertised.iter().any(|x| x == m), "{m} not advertised to primary in {initialized}");
     }
 
@@ -386,7 +387,7 @@ fn rpc_pkg_peer_access_requires_grant() {
         let peer_methods = peer_init["result"]["capabilities"]["methods"].as_array().unwrap();
         assert!(!peer_methods.iter().any(|x| x == "pkg.list"), "{peer_init}");
 
-        for m in ["pkg.list", "pkg.install", "pkg.update", "pkg.remove"] {
+        for m in ["pkg.list", "pkg.install", "pkg.update", "pkg.uninstall"] {
             let denied = peer.call(m, json!({}));
             assert_eq!(denied["error"]["data"]["code"], "denied", "default peer {m}: {denied}");
         }
@@ -404,13 +405,13 @@ fn rpc_pkg_peer_access_requires_grant() {
         let peer_init = peer.call("initialize", json!({ "protocolVersion": "2.0" }));
         let peer_methods = peer_init["result"]["capabilities"]["methods"].as_array().unwrap();
         assert!(peer_methods.iter().any(|x| x == "pkg.list"), "{peer_init}");
-        for m in ["pkg.install", "pkg.update", "pkg.remove"] {
+        for m in ["pkg.install", "pkg.update", "pkg.uninstall"] {
             assert!(!peer_methods.iter().any(|x| x == m), "peer must never see {m}: {peer_init}");
         }
 
         let allowed_list = peer.call("pkg.list", json!({}));
-        assert!(allowed_list["result"]["packages"].is_array(), "{allowed_list}");
-        for m in ["pkg.install", "pkg.update", "pkg.remove"] {
+        assert!(allowed_list["result"]["data"].is_array(), "{allowed_list}");
+        for m in ["pkg.install", "pkg.update", "pkg.uninstall"] {
             let still_denied = peer.call(m, json!({}));
             assert_eq!(still_denied["error"]["data"]["code"], "denied", "wildcard peer {m}: {still_denied}");
         }
@@ -445,7 +446,7 @@ fn rpc_pkg_redacts_url_credentials_and_logs() {
     );
 
     let listed = rpc.call("pkg.list", json!({}));
-    let url = listed["packages"][0]["url"].as_str().unwrap();
+    let url = listed["data"][0]["url"].as_str().unwrap();
     assert!(url.contains("[REDACTED]"), "expected redacted userinfo in pkg.list url: {url}");
     assert!(!url.contains(secret_user) && !url.contains(secret_token), "secret leaked in pkg.list: {url}");
 

@@ -1461,14 +1461,14 @@
           },
           "type": "array"
         },
-        "id": {
-          "type": "string"
-        },
         "images": {
           "type": "boolean"
         },
         "max_output": {
           "type": "integer"
+        },
+        "model_id": {
+          "type": "string"
         },
         "name": {
           "type": "string"
@@ -1481,9 +1481,6 @@
                 "type": "boolean"
               },
               "default": {},
-              "id": {
-                "type": "string"
-              },
               "name": {
                 "type": "string"
               },
@@ -1512,6 +1509,9 @@
                 },
                 "type": "array"
               },
+              "parameter_id": {
+                "type": "string"
+              },
               "statusline": {},
               "tooltip": {
                 "type": "string"
@@ -1525,7 +1525,7 @@
               "visible": {}
             },
             "required": [
-              "id",
+              "parameter_id",
               "values",
               "options"
             ],
@@ -1563,7 +1563,7 @@
       },
       "required": [
         "ref",
-        "id",
+        "model_id",
         "provider",
         "reasoning",
         "defer_loading",
@@ -1632,14 +1632,14 @@
                 },
                 "type": "array"
               },
-              "id": {
-                "type": "string"
-              },
               "images": {
                 "type": "boolean"
               },
               "max_output": {
                 "type": "integer"
+              },
+              "model_id": {
+                "type": "string"
               },
               "name": {
                 "type": "string"
@@ -1652,9 +1652,6 @@
                       "type": "boolean"
                     },
                     "default": {},
-                    "id": {
-                      "type": "string"
-                    },
                     "name": {
                       "type": "string"
                     },
@@ -1683,6 +1680,9 @@
                       },
                       "type": "array"
                     },
+                    "parameter_id": {
+                      "type": "string"
+                    },
                     "statusline": {},
                     "tooltip": {
                       "type": "string"
@@ -1696,7 +1696,7 @@
                     "visible": {}
                   },
                   "required": [
-                    "id",
+                    "parameter_id",
                     "values",
                     "options"
                   ],
@@ -1734,7 +1734,7 @@
             },
             "required": [
               "ref",
-              "id",
+              "model_id",
               "provider",
               "reasoning",
               "defer_loading",
@@ -1895,7 +1895,7 @@
     }
   },
   "llm.set_effort": {
-    "description": "Set the reasoning effort of the current model. persistence session|global (default global) decides whether it is remembered; scope names an override scope; also_global updates the unscoped value as well.",
+    "description": "Set the reasoning effort of the current model. target session|global (default global) decides whether it is remembered; scope_name names an override scope; also_global updates the unscoped value as well.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -1905,17 +1905,17 @@
         "effort": {
           "type": "string"
         },
-        "persistence": {
+        "save": {
+          "type": "boolean"
+        },
+        "scope_name": {
+          "type": "string"
+        },
+        "target": {
           "enum": [
             "session",
             "global"
           ],
-          "type": "string"
-        },
-        "save": {
-          "type": "boolean"
-        },
-        "scope": {
           "type": "string"
         },
         "session_id": {
@@ -1935,7 +1935,7 @@
     }
   },
   "llm.set_model": {
-    "description": "Select a model after admitting its context budget; scope session keeps the default, global (the default) also saves it. A compaction error keeps the old selection.",
+    "description": "Select a model after admitting its context budget; target session keeps the default, global (the default) also saves it. A compaction error keeps the old selection.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -1945,7 +1945,7 @@
         "save": {
           "type": "boolean"
         },
-        "scope": {
+        "target": {
           "enum": [
             "session",
             "global"
@@ -2008,14 +2008,14 @@
           },
           "type": "array"
         },
-        "id": {
-          "type": "string"
-        },
         "images": {
           "type": "boolean"
         },
         "max_output": {
           "type": "integer"
+        },
+        "model_id": {
+          "type": "string"
         },
         "name": {
           "type": "string"
@@ -2028,9 +2028,6 @@
                 "type": "boolean"
               },
               "default": {},
-              "id": {
-                "type": "string"
-              },
               "name": {
                 "type": "string"
               },
@@ -2059,6 +2056,9 @@
                 },
                 "type": "array"
               },
+              "parameter_id": {
+                "type": "string"
+              },
               "statusline": {},
               "tooltip": {
                 "type": "string"
@@ -2072,7 +2072,7 @@
               "visible": {}
             },
             "required": [
-              "id",
+              "parameter_id",
               "values",
               "options"
             ],
@@ -2110,7 +2110,7 @@
       },
       "required": [
         "ref",
-        "id",
+        "model_id",
         "provider",
         "reasoning",
         "defer_loading",
@@ -2279,9 +2279,6 @@
           },
           "type": "array"
         },
-        "next_cursor": {
-          "type": "string"
-        },
         "resource_templates": {
           "items": {
             "additionalProperties": true,
@@ -2357,9 +2354,6 @@
             "type": "string"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -2580,9 +2574,6 @@
         "message": {
           "type": "object"
         },
-        "ok": {
-          "type": "boolean"
-        },
         "result": {
           "type": "object"
         },
@@ -2597,7 +2588,6 @@
         }
       },
       "required": [
-        "ok",
         "status",
         "message"
       ],
@@ -2770,26 +2760,7 @@
     "result": {
       "additionalProperties": false,
       "properties": {
-        "dirs": {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "dir": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "name",
-              "dir"
-            ],
-            "type": "object"
-          },
-          "type": "array"
-        },
-        "packages": {
+        "data": {
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -2918,16 +2889,35 @@
             "type": "object"
           },
           "type": "array"
+        },
+        "dirs": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "dir": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "dir"
+            ],
+            "type": "object"
+          },
+          "type": "array"
         }
       },
       "required": [
-        "packages",
+        "data",
         "dirs"
       ],
       "type": "object"
     }
   },
-  "pkg.remove": {
+  "pkg.uninstall": {
     "description": "Remove disabled or undeclared package checkouts (`clean`); raises `pkg.failed` on error.",
     "params": {
       "additionalProperties": false,
@@ -3102,7 +3092,7 @@
     "result": {
       "additionalProperties": true,
       "properties": {
-        "cursor": {
+        "next_cursor": {
           "type": "string"
         },
         "provider": {
@@ -5109,9 +5099,6 @@
         "session": {
           "additionalProperties": false,
           "properties": {
-            "id": {
-              "type": "string"
-            },
             "path": {
               "type": "string"
             },
@@ -5120,6 +5107,9 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "session_id": {
+              "type": "string"
             }
           },
           "type": "object"
@@ -6376,67 +6366,6 @@
       "type": "object"
     }
   },
-  "theme.override": {
-    "description": "An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "styles": {
-          "additionalProperties": {
-            "additionalProperties": false,
-            "properties": {
-              "bg": {
-                "type": "string"
-              },
-              "bold": {
-                "type": "boolean"
-              },
-              "dim": {
-                "type": "boolean"
-              },
-              "fg": {
-                "type": "string"
-              },
-              "italic": {
-                "type": "boolean"
-              },
-              "reverse": {
-                "type": "boolean"
-              },
-              "strike": {
-                "type": "boolean"
-              },
-              "underline": {
-                "type": "boolean"
-              }
-            },
-            "type": "object"
-          },
-          "type": "object"
-        }
-      },
-      "required": [
-        "id",
-        "styles"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "type": "object",
-      "properties": {
-        "registration_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "registration_id"
-      ],
-      "additionalProperties": false
-    }
-  },
   "theme.preview": {
     "description": "Preview a theme. Affects rendering only, never the preference; ends with its caller.",
     "params": {
@@ -6725,20 +6654,81 @@
       "additionalProperties": false
     }
   },
+  "theme.register_override": {
+    "description": "An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "layer_id": {
+          "type": "string"
+        },
+        "styles": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "bg": {
+                "type": "string"
+              },
+              "bold": {
+                "type": "boolean"
+              },
+              "dim": {
+                "type": "boolean"
+              },
+              "fg": {
+                "type": "string"
+              },
+              "italic": {
+                "type": "boolean"
+              },
+              "reverse": {
+                "type": "boolean"
+              },
+              "strike": {
+                "type": "boolean"
+              },
+              "underline": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "layer_id",
+        "styles"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
   "theme.select": {
     "description": "Validate, optionally save atomically, then publish the selection. save defaults to false (process only); init.lua still wins on the next start.",
     "params": {
       "additionalProperties": false,
       "properties": {
-        "name": {
-          "type": "string"
-        },
         "save": {
           "type": "boolean"
+        },
+        "theme": {
+          "type": "string"
         }
       },
       "required": [
-        "name"
+        "theme"
       ],
       "type": "object"
     },
@@ -6802,6 +6792,131 @@
       "type": "object"
     }
   },
+  "ui.cancel_markdown": {
+    "description": "Cancel outstanding presenter work for a Markdown document and fall back to source.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "document_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "ui.delete_markdown": {
+    "description": "Remove a caller-owned Markdown document and cancel its pending work.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "document_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "ui.get_markdown": {
+    "description": "Latest rendered snapshot for a caller-owned Markdown document.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "document_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "diagnostic": {
+          "type": "string"
+        },
+        "document_id": {
+          "type": "string"
+        },
+        "enhanced": {
+          "type": "boolean"
+        },
+        "expanded_node": {
+          "additionalProperties": true,
+          "title": "mare.Node",
+          "type": "object"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "node": {
+          "additionalProperties": true,
+          "title": "mare.Node",
+          "type": "object"
+        },
+        "pending": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "session_generation": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "supports_artifact_images": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "document_id",
+        "source",
+        "revision",
+        "generation",
+        "pending",
+        "enhanced",
+        "supports_artifact_images",
+        "node",
+        "expanded_node"
+      ],
+      "title": "mare.MarkdownSnapshot",
+      "type": "object"
+    }
+  },
   "ui.list_markdown_presenters": {
     "description": "Active fenced-code presenter registrations, sorted by language.",
     "params": {
@@ -6842,238 +6957,6 @@
       "required": [
         "data"
       ],
-      "type": "object"
-    }
-  },
-  "ui.markdown_cancel": {
-    "description": "Cancel outstanding presenter work for a Markdown document and fall back to source.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {},
-      "type": "object"
-    }
-  },
-  "ui.markdown_document": {
-    "description": "Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {
-        "base_node": {
-          "additionalProperties": true,
-          "title": "mare.Node",
-          "type": "object"
-        },
-        "id": {
-          "type": "string"
-        },
-        "replay": {
-          "type": "boolean"
-        },
-        "source": {
-          "type": "string"
-        },
-        "viewport": {
-          "additionalProperties": false,
-          "properties": {
-            "height": {
-              "type": "integer"
-            },
-            "supports_artifact_images": {
-              "type": "boolean"
-            },
-            "supports_images": {
-              "type": "boolean"
-            },
-            "width": {
-              "type": "integer"
-            }
-          },
-          "type": "object"
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "source",
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {
-        "diagnostic": {
-          "type": "string"
-        },
-        "enhanced": {
-          "type": "boolean"
-        },
-        "expanded_node": {
-          "additionalProperties": true,
-          "title": "mare.Node",
-          "type": "object"
-        },
-        "generation": {
-          "type": "integer"
-        },
-        "id": {
-          "type": "string"
-        },
-        "node": {
-          "additionalProperties": true,
-          "title": "mare.Node",
-          "type": "object"
-        },
-        "pending": {
-          "type": "integer"
-        },
-        "revision": {
-          "type": "integer"
-        },
-        "session_generation": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        },
-        "source": {
-          "type": "string"
-        },
-        "supports_artifact_images": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "id",
-        "source",
-        "revision",
-        "generation",
-        "pending",
-        "enhanced",
-        "supports_artifact_images",
-        "node",
-        "expanded_node"
-      ],
-      "title": "mare.MarkdownSnapshot",
-      "type": "object"
-    }
-  },
-  "ui.markdown_forget": {
-    "description": "Remove a caller-owned Markdown document and cancel its pending work.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {},
-      "type": "object"
-    }
-  },
-  "ui.markdown_snapshot": {
-    "description": "Latest rendered snapshot for a caller-owned Markdown document.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {
-        "diagnostic": {
-          "type": "string"
-        },
-        "enhanced": {
-          "type": "boolean"
-        },
-        "expanded_node": {
-          "additionalProperties": true,
-          "title": "mare.Node",
-          "type": "object"
-        },
-        "generation": {
-          "type": "integer"
-        },
-        "id": {
-          "type": "string"
-        },
-        "node": {
-          "additionalProperties": true,
-          "title": "mare.Node",
-          "type": "object"
-        },
-        "pending": {
-          "type": "integer"
-        },
-        "revision": {
-          "type": "integer"
-        },
-        "session_generation": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        },
-        "source": {
-          "type": "string"
-        },
-        "supports_artifact_images": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "id",
-        "source",
-        "revision",
-        "generation",
-        "pending",
-        "enhanced",
-        "supports_artifact_images",
-        "node",
-        "expanded_node"
-      ],
-      "title": "mare.MarkdownSnapshot",
       "type": "object"
     }
   },
@@ -7160,6 +7043,113 @@
         "registration_id"
       ],
       "additionalProperties": false
+    }
+  },
+  "ui.render_markdown": {
+    "description": "Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "base_node": {
+          "additionalProperties": true,
+          "title": "mare.Node",
+          "type": "object"
+        },
+        "document_id": {
+          "type": "string"
+        },
+        "replay": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string"
+        },
+        "viewport": {
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "type": "integer"
+            },
+            "supports_artifact_images": {
+              "type": "boolean"
+            },
+            "supports_images": {
+              "type": "boolean"
+            },
+            "width": {
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "source",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "diagnostic": {
+          "type": "string"
+        },
+        "document_id": {
+          "type": "string"
+        },
+        "enhanced": {
+          "type": "boolean"
+        },
+        "expanded_node": {
+          "additionalProperties": true,
+          "title": "mare.Node",
+          "type": "object"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "node": {
+          "additionalProperties": true,
+          "title": "mare.Node",
+          "type": "object"
+        },
+        "pending": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "session_generation": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "supports_artifact_images": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "document_id",
+        "source",
+        "revision",
+        "generation",
+        "pending",
+        "enhanced",
+        "supports_artifact_images",
+        "node",
+        "expanded_node"
+      ],
+      "title": "mare.MarkdownSnapshot",
+      "type": "object"
     }
   },
   "ui.transform_markdown": {
@@ -7403,7 +7393,7 @@
     }
   },
   "web.list_providers": {
-    "description": "Registered web backends of `kind` sorted by id, each marked `selected` when active.",
+    "description": "Registered web backends of `kind` sorted by provider_id, each marked `selected` when active.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -7430,7 +7420,7 @@
               "available": {
                 "type": "boolean"
               },
-              "id": {
+              "provider_id": {
                 "type": "string"
               },
               "selected": {
@@ -7441,7 +7431,7 @@
               }
             },
             "required": [
-              "id",
+              "provider_id",
               "available",
               "unconfined",
               "selected"
@@ -7449,9 +7439,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         },
         "reason": {
           "type": "string"
@@ -7468,7 +7455,7 @@
     "params": {
       "additionalProperties": false,
       "properties": {
-        "id": {
+        "provider_id": {
           "maxLength": 64,
           "minLength": 1,
           "type": "string"
@@ -7487,7 +7474,7 @@
         }
       },
       "required": [
-        "id",
+        "provider_id",
         "callbacks"
       ],
       "type": "object"
@@ -7510,7 +7497,7 @@
     "params": {
       "additionalProperties": false,
       "properties": {
-        "id": {
+        "provider_id": {
           "maxLength": 64,
           "minLength": 1,
           "type": "string"
@@ -7529,7 +7516,7 @@
         }
       },
       "required": [
-        "id",
+        "provider_id",
         "callbacks"
       ],
       "type": "object"
@@ -7573,7 +7560,7 @@
         "content": {
           "type": "string"
         },
-        "sources": {
+        "data": {
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -7605,7 +7592,7 @@
         }
       },
       "required": [
-        "sources"
+        "data"
       ],
       "title": "mare.WebSearchResult",
       "type": "object"

@@ -2539,28 +2539,28 @@ pub(super) mod tests {
                 rpc_send(
                     &mut c1_w,
                     json!({
-                        "jsonrpc":"2.0","id":2,"method":"ui.markdown_snapshot",
-                        "params":{"session_id":"missing-session-id","id":"shared-doc"}
+                        "jsonrpc":"2.0","id":2,"method":"ui.get_markdown",
+                        "params":{"session_id":"missing-session-id","document_id":"shared-doc"}
                     }),
                 )
                 .await;
                 let bad_sess = rpc_read_reply(&mut c1_r, 2).await;
                 assert_eq!(bad_sess["error"]["data"]["code"], "unknown_session", "{bad_sess}");
 
-                // Concurrent same `id` on both connections: each receives ONLY its own `ui.markdown_changed`.
+                // Concurrent same `document_id` on both connections: each receives ONLY its own `ui.markdown_changed`.
                 rpc_send(
                     &mut c1_w,
                     json!({
-                        "jsonrpc":"2.0","id":3,"method":"ui.markdown_document",
-                        "params":{"session_id":session_id,"id":"shared-doc","source":"```dual\nconn-one\n```"}
+                        "jsonrpc":"2.0","id":3,"method":"ui.render_markdown",
+                        "params":{"session_id":session_id,"document_id":"shared-doc","source":"```dual\nconn-one\n```"}
                     }),
                 )
                 .await;
                 rpc_send(
                     &mut c2_w,
                     json!({
-                        "jsonrpc":"2.0","id":3,"method":"ui.markdown_document",
-                        "params":{"session_id":session_id,"id":"shared-doc","source":"```dual\nconn-two\n```"}
+                        "jsonrpc":"2.0","id":3,"method":"ui.render_markdown",
+                        "params":{"session_id":session_id,"document_id":"shared-doc","source":"```dual\nconn-two\n```"}
                     }),
                 )
                 .await;
@@ -2612,8 +2612,8 @@ pub(super) mod tests {
                 rpc_send(
                     &mut c1_w,
                     json!({
-                        "jsonrpc":"2.0","id":4,"method":"ui.markdown_document",
-                        "params":{"session_id":session_id,"id":"cancel-on-eof","source":"```slowrace\nwait-disconnect\n```"}
+                        "jsonrpc":"2.0","id":4,"method":"ui.render_markdown",
+                        "params":{"session_id":session_id,"document_id":"cancel-on-eof","source":"```slowrace\nwait-disconnect\n```"}
                     }),
                 )
                 .await;

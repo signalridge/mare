@@ -9,14 +9,14 @@ local M = {}
 ---@param operation string
 ---@param arguments table<string, any>
 ---@param opts? {provider?: string, cancel?: (fun(): mare.Token|nil)}
----@return {cursor?: string, provider?: string, [string]: any}
+---@return {next_cursor?: string, provider?: string, [string]: any}
 function M:call(operation, arguments, opts) end
 
 --- Registered query providers and the operations they serve, sorted by name.
 ---@return {data: ({generation: string, name: string, operations: string[], priority: integer, source: {capability: "in-process"|"opaque"}})[]}
 function M:providers() end
 
---- Register capability operations owned by this caller; removed automatically on disposal.
+--- Register capability operations owned by this caller; removed automatically on disposal. Paginated results return next_cursor; subsequent requests receive cursor.
 ---@param name string
 ---@param def {priority?: integer, source?: {capability: "in-process"|"opaque"}, operations: table<string, fun(args: table, opts?: {cancel?: mare.Token, provider?: string}): table>}
 ---@return fun() dispose releases this registration

@@ -513,7 +513,7 @@ return function(D)
 		finish_text()
 		if res and (res.error or res.termination_reason == "interrupted") then
 			for id in pairs(turn_documents) do
-				presentation_service.markdown_cancel(presentation_service, ctx, id)
+				presentation_service.cancel_markdown(presentation_service, ctx, id)
 			end
 		end
 		close_group()
@@ -572,7 +572,7 @@ return function(D)
 		if ev.reset then
 			-- the partial answer is discarded and the request re-sent: drop what was streamed
 			if cur.text then
-				presentation_service.markdown_forget(presentation_service, ctx, tostring(cur.text.id))
+				presentation_service.delete_markdown(presentation_service, ctx, tostring(cur.text.id))
 				presentation_views[tostring(cur.text.id)] = nil
 				U.remove(cur.text.id)
 				cur.text = nil

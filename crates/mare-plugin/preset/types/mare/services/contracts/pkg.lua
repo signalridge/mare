@@ -77,9 +77,9 @@ return {
 				params = object({ kind = content_kind }),
 				order = { "kind" },
 				result = object({
-					packages = { type = "array", items = package_status },
+					data = { type = "array", items = package_status },
 					dirs = { type = "array", items = package_dir },
-				}, { "packages", "dirs" }),
+				}, { "data", "dirs" }),
 			},
 			install = {
 				doc = "Install missing declared git packages (`sync`); raises `pkg.failed` on error.",
@@ -99,7 +99,7 @@ return {
 				result = action_result,
 				errors = { "failed" },
 			},
-			remove = {
+			uninstall = {
 				doc = "Remove disabled or undeclared package checkouts (`clean`); raises `pkg.failed` on error.",
 				expose = "both",
 				access = "primary",

@@ -8,7 +8,7 @@
 ---@field call_id? string
 ---@field model? table
 ---@class mare.WebSearchResult
----@field sources {published_at?:string,snippet?:string,summary?:string,title?:string,url:string}[]
+---@field data {published_at?:string,snippet?:string,summary?:string,title?:string,url:string}[]
 ---@field content? string
 ---@field truncated? boolean
 ---@class mare.WebFetchResult
@@ -19,12 +19,12 @@
 ---@field content string
 ---@field truncated? boolean
 ---@class mare.WebSearchBackend
----@field id string unique per kind; duplicate registrations fail
+---@field provider_id string unique per kind; duplicate registrations fail
 ---@field unconfined? boolean callback runs outside the local process sandbox
 ---@field available? fun(model?:table):boolean metadata-only inspection; network and host mutation are refused in guarded inspection; failures mean unavailable
 ---@field search async fun(request:{queries:string[],mode:"cached"|"indexed"|"live",options?:table},ctx:mare.WebCallContext):mare.WebSearchResult
 ---@class mare.WebFetchBackend
----@field id string
+---@field provider_id string
 ---@field unconfined? boolean
 ---@field available? fun(model?:table):boolean
 ---@field fetch async fun(request:{url:string},ctx:mare.WebCallContext):mare.WebFetchResult

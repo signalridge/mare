@@ -686,7 +686,7 @@ async fn scoped_effort_overrides_only_while_scope_is_active_and_restores_global_
             &h,
             r#"
             LLM:set_effort("high", { save = false })
-            LLM:set_effort("low", { scope = "plan", save = false })
+            LLM:set_effort("low", { scope_name = "plan", save = false })
             assert(LLM:effort() == "high", "global effort must remain high before scope activation")
             assert(LLM:scoped_effort("plan") == "low", "scoped effort must be stored")
             LLM:set_active_scope("plan")
@@ -720,7 +720,7 @@ async fn scoped_effort_overrides_only_while_scope_is_active_and_restores_global_
         ) = eval(
             &h,
             r#"
-            LLM:set_effort("medium", { scope = "plan", also_global = true, save = false })
+            LLM:set_effort("medium", { scope_name = "plan", also_global = true, save = false })
             LLM:set_active_scope("plan")
             local s1, g1 = LLM:scoped_effort("plan"), LLM:effort()
             LLM:clear_scope("plan")
@@ -771,7 +771,7 @@ async fn explicit_plan_and_global_effort_persist_across_restart_resume_and_model
             r#"
             -- Explicit global selection + explicit plan override on Model A (save=true / default).
             LLM:set_effort("low")
-            LLM:set_effort("high", { scope = "plan" })
+            LLM:set_effort("high", { scope_name = "plan" })
             assert(LLM:global_effort() == "low" and LLM:scoped_effort("plan") == "high")
 
             -- Activating plan scope must affect active effort without leaking into S.model_recs.
@@ -782,11 +782,11 @@ async fn explicit_plan_and_global_effort_persist_across_restart_resume_and_model
 
             -- Switch to Model B: explicit "all modes" selection persists both plan and global.
             LLM:set_model("anthropic/claude-sonnet-5-5", { save = false })
-            LLM:set_effort("high", { scope = "plan", also_global = true })
+            LLM:set_effort("high", { scope_name = "plan", also_global = true })
             assert(LLM:effort() == "high" and LLM:global_effort() == "high")
 
             -- Temporary shortcut adjustments (save=false) remain ephemeral and must not touch state.json.
-            LLM:set_effort("low", { scope = "plan", save = false })
+            LLM:set_effort("low", { scope_name = "plan", save = false })
             LLM:set_effort("medium", { save = false })
             LLM:clear_scope("plan", "anthropic/claude-sonnet-5-5", { save = false })
             assert(LLM:scoped_effort("plan", "anthropic/claude-sonnet-5-5") == nil)

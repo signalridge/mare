@@ -1161,8 +1161,8 @@ pub struct StatusParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusSession {
-    #[serde(default)]
-    pub id: Option<String>,
+    #[serde(default, rename = "session_id")]
+    pub session_id: Option<String>,
     /// the session JSONL file
     #[serde(default)]
     pub path: Option<String>,

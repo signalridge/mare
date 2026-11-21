@@ -228,7 +228,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             run_pkg_action(&lua, action, name, opts).await
         })?,
     )?;
-    for (method, action) in [("install", "sync"), ("update", "upgrade"), ("remove", "clean")] {
+    for (method, action) in [("install", "sync"), ("update", "upgrade"), ("uninstall", "clean")] {
         t.set(
             method,
             lua.create_async_function(move |lua, (name, opts): (Option<String>, Option<Table>)| async move {

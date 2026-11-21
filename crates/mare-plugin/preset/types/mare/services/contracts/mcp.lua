@@ -43,7 +43,6 @@ return {
 				order = {},
 				result = object({
 					data = { type = "array", items = mcp_server_status },
-					next_cursor = string,
 					errors = { type = "array", items = string },
 				}, { "data", "errors" }),
 			},
@@ -83,7 +82,6 @@ return {
 				result = object({
 					data = { type = "array", items = open_object },
 					resource_templates = { type = "array", items = open_object },
-					next_cursor = string,
 				}, { "data", "resource_templates" }),
 				errors = { "unknown_server" },
 			},

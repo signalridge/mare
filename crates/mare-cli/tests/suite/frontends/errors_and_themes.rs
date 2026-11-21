@@ -253,7 +253,7 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
     assert!(error["code"] == -32000 && error["data"] == json!({ "code": "unavailable" }), "{error}");
 
     let set_echo2 = |c: &mut crate::common::rpc::RpcClient| -> Value {
-        c.call_err("llm.set_model", json!({ "ref": "faux/echo2", "scope": "session", "session_id": session }))
+        c.call_err("llm.set_model", json!({ "ref": "faux/echo2", "target": "session", "session_id": session }))
     };
     set_mode(&mut client, "refuse");
     let error = set_echo2(&mut client);
@@ -270,8 +270,10 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
     set_mode(&mut client, "crash");
     hidden(&client.call_err("llm.login", json!({ "provider": "errp", "key": "k" })), "llm.login");
 
-    for method in ["theme.select", "theme.preview"] {
-        let error = client.call_err(method, json!({ "name": "no-such-theme" }));
+    for (method, params) in
+        [("theme.select", json!({ "theme": "no-such-theme" })), ("theme.preview", json!({ "name": "no-such-theme" }))]
+    {
+        let error = client.call_err(method, params);
         assert_eq!(error["data"], json!({ "code": "theme.unknown_theme" }), "{method}: {error}");
     }
 
@@ -417,11 +419,13 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
     let restored = client.call("theme.cancel_preview", json!({}));
     assert!(restored["active"] == before["active"] && restored["styles"].get("RpcOnly").is_none(), "{restored}");
 
-    let selected = client.call("theme.select", json!({ "name": "rpc-custom", "save": false }));
+    let selected = client.call("theme.select", json!({ "theme": "rpc-custom", "save": false }));
     assert_eq!(selected["active"], "rpc-custom");
 
-    let layer =
-        client.call("theme.override", json!({ "id": "layer", "styles": { "RpcOverrideOnly": { "fg": "#abcdef" } } }));
+    let layer = client.call(
+        "theme.register_override",
+        json!({ "layer_id": "layer", "styles": { "RpcOverrideOnly": { "fg": "#abcdef" } } }),
+    );
     assert!(client.call("theme.get", json!({}))["styles"].get("RpcOverrideOnly").is_some());
     // CK-2 §14.x: `removed` says whether this caller's registration existed (CK-2 audit B4 #8)
     assert_eq!(
@@ -437,8 +441,8 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
 
     for (method, params) in [
         ("theme.select", json!({})),
-        ("theme.select", json!({ "name": 12 })),
-        ("theme.select", json!({ "name": "dark", "save": "yes" })),
+        ("theme.select", json!({ "theme": 12 })),
+        ("theme.select", json!({ "theme": "dark", "save": "yes" })),
         ("theme.register", json!({ "definition": { "name": "bad", "palette": { "red": "nonsense" } } })),
         ("theme.register", json!({ "definition": { "name": "badxml", "syntax": "bad xml", "palette": {} } })),
     ] {

@@ -40,15 +40,16 @@ return {
 				}),
 				order = { "ref" },
 				result = model,
+				errors = { "unknown_model" },
 			},
 			set_model = {
-				doc = "Select a model after admitting its context budget; scope session keeps the default, "
+				doc = "Select a model after admitting its context budget; target session keeps the default, "
 					.. "global (the default) also saves it. A compaction error keeps the old selection.",
 				expose = "both",
 				access = "peer",
 				scope = "session",
 				params = object(
-					{ ref = string, scope = { type = "string", enum = { "session", "global" } }, save = boolean },
+					{ ref = string, target = { type = "string", enum = { "session", "global" } }, save = boolean },
 					{ "ref" }
 				),
 				order = { "ref", "..." },
@@ -56,16 +57,16 @@ return {
 				errors = { "unknown_model", "model_unavailable" },
 			},
 			set_effort = {
-				doc = "Set the reasoning effort of the current model. persistence session|global (default "
-					.. "global) decides whether it is remembered; scope names an override scope; also_global "
+				doc = "Set the reasoning effort of the current model. target session|global (default "
+					.. "global) decides whether it is remembered; scope_name names an override scope; also_global "
 					.. "updates the unscoped value as well.",
 				expose = "both",
 				access = "peer",
 				scope = "session",
 				params = object({
 					effort = string,
-					persistence = { type = "string", enum = { "session", "global" } },
-					scope = string,
+					target = { type = "string", enum = { "session", "global" } },
+					scope_name = string,
 					also_global = boolean,
 					save = boolean,
 				}, { "effort" }),

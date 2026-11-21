@@ -4,11 +4,11 @@ local S = ...
 local object, integer, string, boolean = S.object, S.integer, S.string, S.boolean
 local web_kind = { type = "string", enum = { "search", "fetch" } }
 local web_provider = object({
-	id = string,
+	provider_id = string,
 	available = boolean,
 	unconfined = boolean,
 	selected = boolean,
-}, { "id", "available", "unconfined", "selected" })
+}, { "provider_id", "available", "unconfined", "selected" })
 local web_source = object({
 	url = string,
 	title = string,
@@ -17,10 +17,10 @@ local web_source = object({
 	published_at = string,
 }, { "url" })
 local web_search_result = object({
-	sources = { type = "array", items = web_source },
+	data = { type = "array", items = web_source },
 	content = string,
 	truncated = boolean,
-}, { "sources" })
+}, { "data" })
 web_search_result.title = "mare.WebSearchResult"
 local web_fetch_result = object({
 	requested_url = string,
@@ -42,9 +42,9 @@ return {
 				access = "peer",
 				registration = true,
 				params = object({
-					id = { type = "string", minLength = 1, maxLength = 64 },
+					provider_id = { type = "string", minLength = 1, maxLength = 64 },
 					unconfined = boolean,
-				}, { "id" }),
+				}, { "provider_id" }),
 				order = { "..." },
 				callbacks = {
 					search = {
@@ -62,9 +62,9 @@ return {
 				access = "peer",
 				registration = true,
 				params = object({
-					id = { type = "string", minLength = 1, maxLength = 64 },
+					provider_id = { type = "string", minLength = 1, maxLength = 64 },
 					unconfined = boolean,
-				}, { "id" }),
+				}, { "provider_id" }),
 				order = { "..." },
 				callbacks = {
 					fetch = {
@@ -77,14 +77,13 @@ return {
 				},
 			},
 			list_providers = {
-				doc = "Registered web backends of `kind` sorted by id, each marked `selected` when active.",
+				doc = "Registered web backends of `kind` sorted by provider_id, each marked `selected` when active.",
 				expose = "both",
 				access = "peer",
 				params = object({ kind = web_kind }, { "kind" }),
 				order = { "kind" },
 				result = object({
 					data = { type = "array", items = web_provider },
-					next_cursor = string,
 					reason = string,
 				}, { "data" }),
 			},

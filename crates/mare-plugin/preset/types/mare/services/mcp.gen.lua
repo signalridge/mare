@@ -24,11 +24,11 @@ function M:list_prompts(opts) end
 
 --- Resources and resource templates exposed by connected MCP servers (or one named server).
 ---@param opts? {connect?: boolean, server?: string}
----@return {data: table<string, any>[], next_cursor?: string, resource_templates: table<string, any>[]}
+---@return {data: table<string, any>[], resource_templates: table<string, any>[]}
 function M:list_resources(opts) end
 
 --- Configured MCP servers and their current connection status (never connects).
----@return {data: mare.McpServerStatus[], errors: string[], next_cursor?: string}
+---@return {data: mare.McpServerStatus[], errors: string[]}
 function M:list_servers() end
 
 --- Tools discovered from configured MCP servers (or one named server).

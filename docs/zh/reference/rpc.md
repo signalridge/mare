@@ -480,9 +480,9 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | `defer_loading` | `boolean` | 是 |  |
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
 | `efforts` | `string[]` | 是 |  |
-| `id` | `string` | 是 |  |
 | `images` | `boolean` | 是 |  |
 | `max_output` | `integer` |  |  |
+| `model_id` | `string` | 是 |  |
 | `name` | `string` |  |  |
 | `parameters` | `object[]` | 是 |  |
 | `provider` | `string` | 是 |  |
@@ -545,9 +545,9 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `also_global` | `boolean` |  |  |
 | `effort` | `string` | 是 |  |
-| `persistence` | `"session" \| "global"` |  |  |
 | `save` | `boolean` |  |  |
-| `scope` | `string` |  |  |
+| `scope_name` | `string` |  |  |
+| `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | 是 |  |
 
 结果: `object`
@@ -558,7 +558,7 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `ref` | `string` | 是 |  |
 | `save` | `boolean` |  |  |
-| `scope` | `"session" \| "global"` |  |  |
+| `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | 是 |  |
 
 结果:
@@ -572,9 +572,9 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | `defer_loading` | `boolean` | 是 |  |
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
 | `efforts` | `string[]` | 是 |  |
-| `id` | `string` | 是 |  |
 | `images` | `boolean` | 是 |  |
 | `max_output` | `integer` |  |  |
+| `model_id` | `string` | 是 |  |
 | `name` | `string` |  |  |
 | `parameters` | `object[]` | 是 |  |
 | `provider` | `string` | 是 |  |
@@ -637,7 +637,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `object[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 | `resource_templates` | `object[]` | 是 |  |
 
 #### `mcp.list_servers`
@@ -650,7 +649,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `data` | `mare.McpServerStatus[]` | 是 |  |
 | `errors` | `string[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_tools`
 
@@ -707,7 +705,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `duplicate` | `boolean` |  |  |
 | `message` | `object` | 是 |  |
-| `ok` | `boolean` | 是 |  |
 | `result` | `object` |  |  |
 | `status` | `"appended" \| "queued" \| "deferred" \| "triggered"` | 是 |  |
 
@@ -815,10 +812,10 @@ take it over via the `peer/inbound` event. Never an approval.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `data` | `object[]` | 是 |  |
 | `dirs` | `{ dir: string, name: string }[]` | 是 |  |
-| `packages` | `object[]` | 是 |  |
 
-#### `pkg.remove`
+#### `pkg.uninstall`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -910,7 +907,7 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `cursor` | `string` |  |  |
+| `next_cursor` | `string` |  |  |
 | `provider` | `string` |  |  |
 
 #### `query.providers`
@@ -1674,19 +1671,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `data` | `{ label: string, name: string, origin: string, variants: "dark" \| "light"[] }[]` | 是 |  |
 
-#### `theme.override`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `styles` | `map&lt;string, object&gt;` | 是 |  |
-
-结果:
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `registration_id` | `string` | 是 |  |
-
 #### `theme.preview`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1707,12 +1691,25 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `registration_id` | `string` | 是 |  |
 
+#### `theme.register_override`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `layer_id` | `string` | 是 |  |
+| `styles` | `map&lt;string, object&gt;` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
+
 #### `theme.select`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `name` | `string` | 是 |  |
 | `save` | `boolean` |  |  |
+| `theme` | `string` | 是 |  |
 
 结果: `mare.ThemeSnapshot`
 
@@ -1740,6 +1737,33 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 ### ui
 
+#### `ui.cancel_markdown`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `document_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
+#### `ui.delete_markdown`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `document_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
+#### `ui.get_markdown`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `document_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `mare.MarkdownSnapshot`
+
 #### `ui.list_markdown_presenters`
 
 无参数。
@@ -1749,46 +1773,6 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `{ language: string, preview: boolean, requires_artifact_images: boolean, timeout_ms: integer }[]` | 是 |  |
-
-#### `ui.markdown_cancel`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `session_id` | `string` | 是 |  |
-
-结果: `object`
-
-#### `ui.markdown_document`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `base_node` | `mare.Node` |  |  |
-| `id` | `string` | 是 |  |
-| `replay` | `boolean` |  |  |
-| `source` | `string` | 是 |  |
-| `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
-| `session_id` | `string` | 是 |  |
-
-结果: `mare.MarkdownSnapshot`
-
-#### `ui.markdown_forget`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `session_id` | `string` | 是 |  |
-
-结果: `object`
-
-#### `ui.markdown_snapshot`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `session_id` | `string` | 是 |  |
-
-结果: `mare.MarkdownSnapshot`
 
 #### `ui.register_entry_renderer`
 
@@ -1815,6 +1799,19 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `registration_id` | `string` | 是 |  |
+
+#### `ui.render_markdown`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `base_node` | `mare.Node` |  |  |
+| `document_id` | `string` | 是 |  |
+| `replay` | `boolean` |  |  |
+| `source` | `string` | 是 |  |
+| `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `mare.MarkdownSnapshot`
 
 #### `ui.select.highlight`
 
@@ -1880,15 +1877,14 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `data` | `{ available: boolean, id: string, selected: boolean, unconfined: boolean }[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
+| `data` | `{ available: boolean, provider_id: string, selected: boolean, unconfined: boolean }[]` | 是 |  |
 | `reason` | `string` |  |  |
 
 #### `web.register_fetch`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `string` | 是 |  |
+| `provider_id` | `string` | 是 |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"fetch"[]` | 是 |  |
 
@@ -1902,7 +1898,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `string` | 是 |  |
+| `provider_id` | `string` | 是 |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"search"[]` | 是 |  |
 
@@ -2003,7 +1999,7 @@ with `mode = "baseline"`, and immediately after `lagged` when a live cursor is e
 |---|---|---|---|
 | `state` | `string` | 是 | idle \| working \| blocked |
 | `message` | `string` |  | what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?") (default `""`) |
-| `session` | `StatusSession` |  | (default `{"id": null, "path": null, "resume": null}`) |
+| `session` | `StatusSession` |  | (default `{"session_id": null, "path": null, "resume": null}`) |
 | `cwd` | `string \| null` |  |  |
 | `model` | `string \| null` |  |  |
 | `pid` | `integer \| null` |  |  |
@@ -2037,7 +2033,7 @@ An event stream is incomplete and this connection will close.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `string` | 是 |  |
+| `document_id` | `string` | 是 |  |
 | `source` | `string` | 是 |  |
 | `revision` | `integer ≥ 0` | 是 |  |
 | `generation` | `integer ≥ 0` | 是 |  |

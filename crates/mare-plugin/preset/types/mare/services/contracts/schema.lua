@@ -117,7 +117,7 @@ local theme_descriptor = object({
 -- A model descriptor (llm:capabilities): identity, abilities, route and parameters.
 local cost = object({ input = number, output = number, cache_read = number, cache_write = number })
 local model_parameter = object({
-	id = string,
+	parameter_id = string,
 	name = string,
 	type = string,
 	default = {},
@@ -133,10 +133,10 @@ local model_parameter = object({
 			{ "value" }
 		),
 	},
-}, { "id", "values", "options" })
+}, { "parameter_id", "values", "options" })
 local model = object({
 	ref = string,
-	id = string,
+	model_id = string,
 	provider = string,
 	name = string,
 	context_window = integer,
@@ -158,7 +158,7 @@ local model = object({
 	parameters = { type = "array", items = model_parameter },
 }, {
 	"ref",
-	"id",
+	"model_id",
 	"provider",
 	"reasoning",
 	"defer_loading",

@@ -5834,7 +5834,7 @@
       "title": "MarkdownPresentation",
       "type": "object",
       "properties": {
-        "id": {
+        "document_id": {
           "type": "string"
         },
         "source": {
@@ -5887,7 +5887,7 @@
         }
       },
       "required": [
-        "id",
+        "document_id",
         "source",
         "revision",
         "generation",
@@ -5916,7 +5916,7 @@
         "session": {
           "$ref": "#/notifications/status~1changed/$defs/StatusSession",
           "default": {
-            "id": null,
+            "session_id": null,
             "path": null,
             "resume": null
           }
@@ -5959,7 +5959,7 @@
         "StatusSession": {
           "type": "object",
           "properties": {
-            "id": {
+            "session_id": {
               "type": [
                 "string",
                 "null"

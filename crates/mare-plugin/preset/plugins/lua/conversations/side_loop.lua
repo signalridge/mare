@@ -142,7 +142,7 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 	local final_message
 	for _ = 1, 200 do
 		if cancel:is_cancelled() or side.cancel:is_cancelled() then
-			return { text = answer, error = "aborted", messages = added, usage = usage, final_message = final_message }
+			return { text = answer, error = "cancelled", messages = added, usage = usage, final_message = final_message }
 		end
 		local base_defs = tools and tools:definitions(side.model, side.tool_names) or {}
 		local req = {
@@ -170,7 +170,8 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 		if not ok_stream then
 			return {
 				text = answer,
-				error = project_value(tostring(response)),
+				error = (cancel:is_cancelled() or side.cancel:is_cancelled()) and "cancelled"
+					or project_value(tostring(response)),
 				messages = added,
 				usage = usage,
 				final_message = final_message,
@@ -182,7 +183,7 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 			end
 		end
 		if cancel:is_cancelled() or side.cancel:is_cancelled() or response.stop_reason == "aborted" then
-			return { text = answer, error = "aborted", messages = added, usage = usage, final_message = final_message }
+			return { text = answer, error = "cancelled", messages = added, usage = usage, final_message = final_message }
 		end
 		if response.stop_reason == "error" or response.error then
 			return {
@@ -223,7 +224,7 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 			if cancel:is_cancelled() or side.cancel:is_cancelled() then
 				return {
 					text = answer,
-					error = "aborted",
+					error = "cancelled",
 					messages = added,
 					usage = usage,
 					final_message = final_message,

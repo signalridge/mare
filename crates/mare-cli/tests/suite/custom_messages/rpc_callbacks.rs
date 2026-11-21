@@ -115,7 +115,7 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
             }),
             &mut events,
         );
-        assert_eq!(app["result"]["ok"], true, "{app}");
+        assert!(app["result"].get("ok").is_none(), "{app}");
         assert_eq!(app["result"]["status"], "appended", "{app}");
         assert!(app["result"].get("duplicate").is_none(), "{app}");
 
@@ -133,7 +133,7 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
             }),
             &mut events,
         );
-        assert_eq!(replay["result"]["ok"], true, "{replay}");
+        assert!(replay["result"].get("ok").is_none(), "{replay}");
         assert_eq!(replay["result"]["status"], "appended", "{replay}");
         assert_eq!(replay["result"]["duplicate"], true, "{replay}");
 
@@ -319,7 +319,8 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
                 json!(null)
             },
         );
-        assert_eq!(good["result"]["ok"], true, "{good}");
+        assert_eq!(good["result"]["status"], "appended", "{good}");
+        assert!(good["result"].get("ok").is_none(), "{good}");
         assert_eq!(validate_calls.len(), 2, "{validate_calls:?}");
 
         // Releasing the registration removes the custom message type cleanly.
@@ -612,7 +613,8 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             &mut |_| json!({}),
         )
         .await;
-        assert_eq!(r_empty["result"]["ok"], true, "{r_empty}");
+        assert_eq!(r_empty["result"]["status"], "appended", "{r_empty}");
+        assert!(r_empty["result"].get("ok").is_none(), "{r_empty}");
 
         let r_bad_msg = call_with(
             &mut cr,
@@ -623,7 +625,8 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             &mut |_| json!("not-an-object"),
         )
         .await;
-        assert_eq!(r_bad_msg["result"]["ok"], true, "{r_bad_msg}");
+        assert_eq!(r_bad_msg["result"]["status"], "appended", "{r_bad_msg}");
+        assert!(r_bad_msg["result"].get("ok").is_none(), "{r_bad_msg}");
 
         let r_bad_entry = call_with(
             &mut cr,

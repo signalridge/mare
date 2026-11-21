@@ -81,7 +81,7 @@ return {
 			"invalid user_agent"
 		)
 		ctx.web:register_fetch({
-			id = "http-text",
+			provider_id = "http-text",
 			fetch = function(request, call)
 				return require("web-fetch-http.fetch")(request, call, cfg)
 			end,

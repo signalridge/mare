@@ -480,9 +480,9 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | `defer_loading` | `boolean` | はい |  |
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
 | `efforts` | `string[]` | はい |  |
-| `id` | `string` | はい |  |
 | `images` | `boolean` | はい |  |
 | `max_output` | `integer` |  |  |
+| `model_id` | `string` | はい |  |
 | `name` | `string` |  |  |
 | `parameters` | `object[]` | はい |  |
 | `provider` | `string` | はい |  |
@@ -545,9 +545,9 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `also_global` | `boolean` |  |  |
 | `effort` | `string` | はい |  |
-| `persistence` | `"session" \| "global"` |  |  |
 | `save` | `boolean` |  |  |
-| `scope` | `string` |  |  |
+| `scope_name` | `string` |  |  |
+| `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | はい |  |
 
 結果: `object`
@@ -558,7 +558,7 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `ref` | `string` | はい |  |
 | `save` | `boolean` |  |  |
-| `scope` | `"session" \| "global"` |  |  |
+| `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | はい |  |
 
 結果:
@@ -572,9 +572,9 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | `defer_loading` | `boolean` | はい |  |
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
 | `efforts` | `string[]` | はい |  |
-| `id` | `string` | はい |  |
 | `images` | `boolean` | はい |  |
 | `max_output` | `integer` |  |  |
+| `model_id` | `string` | はい |  |
 | `name` | `string` |  |  |
 | `parameters` | `object[]` | はい |  |
 | `provider` | `string` | はい |  |
@@ -637,7 +637,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `object[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 | `resource_templates` | `object[]` | はい |  |
 
 #### `mcp.list_servers`
@@ -650,7 +649,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `data` | `mare.McpServerStatus[]` | はい |  |
 | `errors` | `string[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_tools`
 
@@ -707,7 +705,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `duplicate` | `boolean` |  |  |
 | `message` | `object` | はい |  |
-| `ok` | `boolean` | はい |  |
 | `result` | `object` |  |  |
 | `status` | `"appended" \| "queued" \| "deferred" \| "triggered"` | はい |  |
 
@@ -815,10 +812,10 @@ take it over via the `peer/inbound` event. Never an approval.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `data` | `object[]` | はい |  |
 | `dirs` | `{ dir: string, name: string }[]` | はい |  |
-| `packages` | `object[]` | はい |  |
 
-#### `pkg.remove`
+#### `pkg.uninstall`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -910,7 +907,7 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `cursor` | `string` |  |  |
+| `next_cursor` | `string` |  |  |
 | `provider` | `string` |  |  |
 
 #### `query.providers`
@@ -1674,19 +1671,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `data` | `{ label: string, name: string, origin: string, variants: "dark" \| "light"[] }[]` | はい |  |
 
-#### `theme.override`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `styles` | `map&lt;string, object&gt;` | はい |  |
-
-結果:
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `registration_id` | `string` | はい |  |
-
 #### `theme.preview`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -1707,12 +1691,25 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `registration_id` | `string` | はい |  |
 
+#### `theme.register_override`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `layer_id` | `string` | はい |  |
+| `styles` | `map&lt;string, object&gt;` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
+
 #### `theme.select`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `name` | `string` | はい |  |
 | `save` | `boolean` |  |  |
+| `theme` | `string` | はい |  |
 
 結果: `mare.ThemeSnapshot`
 
@@ -1740,6 +1737,33 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 ### ui
 
+#### `ui.cancel_markdown`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `document_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
+#### `ui.delete_markdown`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `document_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
+#### `ui.get_markdown`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `document_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `mare.MarkdownSnapshot`
+
 #### `ui.list_markdown_presenters`
 
 パラメーターなし。
@@ -1749,46 +1773,6 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `{ language: string, preview: boolean, requires_artifact_images: boolean, timeout_ms: integer }[]` | はい |  |
-
-#### `ui.markdown_cancel`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `session_id` | `string` | はい |  |
-
-結果: `object`
-
-#### `ui.markdown_document`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `base_node` | `mare.Node` |  |  |
-| `id` | `string` | はい |  |
-| `replay` | `boolean` |  |  |
-| `source` | `string` | はい |  |
-| `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
-| `session_id` | `string` | はい |  |
-
-結果: `mare.MarkdownSnapshot`
-
-#### `ui.markdown_forget`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `session_id` | `string` | はい |  |
-
-結果: `object`
-
-#### `ui.markdown_snapshot`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `session_id` | `string` | はい |  |
-
-結果: `mare.MarkdownSnapshot`
 
 #### `ui.register_entry_renderer`
 
@@ -1815,6 +1799,19 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `registration_id` | `string` | はい |  |
+
+#### `ui.render_markdown`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `base_node` | `mare.Node` |  |  |
+| `document_id` | `string` | はい |  |
+| `replay` | `boolean` |  |  |
+| `source` | `string` | はい |  |
+| `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果: `mare.MarkdownSnapshot`
 
 #### `ui.select.highlight`
 
@@ -1880,15 +1877,14 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `data` | `{ available: boolean, id: string, selected: boolean, unconfined: boolean }[]` | はい |  |
-| `next_cursor` | `string` |  |  |
+| `data` | `{ available: boolean, provider_id: string, selected: boolean, unconfined: boolean }[]` | はい |  |
 | `reason` | `string` |  |  |
 
 #### `web.register_fetch`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `id` | `string` | はい |  |
+| `provider_id` | `string` | はい |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"fetch"[]` | はい |  |
 
@@ -1902,7 +1898,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `id` | `string` | はい |  |
+| `provider_id` | `string` | はい |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"search"[]` | はい |  |
 
@@ -2003,7 +1999,7 @@ with `mode = "baseline"`, and immediately after `lagged` when a live cursor is e
 |---|---|---|---|
 | `state` | `string` | はい | idle \| working \| blocked |
 | `message` | `string` |  | what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?") (default `""`) |
-| `session` | `StatusSession` |  | (default `{"id": null, "path": null, "resume": null}`) |
+| `session` | `StatusSession` |  | (default `{"session_id": null, "path": null, "resume": null}`) |
 | `cwd` | `string \| null` |  |  |
 | `model` | `string \| null` |  |  |
 | `pid` | `integer \| null` |  |  |
@@ -2037,7 +2033,7 @@ An event stream is incomplete and this connection will close.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `id` | `string` | はい |  |
+| `document_id` | `string` | はい |  |
 | `source` | `string` | はい |  |
 | `revision` | `integer ≥ 0` | はい |  |
 | `generation` | `integer ≥ 0` | はい |  |

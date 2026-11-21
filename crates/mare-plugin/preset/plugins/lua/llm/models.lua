@@ -380,10 +380,10 @@ return function(D)
 	end
 
 	--- select_model(ref, opts?) -> model: provider plumbing (spi) behind set_model; also takes
-	--- `restoring` / `checked` for history restoration. opts.save = false (or scope = "session"):
+	--- `restoring` / `checked` for history restoration. opts.save = false (or target = "session"):
 	--- this session only (restored on resume), the default in state.json stays as it is
 	function llm.select_model(self, caller, ref, opts)
-		local save = resolve_save(opts, "scope", "model scope")
+		local save = resolve_save(opts, "target", "model target")
 		local failure = mare.task.session_error()
 		if failure then
 			error(failure, 0)
@@ -471,7 +471,7 @@ return function(D)
 		end
 		-- the result is encoded and checked against the contract before anything changes
 		mare.contracts.validate("llm", "set_model", descriptor)
-		self:select_model(caller, ref, opts and { scope = opts.scope, save = opts.save })
+		self:select_model(caller, ref, opts and { target = opts.target, save = opts.save })
 		return descriptor
 	end
 
@@ -606,7 +606,7 @@ return function(D)
 	--- select_effort(effort, opts?): provider plumbing (spi) behind set_effort; also takes
 	--- `checked` for history restoration
 	function llm.select_effort(self, caller, e, opts)
-		local save = resolve_save(opts, "persistence", "effort persistence")
+		local save = resolve_save(opts, "target", "effort target")
 		local m = self:current(caller)
 		if not m then
 			lib.fail("llm.no_effort", "no model selected")
@@ -619,7 +619,7 @@ return function(D)
 		if not valid then
 			lib.fail("llm.unknown_effort", "unknown effort: " .. tostring(e))
 		end
-		local scope = opts and opts.scope
+		local scope = opts and opts.scope_name
 		if scope ~= nil then
 			if type(scope) ~= "string" or scope == "" then
 				lib.fail("invalid_arguments", "effort scope must be a non-empty string")
@@ -648,8 +648,8 @@ return function(D)
 	--- set_effort(effort, opts?): the public setter (RPC `llm.set_effort`)
 	function llm.set_effort(self, caller, e, opts)
 		self:select_effort(caller, e, opts and {
-			persistence = opts.persistence,
-			scope = opts.scope,
+			target = opts.target,
+			scope_name = opts.scope_name,
 			also_global = opts.also_global,
 			save = opts.save,
 		})
@@ -822,7 +822,7 @@ return function(D)
 				values[#values + 1] = v
 			end
 			parameters[#parameters + 1] = {
-				id = tostring(d.id),
+				parameter_id = tostring(d.id),
 				name = text(d.name),
 				type = text(d.type),
 				default = d.default,
@@ -839,7 +839,7 @@ return function(D)
 		-- declared type, so a result built here always matches the contract.
 		return {
 			ref = tostring(m.ref),
-			id = tostring(m.id),
+			model_id = tostring(m.id),
 			provider = tostring(m.provider),
 			name = text(m.name),
 			context_window = whole(m.context_window),
@@ -876,6 +876,9 @@ return function(D)
 	function llm.get_model(self, caller, ref)
 		local descriptor, err = self:capabilities(caller, ref)
 		if not descriptor then
+			if type(err) == "string" and err:match("^unknown model:") then
+				lib.fail("llm.unknown_model", err)
+			end
 			error(err, 0)
 		end
 		return descriptor

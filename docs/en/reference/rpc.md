@@ -480,9 +480,9 @@ Result:
 | `defer_loading` | `boolean` | yes |  |
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
 | `efforts` | `string[]` | yes |  |
-| `id` | `string` | yes |  |
 | `images` | `boolean` | yes |  |
 | `max_output` | `integer` |  |  |
+| `model_id` | `string` | yes |  |
 | `name` | `string` |  |  |
 | `parameters` | `object[]` | yes |  |
 | `provider` | `string` | yes |  |
@@ -545,9 +545,9 @@ Result:
 |---|---|---|---|
 | `also_global` | `boolean` |  |  |
 | `effort` | `string` | yes |  |
-| `persistence` | `"session" \| "global"` |  |  |
 | `save` | `boolean` |  |  |
-| `scope` | `string` |  |  |
+| `scope_name` | `string` |  |  |
+| `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | yes |  |
 
 Result: `object`
@@ -558,7 +558,7 @@ Result: `object`
 |---|---|---|---|
 | `ref` | `string` | yes |  |
 | `save` | `boolean` |  |  |
-| `scope` | `"session" \| "global"` |  |  |
+| `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | yes |  |
 
 Result:
@@ -572,9 +572,9 @@ Result:
 | `defer_loading` | `boolean` | yes |  |
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
 | `efforts` | `string[]` | yes |  |
-| `id` | `string` | yes |  |
 | `images` | `boolean` | yes |  |
 | `max_output` | `integer` |  |  |
+| `model_id` | `string` | yes |  |
 | `name` | `string` |  |  |
 | `parameters` | `object[]` | yes |  |
 | `provider` | `string` | yes |  |
@@ -637,7 +637,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `object[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 | `resource_templates` | `object[]` | yes |  |
 
 #### `mcp.list_servers`
@@ -650,7 +649,6 @@ Result:
 |---|---|---|---|
 | `data` | `mare.McpServerStatus[]` | yes |  |
 | `errors` | `string[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_tools`
 
@@ -707,7 +705,6 @@ Result:
 |---|---|---|---|
 | `duplicate` | `boolean` |  |  |
 | `message` | `object` | yes |  |
-| `ok` | `boolean` | yes |  |
 | `result` | `object` |  |  |
 | `status` | `"appended" \| "queued" \| "deferred" \| "triggered"` | yes |  |
 
@@ -815,10 +812,10 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `data` | `object[]` | yes |  |
 | `dirs` | `{ dir: string, name: string }[]` | yes |  |
-| `packages` | `object[]` | yes |  |
 
-#### `pkg.remove`
+#### `pkg.uninstall`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -910,7 +907,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `cursor` | `string` |  |  |
+| `next_cursor` | `string` |  |  |
 | `provider` | `string` |  |  |
 
 #### `query.providers`
@@ -1674,19 +1671,6 @@ Result:
 |---|---|---|---|
 | `data` | `{ label: string, name: string, origin: string, variants: "dark" \| "light"[] }[]` | yes |  |
 
-#### `theme.override`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `styles` | `map&lt;string, object&gt;` | yes |  |
-
-Result:
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `registration_id` | `string` | yes |  |
-
 #### `theme.preview`
 
 | Field | Type | Required | Description |
@@ -1707,12 +1691,25 @@ Result:
 |---|---|---|---|
 | `registration_id` | `string` | yes |  |
 
+#### `theme.register_override`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `layer_id` | `string` | yes |  |
+| `styles` | `map&lt;string, object&gt;` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+
 #### `theme.select`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `name` | `string` | yes |  |
 | `save` | `boolean` |  |  |
+| `theme` | `string` | yes |  |
 
 Result: `mare.ThemeSnapshot`
 
@@ -1740,6 +1737,33 @@ Result: `ToolsUnregisterResult`
 
 ### ui
 
+#### `ui.cancel_markdown`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `document_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
+#### `ui.delete_markdown`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `document_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
+#### `ui.get_markdown`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `document_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `mare.MarkdownSnapshot`
+
 #### `ui.list_markdown_presenters`
 
 No parameters.
@@ -1749,46 +1773,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `{ language: string, preview: boolean, requires_artifact_images: boolean, timeout_ms: integer }[]` | yes |  |
-
-#### `ui.markdown_cancel`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `session_id` | `string` | yes |  |
-
-Result: `object`
-
-#### `ui.markdown_document`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `base_node` | `mare.Node` |  |  |
-| `id` | `string` | yes |  |
-| `replay` | `boolean` |  |  |
-| `source` | `string` | yes |  |
-| `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
-| `session_id` | `string` | yes |  |
-
-Result: `mare.MarkdownSnapshot`
-
-#### `ui.markdown_forget`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `session_id` | `string` | yes |  |
-
-Result: `object`
-
-#### `ui.markdown_snapshot`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `session_id` | `string` | yes |  |
-
-Result: `mare.MarkdownSnapshot`
 
 #### `ui.register_entry_renderer`
 
@@ -1815,6 +1799,19 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `registration_id` | `string` | yes |  |
+
+#### `ui.render_markdown`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `base_node` | `mare.Node` |  |  |
+| `document_id` | `string` | yes |  |
+| `replay` | `boolean` |  |  |
+| `source` | `string` | yes |  |
+| `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result: `mare.MarkdownSnapshot`
 
 #### `ui.select.highlight`
 
@@ -1880,15 +1877,14 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | `{ available: boolean, id: string, selected: boolean, unconfined: boolean }[]` | yes |  |
-| `next_cursor` | `string` |  |  |
+| `data` | `{ available: boolean, provider_id: string, selected: boolean, unconfined: boolean }[]` | yes |  |
 | `reason` | `string` |  |  |
 
 #### `web.register_fetch`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` | yes |  |
+| `provider_id` | `string` | yes |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"fetch"[]` | yes |  |
 
@@ -1902,7 +1898,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` | yes |  |
+| `provider_id` | `string` | yes |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"search"[]` | yes |  |
 
@@ -2003,7 +1999,7 @@ with `mode = "baseline"`, and immediately after `lagged` when a live cursor is e
 |---|---|---|---|
 | `state` | `string` | yes | idle \| working \| blocked |
 | `message` | `string` |  | what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?") (default `""`) |
-| `session` | `StatusSession` |  | (default `{"id": null, "path": null, "resume": null}`) |
+| `session` | `StatusSession` |  | (default `{"session_id": null, "path": null, "resume": null}`) |
 | `cwd` | `string \| null` |  |  |
 | `model` | `string \| null` |  |  |
 | `pid` | `integer \| null` |  |  |
@@ -2037,7 +2033,7 @@ An event stream is incomplete and this connection will close.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` | yes |  |
+| `document_id` | `string` | yes |  |
 | `source` | `string` | yes |  |
 | `revision` | `integer ≥ 0` | yes |  |
 | `generation` | `integer ≥ 0` | yes |  |

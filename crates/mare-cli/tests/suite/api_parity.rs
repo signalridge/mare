@@ -1302,9 +1302,12 @@ fn pkg_contract_is_full_and_derived() {
     let contracts = contracts();
     let pkg = contracts.get("pkg").expect("pkg contract missing");
     assert!(pkg.full, "pkg must be a full contract");
-    for (method, expected_access) in
-        [("list", Access::Peer), ("install", Access::Primary), ("update", Access::Primary), ("remove", Access::Primary)]
-    {
+    for (method, expected_access) in [
+        ("list", Access::Peer),
+        ("install", Access::Primary),
+        ("update", Access::Primary),
+        ("uninstall", Access::Primary),
+    ] {
         let spec = pkg.methods.get(method).unwrap_or_else(|| panic!("pkg.{method} missing"));
         assert!(spec.remote(), "pkg.{method} must be remote");
         assert!(spec.typed, "pkg.{method} must be typed");
@@ -1320,7 +1323,7 @@ fn pkg_contract_is_full_and_derived() {
     for removed in ["packages.status", "packages.install", "packages.update", "packages.remove", "packages.dirs"] {
         assert!(!methods.contains_key(removed), "{removed} must be removed from mare rpc schema");
     }
-    for added in ["pkg.list", "pkg.install", "pkg.update", "pkg.remove"] {
+    for added in ["pkg.list", "pkg.install", "pkg.update", "pkg.uninstall"] {
         assert!(methods.contains_key(added), "{added} missing from mare rpc schema");
     }
 }
@@ -1596,6 +1599,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "register",
         "watch",
         "subscribe",
+        "render",
         "reset",
         "status",
         "catalog",
@@ -1642,26 +1646,10 @@ fn contract_vocabulary_and_shape_invariants() {
     const EXPECTED_CONFINED: &[&str] = &["web.fetch", "web.search"];
 
     // --- Shrink-only exemption lists (cleared per migrated domain) ---
-    const EXEMPT_BOOL_RESULT: &[&str] = &["message.append"];
-    const EXEMPT_NEXT_CURSOR: &[&str] = &["mcp.list_resources", "mcp.list_servers", "web.list_providers"];
-    const EXEMPT_LIST_DATA: &[&str] = &["pkg.list", "session.search", "session.search_items", "web.search"];
-    const EXEMPT_ID_OR_HANDLE: &[&str] = &[
-        "agent.queue_clear",
-        "agent.queue_list",
-        "agent.queue_remove",
-        "llm.get_model",
-        "llm.list_models",
-        "llm.set_model",
-        "status.get",
-        "theme.override",
-        "ui.markdown_cancel",
-        "ui.markdown_document",
-        "ui.markdown_forget",
-        "ui.markdown_snapshot",
-        "web.list_providers",
-        "web.register_fetch",
-        "web.register_search",
-    ];
+    const EXEMPT_BOOL_RESULT: &[&str] = &[];
+    const EXEMPT_NEXT_CURSOR: &[&str] = &[];
+    const EXEMPT_LIST_DATA: &[&str] = &["session.search", "session.search_items"];
+    const EXEMPT_ID_OR_HANDLE: &[&str] = &["agent.queue_clear", "agent.queue_list", "agent.queue_remove"];
     const EXEMPT_NON_STRING_CURSOR: &[&str] = &[];
     const EXEMPT_METHOD_VERB: &[&str] = &[
         "agent.abort",
@@ -1669,7 +1657,6 @@ fn contract_vocabulary_and_shape_invariants() {
         "agent.halt",
         "agent.queue_remove",
         "commands.run",
-        "pkg.remove",
         "session.add_record",
         "session.fork",
         "session.open_transcript",
@@ -1677,16 +1664,10 @@ fn contract_vocabulary_and_shape_invariants() {
         "session.snapshot",
         "session.trace",
         "session.trace_item",
-        "theme.override",
-        "ui.markdown_cancel",
-        "ui.markdown_document",
-        "ui.markdown_forget",
-        "ui.markdown_snapshot",
         "ui.override",
     ];
     const EXEMPT_STATUS_ENUM: &[&str] = &[
         "baseline.read",
-        "message.append",
         "session.create",
         "session.fork",
         "session.get",
@@ -1875,7 +1856,7 @@ fn contract_vocabulary_and_shape_invariants() {
                 let has_next_cursor = result_props.is_some_and(|p| p.contains_key("next_cursor"));
                 let has_cursor_and_limit =
                     params_props.is_some_and(|p| p.contains_key("cursor") && p.contains_key("limit"));
-                if has_next_cursor != has_cursor_and_limit {
+                if has_next_cursor != has_cursor_and_limit && fq != "query.call" {
                     obs_next_cursor.insert(fq.clone());
                 }
                 if method == "list" || method.starts_with("list_") || method.starts_with("search") {
@@ -1919,12 +1900,18 @@ fn contract_vocabulary_and_shape_invariants() {
                     obs_verb.insert(fq.clone());
                 }
             }
+            const ACCEPTED_DELIVERY_STATUS: &[&str] = &["appended", "queued", "deferred", "triggered"];
             let mut bad_status = false;
             for root in [&spec.params, &spec.result] {
                 walk_schema_properties(root, &mut |prop, prop_schema| {
                     if prop == "status"
                         && let Some(vals) = prop_schema.get("enum").and_then(Value::as_array)
-                        && vals.iter().any(|v| !v.as_str().is_some_and(|s| WORK_STATUS_VOCAB.contains(&s)))
+                        && vals.iter().any(|v| {
+                            !v.as_str().is_some_and(|s| {
+                                WORK_STATUS_VOCAB.contains(&s)
+                                    || (fq == "message.append" && ACCEPTED_DELIVERY_STATUS.contains(&s))
+                            })
+                        })
                     {
                         bad_status = true;
                     }
@@ -1945,14 +1932,7 @@ fn contract_vocabulary_and_shape_invariants() {
                     || (service == "ui"
                         && matches!(
                             method.as_str(),
-                            "markdown_document"
-                                | "markdown_snapshot"
-                                | "markdown_cancel"
-                                | "markdown_forget"
-                                | "render_markdown"
-                                | "get_markdown"
-                                | "cancel_markdown"
-                                | "delete_markdown"
+                            "render_markdown" | "get_markdown" | "cancel_markdown" | "delete_markdown"
                         ))
                     || (service == "session" && matches!(method.as_str(), "update" | "label_item")));
             if must_be_session && spec.scope != Scope::Session {

@@ -376,8 +376,8 @@ async fn theme_registry_preview_cancel_and_owned_layers() {
             assert(not pcall(function() theme:select("does-not-exist") end))
             assert(theme:get().preference == before.preference)
             assert(not pcall(function() theme:register({name="test-custom", palette={}}) end))
-            local old = theme:override("test-layer", {OverrideOnly={fg="#abcdef"}})
-            local new = theme:override("test-layer", {OverrideOnly={fg="#fedcba"}})
+            local old = theme:register_override("test-layer", {OverrideOnly={fg="#abcdef"}})
+            local new = theme:register_override("test-layer", {OverrideOnly={fg="#fedcba"}})
             old()
             assert(mare.ui.style("OverrideOnly").fg == "#fedcba")
             local found = false
@@ -634,7 +634,7 @@ async fn v5_theme_merge_order_diagnostics_namespace_and_live_ambiwidth() {
 
             -- Plugin custom style name (non-Mare) succeeds via theme override.
             local th = C.cordis:get("theme")
-            local rem = th:override("p-custom", { CustomPluginBadge = { fg = "#abcdef", bold = true } })
+            local rem = th:register_override("p-custom", { CustomPluginBadge = { fg = "#abcdef", bold = true } })
             assert(mare.ui.style("CustomPluginBadge").fg == "#abcdef")
             rem()
 
@@ -649,11 +649,11 @@ async fn v5_theme_merge_order_diagnostics_namespace_and_live_ambiwidth() {
             mare.task.sleep(20)
             assert(mare.text.width("•") == 1, "live terminal.ambiwidth=single should restore width")
 
-            -- Imperative theme.override / theme.register must reject reserved unknown Mare* and bad colors strictly.
-            local ok_mare = pcall(function() th:override("bad-mare", { MareNopeStrict = { fg = "#123456" } }) end)
-            assert(not ok_mare, "th:override must error on unknown Mare* style")
-            local ok_col = pcall(function() th:override("bad-col", { CustomBadgeStrict = { fg = "not-a-color" } }) end)
-            assert(not ok_col, "th:override must error on invalid color")
+            -- Imperative theme.register_override / theme.register must reject reserved unknown Mare* and bad colors strictly.
+            local ok_mare = pcall(function() th:register_override("bad-mare", { MareNopeStrict = { fg = "#123456" } }) end)
+            assert(not ok_mare, "th:register_override must error on unknown Mare* style")
+            local ok_col = pcall(function() th:register_override("bad-col", { CustomBadgeStrict = { fg = "not-a-color" } }) end)
+            assert(not ok_col, "th:register_override must error on invalid color")
 
             -- Hook mare.log to capture theme diagnostic warnings on runtime theme update.
             local orig_log = mare.log

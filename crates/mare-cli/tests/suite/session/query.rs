@@ -318,6 +318,28 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert!(page2["result"]["cursor"].is_null(), "{page2}");
     assert!(p1_hits[0]["position"]["text_offset"].is_u64(), "{page1}");
 
+    // The query provider adapts the store's cursor to the public next_cursor in both directions.
+    let query_page1 = c.call(
+        "query.call",
+        json!({ "operation": "session.events", "arguments": {
+            "session_id": "rpc-child", "query": "paginated needle", "event_filters": { "surfaces": ["current"] }
+        } }),
+        |_| json!(null),
+    );
+    assert_eq!(query_page1["result"]["hits"].as_array().unwrap().len(), 20, "{query_page1}");
+    assert!(query_page1["result"].get("cursor").is_none(), "{query_page1}");
+    let query_cursor = query_page1["result"]["next_cursor"].as_str().unwrap().to_owned();
+    let query_page2 = c.call(
+        "query.call",
+        json!({ "operation": "session.events", "arguments": {
+            "session_id": "rpc-child", "query": "paginated needle",
+            "event_filters": { "surfaces": ["current"] }, "cursor": query_cursor
+        } }),
+        |_| json!(null),
+    );
+    assert_eq!(query_page2["result"]["hits"].as_array().unwrap().len(), 5, "{query_page2}");
+    assert!(query_page2["result"].get("next_cursor").is_none(), "{query_page2}");
+
     // 5. Large event (>64 KiB) fails inline and succeeds chunked.
     let large_search =
         c.call("session.search_items", json!({ "session_id": "rpc-child", "query": "oversize marker" }), |_| {
@@ -545,7 +567,33 @@ fn query_contract_validates_params_wraps_providers_and_preserves_error_codes() {
     let home = dir.path().join("home");
     let work = dir.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
-    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::create_dir_all(home.join("config/plugins/query-cursor-probe")).unwrap();
+    std::fs::write(
+        home.join("config/plugins/query-cursor-probe/init.lua"),
+        r#"
+return {
+	name = "query-cursor-probe",
+	inject = { "query" },
+	apply = function(ctx)
+		ctx.query:register("cursor-probe", {
+			source = { capability = "in-process" },
+			operations = {
+				["probe.page"] = function(req)
+					if req.cursor == "p2" then
+						return { data = { "two" } }
+					end
+					return { data = { "one" }, next_cursor = "p2" }
+				end,
+				["probe.retired_page"] = function()
+					return { data = { "old" }, cursor = "legacy" }
+				end,
+			},
+		})
+	end,
+}
+"#,
+    )
+    .unwrap();
     std::fs::write(home.join("config/init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
     let script = dir.path().join("faux.json");
     std::fs::write(&script, "[]").unwrap();
@@ -578,6 +626,18 @@ fn query_contract_validates_params_wraps_providers_and_preserves_error_codes() {
         |_| json!(null),
     );
     assert_eq!(stale_cursor["error"]["data"]["code"], json!("query.stale_cursor"), "{stale_cursor}");
+
+    let p1 = c.call("query.call", json!({ "operation": "probe.page", "arguments": {} }), |_| json!(null));
+    assert!(p1["result"].get("cursor").is_none(), "query.call must return next_cursor, not cursor: {p1}");
+    let next_cursor = p1["result"]["next_cursor"].as_str().unwrap_or_else(|| panic!("{p1}")).to_string();
+    let p2 = c.call("query.call", json!({ "operation": "probe.page", "arguments": { "cursor": next_cursor } }), |_| {
+        json!(null)
+    });
+    assert_eq!(p2["result"]["data"], json!(["two"]), "{p2}");
+    assert!(p2["result"].get("next_cursor").is_none(), "{p2}");
+
+    let retired = c.call("query.call", json!({ "operation": "probe.retired_page", "arguments": {} }), |_| json!(null));
+    assert_eq!(retired["error"]["data"]["code"], "invalid_result", "{retired}");
 
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();

@@ -174,7 +174,7 @@
 ---@class mare.Status
 ---@field state "idle"|"working"|"blocked"
 ---@field message string what it is doing ("bash: cargo test") or waiting for ("waiting: …")
----@field session {id?:string,path?:string,resume?:string[]} resume = {"mare", "-r", id}
+---@field session {path?:string,resume?:string[],session_id?:string} resume = {"mare", "-r", id}
 ---@field cwd string
 ---@field model? string
 ---@field pid integer

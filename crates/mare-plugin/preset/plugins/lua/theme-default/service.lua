@@ -589,24 +589,24 @@ return function(ctx, cfg, defaults)
 		end, "theme " .. d.name)
 		return remove
 	end
-	function service.override(_, caller, id, value)
-		valid_name(id)
+	function service.register_override(_, caller, layer_id, value)
+		valid_name(layer_id)
 		local owner = caller_id(caller) or caller
-		local old = layers[id]
+		local old = layers[layer_id]
 		assert(not old or old.owner == owner, "override owned by another caller")
 		seq = seq + 1
 		local layer = { owner = owner, seq = seq, styles = sanitize_styles(value, "theme override", false, true) }
-		layers[id] = layer
+		layers[layer_id] = layer
 		apply()
 		local function remove()
-			if layers[id] == layer then
-				layers[id] = nil
+			if layers[layer_id] == layer then
+				layers[layer_id] = nil
 				apply()
 			end
 		end
 		caller:effect(function()
 			return remove
-		end, "theme override " .. id)
+		end, "theme override " .. layer_id)
 		return remove
 	end
 	ctx:effect(function()

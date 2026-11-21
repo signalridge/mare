@@ -11,18 +11,18 @@ local M = {}
 ---@return mare.WebFetchResult
 function M:fetch(url, opts) end
 
---- Registered web backends of `kind` sorted by id, each marked `selected` when active.
+--- Registered web backends of `kind` sorted by provider_id, each marked `selected` when active.
 ---@param kind "search"|"fetch"
----@return {data: {available: boolean, id: string, selected: boolean, unconfined: boolean}[], next_cursor?: string, reason?: string}
+---@return {data: {available: boolean, provider_id: string, selected: boolean, unconfined: boolean}[], reason?: string}
 function M:list_providers(kind) end
 
 --- Register a fetch backend owned by the caller; removed on release or disconnect.
----@param opts {id: string, unconfined?: boolean, available?: (fun(model?: table): boolean), fetch?: (fun(request: table, ctx?: mare.WebCallContext): mare.WebFetchResult)}
+---@param opts {provider_id: string, unconfined?: boolean, available?: (fun(model?: table): boolean), fetch?: (fun(request: table, ctx?: mare.WebCallContext): mare.WebFetchResult)}
 ---@return fun() dispose releases this registration
 function M:register_fetch(opts) end
 
 --- Register a search backend owned by the caller; removed on release or disconnect.
----@param opts {id: string, unconfined?: boolean, available?: (fun(model?: table): boolean), search?: (fun(request: table, ctx?: mare.WebCallContext): mare.WebSearchResult)}
+---@param opts {provider_id: string, unconfined?: boolean, available?: (fun(model?: table): boolean), search?: (fun(request: table, ctx?: mare.WebCallContext): mare.WebSearchResult)}
 ---@return fun() dispose releases this registration
 function M:register_search(opts) end
 

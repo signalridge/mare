@@ -121,7 +121,7 @@ return {
 				if side.turn_cancel then
 					side.turn_cancel:cancel()
 				end
-				drain_pending_queue(side, "aborted")
+				drain_pending_queue(side, "cancelled")
 				ctx.bus:emit("conversation/closed", { id = side.id, session_id = side.owner })
 			end
 			hide()
@@ -354,7 +354,7 @@ return {
 					render(side)
 				end
 				if res.error ~= nil or side.cancel:is_cancelled() then
-					local reason = (res.error == "aborted" or side.cancel:is_cancelled()) and "aborted"
+					local reason = (res.error == "cancelled" or side.cancel:is_cancelled()) and "cancelled"
 						or ("previous side turn failed: " .. tostring(res.error))
 					drain_pending_queue(side, reason)
 					break
@@ -391,7 +391,7 @@ return {
 			end
 			local res = rx:recv()
 			if not res then
-				return { error = "aborted", turn_id = turn_id, side_id = side.id }
+				return { error = "cancelled", turn_id = turn_id, side_id = side.id }
 			end
 			return res
 		end
@@ -517,7 +517,7 @@ return {
 				end
 				ctx:spawn(function()
 					local r = service.send(service, ctx, trimmed, { images = ev.images })
-					if type(r) == "table" and r.error and r.error ~= "aborted" then
+					if type(r) == "table" and r.error and r.error ~= "cancelled" then
 						notify_ui("Side conversation: " .. tostring(r.error), "warning")
 					end
 				end)
@@ -575,7 +575,7 @@ return {
 			if trimmed ~= "" then
 				ctx:spawn(function()
 					local r = service.send(service, ctx, trimmed)
-					if type(r) == "table" and r.error and r.error ~= "aborted" then
+					if type(r) == "table" and r.error and r.error ~= "cancelled" then
 						notify_ui("Side conversation: " .. tostring(r.error), "warning")
 					end
 				end)

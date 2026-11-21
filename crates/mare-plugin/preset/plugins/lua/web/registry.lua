@@ -84,11 +84,11 @@ return function(ctx, cfg, svc)
 	local function register(kind, caller, backend)
 		if
 			type(backend) ~= "table"
-			or type(backend.id) ~= "string"
-			or not backend.id:match("^[%w_.-]+$")
-			or #backend.id > 64
+			or type(backend.provider_id) ~= "string"
+			or not backend.provider_id:match("^[%w_.-]+$")
+			or #backend.provider_id > 64
 		then
-			lib.fail("invalid_arguments", "web backend requires a valid id")
+			lib.fail("invalid_arguments", "web backend requires a valid provider_id")
 		end
 		if type(backend[kind]) ~= "function" then
 			lib.fail("invalid_arguments", "web backend requires " .. kind)
@@ -127,11 +127,11 @@ return function(ctx, cfg, svc)
 			end
 		end
 		local entries = registry(kind)
-		if entries[backend.id] then
-			lib.fail("invalid_arguments", "WEB_DUPLICATE_PROVIDER: " .. backend.id)
+		if entries[backend.provider_id] then
+			lib.fail("invalid_arguments", "WEB_DUPLICATE_PROVIDER: " .. backend.provider_id)
 		end
 		local entry = {
-			id = backend.id,
+			id = backend.provider_id,
 			available = backend.available,
 			run = run_fn,
 			active = true,
@@ -181,14 +181,14 @@ return function(ctx, cfg, svc)
 		local data = mare.json.array({})
 		for _, e in pairs(registry(kind)) do
 			data[#data + 1] = {
-				id = e.id,
+				provider_id = e.id,
 				available = available(e, model),
 				unconfined = e.unconfined,
 				selected = chosen ~= nil and chosen.id == e.id,
 			}
 		end
 		table.sort(data, function(a, b)
-			return a.id < b.id
+			return a.provider_id < b.provider_id
 		end)
 		if chosen then
 			return { data = data }

@@ -6,7 +6,7 @@ local status_snapshot = object({
 	state = { type = "string", enum = { "idle", "working", "blocked" } },
 	message = string,
 	session = object({
-		id = string,
+		session_id = string,
 		path = string,
 		resume = { type = "array", items = string },
 	}),

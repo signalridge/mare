@@ -20,7 +20,8 @@ return {
 		},
 		methods = {
 			register = {
-				doc = "Register capability operations owned by this caller; removed automatically on disposal.",
+				doc = "Register capability operations owned by this caller; removed automatically on disposal. "
+					.. "Paginated results return next_cursor; subsequent requests receive cursor.",
 				expose = "lua",
 				access = "primary",
 				registration = true,
@@ -62,7 +63,7 @@ return {
 				errors = { "stale_cursor", "provider_changed" },
 				result = {
 					type = "object",
-					properties = { provider = string, cursor = string },
+					properties = { provider = string, next_cursor = string },
 					additionalProperties = true,
 				},
 			},

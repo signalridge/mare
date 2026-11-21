@@ -240,8 +240,8 @@
 | `ctx.llm:list_providers()` | Providers and their masked login state; never a secret value. |
 | `ctx.llm:login(provider, opts)` | Run a provider's login. Without key the flow is interactive and needs a connected UI; Lua callers may pass their own say/ask/choose functions. |
 | `ctx.llm:logout(provider)` | Remove every stored credential of a provider (revoked first where possible); kept lists the environment and config sources that cannot be removed here. |
-| `ctx.llm:set_effort(effort, opts)` | Set the reasoning effort of the current model. persistence session\|global (default global) decides whether it is remembered; scope names an override scope; also_global updates the unscoped value as well. |
-| `ctx.llm:set_model(ref, opts)` | Select a model after admitting its context budget; scope session keeps the default, global (the default) also saves it. A compaction error keeps the old selection. |
+| `ctx.llm:set_effort(effort, opts)` | Set the reasoning effort of the current model. target session\|global (default global) decides whether it is remembered; scope_name names an override scope; also_global updates the unscoped value as well. |
+| `ctx.llm:set_model(ref, opts)` | Select a model after admitting its context budget; target session keeps the default, global (the default) also saves it. A compaction error keeps the old selection. |
 | `ctx.llm:reset_session_model()` | Required lifecycle fallback for a session model that cannot be restored. |
 | `ctx.llm:reset_session_effort()` | Required lifecycle fallback for a session effort that cannot be restored. |
 | `ctx.llm:cancel_side_requests(session_id)` | Optional lifecycle extension: cancel auxiliary requests belonging to a session. |
@@ -383,7 +383,7 @@
 |---|---|
 | `ctx.pkg:install(name, opts)` | Install missing declared git packages (`sync`); raises `pkg.failed` on error. |
 | `ctx.pkg:list(kind)` | Declared/installed packages, parsed `mare-pkg.toml` manifests, and resource directories. |
-| `ctx.pkg:remove(name, opts)` | Remove disabled or undeclared package checkouts (`clean`); raises `pkg.failed` on error. |
+| `ctx.pkg:uninstall(name, opts)` | Remove disabled or undeclared package checkouts (`clean`); raises `pkg.failed` on error. |
 | `ctx.pkg:update(name, opts)` | Update declared git packages to their newest allowed revision (`upgrade`); raises `pkg.failed` on error. |
 | `ctx.pkg:news()` | Show NEWS.md sections for mare / enabled extras whose version changed since last seen. |
 | `ctx.pkg:choose_extras()` | Offer the optional extras, install selected packages, and return the outcome; nil when the offer is not due (answered already, or an extras.json shows extras were chosen: recorded as chosen). |
@@ -420,7 +420,7 @@
 |---|---|
 | `ctx.query:call(operation, arguments, opts)` | Run an in-process query operation inside an ephemeral-read-only sandbox (no active outer execution context is required; an active one preserves its cwd). Lua callers may pass `cancel`, a function returning their cancel token. |
 | `ctx.query:providers()` | Registered query providers and the operations they serve, sorted by name. |
-| `ctx.query:register(name, def)` | Register capability operations owned by this caller; removed automatically on disposal. |
+| `ctx.query:register(name, def)` | Register capability operations owned by this caller; removed automatically on disposal. Paginated results return next_cursor; subsequent requests receive cursor. |
 | `ctx.query:supports(operation)` | Whether a registered in-process provider serves this operation. |
 
 ## ctx.review
@@ -551,10 +551,10 @@
 | `ctx.theme:cancel_preview()` | End the current preview. |
 | `ctx.theme:get()` | The active theme snapshot. |
 | `ctx.theme:list()` | Installed and registered themes, sorted by name. |
-| `ctx.theme:override(id, styles)` | An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement. |
 | `ctx.theme:preview(name)` | Preview a theme. Affects rendering only, never the preference; ends with its caller. |
 | `ctx.theme:register(definition)` | Register a theme owned by the caller. Duplicate or invalid definitions fail without changing state; releasing the registration removes only it, and releasing the selected theme restores auto. |
-| `ctx.theme:select(name, opts)` | Validate, optionally save atomically, then publish the selection. save defaults to false (process only); init.lua still wins on the next start. |
+| `ctx.theme:register_override(layer_id, styles)` | An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement. |
+| `ctx.theme:select(theme, opts)` | Validate, optionally save atomically, then publish the selection. save defaults to false (process only); init.lua still wins on the next start. |
 | `ctx.theme:inspect()` | Builtin, dynamic, inactive and override-only tokens. |
 
 ## ctx.tools
@@ -642,13 +642,13 @@
 | `ctx.ui:completion_register(spec)` | Register a completion source for `/` commands, `@` mentions, or custom triggers; withdrawn on dispose. |
 | `ctx.ui:questions(t)` |  |
 | `ctx.ui:handler(kind, name, opts, fn)` | An ordered handler of `input/submit` ("submit") or `key/interrupt` ("interrupt"): run in ascending `order` (ties in registration order) before ui's own routing; the first returning true handles the event (§14 ordered chains). Withdrawn with the caller. |
+| `ctx.ui:cancel_markdown(document_id)` | Cancel outstanding presenter work for a Markdown document and fall back to source. |
+| `ctx.ui:delete_markdown(document_id)` | Remove a caller-owned Markdown document and cancel its pending work. |
+| `ctx.ui:get_markdown(document_id)` | Latest rendered snapshot for a caller-owned Markdown document. |
 | `ctx.ui:list_markdown_presenters()` | Active fenced-code presenter registrations, sorted by language. |
-| `ctx.ui:markdown_cancel(id)` | Cancel outstanding presenter work for a Markdown document and fall back to source. |
-| `ctx.ui:markdown_document(id, source, opts)` | Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters. |
-| `ctx.ui:markdown_forget(id)` | Remove a caller-owned Markdown document and cancel its pending work. |
-| `ctx.ui:markdown_snapshot(id)` | Latest rendered snapshot for a caller-owned Markdown document. |
 | `ctx.ui:register_entry_renderer(kind, opts)` | Register a display-only custom entry renderer owned by the caller. |
 | `ctx.ui:register_markdown_transform(opts)` | Register a Markdown transformer for selected message surfaces, owned by the caller. |
+| `ctx.ui:render_markdown(document_id, source, opts)` | Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters. |
 | `ctx.ui:transform_markdown(text, opts)` | Run registered Markdown transformers for a message surface. |
 | `ctx.ui:artifact_image(artifact, opts)` | Bind a saved output image to the current session generation. Locator/digest/dimensions remain in history; reads use the same output service, with authorization and digest check. |
 
@@ -673,7 +673,7 @@
 | | |
 |---|---|
 | `ctx.web:fetch(url, opts)` | Fetch a URL using the currently selected fetch backend under active sandbox limits. |
-| `ctx.web:list_providers(kind)` | Registered web backends of `kind` sorted by id, each marked `selected` when active. |
+| `ctx.web:list_providers(kind)` | Registered web backends of `kind` sorted by provider_id, each marked `selected` when active. |
 | `ctx.web:register_fetch(opts)` | Register a fetch backend owned by the caller; removed on release or disconnect. |
 | `ctx.web:register_search(opts)` | Register a search backend owned by the caller; removed on release or disconnect. |
 | `ctx.web:search(queries, opts)` | Search the web using the currently selected search backend under active sandbox limits. |
@@ -963,7 +963,7 @@
 | `mare.pkg.run(action, name, opts)` |  |
 | `mare.pkg.install(name, opts)` | Install missing declared packages (`sync`). |
 | `mare.pkg.update(name, opts)` | Update declared packages to their newest allowed revision (`upgrade`). |
-| `mare.pkg.remove(name, opts)` | Remove disabled or undeclared package checkouts (`clean`). |
+| `mare.pkg.uninstall(name, opts)` | Remove disabled or undeclared package checkouts (`clean`). |
 | `mare.pkg.manifest(name)` | Read `mare-pkg.toml` for an installed, enabled package. |
 | `mare.pkg.extras()` | The extras catalog with `enabled` / `recommended` for this project (LazyVim extras). |
 | `mare.pkg.doctor()` | `mare doctor` checks: git and its version, the lock, plugin names defined twice. |

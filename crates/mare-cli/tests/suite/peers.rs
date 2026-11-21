@@ -1912,10 +1912,10 @@ fn peer_ui_allow_permits_readonly_and_refuses_mutating_and_lua_only_methods() {
     let info = s.primary.call("peer.info", json!({}), |_| json!(null));
     let _ = info;
     for (method, params) in [
-        ("ui.markdown_document", json!({ "session_id": "s", "id": "d", "source": "x" })),
-        ("ui.markdown_snapshot", json!({ "session_id": "s", "id": "d" })),
-        ("ui.markdown_cancel", json!({ "session_id": "s", "id": "d" })),
-        ("ui.markdown_forget", json!({ "session_id": "s", "id": "d" })),
+        ("ui.render_markdown", json!({ "session_id": "s", "document_id": "d", "source": "x" })),
+        ("ui.get_markdown", json!({ "session_id": "s", "document_id": "d" })),
+        ("ui.cancel_markdown", json!({ "session_id": "s", "document_id": "d" })),
+        ("ui.delete_markdown", json!({ "session_id": "s", "document_id": "d" })),
     ] {
         let resp = peer.call(method, params, |_| json!(null));
         assert_eq!(resp["error"]["data"]["code"], "denied", "primary-only {method} must be denied: {resp}");
