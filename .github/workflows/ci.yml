@@ -21,16 +21,44 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
+      - name: Check nextest and Python
+        run: |
+          python --version
+          cargo nextest show-config version
+      - name: Create a private test parent (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          python -c 'import os,tempfile; p=tempfile.mkdtemp(prefix="mare-tests-",dir=os.environ["RUNNER_TEMP"]); open(os.environ["GITHUB_ENV"],"a").write("MARE_TMPDIR="+p+"\n")'
+      - name: Create a private test parent (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP ("mare-tests-" + [guid]::NewGuid().ToString("N"))
+          $null = New-Item -ItemType Directory -Path $path
+          $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+          $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+          $acl.SetAccessRuleProtection($true, $false)
+          $acl.SetOwner($user)
+          foreach ($sid in @($user, [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'), [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) {
+            $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+            $null = $acl.AddAccessRule($rule)
+          }
+          Set-Acl -Path $path -AclObject $acl
+          "MARE_TMPDIR=$path" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - run: cargo fmt --check
       # every library runs its unit tests and doctests (no test = false / doctest = false in a [lib])
       - run: sh scripts/check_test_flags.sh
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: python scripts/test_nextest_test_home.py
       # one process per test (MARE_HOME is process-wide); profile in .config/nextest.toml
       - run: cargo nextest run --workspace --profile gate
-      # nextest doesn't run doctests
-      - run: cargo test --workspace --doc
+      - run: python scripts/nextest_test_home.py --doc
       # the restricted-token + ACL sandbox (default tier) only means something on real Windows:
       # writes inside the workspace / private temp succeed, outside fail, PowerShell pipelines work
       - name: Windows sandbox (default tier)
@@ -42,6 +70,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/windows_sandbox_ci.ps1
+      - name: Remove the private test parent
+        if: always()
+        shell: bash
+        run: |
+          python -c 'import os,pathlib,shutil,stat,sys; p=pathlib.Path(os.environ.get("MARE_TMPDIR") or sys.exit(0)); parent=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(); s=p.lstat(); assert p.parent.resolve()==parent and p.name.startswith("mare-tests-") and not stat.S_ISLNK(s.st_mode) and not (getattr(s,"st_file_attributes",0)&0x400); shutil.rmtree(p)'
 
   deny:
     name: cargo-deny

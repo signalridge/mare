@@ -27,13 +27,11 @@ lint:
     sh scripts/check_test_flags.sh
     sh scripts/check_no_js_in_tests.sh
 
-# nextest when installed (a process per test, parallel); plain cargo test otherwise. The fallback
-# passes libtest --show-output: a security test that lacks a capability passes and prints
-# SKIPPED[capability=…], which libtest's capture would hide (WEB-A-c).
+# Nextest is required so each test is started by the isolated-home wrapper.
 test *args:
-    if command -v cargo-nextest >/dev/null; then cargo nextest run --workspace {{args}}; else echo "cargo-nextest is not installed: plain cargo test, passing tests' output shown so security-test skips (SKIPPED[capability=…]) stay visible" >&2; cargo test --workspace {{args}} -- --show-output; fi
-    # nextest doesn't run doctests
-    cargo test --workspace --doc
+    if ! command -v cargo-nextest >/dev/null; then echo "cargo-nextest 0.9.138 or newer is required" >&2; exit 1; fi
+    cargo nextest run --workspace {{args}}
+    python3 scripts/nextest_test_home.py --doc
 
 check: lint test
 

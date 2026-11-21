@@ -560,6 +560,13 @@ mod tests {
     use super::join_prompt_args;
 
     #[test]
+    fn unit_process_uses_nextest_private_home() {
+        let home = std::path::PathBuf::from(std::env::var_os("MARE_HOME").expect("private MARE_HOME"));
+        assert_eq!(std::env::var("MARE_NEXTEST_HOME_DEPTH").as_deref(), Ok("1"));
+        assert!(mare_shared::paths::host_token_file().starts_with(home));
+    }
+
+    #[test]
     fn join_prompt_args_preserves_inline_mentions_and_quotes_real_space_paths() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(join_prompt_args(&["@a.txt summarize it".into()], dir.path()), "@a.txt summarize it");

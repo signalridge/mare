@@ -548,7 +548,7 @@ if should_run "baseline triage"; then
 	grep -A 1000 '^## baseline triage' "$work/last" >"$work/triage" || :
 fi
 rm -f "$gate_junit"
-step "doctests" cargo test --workspace --doc
+step "doctests" python3 scripts/nextest_test_home.py --doc
 if should_run "doctests"; then
 	# read now: every later step overwrites $work/last
 	doc_line=$(sum_results)

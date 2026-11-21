@@ -1,10 +1,29 @@
-# cargo-nextest (Codex-style): every test in its own process, so tests that set MARE_HOME and
-# other process-wide variables never race. `just test` / CI use it; plain `cargo test` still works
-# (crates/mare-cli/tests/common serializes env-dependent tests with a lock).
+# Every list and run process receives its own private HOME/MARE_HOME before test code starts.
+# Any new wrapper must compose this isolation instead of replacing it: only the first match wins.
+nextest-version = { required = "0.9.138" }
+experimental = ["wrapper-scripts"]
+
+[scripts.wrapper.mare-home-unix]
+command = ['python3', '-c', 'import os,runpy; runpy.run_path(os.path.join(os.environ["NEXTEST_WORKSPACE_ROOT"],"scripts","nextest_test_home.py"), run_name="__main__")']
+target-runner = 'within-wrapper'
+
+[scripts.wrapper.mare-home-windows]
+command = ['python', '-c', 'import os,runpy; runpy.run_path(os.path.join(os.environ["NEXTEST_WORKSPACE_ROOT"],"scripts","nextest_test_home.py"), run_name="__main__")']
+target-runner = 'within-wrapper'
 
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 3 }
 leak-timeout = { period = "2s", result = "fail" }
+
+[[profile.default.scripts]]
+platform = { host = 'cfg(unix)' }
+list-wrapper = 'mare-home-unix'
+run-wrapper = 'mare-home-unix'
+
+[[profile.default.scripts]]
+platform = { host = 'cfg(windows)' }
+list-wrapper = 'mare-home-windows'
+run-wrapper = 'mare-home-windows'
 
 [[profile.default.overrides]]
 filter = "package(mare-binding) and (test(/ossandbox::s8_tests::/) or test(/http_serve::sec_tests::/))"
@@ -23,6 +42,16 @@ fail-fast = false
 # the final summary lists every test that passed only after a retry ("FLAKY n/m"), and
 # flaky-result = "fail" ensures a retried test fails the gate run.
 final-status-level = "flaky"
+
+[[profile.gate.scripts]]
+platform = { host = 'cfg(unix)' }
+list-wrapper = 'mare-home-unix'
+run-wrapper = 'mare-home-unix'
+
+[[profile.gate.scripts]]
+platform = { host = 'cfg(windows)' }
+list-wrapper = 'mare-home-windows'
+run-wrapper = 'mare-home-windows'
 
 [[profile.gate.overrides]]
 filter = "package(mare-binding) and (test(/ossandbox::s8_tests::/) or test(/http_serve::sec_tests::/))"
@@ -52,3 +81,13 @@ slow-timeout = { period = "120s", terminate-after = 8 }
 test-threads = 3
 failure-output = "immediate-final"
 fail-fast = false
+
+[[profile.live.scripts]]
+platform = { host = 'cfg(unix)' }
+list-wrapper = 'mare-home-unix'
+run-wrapper = 'mare-home-unix'
+
+[[profile.live.scripts]]
+platform = { host = 'cfg(windows)' }
+list-wrapper = 'mare-home-windows'
+run-wrapper = 'mare-home-windows'

@@ -103,6 +103,16 @@ category = "check"
 max_lines = 307
 
 [[file]]
+path = "scripts/nextest_test_home.py"
+category = "check"
+max_lines = 665
+
+[[file]]
+path = "scripts/test_nextest_test_home.py"
+category = "check"
+max_lines = 474
+
+[[file]]
 path = "scripts/test_accept.py"
 category = "check"
 max_lines = 3027

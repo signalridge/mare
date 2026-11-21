@@ -937,6 +937,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unit_process_restores_nextest_home_after_homeguard() {
+        let home = std::env::var_os("MARE_HOME").expect("private MARE_HOME");
+        assert_eq!(std::env::var("MARE_NEXTEST_HOME_DEPTH").as_deref(), Ok("1"));
+        {
+            let inner = HomeGuard::enter();
+            assert_ne!(inner.path(), std::path::Path::new(&home));
+        }
+        assert_eq!(std::env::var_os("MARE_HOME"), Some(home));
+    }
+
     #[tokio::test]
     async fn create_keeps_multiple_sessions_loaded_and_isolated() {
         tokio::task::LocalSet::new()
