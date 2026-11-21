@@ -37,7 +37,6 @@ return function(D)
 			end,
 		})
 		local result = table.pack(pcall(run, copy))
-		side_calls[entry] = nil
 		if not result[1] then
 			error(result[2], 0)
 		end
