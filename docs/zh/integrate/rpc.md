@@ -102,13 +102,13 @@ proc.wait()
 | `callbackTimeoutMs` | 普通回调的期限（毫秒）。默认 30000，钳制到 `1..=3600000`。 |
 | `approvalTimeoutMs` | 人工审批的期限。没有它时，审批会无期限地等待。 |
 
-结果包含版本、`server`（`{name, version}`）、`capabilities`，以及进程启动时打开的 `session`（若有）：
+结果包含版本、`server`（`{name, version}`）、`capabilities`，以及进程启动时打开的 `session_id`（若有）：
 
 | 字段 | 含义 |
 |---|---|
 | `methods` | 此连接可以调用的宿主到 mare 的方法。 |
 | `callbacks` | 你声明的能力中处于活动状态的子集。在对等连接上，`ui`、`approvals` 和 `elicitation` 为 `false`。 |
-| `session` | 可选的启动会话描述（`id`、`session_epoch`、`path`、`name`、`leaf`）。调用会话作用域方法时请将该 `id` 作为 `session_id` 传入。 |
+| `session_id` | 可选的启动会话 id。调用会话作用域方法时请将该值作为 `session_id` 传入。 |
 
 次版本会添加可选的字段、方法和事件。删除或重命名内容会提升主版本。`3.0` 不保留 `2.x` 兼容层（见 [2.x → 3.0 迁移说明](#2x--30-迁移说明)）。
 
@@ -153,7 +153,7 @@ proc.wait()
 
 ### 钩子
 
-`hooks.subscribe {event, priority?, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` 需要 `capabilities.callbacks: true`，并返回 `{registration_id}`（通过 `registrations.release` 释放）。`prepend: true`（或 `priority > 0`）让监听器排在先前注册的监听器之前。`agent/queue` 和 `status/changed` 使用 `emit`；`request/prepare` 使用 `serial`；`request/build`、`tool/result` 和 `tool/rewrite` 使用 `waterfall`。`request/ready`、`tool/before`、`tool/approval` 和 `net/approval` 等决策点使用 `policy`。所有模式均通过 `callback.call`（`callback: "handle"`，`arguments: {event, mode, args}`）投递。
+`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` 需要 `capabilities.callbacks: true`，并返回 `{registration_id}`（通过 `registrations.release` 释放）。`prepend: true` 让监听器排在先前注册的监听器之前。`agent/queue` 和 `status/changed` 使用 `emit`；`request/prepare` 使用 `serial`；`request/build`、`tool/result` 和 `tool/rewrite` 使用 `waterfall`。`request/ready`、`tool/before`、`tool/approval` 和 `net/approval` 等决策点使用 `policy`。所有模式均通过 `callback.call`（`callback: "handle"`，`arguments: {event, mode, args}`）投递。
 
 ## 来自 mare 的回调
 

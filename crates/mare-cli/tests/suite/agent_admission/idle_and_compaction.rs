@@ -169,7 +169,7 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
     let epoch = sub["result"]["session_epoch"].as_str().expect("events.subscribe returns session_epoch");
     let stale = rpc.call_raw(
         "prompt.try",
-        json!({"text":"old","sessionId":owner["session_id"],"expected_epoch":"old"}),
+        json!({"text":"old","session_id":owner["session_id"],"expected_epoch":"old"}),
         |_| json!(null),
     );
     assert_eq!(stale["result"]["status"], "stale");
@@ -177,7 +177,7 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
         "prompt.try",
         json!({
             "text": "bad opt",
-            "sessionId": owner["session_id"],
+            "session_id": owner["session_id"],
             "expected_epoch": epoch,
             "options": { "turnId": "forged" }
         }),
@@ -186,7 +186,7 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
     assert_eq!(invalid_opt["error"]["code"], -32602, "{invalid_opt}");
     let params = json!({
         "text": "start",
-        "sessionId": owner["session_id"],
+        "session_id": owner["session_id"],
         "expected_epoch": epoch,
         "options": { "source": "rpc-test", "system": "be brief" }
     });
@@ -622,7 +622,7 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     );
     let id = rpc.request(
         "prompt.try",
-        json!({ "text": "during compact", "sessionId": owner["session_id"], "expected_epoch": epoch }),
+        json!({ "text": "during compact", "session_id": owner["session_id"], "expected_epoch": epoch }),
     );
     let try_during_compact = inbox.reply(&mut lines, id);
     assert_eq!(

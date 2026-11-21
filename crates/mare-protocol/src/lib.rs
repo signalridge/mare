@@ -503,7 +503,7 @@ pub enum RegistrationScopeKind {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionTargetParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }
 
@@ -539,7 +539,7 @@ pub struct WorkspaceSetTrustParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub text: String,
     #[serde(default)]
@@ -583,7 +583,7 @@ pub struct PromptResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueInputParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub text: String,
     #[serde(default)]
@@ -604,7 +604,7 @@ pub struct EmptyParams {}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default)]
     pub instructions: Option<String>,
@@ -614,7 +614,7 @@ pub struct CompactParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AbortParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// Idempotency key: a repeated `abort` with the same `requestId` in the same session
     /// returns the original cancelled inputs without cancelling a newer turn or clearing
@@ -980,7 +980,7 @@ pub struct UiSelectCloseParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSelectHighlightParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub select_id: String,
     /// 0-based item index

@@ -266,7 +266,7 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
                         "jsonrpc":"2.0",
                         "id":id,
                         "method":"hooks.subscribe",
-                        "params":{"event":event,"priority":10000,"callbacks":["handle"]}
+                        "params":{"event":event,"prepend":true,"callbacks":["handle"]}
                     }),
                 )
                 .await;
@@ -379,7 +379,7 @@ async fn revoked_hooks_capability_fails_real_tool_result_path() {
                     "jsonrpc":"2.0",
                     "id":2,
                     "method":"hooks.subscribe",
-                    "params":{"event":"tool/result","priority":10000,"callbacks":["handle"]}
+                    "params":{"event":"tool/result","prepend":true,"callbacks":["handle"]}
                 }),
             )
             .await;
@@ -515,7 +515,7 @@ async fn remote_tool_result_hook_projects_run_cancel_token_on_defer_tool_call() 
                     "jsonrpc":"2.0",
                     "id":2,
                     "method":"hooks.subscribe",
-                    "params":{"event":"tool/result","priority":10000,"callbacks":["handle"]}
+                    "params":{"event":"tool/result","prepend":true,"callbacks":["handle"]}
                 }),
             )
             .await;
@@ -610,7 +610,7 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
                     "jsonrpc":"2.0",
                     "id":2,
                     "method":"hooks.subscribe",
-                    "params":{"event":"request/build","priority":10000,"callbacks":["handle"]}
+                    "params":{"event":"request/build","prepend":true,"callbacks":["handle"]}
                 }),
             )
             .await;
@@ -806,7 +806,7 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
                     "jsonrpc":"2.0",
                     "id":2,
                     "method":"hooks.subscribe",
-                    "params":{"event":"tool/rewrite","priority":10000,"callbacks":["handle"]}
+                    "params":{"event":"tool/rewrite","prepend":true,"callbacks":["handle"]}
                 }),
             )
             .await;
@@ -886,7 +886,7 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
                     "jsonrpc":"2.0",
                     "id":4,
                     "method":"hooks.subscribe",
-                    "params":{"event":"tool/rewrite","priority":10000,"callbacks":["handle"]}
+                    "params":{"event":"tool/rewrite","prepend":true,"callbacks":["handle"]}
                 }),
             )
             .await;

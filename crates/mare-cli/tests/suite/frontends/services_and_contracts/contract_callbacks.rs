@@ -832,13 +832,12 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     }
 
     // Subscribe to emit (`status/changed`) and waterfall (`request/build`), check callback.call delivery.
-    let status_reg = client.call(
-        "hooks.subscribe",
-        json!({ "event": "status/changed", "priority": 10, "callbacks": ["handle"] }),
-    )["registration_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let status_reg =
+        client.call("hooks.subscribe", json!({ "event": "status/changed", "prepend": true, "callbacks": ["handle"] }))
+            ["registration_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
     let build_reg =
         client
             .call("hooks.subscribe", json!({ "event": "request/build", "timeout_ms": 5000, "callbacks": ["handle"] }))

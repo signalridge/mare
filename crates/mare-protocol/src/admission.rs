@@ -9,9 +9,9 @@ use crate::Attachment;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TryPromptParams {
     pub text: String,
-    #[serde(alias = "session_id")]
+    #[serde(rename = "session_id")]
     pub session_id: String,
-    #[serde(default, rename = "expected_epoch", alias = "expectedEpoch", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "expected_epoch", skip_serializing_if = "Option::is_none")]
     pub expected_epoch: Option<String>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,

@@ -28,11 +28,8 @@ async fn open_test_conn(
     rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
     let (init, _) = read_reply_and_pre(&mut cr, 1).await;
     assert!(init.get("error").is_none(), "{init}");
-    let sid = init["result"]["session_id"]
-        .as_str()
-        .or_else(|| init["result"]["sessionId"].as_str())
-        .unwrap_or_else(|| panic!("missing session id in {init}"))
-        .to_string();
+    let sid =
+        init["result"]["session_id"].as_str().unwrap_or_else(|| panic!("missing session id in {init}")).to_string();
     (cr, cw, server_task, sid)
 }
 
@@ -297,7 +294,6 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
             let (init2, _) = read_reply_and_pre(&mut cr2, 1).await;
             let session_id = init2["result"]["session_id"]
                 .as_str()
-                .or_else(|| init2["result"]["sessionId"].as_str())
                 .unwrap_or_else(|| panic!("missing session id in {init2}"))
                 .to_string();
             rpc_send(

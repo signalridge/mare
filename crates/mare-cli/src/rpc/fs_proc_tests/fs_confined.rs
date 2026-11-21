@@ -104,6 +104,11 @@ async fn fs_confined_explicit_deny_read_requires_partial_acceptance() {
             set_lua_sandbox(&host, r#"{ level = "workspace-write", deny_read = { "secret.txt" } }"#);
             let strict = call_rpc(&mut cw, &mut cr, 1, "fs.read", json!({"path": "public.txt"})).await;
             assert_eq!(strict["error"]["data"]["code"], "denied", "strict policy must fail closed: {strict}");
+            let strict_watch = call_rpc(&mut cw, &mut cr, 10, "fs.watch", json!({"path": "."})).await;
+            assert_eq!(
+                strict_watch["error"]["data"]["code"], "denied",
+                "confined fs.watch must fail closed under strict policy: {strict_watch}"
+            );
             assert!(
                 strict["error"]["message"].as_str().is_some_and(|m| m.contains("SANDBOX_INSUFFICIENT")),
                 "strict policy must report the missing capability: {strict}"

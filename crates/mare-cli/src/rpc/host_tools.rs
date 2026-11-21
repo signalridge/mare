@@ -100,8 +100,7 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, reg_id: String, t: proto::Too
                 .and_then(|t| t.get::<Option<String>>("cwd").ok().flatten())
                 .filter(|s| !s.is_empty())
                 .or_else(|| Some(conn.host.cwd.to_string_lossy().into_owned()));
-            let session_id = super::services::open_session(&conn).await.map(|(sid, _)| sid);
-            let turn_id = conn.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
+            let (session_id, turn_id) = super::services::callback_context(&conn).await;
             let params = serde_json::to_value(proto::CallbackCallParams {
                 registration_id: reg_id,
                 callback: "execute".into(),

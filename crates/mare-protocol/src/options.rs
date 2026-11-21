@@ -10,7 +10,7 @@ use serde_json::Value;
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionsGetParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// option names or dotted paths (default: all)
     #[serde(default)]
@@ -23,7 +23,7 @@ pub struct OptionsGetParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionsSetParams {
-    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`)
     pub values: serde_json::Map<String, Value>,

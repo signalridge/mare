@@ -26,31 +26,6 @@ local function is_null(rpc, v)
 end
 
 return function(prims, Service)
-	local FALLBACK_CONTRACT = {
-		doc = "Subscribe to Cordis bus events and policy decision points.",
-		methods = {
-			subscribe = {
-				doc = "Subscribe `handle(event, mode, args)` to an event or decision point.",
-				expose = "both",
-				access = "primary",
-				params = {
-					type = "object",
-					properties = {
-						event = { type = "string" },
-						priority = { type = "integer" },
-						prepend = { type = "boolean" },
-						timeout_ms = { type = "integer", minimum = 1 },
-					},
-					required = { "event" },
-					additionalProperties = false,
-				},
-				order = { "event", "..." },
-				registration = true,
-				callbacks = { handle = "fun(event: string, mode: string, args: any[]): any" },
-			},
-		},
-	}
-
 	local Hooks = cordis.class("HooksService", Service)
 
 	function Hooks:constructor(ctx)
@@ -69,9 +44,7 @@ return function(prims, Service)
 				end
 			end
 		end)
-		local declared = prims.contracts and prims.contracts.declared and prims.contracts.declared("hooks")
-		local options = not declared and { contract = FALLBACK_CONTRACT } or nil
-		prims.owner.enter(owner, Hooks.super.constructor, self, ctx, "hooks", options)
+		prims.owner.enter(owner, Hooks.super.constructor, self, ctx, "hooks")
 	end
 
 	local function call_tracked(self, conn_id, event, fn, ...)
@@ -148,12 +121,7 @@ return function(prims, Service)
 		local rpc = prims.rpc
 		local rpc_svc = caller:get("rpc")
 		local conn_id, owner_id = calls.resolve_caller(caller and caller.fiber, rpc_svc and rpc_svc.ids)
-		local prepend
-		if opts.prepend ~= nil then
-			prepend = opts.prepend == true
-		else
-			prepend = type(opts.priority) == "number" and opts.priority > 0
-		end
+		local prepend = opts.prepend == true
 		local timeout_ms = opts.timeout_ms
 		if timeout_ms ~= nil then
 			if type(timeout_ms) ~= "number" or timeout_ms < 1 or timeout_ms % 1 ~= 0 or timeout_ms >= math.huge then

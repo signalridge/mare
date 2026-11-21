@@ -1,7 +1,7 @@
 //! Remote hooks on the cordis tree (CK-E / API6 B16; SPEC 5.8.3, fable-content.md §7.4):
 //! a remote participant attaches via `hooks.subscribe` with D11 `callback.call` (`handle`) on
-//! events the protocol lists for it (mare-protocol `REMOTE_HOOKS`) or policy decision/rewrite
-//! points; an unlisted event is `invalid_arguments`, and release goes via `registrations.release`.
+//! events whose contract marks them `expose = "both"` or policy decision/rewrite points; an
+//! unlisted or `expose = "spi"` event is `invalid_arguments`, and release goes via `registrations.release`.
 
 use crate::common::*;
 use serde_json::json;

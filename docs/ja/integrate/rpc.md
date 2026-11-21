@@ -102,13 +102,13 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 | `callbackTimeoutMs` | 通常のコールバックの期限（ミリ秒）。既定は 30000、`1..=3600000` にクランプ。 |
 | `approvalTimeoutMs` | 人による承認の期限。指定しない場合、承認は期限なしで待ちます。 |
 
-結果には、`protocolVersion`、`server` (`{name, version}`)、`capabilities`、および起動時に開かれた場合は `session` が含まれます。
+結果には、`protocolVersion`、`server` (`{name, version}`)、`capabilities`、および起動時にセッションが開かれた場合は `session_id` が含まれます。
 
 | フィールド | 意味 |
 |---|---|
 | `methods` | この接続が呼び出せる、ホストから mare へのメソッド。 |
 | `callbacks` | 宣言した機能のうち有効なもの。ピア接続では、`ui`、`approvals`、`elicitation` は `false` です。 |
-| `session` | 起動時セッション情報（`id`、`session_epoch`、`path`、`name`、`leaf`）。セッションスコープのメソッドにはこの `id` を `session_id` として渡します。 |
+| `session_id` | 起動時に開かれたセッション ID（任意）。セッションスコープのメソッドにはこの値を `session_id` として渡します。 |
 
 マイナーバージョンでは、任意のフィールド、メソッド、イベントが追加されます。何かを削除または名前変更する場合は、メジャーバージョンが上がります。`3.0` に `2.x` 互換レイヤーはありません（[2.x → 3.0 移行ガイド](#2x--30-移行ガイド) を参照）。
 
@@ -153,7 +153,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ### フック
 
-`hooks.subscribe {event, priority?, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` の購読には `capabilities.callbacks: true` が必要で、`{registration_id}` を返します（`registrations.release` で解除します）。`prepend: true`（または `priority > 0`）は先に登録されたリスナーより前に置きます。`agent/queue` と `status/changed` は `emit`、`request/prepare` は `serial`、`request/build`、`tool/result`、`tool/rewrite` は `waterfall` です。`request/ready`、`tool/before`、`tool/approval`、`net/approval` などの判断点は `policy` です。すべてのモードが `callback.call`（`callback: "handle"`、`arguments: {event, mode, args}`）で配送されます。
+`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` の購読には `capabilities.callbacks: true` が必要で、`{registration_id}` を返します（`registrations.release` で解除します）。`prepend: true` は先に登録されたリスナーより前に置きます。`agent/queue` と `status/changed` は `emit`、`request/prepare` は `serial`、`request/build`、`tool/result`、`tool/rewrite` は `waterfall` です。`request/ready`、`tool/before`、`tool/approval`、`net/approval` などの判断点は `policy` です。すべてのモードが `callback.call`（`callback: "handle"`、`arguments: {event, mode, args}`）で配送されます。
 
 ## mare からのコールバック
 

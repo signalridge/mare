@@ -379,7 +379,6 @@ Result: `object`
 |---|---|---|---|
 | `event` | `string` | yes |  |
 | `prepend` | `boolean` |  |  |
-| `priority` | `integer` |  |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
@@ -867,7 +866,7 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `text` | `string` | yes |  |
-| `sessionId` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
 | `expected_epoch` | `string \| null` |  |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `options` | `TryPromptOptions` |  | (default `{}`) |

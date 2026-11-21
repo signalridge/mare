@@ -51,7 +51,7 @@ pub(super) async fn rig_with_peer_hooks(events: Option<serde_json::Value>, peer_
         }
     };
     call(1, "initialize", json!({"capabilities":{"callbacks":true}}), &mut cr).await;
-    call(2, "hooks.subscribe", json!({"event":"request/build","priority":10000,"callbacks":["handle"]}), &mut cr).await;
+    call(2, "hooks.subscribe", json!({"event":"request/build","prepend":true,"callbacks":["handle"]}), &mut cr).await;
     if let Some(filter) = events {
         call(3, "events.subscribe", filter, &mut cr).await;
     }

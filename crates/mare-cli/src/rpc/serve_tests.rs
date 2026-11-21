@@ -1845,7 +1845,7 @@ async fn rpc_session_deleted_event_clears_prompt_request_cache_for_deleted_sessi
 }
 
 /// A7-3 Step 1: contract event declarations drive `hooks.subscribe` (`expose = "both"` allowed
-/// without `REMOTE_HOOKS`, `expose = "spi"` refused) and dynamically loaded `mode = "policy"` points.
+/// cleanly via contracts, `expose = "spi"` refused) and dynamically loaded `mode = "policy"` points.
 #[tokio::test]
 async fn contract_events_drive_hooks_subscribe_and_policy_points() {
     tokio::task::LocalSet::new()
@@ -2017,9 +2017,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                             "tools.register",
                             "hooks.subscribe",
                             "commands.register",
-                            "events.subscribe",
-                            "services.*",
-                            "workspace.*"
+                            "events.subscribe"
                         ]
                     }
                 }),
@@ -2226,6 +2224,341 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
             assert!(set_false.get("result").is_some(), "{set_false}");
             assert!(!host.is_project_trusted());
 
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn hooks_callback_uses_live_session_id_after_session_close_and_switch() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": { "callbacks": true } } })).await;
+            loop {
+                if rpc_read(&mut cr).await["id"] == 1 { break; }
+            }
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 10, "method": "session.create", "params": {} })).await;
+            let s1_res = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 10 { break msg; }
+            };
+            let s1 = s1_res["result"]["session_id"].as_str().unwrap().to_string();
+
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 2, "method": "hooks.subscribe", "params": { "event": "request/build", "scope": "all", "callbacks": ["handle"] } })).await;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 2 {
+                    assert!(msg.get("error").is_none(), "{msg}");
+                    break;
+                }
+            }
+
+            // Close S1 over RPC (leaving any cached conn.session_id stale if not invalidated),
+            // then switch to a fresh session S2 from another RPC connection.
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 3, "method": "session.close", "params": { "session_id": s1 } })).await;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 3 {
+                    assert!(msg.get("error").is_none(), "{msg}");
+                    break;
+                }
+            }
+
+            let (c2_client, c2_server) = tokio::io::duplex(65536);
+            let (c2_sr, c2_sw) = tokio::io::split(c2_server);
+            let c2_task = tokio::task::spawn_local(serve(host.clone(), c2_sr, c2_sw, true, std::future::pending()));
+            let (c2_cr, mut c2_cw) = tokio::io::split(c2_client);
+            let mut c2_cr = BufReader::new(c2_cr);
+            rpc_send(&mut c2_cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+            loop {
+                if rpc_read(&mut c2_cr).await["id"] == 1 { break; }
+            }
+            rpc_send(&mut c2_cw, json!({ "jsonrpc": "2.0", "id": 2, "method": "session.create", "params": {} })).await;
+            let s2_val = loop {
+                let msg = rpc_read(&mut c2_cr).await;
+                if msg["id"] == 2 { break msg; }
+            };
+            let s2 = s2_val["result"]["session_id"].as_str().unwrap().to_string();
+            assert_ne!(s1, s2);
+            drop(c2_cw);
+            c2_task.abort();
+            let _ = c2_task.await;
+
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 4, "method": "prompt", "params": { "text": "hello", "session_id": s2, "wait": true } })).await;
+            let observed_sid = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "callback.call" {
+                    let cb_sid = msg["params"]["session_id"].as_str().map(str::to_string);
+                    rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": msg["id"], "result": {} })).await;
+                    break cb_sid;
+                }
+                assert_ne!(msg["id"], 4, "prompt completed without firing request/build callback");
+            };
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 4 { break; }
+            }
+
+            assert_eq!(observed_sid.as_deref(), Some(s2.as_str()), "callback must carry live session_id S2, not stale S1");
+
+            drop(cw);
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn prompt_try_accepts_snake_case_session_id_and_rejects_legacy_aliases() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+            loop {
+                if rpc_read(&mut cr).await["id"] == 1 { break; }
+            }
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 20, "method": "session.create", "params": {} })).await;
+            let created = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 20 { break msg; }
+            };
+            let sid = created["result"]["session_id"].as_str().unwrap().to_string();
+            let sub = {
+                rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 21, "method": "events.subscribe", "params": { "session_id": sid } })).await;
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == 21 { break msg; }
+                }
+            };
+            let epoch = sub["result"]["session_epoch"].as_str().unwrap().to_string();
+
+            // Canonical snake_case session_id + expected_epoch must succeed.
+            rpc_send(&mut cw, json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.try",
+                "params": { "text": "ok", "session_id": sid, "expected_epoch": epoch }
+            })).await;
+            let ok_res = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 2 { break msg; }
+            };
+            assert!(ok_res.get("result").is_some(), "canonical prompt.try must succeed: {ok_res}");
+
+            // Legacy camelCase aliases must be rejected with -32602 (invalid_arguments).
+            for (idx, bad_params) in [
+                json!({ "text": "bad1", "sessionId": sid }),
+                json!({ "text": "bad2", "session_id": sid, "expectedEpoch": epoch }),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = 10 + idx as i64;
+                rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": id, "method": "prompt.try", "params": bad_params })).await;
+                let err_res = loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == id { break msg; }
+                };
+                assert_eq!(err_res["error"]["code"], -32602, "legacy camelCase prompt.try alias must fail: {err_res}");
+            }
+
+            drop(cw);
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn hooks_subscribe_rejects_deprecated_priority_and_uses_prepend() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": { "callbacks": true } } })).await;
+            loop {
+                if rpc_read(&mut cr).await["id"] == 1 { break; }
+            }
+
+            rpc_send(&mut cw, json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "hooks.subscribe",
+                "params": { "event": "request/build", "priority": 10, "callbacks": ["handle"] }
+            })).await;
+            let err_res = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 2 { break msg; }
+            };
+            assert_eq!(err_res["error"]["data"]["code"], "invalid_arguments", "deprecated priority must fail: {err_res}");
+
+            rpc_send(&mut cw, json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "hooks.subscribe",
+                "params": { "event": "request/build", "prepend": true, "callbacks": ["handle"] }
+            })).await;
+            let ok_res = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 3 { break msg; }
+            };
+            assert!(ok_res.get("result").is_some(), "prepend=true must succeed: {ok_res}");
+
+            drop(cw);
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn events_subscribe_scope_all_receives_events_across_session_switch() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+            loop {
+                if rpc_read(&mut cr).await["id"] == 1 { break; }
+            }
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 10, "method": "session.create", "params": {} })).await;
+            let s1_res = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 10 { break msg; }
+            };
+            let s1 = s1_res["result"]["session_id"].as_str().unwrap().to_string();
+
+            rpc_send(&mut cw, json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "events.subscribe",
+                "params": { "scope": "all", "include": ["turn/*"] }
+            })).await;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 2 {
+                    assert!(msg.get("error").is_none(), "{msg}");
+                    break;
+                }
+            }
+
+            // Create/switch to S2 from another RPC connection (so this connection's finish_session_switch
+            // does NOT open an Exact(S2) cursor on our behalf), then run a turn on S2.
+            let (c2_client, c2_server) = tokio::io::duplex(65536);
+            let (c2_sr, c2_sw) = tokio::io::split(c2_server);
+            let c2_task = tokio::task::spawn_local(serve(host.clone(), c2_sr, c2_sw, true, std::future::pending()));
+            let (c2_cr, mut c2_cw) = tokio::io::split(c2_client);
+            let mut c2_cr = BufReader::new(c2_cr);
+            rpc_send(&mut c2_cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+            loop {
+                if rpc_read(&mut c2_cr).await["id"] == 1 { break; }
+            }
+            rpc_send(&mut c2_cw, json!({ "jsonrpc": "2.0", "id": 2, "method": "session.create", "params": {} })).await;
+            let s2_val = loop {
+                let msg = rpc_read(&mut c2_cr).await;
+                if msg["id"] == 2 { break msg; }
+            };
+            let s2 = s2_val["result"]["session_id"].as_str().unwrap().to_string();
+            assert_ne!(s1, s2);
+            drop(c2_cw);
+            c2_task.abort();
+            let _ = c2_task.await;
+
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 3, "method": "prompt", "params": { "text": "across", "session_id": s2, "wait": true } })).await;
+            let mut turn_started_sids = Vec::new();
+            let mut seen_reply = false;
+            while !seen_reply || turn_started_sids.is_empty() {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 3 {
+                    assert!(msg.get("error").is_none(), "{msg}");
+                    seen_reply = true;
+                } else if msg["method"] == "event" && msg["params"]["type"] == "turn/started" {
+                    turn_started_sids.push(msg["params"]["session_id"].as_str().unwrap_or_default().to_string());
+                }
+            }
+            assert_eq!(turn_started_sids, vec![s2], "scope=all must deliver S2 turn/started once without losing events or duplicating");
+
+            drop(cw);
+            server_task.abort();
+            let _ = server_task.await;
             host.shutdown().await;
         })
         .await;

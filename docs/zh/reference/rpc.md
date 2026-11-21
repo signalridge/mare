@@ -379,7 +379,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `event` | `string` | 是 |  |
 | `prepend` | `boolean` |  |  |
-| `priority` | `integer` |  |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
@@ -867,7 +866,7 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `text` | `string` | 是 |  |
-| `sessionId` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
 | `expected_epoch` | `string \| null` |  |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `options` | `TryPromptOptions` |  | (default `{}`) |

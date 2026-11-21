@@ -102,13 +102,13 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 | `callbackTimeoutMs` | Deadline for ordinary callbacks (ms). Default 30000, clamped to `1..=3600000`. |
 | `approvalTimeoutMs` | Deadline for human approvals. Without it an approval waits with no deadline. |
 
-The result has `protocolVersion`, `server` (`{name, version}`), `capabilities`, and (when the process opened a session at startup) `session`:
+The result has `protocolVersion`, `server` (`{name, version}`), `capabilities`, and (when the process opened a session at startup) `session_id`:
 
 | Field | Meaning |
 |---|---|
 | `methods` | Host-to-mare methods this connection may call. |
 | `callbacks` | The subset of your declared capabilities that is active. `ui`, `approvals` and `elicitation` are `false` on a peer connection. |
-| `session` | Optional startup session descriptor (`id`, `session_epoch`, `path`, `name`, `leaf`). Pass its `id` as `session_id` on session-scoped calls. |
+| `session_id` | Optional startup session id opened by the process. Pass it as `session_id` on session-scoped calls. |
 
 Minor versions add optional fields, methods and events. Removing or renaming something bumps the major version. There is no `2.x` compatibility layer in `3.0` (see [Migrating from 2.x to 3.0](#migrating-from-2x-to-30)).
 
@@ -153,7 +153,7 @@ Registered tools sit beside the built-ins and return `{ids}`. You need `capabili
 
 ### Hooks
 
-`hooks.subscribe {event, priority?, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` requires `capabilities.callbacks: true` and returns `{registration_id}` (release via `registrations.release`). `prepend: true` (or `priority > 0`) puts the listener before earlier listeners. `agent/queue` and `status/changed` use `emit`; `request/prepare` uses `serial`; `request/build`, `tool/result`, and `tool/rewrite` use `waterfall`. Decision points such as `request/ready`, `tool/before`, `tool/approval`, and `net/approval` use `policy`. All modes invoke the `handle` callback via `callback.call` with `arguments: {event, mode, args}`.
+`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` requires `capabilities.callbacks: true` and returns `{registration_id}` (release via `registrations.release`). `prepend: true` puts the listener before earlier listeners. `agent/queue` and `status/changed` use `emit`; `request/prepare` uses `serial`; `request/build`, `tool/result`, and `tool/rewrite` use `waterfall`. Decision points such as `request/ready`, `tool/before`, `tool/approval`, and `net/approval` use `policy`. All modes invoke the `handle` callback via `callback.call` with `arguments: {event, mode, args}`.
 
 ## Callbacks from mare
 

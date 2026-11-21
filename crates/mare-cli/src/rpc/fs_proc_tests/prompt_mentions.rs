@@ -68,7 +68,7 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
                 "prompt.try",
                 json!({
                     "text": "hi",
-                    "sessionId": sid,
+                    "session_id": sid,
                     "expected_epoch": session_epoch,
                     "attachments": [{"path": "allowed.png"}]
                 }),
@@ -147,7 +147,7 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
                 "prompt.try",
                 json!({
                     "text": "hi",
-                    "sessionId": sid,
+                    "session_id": sid,
                     "expected_epoch": session_epoch,
                     "attachments": [{"path": outside_img}]
                 }),

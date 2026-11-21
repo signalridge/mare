@@ -260,8 +260,7 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
                 None => (None, None),
             };
 
-            let session_id = super::services::open_session(&conn).await.map(|(sid, _)| sid);
-            let turn_id = conn.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
+            let (session_id, turn_id) = super::services::callback_context(&conn).await;
             let params = serde_json::to_value(proto::CallbackCallParams {
                 registration_id: reg_id,
                 callback: "stream".into(),

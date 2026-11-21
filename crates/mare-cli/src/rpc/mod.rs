@@ -435,6 +435,12 @@ impl Conn {
                         if let Some(df) = default_filter {
                             *self.default_filter.borrow_mut() = df;
                         }
+                        if target == mare_kernel::SessionTarget::Any {
+                            // Host-wide subscription supersedes per-session cursors to avoid duplicate delivery.
+                            subs.clear();
+                        } else {
+                            subs.remove(&mare_kernel::SessionTarget::Any);
+                        }
                         subs.insert(target, slot);
                         if let Some(snap) = snapshot {
                             snapshots.push(snap);

@@ -11,7 +11,7 @@ pub struct MarkdownPresentation {
     pub generation: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    #[serde(default, rename = "session_epoch", alias = "sessionEpoch", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "session_epoch", skip_serializing_if = "Option::is_none")]
     pub session_epoch: Option<String>,
     pub pending: usize,
     pub enhanced: bool,

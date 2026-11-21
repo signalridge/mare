@@ -420,7 +420,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                         "jsonrpc":"2.0",
                         "id":id,
                         "method":"hooks.subscribe",
-                        "params":{"event":event,"priority":10000,"callbacks":["handle"]}
+                        "params":{"event":event,"prepend":true,"callbacks":["handle"]}
                     }),
                 )
                 .await;
@@ -514,7 +514,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                     "jsonrpc":"2.0",
                     "id":4,
                     "method":"hooks.subscribe",
-                    "params":{"event":"net/approval","priority":10000,"callbacks":["handle"]}
+                    "params":{"event":"net/approval","prepend":true,"callbacks":["handle"]}
                 }),
             )
             .await;
@@ -601,7 +601,7 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
                         "jsonrpc":"2.0",
                         "id":id,
                         "method":"hooks.subscribe",
-                        "params":{"event":event,"priority":10000,"callbacks":["handle"]}
+                        "params":{"event":event,"prepend":true,"callbacks":["handle"]}
                     }),
                 )
                 .await;

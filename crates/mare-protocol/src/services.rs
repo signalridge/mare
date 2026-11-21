@@ -84,7 +84,7 @@ pub struct RegisterParams {
     pub replace: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<crate::RegistrationScopeKind>,
-    #[serde(default, alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }
 

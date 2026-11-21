@@ -115,24 +115,16 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         return Err(failure("denied", format!("`{service}.{method}` is not allowed on this connection")));
     }
     if service == "hooks" && method == "subscribe" {
-        let obj = arguments.as_object().ok_or_else(|| invalid("arguments must be an object"))?;
-        let scope = obj
-            .get("scope")
-            .map(|v| {
-                v.as_str()
-                    .and_then(|s| match s {
-                        "all" => Some(proto::RegistrationScopeKind::All),
-                        "session" => Some(proto::RegistrationScopeKind::Session),
-                        _ => None,
-                    })
-                    .ok_or_else(|| invalid("scope must be `all` or `session`"))
-            })
-            .transpose()?;
-        let session_id = match obj.get("session_id") {
-            Some(v) => Some(v.as_str().ok_or_else(|| invalid("session_id must be a string"))?.to_owned()),
-            None => None,
-        };
-        validate_registration_scope(conn, scope, session_id.as_deref()).await?;
+        #[derive(serde::Deserialize)]
+        struct HookSubscribeScope {
+            #[serde(default)]
+            scope: Option<proto::RegistrationScopeKind>,
+            #[serde(default)]
+            session_id: Option<String>,
+        }
+        let parsed: HookSubscribeScope =
+            serde_json::from_value(arguments.clone()).map_err(|err| invalid(&err.to_string()))?;
+        validate_registration_scope(conn, parsed.scope, parsed.session_id.as_deref()).await?;
     }
     let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
     match spec.scope {
@@ -201,6 +193,13 @@ tokio::task_local! {
 pub(super) async fn open_session(conn: &Conn) -> Option<(String, String)> {
     let identity = SessionIdentity::current(&conn.host).await?;
     Some((identity.id, identity.session_epoch))
+}
+
+/// Live `(session_id, turn_id)` context attached to outbound `callback.call` requests.
+pub(super) async fn callback_context(conn: &Conn) -> (Option<String>, Option<String>) {
+    let session_id = open_session(conn).await.map(|(sid, _)| sid);
+    let turn_id = conn.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
+    (session_id, turn_id)
 }
 pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J, proto::RpcError> {
     let invalid = |message: String| failure("invalid_arguments", message);
@@ -608,17 +607,8 @@ impl mare_kernel::CallbackChannel for ConnCallbacks {
                     "this connection no longer answers callback.call",
                 ));
             }
-            let session_id = match CALL_SESSION.try_with(Clone::clone) {
-                Ok(id) => Some(id),
-                Err(_) => {
-                    let conn_session = conn.session_id.borrow().clone();
-                    match conn_session {
-                        Some(id) => Some(id),
-                        None => open_session(&conn).await.map(|(id, _)| id),
-                    }
-                }
-            };
-            let turn_id = conn.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
+            let (live_session_id, turn_id) = callback_context(&conn).await;
+            let session_id = CALL_SESSION.try_with(Clone::clone).ok().or(live_session_id);
             let params = serde_json::to_value(proto::CallbackCallParams {
                 registration_id,
                 callback,

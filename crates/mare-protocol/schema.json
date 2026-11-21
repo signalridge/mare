@@ -1161,7 +1161,7 @@
           "text": {
             "type": "string"
           },
-          "sessionId": {
+          "session_id": {
             "type": "string"
           },
           "expected_epoch": {
@@ -1185,7 +1185,7 @@
         "additionalProperties": false,
         "required": [
           "text",
-          "sessionId"
+          "session_id"
         ],
         "$defs": {
           "Attachment": {

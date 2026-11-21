@@ -294,7 +294,10 @@ fn finish_session_switch(
     activations: &mut Vec<PendingActivation>,
 ) {
     track_active_session(conn, info);
-    if subscribe != Some(false) && access::events_stream_allowed(conn) {
+    if subscribe != Some(false)
+        && access::events_stream_allowed(conn)
+        && !conn.subscriptions.borrow().contains_key(&mare_kernel::SessionTarget::Any)
+    {
         let target: mare_kernel::SessionTarget = conn.session_id.borrow().clone().into();
         let (_, cur_epoch) = host.kernel.event_log().session_identity();
         let filter = conn.default_filter.borrow().clone();
@@ -339,7 +342,14 @@ pub(super) fn handle_events_subscribe(
 
     let filter_only = ep.session_id.is_none() && ep.session_epoch.is_none() && ep.last_seq.is_none();
     let new_filter = EventFilter { include: ep.include, exclude: ep.exclude.unwrap_or_default() };
-    let target: mare_kernel::SessionTarget = ep.session_id.or(current_open).into();
+    let has_any = conn.subscriptions.borrow().contains_key(&mare_kernel::SessionTarget::Any);
+    let target: mare_kernel::SessionTarget = if ep.scope == Some(proto::RegistrationScopeKind::All)
+        || (ep.scope.is_none() && ep.session_id.is_none() && has_any)
+    {
+        mare_kernel::SessionTarget::Any
+    } else {
+        ep.session_id.or(current_open).into()
+    };
 
     if filter_only && conn.subscriptions.borrow().contains_key(&target) {
         let (cur_epoch, cur_tail) = host.kernel.event_log().session_tail(&target);

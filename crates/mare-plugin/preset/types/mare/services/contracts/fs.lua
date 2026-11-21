@@ -122,6 +122,7 @@ return {
 			watch = {
 				doc = "Watch a workspace path for policy-filtered filesystem changes (emits `fs/changed`; release via `registrations.release`).",
 				expose = "both",
+				confined = true,
 				access = "primary",
 				registration = true,
 				params = object({ path = string }, { "path" }),
