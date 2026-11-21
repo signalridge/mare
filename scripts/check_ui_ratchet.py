@@ -323,6 +323,27 @@ def collect_view_fns(stripped_source: str) -> list[tuple[str, str]]:
     return results
 
 
+def lua_backed_fns(functions: list[tuple[str, str]]) -> set[str]:
+    """Propagate Lua backing through calls to unambiguous helpers in this file."""
+    calls_by_name: dict[str, list[set[str]]] = {}
+    for name, text in functions:
+        code = strip_comments_and_strings(text.partition("{")[2])
+        matches = re.finditer(r"\b(?:(\w+)\s*(?:::|\.)\s*)?(\w+)\s*\(", code)
+        calls = {m.group(2) for m in matches if m.group(1) in ("self", "Self") or (
+            not m.group(1) and code[:m.start()].rstrip()[-1:] not in (".", ":")
+        )}
+        if LUA_COMPONENT_CALL_RE.search(code):
+            calls.add("lua_component")
+        calls_by_name.setdefault(name, []).append(calls)
+    backed = {"lua_component"}
+    while True:
+        added = {name for name, calls in calls_by_name.items() if name not in backed
+                 and all(body_calls & backed for body_calls in calls)}
+        if not added:
+            return backed
+        backed.update(added)
+
+
 def iter_string_literals(source: str) -> list[str]:
     """Extract string literal contents from comment-stripped Rust source."""
     literals: list[str] = []
@@ -716,11 +737,13 @@ def check_repo(root: Path, baseline: dict, base_baseline: dict | None = None) ->
                             f"[rust-only-widget] new `Modal::{variant}` in `{rel}` has no `lua_component(...)` backing"
                         )
 
-            for fn_name, fn_text in collect_view_fns(stripped):
+            functions = collect_view_fns(stripped)
+            backed = lua_backed_fns(functions)
+            for fn_name, fn_text in functions:
                 key = f"{rel}:{fn_name}"
                 if is_widget_render_fn(fn_name, fn_text):
                     actual_widget_fns.add(key)
-                    if key not in known_render_fns and not has_lua_component_call(fn_text):
+                    if key not in known_render_fns and fn_name not in backed:
                         violations.append(
                             f"[rust-only-widget] new Rust-only UI function `{key}` (must use `lua_component(...)`)"
                         )
@@ -803,42 +826,27 @@ class UiRatchetSelfTests(unittest.TestCase):
             self.addCleanup(os.environ.__setitem__, "MARE_UI_RATCHET_BASE", prev)
 
     def _make_mini_repo(self, tmp: Path) -> Path:
-        for rel in (
-            "crates/mare-cli/src/app/view/render.rs",
-            "crates/mare-cli/src/app/view/modal.rs",
-            "crates/mare-cli/src/app/input/keys.rs",
-            "crates/mare-tui/src/keys.rs",
-        ):
+        files = {
+            "crates/mare-cli/src/app/view/modal.rs": (
+                "pub enum Modal {\n    Select { title: String },\n    Help { filter: String },\n}\n"
+                "impl App {\n    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> { vec![] }\n}\n"
+            ),
+            "crates/mare-cli/src/app/view/render.rs": (
+                "impl App {\n    pub fn render(&mut self) { let _ = Rect::default(); }\n}\n"
+            ),
+            "crates/mare-cli/src/app/input/keys.rs": "fn handle(k: KeyEvent) { let _ = k.code == KeyCode::Enter; }\n",
+            "crates/mare-tui/src/keys.rs": "fn decode(k: KeyCode) { matches!(k, KeyCode::Esc | KeyCode::Enter); }\n",
+        }
+        for rel, source in files.items():
             p = tmp / rel
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text("", encoding="utf-8")
-
-        (tmp / "crates/mare-cli/src/app/view/modal.rs").write_text(
-            "pub enum Modal {\n    Select { title: String },\n    Help { filter: String },\n}\n"
-            "impl App {\n    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> { vec![] }\n}\n",
-            encoding="utf-8",
-        )
-        (tmp / "crates/mare-cli/src/app/view/render.rs").write_text(
-            "impl App {\n    pub fn render(&mut self) { let _ = Rect::default(); }\n}\n",
-            encoding="utf-8",
-        )
-        (tmp / "crates/mare-cli/src/app/input/keys.rs").write_text(
-            "fn handle(k: KeyEvent) { let _ = k.code == KeyCode::Enter; }\n",
-            encoding="utf-8",
-        )
-        (tmp / "crates/mare-tui/src/keys.rs").write_text(
-            "fn decode(k: KeyCode) { matches!(k, KeyCode::Esc | KeyCode::Enter); }\n",
-            encoding="utf-8",
-        )
+            p.write_text(source, encoding="utf-8")
         return tmp
 
     def _mini_baseline(self) -> dict:
         return {
             "rust_only_widgets": {
-                "view_files": [
-                    "crates/mare-cli/src/app/view/modal.rs",
-                    "crates/mare-cli/src/app/view/render.rs",
-                ],
+                "view_files": ["crates/mare-cli/src/app/view/modal.rs", "crates/mare-cli/src/app/view/render.rs"],
                 "modal_variants": ["Select", "Help"],
                 "render_fns": [
                     "crates/mare-cli/src/app/view/modal.rs:modal_box",
@@ -847,9 +855,7 @@ class UiRatchetSelfTests(unittest.TestCase):
             },
             "hardcoded_keys": {
                 "exempt_files": ["crates/mare-tui/src/keys.rs"],
-                "max_keycode_by_file": {
-                    "crates/mare-cli/src/app/input/keys.rs": 1,
-                },
+                "max_keycode_by_file": {"crates/mare-cli/src/app/input/keys.rs": 1},
                 "max_ui_key_literals_by_file": {},
             },
         }
@@ -888,20 +894,13 @@ class UiRatchetSelfTests(unittest.TestCase):
             repo = self._make_mini_repo(Path(d))
             modal_rs = repo / "crates/mare-cli/src/app/view/modal.rs"
             modal_rs.write_text(
-                "pub enum Modal {\n"
-                "    Select { title: String },\n"
-                "    Help { filter: String },\n"
-                "    AuditDialog { title: String },\n"
-                "}\n"
-                "impl App {\n"
-                "    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> {\n"
-                "        match &self.modal {\n"
+                "pub enum Modal {\n    Select { title: String },\n    Help { filter: String },\n"
+                "    AuditDialog { title: String },\n}\n"
+                "impl App {\n    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> {\n        match &self.modal {\n"
                 '            Some(Modal::Select { .. }) => { let _ = self.lua_component("Select", "render", &[]); vec![] }\n'
                 "            Some(Modal::AuditDialog { .. }) => { vec![] }\n"
                 "            _ => vec![],\n"
-                "        }\n"
-                "    }\n"
-                "}\n",
+                "        }\n    }\n}\n",
                 encoding="utf-8",
             )
             errs = check_repo(repo, self._mini_baseline())
@@ -912,19 +911,12 @@ class UiRatchetSelfTests(unittest.TestCase):
             repo = self._make_mini_repo(Path(d))
             modal_rs = repo / "crates/mare-cli/src/app/view/modal.rs"
             modal_rs.write_text(
-                "pub enum Modal {\n"
-                "    Select { title: String },\n"
-                "    Help { filter: String },\n"
-                "    AuditDialog { title: String },\n"
-                "}\n"
-                "impl App {\n"
-                "    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> {\n"
-                "        match &self.modal {\n"
+                "pub enum Modal {\n    Select { title: String },\n    Help { filter: String },\n"
+                "    AuditDialog { title: String },\n}\n"
+                "impl App {\n    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> {\n        match &self.modal {\n"
                 '            Some(Modal::AuditDialog { .. }) => { let _ = self.lua_component("AuditDialog", "render", &[]); vec![] }\n'
                 "            _ => vec![],\n"
-                "        }\n"
-                "    }\n"
-                "}\n",
+                "        }\n    }\n}\n",
                 encoding="utf-8",
             )
             self.assertEqual(check_repo(repo, self._mini_baseline()), [])
@@ -949,6 +941,35 @@ class UiRatchetSelfTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(check_repo(repo, self._mini_baseline()), [])
+
+    def test_widget_delegating_through_same_file_helpers_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            (repo / "crates/mare-cli/src/app/view/toast.rs").write_text(
+                "impl App {\n"
+                "fn render_toast(&self, theme: &Theme) -> Option<Node> { self.middle() }\n"
+                "fn middle(&self) -> Option<Node> { self.leaf() }\n"
+                'fn leaf(&self) -> Option<Node> { self.lua_component("Toast", "render", &[]) }\n'
+                "}\n", encoding="utf-8",
+            )
+            self.assertEqual(check_repo(repo, self._mini_baseline()), [])
+
+    def test_unbacked_widget_fails_even_with_unrelated_backed_helper(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            (repo / "crates/mare-cli/src/app/view/toast.rs").write_text(
+                "impl App {\n"
+                'fn leaf(&self) { self.lua_component("Toast", "render", &[]); }\n'
+                'fn middle(&self) { let _ = "leaf()"; self.cycle(); }\n'
+                "fn cycle(&self) { self.middle(); }\n"
+                "fn render_toast(&self, theme: &Theme) -> Vec<Line> { self.middle(); vec![] }\n"
+                "fn render_other(&self, other: &Other, theme: &Theme) -> Vec<Line> { other.leaf(); vec![] }\n"
+                "fn render_chain(&self, other: &Other, theme: &Theme) -> Vec<Line> { other.get().leaf(); vec![] }\n"
+                "}\n", encoding="utf-8",
+            )
+            errors = check_repo(repo, self._mini_baseline())
+            for name in ("render_toast", "render_other", "render_chain"):
+                self.assertTrue(any("[rust-only-widget]" in e and name in e for e in errors), errors)
 
     def test_new_hardcoded_key_fails(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1042,19 +1063,12 @@ class UiRatchetSelfTests(unittest.TestCase):
                 repo = self._make_mini_repo(Path(d))
                 modal_rs = repo / "crates/mare-cli/src/app/view/modal.rs"
                 modal_rs.write_text(
-                    "pub enum Modal {\n"
-                    "    Select { title: String },\n"
-                    "    Help { filter: String },\n"
-                    "    Audit { title: String },\n"
-                    "}\n"
-                    "impl App {\n"
-                    "    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> {\n"
-                    "        match &self.modal {\n"
+                    "pub enum Modal {\n    Select { title: String },\n    Help { filter: String },\n"
+                    "    Audit { title: String },\n}\n"
+                    "impl App {\n    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> {\n        match &self.modal {\n"
                     f"            Some(Modal::Audit {{ .. }}) => {{ {arm_body} }}\n"
                     "            _ => vec![],\n"
-                    "        }\n"
-                    "    }\n"
-                    "}\n",
+                    "        }\n    }\n}\n",
                     encoding="utf-8",
                 )
                 errs = check_repo(repo, self._mini_baseline())
@@ -1571,23 +1585,9 @@ class UiRatchetSelfTests(unittest.TestCase):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="Run ratchet self-tests")
-    parser.add_argument(
-        "--root",
-        type=Path,
-        default=ROOT,
-        help="Repository root directory (default: repo containing this script)",
-    )
-    parser.add_argument(
-        "--baseline",
-        type=Path,
-        default=None,
-        help="Path to UI ratchet baseline JSON (default: <root>/.config/ui_ratchet.json)",
-    )
-    parser.add_argument(
-        "--base",
-        default=None,
-        help="Base git ref for merge-base baseline comparison (default: auto-detect main/origin/main)",
-    )
+    parser.add_argument("--root", type=Path, default=ROOT, help="Repository root (default: this script's repo)")
+    parser.add_argument("--baseline", type=Path, help="Baseline JSON (default: <root>/.config/ui_ratchet.json)")
+    parser.add_argument("--base", help="Base git ref (default: auto-detect main/origin/main)")
     args = parser.parse_args()
 
     if args.self_test:
