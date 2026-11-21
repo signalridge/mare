@@ -366,6 +366,55 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
 }
 
 #[tokio::test]
+async fn peer_session_create_can_cancel_in_process_compaction() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        let old_id: String = eval(&h, "return S:info().id").await;
+        exec(
+            &h,
+            r#"
+            BUSY_CALLS, CANCEL_CALLS, COMPACT_RUNNING = 0, 0, true
+            K.busy = function()
+                BUSY_CALLS = BUSY_CALLS + 1
+                return COMPACT_RUNNING
+            end
+            K.cancel = function()
+                CANCEL_CALLS = CANCEL_CALLS + 1
+                COMPACT_RUNNING = false
+            end
+        "#,
+        )
+        .await;
+
+        let caller = h.kernel.open_owner("compact-peer-test", "root").unwrap();
+        let grant: mare_shared::authority::Grant =
+            std::rc::Rc::new(|service, method, access| service == "session" && method == "create" && access == "peer");
+        let permitted = mare_shared::authority::scope(grant.clone(), async {
+            (h.kernel.permitted("compact", "busy"), h.kernel.permitted("compact", "cancel"))
+        })
+        .await;
+        assert_eq!(permitted, (true, true), "peer work must reach in-process compact methods");
+        let result = mare_shared::authority::scope(
+            grant,
+            h.kernel.call_service_export(caller, None, "session", "create", json!({}), Default::default()),
+        )
+        .await
+        .expect("peer-granted session.create must drain compact through its in-process methods");
+        assert_ne!(result["session_id"].as_str().unwrap(), old_id);
+        let (busy_calls, cancel_calls, running): (i64, i64, bool) =
+            eval(&h, "return BUSY_CALLS, CANCEL_CALLS, COMPACT_RUNNING").await;
+        assert!(busy_calls > 0, "session switch must inspect compaction");
+        assert_eq!(cancel_calls, 1, "session switch must cancel the running compaction");
+        assert!(!running);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn new_cancels_running_compaction_before_switching() {
     local(async {
         let env = TestEnv::new().await;
