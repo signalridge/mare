@@ -109,6 +109,9 @@ const PROTOCOL_LAYER: &[&str] = &[
     "state.compare_exchange",
     "workspace.get",
     "workspace.set_trust",
+    // Connection-scoped UI lease/takeover primitives (SPEC §6.9 / C9-4..5).
+    "ui.attach",
+    "ui.detach",
 ];
 
 /// Domain methods that still have their own RPC code. Each leaves this list when its domain
@@ -134,7 +137,7 @@ fn rpc_has_no_domain_methods_outside_contracts() {
     }
     for (service, contract) in contracts().iter().filter(|(_, c)| c.full) {
         for method in &protocol {
-            if *method == "ui.select.highlight" {
+            if matches!(*method, "ui.select.highlight" | "ui.attach" | "ui.detach") {
                 continue;
             }
             assert!(
@@ -1662,6 +1665,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "watch",
         "subscribe",
         "render",
+        "invalidate",
         "reset",
         "run",
         "status",

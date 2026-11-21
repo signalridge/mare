@@ -155,6 +155,10 @@ impl Keymap {
         Self { contexts, maps, active_subcontexts: Vec::new() }
     }
 
+    pub fn context_def(&self, name: &str) -> Option<&ContextDef> {
+        self.contexts.get(name)
+    }
+
     /// Check that `context` exists and can be bound in this wave.
     pub fn check_bindable(&self, context: &str) -> Result<(), String> {
         match self.contexts.get(context) {

@@ -385,6 +385,11 @@ pub mod methods {
     pub const UI_EDITOR_CONFIG: &str = "ui.editor_config";
     pub const UI_WIDGET: &str = "ui.widget";
     pub const UI_STATUS: &str = "ui.status";
+    pub const UI_OVERLAY: &str = "ui.overlay";
+    pub const UI_COMPONENT_UPDATE: &str = "ui.component.update";
+    pub const UI_EDITOR_STATE: &str = "ui.editor_state";
+    pub const UI_ATTACH: &str = "ui.attach";
+    pub const UI_DETACH: &str = "ui.detach";
     /// peer socket: the receiving user's decision on a held `peer.message`
     pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
     /// watched filesystem target changed (policy-filtered)
@@ -773,15 +778,17 @@ pub struct CancelRequestParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSelectParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub select_id: Option<String>,
     #[serde(default)]
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title_right: Option<String>,
-    /// Explanatory lines shown above the options.
+    pub title_right: Option<Value>,
+    /// Explanatory lines shown above the options (strings or wire `Node` objects).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub body: Vec<String>,
+    pub body: Vec<Value>,
     pub items: Vec<UiSelectItem>,
     /// 0-based preselected index
     #[serde(default)]
@@ -831,14 +838,14 @@ pub struct UiSelectItem {
     #[serde(default)]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preview: Option<String>,
+    pub preview: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<bool>,
     /// Visible and searchable, but a conforming UI must not select this item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub lines: Vec<String>,
+    pub lines: Vec<Value>,
 }
 
 /// 0-based index/tab, optional action key and filter text, or null index when cancelled/interrupted
@@ -891,12 +898,14 @@ pub struct UiSelectHighlightParams {
 #[serde(rename_all = "camelCase")]
 pub struct UiSelectHighlightResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preview: Option<String>,
+    pub preview: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiInputParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
@@ -921,6 +930,8 @@ pub struct UiInputResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiConfirmParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub prompt: String,
     #[serde(default)]
     pub default: Option<bool>,
@@ -940,6 +951,8 @@ pub struct UiConfirmResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiNotifyParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub text: String,
     /// info | success | warning | error
     #[serde(default)]
@@ -949,6 +962,8 @@ pub struct UiNotifyParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiEditorParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
@@ -969,6 +984,8 @@ pub struct UiEditorResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSetEditorParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub text: String,
     #[serde(default)]
     pub keep_draft: bool,
@@ -979,12 +996,16 @@ pub struct UiSetEditorParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiEditorHintParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub text: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiEditorConfigParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -998,17 +1019,21 @@ pub struct UiEditorConfigParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiWidgetParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub id: String,
     pub slot: String,
     #[serde(default)]
     pub order: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
+    pub node: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiStatusParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub id: String,
     pub align: String,
     #[serde(default)]
@@ -1016,7 +1041,175 @@ pub struct UiStatusParams {
     #[serde(default)]
     pub keep: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
+    pub node: Option<Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiOverlayParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<Value>,
+    pub open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiComponentUpdateParams {
+    #[serde(rename = "session_id", alias = "sessionId")]
+    pub session_id: String,
+    pub component: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiViewport {
+    #[schemars(range(min = 1, max = 10000))]
+    pub width: Option<u16>,
+    #[schemars(range(min = 1, max = 10000))]
+    pub height: Option<u16>,
+    /// This consumer can display image data. Does not alter native terminal capabilities.
+    pub supports_images: Option<bool>,
+    /// This consumer resolves output-backed image references through the same connection.
+    pub supports_artifact_images: Option<bool>,
+}
+
+impl UiViewport {
+    /// Validate optional terminal dimensions against `1..=10000`.
+    pub fn validate(&self) -> std::result::Result<(), &'static str> {
+        if self.width.is_some_and(|w| w == 0 || w > 10000) || self.height.is_some_and(|h| h == 0 || h > 10000) {
+            return Err("invalid viewport size (expected 1..=10000)");
+        }
+        Ok(())
+    }
+}
+
+const NAMED_UI_TAKEOVERS: &[&str] =
+    &["select", "confirm", "input", "questions", "editor", "working", "status", "notices", "overlay"];
+
+/// Validate and deduplicate external UI component takeover identifiers (`C9-5`).
+pub fn validate_takeovers(raw: &[String]) -> std::result::Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for item in raw {
+        let trimmed = item.trim();
+        let valid = NAMED_UI_TAKEOVERS.contains(&trimmed)
+            || trimmed.strip_prefix("widget:").is_some_and(|rest| !rest.is_empty());
+        if !valid {
+            return Err(format!("unknown takeover component `{item}`"));
+        }
+        if seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiAttachParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responder: Option<bool>,
+    #[serde(default)]
+    pub takeover: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<UiViewport>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiAttachResult {
+    #[serde(rename = "session_id")]
+    pub session_id: String,
+    pub session_epoch: String,
+    pub responder: bool,
+    pub takeover: Vec<String>,
+    pub snapshot: UiShellSnapshot,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiDetachParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiDetachResult {
+    #[serde(rename = "session_id")]
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiWorkingSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub background: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiEditorAttachment {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiEditorStateParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub text: String,
+    pub cursor: usize,
+    #[serde(default)]
+    pub shell_mode: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_markers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<UiEditorAttachment>,
+    #[serde(default)]
+    pub external_editor_running: bool,
+    pub revision: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiShellSnapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<UiWidgetParams>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub statuses: Vec<UiStatusParams>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working: Option<UiWorkingSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_config: Option<UiEditorConfigParams>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_hint: Option<String>,
+    pub editor_state: UiEditorStateParams,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlays: Vec<UiOverlayParams>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub flags: std::collections::BTreeMap<String, bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1040,12 +1233,14 @@ pub struct UiQuestionItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multi_select: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preview: Option<String>,
+    pub preview: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiQuestionsParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub questions: Vec<UiQuestionItem>,

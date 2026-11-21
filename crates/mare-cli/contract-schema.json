@@ -7488,6 +7488,59 @@
       "type": "object"
     }
   },
+  "ui.call_keymap": {
+    "description": "Dispatch a key sequence or named keymap action in the session runtime.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "context": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "context": {
+          "type": "string"
+        },
+        "declined": {
+          "type": "boolean"
+        },
+        "handled": {
+          "type": "boolean"
+        },
+        "masked": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "handled",
+        "declined",
+        "masked"
+      ],
+      "type": "object"
+    }
+  },
   "ui.cancel_markdown": {
     "description": "Cancel outstanding presenter work for a Markdown document and fall back to source.",
     "params": {
@@ -7512,6 +7565,47 @@
       "type": "object"
     }
   },
+  "ui.delete_keymap": {
+    "description": "Delete the topmost runtime keymap binding of a key sequence in a context.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "key": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "context",
+        "key",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "context",
+        "key"
+      ],
+      "type": "object"
+    }
+  },
   "ui.delete_markdown": {
     "description": "Remove a caller-owned Markdown document and cancel its pending work.",
     "params": {
@@ -7533,6 +7627,214 @@
     "result": {
       "additionalProperties": false,
       "properties": {},
+      "type": "object"
+    }
+  },
+  "ui.get_keymap": {
+    "description": "Return the runtime keymap snapshot (contexts, actions, bindings, and essential conflicts).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "description": "Optional context name to filter by.",
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "contexts": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "core": {
+                "type": "boolean"
+              },
+              "desc": {
+                "type": "string"
+              },
+              "essential": {
+                "type": "boolean"
+              },
+              "keys": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "bindings": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "type": [
+                  "string",
+                  "boolean"
+                ]
+              },
+              "active": {
+                "type": "boolean"
+              },
+              "context": {
+                "type": "string"
+              },
+              "declines": {
+                "type": "boolean"
+              },
+              "desc": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "key_label": {
+                "type": "string"
+              },
+              "rank": {
+                "type": "string"
+              },
+              "unbound": {
+                "type": "boolean"
+              },
+              "when": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "context",
+              "key",
+              "key_label",
+              "action",
+              "unbound",
+              "when",
+              "declines",
+              "rank",
+              "active"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "conflicts": {
+          "additionalProperties": false,
+          "properties": {
+            "missing_essential": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "context": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "context",
+                  "action"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "unbound_essential": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "context": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "context",
+                  "action"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "missing_essential",
+            "unbound_essential"
+          ],
+          "type": "object"
+        },
+        "contexts": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "bindable": {
+                "type": "boolean"
+              },
+              "chain": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "core": {
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              },
+              "parents": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "parents",
+              "core",
+              "bindable",
+              "chain"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "contexts",
+        "actions",
+        "bindings",
+        "conflicts"
+      ],
       "type": "object"
     }
   },
@@ -7610,6 +7912,52 @@
         "expanded_node"
       ],
       "title": "mare.MarkdownSnapshot",
+      "type": "object"
+    }
+  },
+  "ui.invalidate": {
+    "description": "Invalidate a rendered widget or status segment, or update viewport dimensions and trigger resize.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "component": {
+          "description": "Widget (`widget:<id>` or widget id) or status segment id to redraw.",
+          "type": "string"
+        },
+        "viewport": {
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "supports_artifact_images": {
+              "type": "boolean"
+            },
+            "supports_images": {
+              "type": "boolean"
+            },
+            "width": {
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
       "type": "object"
     }
   },
@@ -7848,6 +8196,165 @@
       "type": "object"
     }
   },
+  "ui.send_editor": {
+    "description": "Submit the current editor buffer (or override text) to the session's agent lane.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "attachments": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "enum": [
+            "prompt",
+            "steer",
+            "follow_up"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "handled": {
+          "type": "boolean"
+        },
+        "result": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "handled"
+      ],
+      "type": "object"
+    }
+  },
+  "ui.set_external_editor": {
+    "description": "Acquire, commit, or cancel the per-session external editor lock.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "start",
+            "commit",
+            "cancel"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "program": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "running",
+        "text",
+        "revision"
+      ],
+      "type": "object"
+    }
+  },
+  "ui.set_keymap": {
+    "description": "Bind or mask a key sequence in a context for the caller's lifetime.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": [
+            "string",
+            "boolean"
+          ]
+        },
+        "context": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "desc": {
+          "type": "string"
+        },
+        "key": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "when": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "context",
+        "key",
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
   "ui.transform_markdown": {
     "description": "Run registered Markdown transformers for a message surface.",
     "params": {
@@ -7894,6 +8401,126 @@
       },
       "required": [
         "text"
+      ],
+      "type": "object"
+    }
+  },
+  "ui.update_editor": {
+    "description": "Synchronize the external editor draft state and broadcast updated state to attached frontends.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "attachments": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "attachment_id": {
+                "type": "string"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "label": {
+                "type": "string"
+              },
+              "mime_type": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "attachment_id"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "image_markers": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shell_mode": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "attachments": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "attachment_id": {
+                "type": "string"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "label": {
+                "type": "string"
+              },
+              "mime_type": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "attachment_id"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "external_editor_running": {
+          "type": "boolean"
+        },
+        "image_markers": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "shell_mode": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "offset",
+        "shell_mode",
+        "external_editor_running",
+        "revision"
       ],
       "type": "object"
     }

@@ -84,6 +84,33 @@ fn resolve_color_mode(lua: &Lua, shared: &UiShared, option: Option<&str>) -> Col
     ColorMode::resolve(opt.as_deref(), &env, probed_tc)
 }
 
+fn normalize_seq_with(shared: &UiShared, key: &str) -> String {
+    if key.contains(' ') {
+        return key.split_whitespace().map(|t| shared.normalize_key(t)).collect::<Vec<_>>().join(" ");
+    }
+    if key.starts_with('<')
+        && let Some(end) = key.find('>')
+        && end + 1 < key.len()
+    {
+        let mut tokens = Vec::new();
+        let mut rest = key;
+        while !rest.is_empty() {
+            if rest.starts_with('<')
+                && let Some(close) = rest.find('>')
+            {
+                tokens.push(shared.normalize_key(&rest[..=close]));
+                rest = &rest[close + 1..];
+            } else {
+                let ch_len = rest.chars().next().map_or(1, char::len_utf8);
+                tokens.push(shared.normalize_key(&rest[..ch_len]));
+                rest = &rest[ch_len..];
+            }
+        }
+        return tokens.join(" ");
+    }
+    shared.normalize_key(key)
+}
+
 pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Result<()> {
     macro_rules! sh {
         () => {
@@ -576,6 +603,256 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     ui.set(
         "_is_printable_key",
         lua.create_function(move |_, key: String| Ok(mare_shared::bindings::is_printable_key_name(&key)))?,
+    )?;
+    ui.set(
+        "_is_reserved_key",
+        lua.create_function(move |_, key: String| Ok(mare_shared::bindings::is_reserved(&key)))?,
+    )?;
+    ui.set("_key_label", lua.create_function(move |_, key: String| Ok(mare_shared::bindings::key_label(&key)))?)?;
+    ui.set(
+        "_is_core_action",
+        lua.create_function(move |_, name: String| Ok(CORE_ACTIONS.iter().any(|a| a.name == name)))?,
+    )?;
+    let s = sh!();
+    ui.set("_normalize_seq", lua.create_function(move |_, key: String| Ok(normalize_seq_with(&s, &key)))?)?;
+    let s = sh!();
+    ui.set(
+        "_set_viewport",
+        lua.create_function(move |_, (w, h): (Option<u16>, Option<u16>)| {
+            use std::sync::atomic::Ordering;
+            if w.is_some_and(|x| x == 0 || x > 10000) || h.is_some_and(|x| x == 0 || x > 10000) {
+                return Err(mlua::Error::runtime("invalid viewport size (expected 1..=10000)"));
+            }
+            let mut changed = false;
+            if let Some(w) = w
+                && s.width.swap(w, Ordering::Relaxed) != w
+            {
+                changed = true;
+            }
+            if let Some(h) = h
+                && s.height.swap(h, Ordering::Relaxed) != h
+            {
+                changed = true;
+            }
+            Ok(changed)
+        })?,
+    )?;
+    let s = sh!();
+    ui.set(
+        "_keymap_resolve",
+        lua.create_function(move |lua, (context, key, editor_empty, working): (String, String, bool, bool)| {
+            let norm_key = normalize_seq_with(&s, &key);
+            let mut bits = 0u8;
+            if editor_empty {
+                bits |= mare_shared::bindings::EDITOR_EMPTY;
+            }
+            if working {
+                bits |= mare_shared::bindings::WORKING;
+            }
+            let km = s.keymap.read().unwrap();
+            let chain = km.chain_for(&context).map_err(mlua::Error::runtime)?;
+            let printable = mare_shared::bindings::is_printable_key_name(&norm_key);
+            let (raw, masked) = km.chain_resolve(&chain, &norm_key, bits, printable);
+            let candidates = lua.create_table()?;
+            for (i, (c, a)) in raw.into_iter().enumerate() {
+                let row = lua.create_table()?;
+                row.set("context", c)?;
+                row.set("action", a)?;
+                candidates.set(i + 1, row)?;
+            }
+            let out = lua.create_table()?;
+            out.set("key", norm_key)?;
+            out.set("masked", masked)?;
+            out.set("candidates", candidates)?;
+            Ok(out)
+        })?,
+    )?;
+    let s = sh!();
+    ui.set(
+        "_keymap_invoke",
+        lua.create_async_function(move |lua, (action, key, context): (String, Option<String>, Option<String>)| {
+            let s = s.clone();
+            async move {
+                let mare: Table = lua.globals().get("mare")?;
+                let km: Table = mare.get("keymap")?;
+                let inv: mlua::Function = km.get("_invoke")?;
+                let ev = lua.create_table()?;
+                if let Some(k) = key {
+                    ev.set("key", normalize_seq_with(&s, &k))?;
+                }
+                if let Some(c) = context {
+                    ev.set("context", c)?;
+                }
+                inv.call_async::<Value>((action, ev)).await
+            }
+        })?,
+    )?;
+    let s = sh!();
+    ui.set(
+        "_keymap_del",
+        lua.create_function(move |lua, (context, key): (String, String)| {
+            let norm = normalize_seq_with(&s, &key);
+            {
+                let km = s.keymap.read().unwrap();
+                km.check_binding_target(&context, &norm, None).map_err(mlua::Error::runtime)?;
+            }
+            let mare: Table = lua.globals().get("mare")?;
+            let km: Table = mare.get("keymap")?;
+            let maps: Table = km.get("_maps")?;
+            let layer: Option<String> = mare
+                .get::<mlua::Function>("config_origin")
+                .ok()
+                .and_then(|f| f.call::<Table>(()).ok())
+                .and_then(|t| t.get("layer").ok());
+            let rank: u8 = match layer.as_deref() {
+                Some("project") => 3,
+                Some("user") => 2,
+                _ => 1,
+            };
+            let found = if let Ok(stack) = maps.get::<Table>(norm.as_str()) {
+                stack.sequence_values::<Table>().flatten().any(|e| {
+                    e.get::<Option<String>>("context").ok().flatten().as_deref() == Some(&context)
+                        && e.get::<Option<u8>>("rank").ok().flatten().unwrap_or(1) == rank
+                })
+            } else {
+                false
+            };
+            if !found {
+                return Ok((false, norm));
+            }
+            let del_fn: mlua::Function = km.get("del")?;
+            del_fn.call::<()>((context, norm.as_str()))?;
+            Ok((true, norm))
+        })?,
+    )?;
+    let s = sh!();
+    ui.set(
+        "_keymap_snapshot",
+        lua.create_function(move |lua, filter_context: Option<String>| {
+            let km = s.keymap.read().unwrap().clone();
+            let filter_chain = if let Some(ref ctx) = filter_context {
+                Some(
+                    km.chain_for(ctx).map_err(mlua::Error::runtime)?.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                )
+            } else {
+                None
+            };
+            let mut ctx_names: Vec<String> =
+                filter_chain.clone().unwrap_or_else(|| km.bindable_contexts().into_iter().map(str::to_owned).collect());
+            ctx_names.sort();
+            ctx_names.dedup();
+            let contexts = lua.create_table()?;
+            for (i, name) in ctx_names.iter().enumerate() {
+                let Some(def) = km.context_def(name) else { continue };
+                let Ok(chain) = km.chain_for(name) else { continue };
+                let row = lua.create_table()?;
+                row.set("name", name.as_str())?;
+                row.set("parents", def.parents.clone())?;
+                row.set("core", def.core)?;
+                row.set("bindable", def.bindable)?;
+                row.set("chain", chain)?;
+                contexts.set(i + 1, row)?;
+            }
+            let default_ctx = filter_context.as_deref().unwrap_or("editor");
+            let hint_chain = km.chain_for(default_ctx).unwrap_or_else(|_| vec!["editor", "global"]);
+            let mare: Table = lua.globals().get("mare")?;
+            let km_tbl: Table = mare.get("keymap")?;
+            let actions_fn: mlua::Function = km_tbl.get("actions")?;
+            let lua_actions: Table = actions_fn.call(())?;
+            let actions = lua.create_table()?;
+            let mut act_idx = 1usize;
+            for item in lua_actions.sequence_values::<Table>() {
+                let row = item?;
+                let name = row.get::<Option<String>>("name")?.unwrap_or_default();
+                if name.is_empty() {
+                    continue;
+                }
+                let keys: Vec<String> = km.hint(&name, &hint_chain).into_iter().map(str::to_owned).collect();
+                row.set("keys", keys)?;
+                actions.set(act_idx, row)?;
+                act_idx += 1;
+            }
+            let maps: Table = km_tbl.get("_maps")?;
+            let mut binding_rows: Vec<(String, String, Table)> = Vec::new();
+            for pair in maps.pairs::<String, Table>() {
+                let (key, stack) = pair?;
+                let raw_stack: Vec<Table> = stack.sequence_values::<Table>().collect::<mlua::Result<_>>()?;
+                let mut seen_ctx = std::collections::BTreeSet::new();
+                let key_lbl = mare_shared::bindings::key_label(&key);
+                for entry in raw_stack.into_iter().rev() {
+                    let context: String = entry.get("context")?;
+                    if let Some(ref chain) = filter_chain
+                        && !chain.contains(&context)
+                    {
+                        continue;
+                    }
+                    let action_val: Value = entry.get("action")?;
+                    let unbound = matches!(action_val, Value::Boolean(false));
+                    let top = seen_ctx.insert(context.clone());
+                    let when_list: Vec<String> = match entry.get::<Value>("when")? {
+                        Value::String(w) => vec![w.to_str()?.to_owned()],
+                        Value::Table(t) => t.sequence_values::<String>().collect::<mlua::Result<_>>()?,
+                        _ => Vec::new(),
+                    };
+                    let seq = entry.get::<Option<u64>>("seq")?.unwrap_or(0);
+                    let declines = if let Value::String(ref act_s) = action_val {
+                        let act_str = act_s.to_str()?;
+                        km.stack(&context, &key)
+                            .iter()
+                            .find(|e| e.action == *act_str && e.seq == seq)
+                            .is_some_and(|e| e.declines)
+                    } else {
+                        false
+                    };
+                    let rank_num = entry.get::<Option<u8>>("rank")?.unwrap_or(1);
+                    let rank = match rank_num {
+                        3 => "project",
+                        2 => "user",
+                        _ => "runtime",
+                    };
+                    let row = lua.create_table()?;
+                    row.set("context", context.as_str())?;
+                    row.set("key", key.as_str())?;
+                    row.set("key_label", key_lbl.as_str())?;
+                    row.set("action", action_val)?;
+                    row.set("unbound", unbound)?;
+                    row.set("when", when_list)?;
+                    row.set("declines", declines)?;
+                    row.set("rank", rank)?;
+                    row.set("desc", entry.get::<Option<String>>("desc")?)?;
+                    row.set("active", top && !unbound)?;
+                    binding_rows.push((context, key.clone(), row));
+                }
+            }
+            binding_rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let bindings = lua.create_table()?;
+            for (i, (_, _, row)) in binding_rows.into_iter().enumerate() {
+                bindings.set(i + 1, row)?;
+            }
+            let missing = lua.create_table()?;
+            for (i, (action, context)) in km.missing_essential().into_iter().enumerate() {
+                let row = lua.create_table()?;
+                row.set("action", action)?;
+                row.set("context", context)?;
+                missing.set(i + 1, row)?;
+            }
+            let unbound = lua.create_table()?;
+            for (i, (context, action)) in km.unbound_essential_actions().into_iter().enumerate() {
+                let row = lua.create_table()?;
+                row.set("context", context)?;
+                row.set("action", action)?;
+                unbound.set(i + 1, row)?;
+            }
+            let conflicts = lua.create_table()?;
+            conflicts.set("missing_essential", missing)?;
+            conflicts.set("unbound_essential", unbound)?;
+            let out = lua.create_table()?;
+            out.set("contexts", contexts)?;
+            out.set("actions", actions)?;
+            out.set("bindings", bindings)?;
+            out.set("conflicts", conflicts)?;
+            Ok(out)
+        })?,
     )?;
     // keymap() -> { key = action } of the input (the effective binding of each key in editor)
     let s = sh!();

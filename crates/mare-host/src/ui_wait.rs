@@ -40,8 +40,15 @@ fn active_session_id(kernel: &mare_kernel::Kernel) -> Option<String> {
 }
 
 pub(crate) fn ui_print_payload(text: &str) -> serde_json::Value {
+    ui_print_payload_with_node(text, None)
+}
+
+pub(crate) fn ui_print_payload_with_node(text: &str, node: Option<serde_json::Value>) -> serde_json::Value {
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
-    serde_json::json!({ "text": text, "lines": lines })
+    match node {
+        Some(n) => serde_json::json!({ "text": text, "lines": lines, "node": n }),
+        None => serde_json::json!({ "text": text, "lines": lines }),
+    }
 }
 
 pub(crate) fn mare_ui_table(lua: &mlua::Lua) -> mlua::Result<Table> {

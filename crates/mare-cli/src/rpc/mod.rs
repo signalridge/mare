@@ -56,6 +56,7 @@ mod serve;
 mod services;
 mod stream_pump;
 mod tree_hooks;
+mod ui_bridge;
 #[cfg(test)]
 mod wait_probe;
 
@@ -310,6 +311,81 @@ impl RpcRuntime {
         }
     }
 
+    pub(super) fn broadcast_ui_for(&self, host: &Host, method: &str, component: Option<&str>, params: J) {
+        let mut targets = std::collections::BTreeSet::new();
+        if let Some(holder) = host.answerer.holder() {
+            targets.insert(holder.0);
+        }
+        for cid in host.shell.attached_conns() {
+            targets.insert(cid.0);
+        }
+        let conns: Vec<Rc<Conn>> = {
+            let map = self.connections.borrow();
+            targets.into_iter().filter_map(|id| map.get(&mare_host::ConnId(id)).and_then(Weak::upgrade)).collect()
+        };
+        for c in conns {
+            if c.closed.get() {
+                continue;
+            }
+            if let Some(comp) = component
+                && host.shell.has_takeover(c.id, comp)
+            {
+                continue;
+            }
+            c.notify(method, params.clone());
+        }
+    }
+
+    pub(super) fn broadcast_ui(&self, host: &Host, method: &str, params: J) {
+        self.broadcast_ui_for(host, method, None, params);
+    }
+
+    pub(super) fn broadcast_takeover(&self, session_id: &str, host: &Host, component: &str, payload: J) {
+        let holders = host.shell.takeover_holders(component);
+        if holders.is_empty() {
+            return;
+        }
+        let params = serde_json::to_value(proto::UiComponentUpdateParams {
+            session_id: session_id.to_string(),
+            component: component.to_string(),
+            payload,
+        })
+        .unwrap_or(J::Null);
+        let conns: Vec<Rc<Conn>> = {
+            let map = self.connections.borrow();
+            holders.into_iter().filter_map(|cid| map.get(&cid).and_then(Weak::upgrade)).collect()
+        };
+        for c in conns {
+            if !c.closed.get() {
+                c.notify(methods::UI_COMPONENT_UPDATE, params.clone());
+            }
+        }
+    }
+
+    pub(super) fn broadcast_component(
+        &self,
+        session_id: &str,
+        host: &Host,
+        method: Option<&str>,
+        component: &str,
+        payload: J,
+    ) {
+        if let Some(m) = method {
+            self.broadcast_ui_for(host, m, Some(component), payload.clone());
+        }
+        self.broadcast_takeover(session_id, host, component, payload);
+    }
+
+    pub(super) fn broadcast_editor_state(&self, session_id: &str, host: &Host, state: &proto::UiEditorStateParams) {
+        self.broadcast_component(
+            session_id,
+            host,
+            Some(methods::UI_EDITOR_STATE),
+            "editor",
+            serde_json::to_value(state).unwrap_or(J::Null),
+        );
+    }
+
     pub(super) fn clone_base_opts(&self, cwd_override: Option<&str>) -> Result<HostOptions, proto::RpcError> {
         let mut opts = self.base_opts.borrow().clone();
         if let Some(raw) = cwd_override {
@@ -457,6 +533,8 @@ struct Conn {
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
     /// LOCAL_PEERPID), when the platform reports one
     peer_pid: Option<u32>,
+    /// connection-owned `ui.set_keymap` registration ids grouped by `session_id` (`C9-6a`)
+    ui_keymap_regs: RefCell<HashMap<String, Vec<String>>>,
 }
 
 #[derive(Clone, Default)]
@@ -637,8 +715,31 @@ impl Conn {
         self.suppressed_subscriptions.borrow_mut().remove(session_id);
         self.subscriptions.borrow_mut().remove(session_id);
         self.tracking_failures.borrow_mut().remove(session_id);
+        self.ui_keymap_regs.borrow_mut().remove(session_id);
         self.cancel_answerer_pending_for_session(session_id, "session closed");
         self.sub_wake.notify_one();
+    }
+
+    pub(super) fn acquire_answerer(self: &Rc<Self>, host: &Arc<Host>, session_id: &str) {
+        let sid_for_revoke = session_id.to_owned();
+        let weak = Rc::downgrade(self);
+        host.answerer.acquire(
+            host.lua(),
+            self.id,
+            Box::new(move |reason| {
+                if let Some(c) = weak.upgrade() {
+                    c.cancel_answerer_pending_for_session(&sid_for_revoke, reason);
+                }
+            }),
+        );
+    }
+
+    pub(super) fn cancel_ui_pending_for_session(&self, session_id: &str, reason: &str) {
+        let err = proto::RpcError::core(proto::ErrorCode::Internal, reason);
+        for m in [methods::UI_SELECT, methods::UI_INPUT, methods::UI_CONFIRM, methods::UI_EDITOR, methods::UI_QUESTIONS]
+        {
+            self.cancel_pending_filtered(Some(m), Some(session_id), err.clone());
+        }
     }
 
     fn cancel_answerer_pending_for_session(&self, session_id: &str, reason: &str) {
@@ -1370,20 +1471,11 @@ async fn apply_initialize_on_session(
     host: &Arc<Host>,
 ) -> Result<(), proto::RpcError> {
     let ctx_id = conn.ensure_session_ctx(session_id, host).await?;
+    forward_ui::install_shell_mirror_on(&conn.rpc, session_id, host).map_err(|e| failure(e.into()))?;
     let caps = conn.caps.borrow().clone();
     let wants_answerer = caps.ui || caps.approvals || caps.elicitation;
     if wants_answerer {
-        let sid_for_revoke = session_id.to_owned();
-        let weak = Rc::downgrade(conn);
-        host.answerer.acquire(
-            host.lua(),
-            conn.id,
-            Box::new(move |reason| {
-                if let Some(c) = weak.upgrade() {
-                    c.cancel_answerer_pending_for_session(&sid_for_revoke, reason);
-                }
-            }),
-        );
+        conn.acquire_answerer(host, session_id);
     }
     if caps.ui {
         forward_ui::forward_ui_on(conn, session_id, host, ctx_id).map_err(|e| failure(e.into()))?;

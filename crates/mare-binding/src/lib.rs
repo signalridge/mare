@@ -64,7 +64,7 @@ pub mod ui;
 mod ui_node;
 mod ui_questions;
 mod ui_select;
-mod ui_wire;
+pub mod ui_wire;
 pub mod winsandbox;
 pub mod workspace;
 pub mod ws;

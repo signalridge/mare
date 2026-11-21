@@ -1791,6 +1791,37 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 ### ui
 
+#### `ui.attach`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `responder` | `boolean \| null` |  |  |
+| `takeover` | `string[]` |  | (default `[]`) |
+| `viewport` | `UiViewport \| null` |  |  |
+
+结果: `UiAttachResult`
+
+#### `ui.call_keymap`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `action` | `string` |  |  |
+| `context` | `string` |  |  |
+| `key` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `action` | `string` |  |  |
+| `context` | `string` |  |  |
+| `declined` | `boolean` | 是 |  |
+| `handled` | `boolean` | 是 |  |
+| `masked` | `boolean` | 是 |  |
+| `reason` | `string` |  |  |
+
 #### `ui.cancel_markdown`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1799,6 +1830,21 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `session_id` | `string` | 是 |  |
 
 结果: `object`
+
+#### `ui.delete_keymap`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `context` | `string` | 是 |  |
+| `key` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `context` | `string` | 是 |  |
+| `key` | `string` | 是 |  |
 
 #### `ui.delete_markdown`
 
@@ -1809,6 +1855,30 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 结果: `object`
 
+#### `ui.detach`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+
+结果: `UiDetachResult`
+
+#### `ui.get_keymap`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `context` | `string` |  | Optional context name to filter by. |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `actions` | `{ contexts?: string[], core?: boolean, desc?: string, essential?: boolean, keys?: string[], name: string }[]` | 是 |  |
+| `bindings` | `object[]` | 是 |  |
+| `conflicts` | `{ missing_essential: { action: string, context: string }[], unbound_essential: { action: string, context: string }[] }` | 是 |  |
+| `contexts` | `{ bindable: boolean, chain: string[], core: boolean, name: string, parents: string[] }[]` | 是 |  |
+
 #### `ui.get_markdown`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1817,6 +1887,16 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `session_id` | `string` | 是 |  |
 
 结果: `mare.MarkdownSnapshot`
+
+#### `ui.invalidate`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `component` | `string` |  | Widget (`widget:<id>` or widget id) or status segment id to redraw. |
+| `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
 
 #### `ui.list_markdown_presenters`
 
@@ -1878,6 +1958,58 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 结果: `UiSelectHighlightResult`
 
+#### `ui.send_editor`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `attachments` | `object[]` |  |  |
+| `mode` | `"prompt" \| "steer" \| "follow_up"` |  |  |
+| `text` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `handled` | `boolean` | 是 |  |
+| `result` | `object` |  |  |
+| `revision` | `integer` | 是 |  |
+
+#### `ui.set_external_editor`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `action` | `"start" \| "commit" \| "cancel"` | 是 |  |
+| `text` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `program` | `string` |  |  |
+| `revision` | `integer` | 是 |  |
+| `running` | `boolean` | 是 |  |
+| `text` | `string` | 是 |  |
+
+#### `ui.set_keymap`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `action` | `string \| boolean` | 是 |  |
+| `context` | `string` | 是 |  |
+| `desc` | `string` |  |  |
+| `key` | `string` | 是 |  |
+| `unique` | `boolean` |  |  |
+| `when` | `string[]` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
+
 #### `ui.transform_markdown`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1893,6 +2025,29 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `text` | `string` | 是 |  |
+
+#### `ui.update_editor`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `attachments` | `{ attachment_id: string, height?: integer, label?: string, mime_type?: string, width?: integer }[]` |  |  |
+| `image_markers` | `string[]` |  |  |
+| `offset` | `integer` |  |  |
+| `shell_mode` | `boolean` |  |  |
+| `text` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `attachments` | `{ attachment_id: string, height?: integer, label?: string, mime_type?: string, width?: integer }[]` |  |  |
+| `external_editor_running` | `boolean` | 是 |  |
+| `image_markers` | `string[]` |  |  |
+| `offset` | `integer` | 是 |  |
+| `revision` | `integer` | 是 |  |
+| `shell_mode` | `boolean` | 是 |  |
 | `text` | `string` | 是 |  |
 
 ### usage
@@ -2079,10 +2234,19 @@ An event stream is incomplete and this connection will close.
 |---|---|---|---|
 | `error` | `string` | 是 |  |
 
+### `ui.component.update`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+| `component` | `string` | 是 |  |
+| `payload` | `any` |  |  |
+
 ### `ui.editor_config`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `prompt` | `string \| null` |  |  |
 | `placeholder` | `string \| null` |  |  |
 | `busyPlaceholder` | `string \| null` |  |  |
@@ -2092,7 +2256,21 @@ An event stream is incomplete and this connection will close.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | 是 |  |
+
+### `ui.editor_state`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `text` | `string` | 是 |  |
+| `cursor` | `integer ≥ 0` | 是 |  |
+| `shellMode` | `boolean` |  | (default `false`) |
+| `imageMarkers` | `string[]` |  |  |
+| `attachments` | `UiEditorAttachment[]` |  |  |
+| `externalEditorRunning` | `boolean` |  | (default `false`) |
+| `revision` | `integer ≥ 0` | 是 |  |
 
 ### `ui.markdown_changed`
 
@@ -2115,8 +2293,19 @@ An event stream is incomplete and this connection will close.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | 是 |  |
 | `level` | `string \| null` |  | info \| success \| warning \| error |
+
+### `ui.overlay`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `title` | `string` | 是 |  |
+| `node` | `any` |  |  |
+| `open` | `boolean` | 是 |  |
+| `context` | `string \| null` |  |  |
 
 ### `ui.select.close`
 
@@ -2136,6 +2325,7 @@ An event stream is incomplete and this connection will close.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | 是 |  |
 | `keepDraft` | `boolean` |  | (default `false`) |
 | `prepend` | `boolean` |  | (default `false`) |
@@ -2144,20 +2334,22 @@ An event stream is incomplete and this connection will close.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `id` | `string` | 是 |  |
 | `align` | `string` | 是 |  |
 | `order` | `integer` |  | (default `0`) |
 | `keep` | `boolean` |  | (default `false`) |
-| `text` | `string \| null` |  |  |
+| `node` | `any` |  |  |
 
 ### `ui.widget`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `id` | `string` | 是 |  |
 | `slot` | `string` | 是 |  |
 | `order` | `integer` |  | (default `0`) |
-| `text` | `string \| null` |  |  |
+| `node` | `any` |  |  |
 
 ## 通知（客户端 → mare）
 
@@ -2237,6 +2429,7 @@ checked against its result schema.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `prompt` | `string` | 是 |  |
 | `default` | `boolean \| null` |  |  |
 
@@ -2246,6 +2439,7 @@ checked against its result schema.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `title` | `string` |  | (default `""`) |
 | `prefill` | `string` |  | (default `""`) |
 
@@ -2255,6 +2449,7 @@ checked against its result schema.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `title` | `string` |  | (default `""`) |
 | `placeholder` | `string` |  | (default `""`) |
 | `default` | `string \| null` |  |  |
@@ -2266,6 +2461,7 @@ checked against its result schema.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `title` | `string \| null` |  |  |
 | `questions` | `UiQuestionItem[]` | 是 |  |
 
@@ -2275,10 +2471,11 @@ checked against its result schema.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `selectId` | `string \| null` |  |  |
 | `title` | `string` |  | (default `""`) |
-| `titleRight` | `string \| null` |  |  |
-| `body` | `string[]` |  | Explanatory lines shown above the options. |
+| `titleRight` | `any` |  |  |
+| `body` | `any[]` |  | Explanatory lines shown above the options (strings or wire `Node` objects). |
 | `items` | `UiSelectItem[]` | 是 |  |
 | `selected` | `integer ≥ 0` |  | 0-based preselected index (default `0`) |
 | `filter` | `string \| null` |  |  |

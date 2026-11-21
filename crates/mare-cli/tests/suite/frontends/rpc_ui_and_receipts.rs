@@ -105,7 +105,7 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
             continue;
         }
         if Some(&m["id"]) == highlight_id.as_ref().map(|id| json!(id)).as_ref() {
-            highlight_preview = m["result"]["preview"].as_str().map(str::to_string);
+            highlight_preview = Some(m["result"]["preview"].clone());
             if saw_update && let Some(id) = select_req_id.take() {
                 c.send(json!({"jsonrpc":"2.0","id":id,"result":{"index":0,"tab":0,"key":"w","filter":"al"}}));
             }
@@ -124,19 +124,21 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
         select_notes.iter().any(|p| p["text"] == "c9-select:ok" && p["level"] == "info"),
         "c9-select did not complete post-assert notify: {select_notes:?}"
     );
-    assert_eq!(select_params["titleRight"], "Sort");
+    assert_eq!(select_params["titleRight"]["type"], "line", "{select_params}");
+    assert_eq!(select_params["titleRight"]["spans"][0]["text"], "Sort", "{select_params}");
     assert_eq!(select_params["filter"], "al");
     assert_eq!(select_params["kind"], "list");
     assert_eq!(select_params["vim"], true);
     assert_eq!(select_params["hasHighlight"], true);
     assert_eq!(select_params["tabs"][0]["name"], "One");
-    assert_eq!(select_params["tabs"][0]["items"][0]["preview"], "prev a");
+    assert_eq!(select_params["tabs"][0]["items"][0]["preview"], json!({"type": "markdown", "text": "prev **a**"}));
     assert_eq!(select_params["tabs"][0]["items"][0]["lines"], json!(["r1", "r2"]));
     assert_eq!(select_params["tabs"][0]["items"][1]["header"], true);
     assert_eq!(select_params["tabs"][0]["items"][2]["disabled"], true);
     assert_eq!(select_params["keys"][0]["key"], "w");
     assert_eq!(select_params["keys"][1]["key"], "ctrl+d");
-    assert_eq!(highlight_preview.as_deref(), Some("hi:1:1"));
+    assert_eq!(highlight_preview.as_ref().unwrap()["type"], "line", "{highlight_preview:?}");
+    assert_eq!(highlight_preview.as_ref().unwrap()["spans"][0]["text"], "hi:1:1", "{highlight_preview:?}");
     assert!(saw_update, "on_open sel:update must emit ui.select.update");
 
     let mut seen_notes = Vec::new();
@@ -177,7 +179,9 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
         seen_notes.iter().any(|(m, p)| m == "ui.notify" && p["text"] == "c9-widgets:ok" && p["level"] == "info"),
         "c9-widgets did not complete post-assert notify: {seen_notes:?}"
     );
-    assert_eq!(editor_params, json!({"title": "Edit", "prefill": "abc"}));
+    assert_eq!(editor_params["title"], "Edit", "{editor_params}");
+    assert_eq!(editor_params["prefill"], "abc", "{editor_params}");
+    assert!(editor_params["session_id"].as_str().is_some_and(|s| !s.is_empty()), "{editor_params}");
     assert_eq!(questions_params["title"], "Qs");
     assert_eq!(questions_params["questions"][0]["multiSelect"], true);
     assert!(
@@ -188,14 +192,20 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
     assert!(seen_notes.iter().any(|(m, p)| m == "ui.editor_hint" && p["text"] == "hint"));
     assert!(seen_notes.iter().any(|(m, p)| m == "ui.editor_config" && p["prompt"] == ">"));
     assert!(
-        seen_notes
-            .iter()
-            .any(|(m, p)| m == "ui.widget" && p["id"] == "w1" && p["slot"] == "above-editor" && p["text"] == "wid")
+        seen_notes.iter().any(|(m, p)| m == "ui.widget"
+            && p["id"] == "w1"
+            && p["slot"] == "above-editor"
+            && p["node"]["type"] == "line"
+            && (p["node"]["spans"][0] == "wid" || p["node"]["spans"][0]["text"] == "wid")),
+        "{seen_notes:?}"
     );
-    assert!(seen_notes.iter().any(|(m, p)| m == "ui.status"
-        && p["id"] == "s1"
-        && p["align"] == "left"
-        && p["text"].as_str().is_some_and(|t| t.contains("stat"))));
+    assert!(
+        seen_notes.iter().any(|(m, p)| m == "ui.status"
+            && p["id"] == "s1"
+            && p["align"] == "left"
+            && p["node"].to_string().contains("stat")),
+        "{seen_notes:?}"
+    );
 
     c.shutdown_and_wait();
 }

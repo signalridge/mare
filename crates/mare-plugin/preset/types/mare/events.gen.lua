@@ -984,6 +984,14 @@
 ---@field persistent boolean
 ---@field title string
 
+--- Runtime keymap bindings changed (set, delete, or detach cleanup).
+--- `ui/keymap-changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+---@class mare.event.ui__keymap_changed
+---@field action? string|boolean
+---@field context? string
+---@field key? string
+---@field session_id? string
+
 --- Caller-owned Markdown document presentation updated asynchronously.
 --- `ui/markdown-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.ui__markdown_changed
@@ -1259,6 +1267,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "ui/caps", listener: (fun(data: mare.event.ui__caps, ev: mare.EventEnvelope): (table<string, any>|nil)), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/caps-changed", listener: (fun(data: mare.event.ui__caps_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/card", listener: (fun(data: mare.event.ui__card, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "ui/keymap-changed", listener: (fun(data: mare.event.ui__keymap_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/markdown-changed", listener: (fun(data: mare.event.ui__markdown_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/presentation-invalidate", listener: (fun(data: mare.event.ui__presentation_invalidate, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/presentation-render-completed", listener: (fun(data: mare.event.ui__presentation_render_completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

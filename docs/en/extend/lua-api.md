@@ -639,14 +639,22 @@ Defined in `types/mare/presentations.lua`, `types/mare/services/session.lua`, `t
 | `ctx.ui:completion_register(spec)` | Register a completion source for `/` commands, `@` mentions, or custom triggers; withdrawn on dispose. |
 | `ctx.ui:questions(t)` |  |
 | `ctx.ui:handler(kind, name, opts, fn)` | An ordered handler of `input/submit` ("submit") or `key/interrupt` ("interrupt"): run in ascending `order` (ties in registration order) before ui's own routing; the first returning true handles the event (§14 ordered chains). Withdrawn with the caller. |
+| `ctx.ui:call_keymap(context, key, action)` | Dispatch a key sequence or named keymap action in the session runtime. |
 | `ctx.ui:cancel_markdown(document_id)` | Cancel outstanding presenter work for a Markdown document and fall back to source. |
+| `ctx.ui:delete_keymap(context, key)` | Delete the topmost runtime keymap binding of a key sequence in a context. |
 | `ctx.ui:delete_markdown(document_id)` | Remove a caller-owned Markdown document and cancel its pending work. |
+| `ctx.ui:get_keymap(context)` | Return the runtime keymap snapshot (contexts, actions, bindings, and essential conflicts). |
 | `ctx.ui:get_markdown(document_id)` | Latest rendered snapshot for a caller-owned Markdown document. |
+| `ctx.ui:invalidate(component, opts)` | Invalidate a rendered widget or status segment, or update viewport dimensions and trigger resize. |
 | `ctx.ui:list_markdown_presenters()` | Active fenced-code presenter registrations, sorted by language. |
 | `ctx.ui:register_entry_renderer(kind, opts)` | Register a display-only custom entry renderer owned by the caller. |
 | `ctx.ui:register_markdown_transform(opts)` | Register a Markdown transformer for selected message surfaces, owned by the caller. |
 | `ctx.ui:render_markdown(document_id, source, opts)` | Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters. |
+| `ctx.ui:send_editor(text, opts)` | Submit the current editor buffer (or override text) to the session's agent lane. |
+| `ctx.ui:set_external_editor(action, text)` | Acquire, commit, or cancel the per-session external editor lock. |
+| `ctx.ui:set_keymap(context, key, action, opts)` | Bind or mask a key sequence in a context for the caller's lifetime. |
 | `ctx.ui:transform_markdown(text, opts)` | Run registered Markdown transformers for a message surface. |
+| `ctx.ui:update_editor(text, opts)` | Synchronize the external editor draft state and broadcast updated state to attached frontends. |
 | `ctx.ui:artifact_image(artifact, opts)` | Bind a saved output image to the current session generation. Locator/digest/dimensions remain in history; reads use the same output service, with authorization and digest check. |
 
 ## ctx.usage

@@ -1791,6 +1791,37 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 ### ui
 
+#### `ui.attach`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `responder` | `boolean \| null` |  |  |
+| `takeover` | `string[]` |  | (default `[]`) |
+| `viewport` | `UiViewport \| null` |  |  |
+
+結果: `UiAttachResult`
+
+#### `ui.call_keymap`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `action` | `string` |  |  |
+| `context` | `string` |  |  |
+| `key` | `string` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `action` | `string` |  |  |
+| `context` | `string` |  |  |
+| `declined` | `boolean` | はい |  |
+| `handled` | `boolean` | はい |  |
+| `masked` | `boolean` | はい |  |
+| `reason` | `string` |  |  |
+
 #### `ui.cancel_markdown`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -1799,6 +1830,21 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `session_id` | `string` | はい |  |
 
 結果: `object`
+
+#### `ui.delete_keymap`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `context` | `string` | はい |  |
+| `key` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `context` | `string` | はい |  |
+| `key` | `string` | はい |  |
 
 #### `ui.delete_markdown`
 
@@ -1809,6 +1855,30 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 結果: `object`
 
+#### `ui.detach`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+
+結果: `UiDetachResult`
+
+#### `ui.get_keymap`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `context` | `string` |  | Optional context name to filter by. |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `actions` | `{ contexts?: string[], core?: boolean, desc?: string, essential?: boolean, keys?: string[], name: string }[]` | はい |  |
+| `bindings` | `object[]` | はい |  |
+| `conflicts` | `{ missing_essential: { action: string, context: string }[], unbound_essential: { action: string, context: string }[] }` | はい |  |
+| `contexts` | `{ bindable: boolean, chain: string[], core: boolean, name: string, parents: string[] }[]` | はい |  |
+
 #### `ui.get_markdown`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -1817,6 +1887,16 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `session_id` | `string` | はい |  |
 
 結果: `mare.MarkdownSnapshot`
+
+#### `ui.invalidate`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `component` | `string` |  | Widget (`widget:<id>` or widget id) or status segment id to redraw. |
+| `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
 
 #### `ui.list_markdown_presenters`
 
@@ -1878,6 +1958,58 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 結果: `UiSelectHighlightResult`
 
+#### `ui.send_editor`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `attachments` | `object[]` |  |  |
+| `mode` | `"prompt" \| "steer" \| "follow_up"` |  |  |
+| `text` | `string` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `handled` | `boolean` | はい |  |
+| `result` | `object` |  |  |
+| `revision` | `integer` | はい |  |
+
+#### `ui.set_external_editor`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `action` | `"start" \| "commit" \| "cancel"` | はい |  |
+| `text` | `string` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `program` | `string` |  |  |
+| `revision` | `integer` | はい |  |
+| `running` | `boolean` | はい |  |
+| `text` | `string` | はい |  |
+
+#### `ui.set_keymap`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `action` | `string \| boolean` | はい |  |
+| `context` | `string` | はい |  |
+| `desc` | `string` |  |  |
+| `key` | `string` | はい |  |
+| `unique` | `boolean` |  |  |
+| `when` | `string[]` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
+
 #### `ui.transform_markdown`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -1893,6 +2025,29 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `text` | `string` | はい |  |
+
+#### `ui.update_editor`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `attachments` | `{ attachment_id: string, height?: integer, label?: string, mime_type?: string, width?: integer }[]` |  |  |
+| `image_markers` | `string[]` |  |  |
+| `offset` | `integer` |  |  |
+| `shell_mode` | `boolean` |  |  |
+| `text` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `attachments` | `{ attachment_id: string, height?: integer, label?: string, mime_type?: string, width?: integer }[]` |  |  |
+| `external_editor_running` | `boolean` | はい |  |
+| `image_markers` | `string[]` |  |  |
+| `offset` | `integer` | はい |  |
+| `revision` | `integer` | はい |  |
+| `shell_mode` | `boolean` | はい |  |
 | `text` | `string` | はい |  |
 
 ### usage
@@ -2079,10 +2234,19 @@ An event stream is incomplete and this connection will close.
 |---|---|---|---|
 | `error` | `string` | はい |  |
 
+### `ui.component.update`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+| `component` | `string` | はい |  |
+| `payload` | `any` |  |  |
+
 ### `ui.editor_config`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `prompt` | `string \| null` |  |  |
 | `placeholder` | `string \| null` |  |  |
 | `busyPlaceholder` | `string \| null` |  |  |
@@ -2092,7 +2256,21 @@ An event stream is incomplete and this connection will close.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | はい |  |
+
+### `ui.editor_state`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `text` | `string` | はい |  |
+| `cursor` | `integer ≥ 0` | はい |  |
+| `shellMode` | `boolean` |  | (default `false`) |
+| `imageMarkers` | `string[]` |  |  |
+| `attachments` | `UiEditorAttachment[]` |  |  |
+| `externalEditorRunning` | `boolean` |  | (default `false`) |
+| `revision` | `integer ≥ 0` | はい |  |
 
 ### `ui.markdown_changed`
 
@@ -2115,8 +2293,19 @@ An event stream is incomplete and this connection will close.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | はい |  |
 | `level` | `string \| null` |  | info \| success \| warning \| error |
+
+### `ui.overlay`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `title` | `string` | はい |  |
+| `node` | `any` |  |  |
+| `open` | `boolean` | はい |  |
+| `context` | `string \| null` |  |  |
 
 ### `ui.select.close`
 
@@ -2136,6 +2325,7 @@ An event stream is incomplete and this connection will close.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | はい |  |
 | `keepDraft` | `boolean` |  | (default `false`) |
 | `prepend` | `boolean` |  | (default `false`) |
@@ -2144,20 +2334,22 @@ An event stream is incomplete and this connection will close.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `id` | `string` | はい |  |
 | `align` | `string` | はい |  |
 | `order` | `integer` |  | (default `0`) |
 | `keep` | `boolean` |  | (default `false`) |
-| `text` | `string \| null` |  |  |
+| `node` | `any` |  |  |
 
 ### `ui.widget`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `id` | `string` | はい |  |
 | `slot` | `string` | はい |  |
 | `order` | `integer` |  | (default `0`) |
-| `text` | `string \| null` |  |  |
+| `node` | `any` |  |  |
 
 ## 通知（クライアント → mare）
 
@@ -2237,6 +2429,7 @@ checked against its result schema.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `prompt` | `string` | はい |  |
 | `default` | `boolean \| null` |  |  |
 
@@ -2246,6 +2439,7 @@ checked against its result schema.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `title` | `string` |  | (default `""`) |
 | `prefill` | `string` |  | (default `""`) |
 
@@ -2255,6 +2449,7 @@ checked against its result schema.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `title` | `string` |  | (default `""`) |
 | `placeholder` | `string` |  | (default `""`) |
 | `default` | `string \| null` |  |  |
@@ -2266,6 +2461,7 @@ checked against its result schema.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `title` | `string \| null` |  |  |
 | `questions` | `UiQuestionItem[]` | はい |  |
 
@@ -2275,10 +2471,11 @@ checked against its result schema.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `selectId` | `string \| null` |  |  |
 | `title` | `string` |  | (default `""`) |
-| `titleRight` | `string \| null` |  |  |
-| `body` | `string[]` |  | Explanatory lines shown above the options. |
+| `titleRight` | `any` |  |  |
+| `body` | `any[]` |  | Explanatory lines shown above the options (strings or wire `Node` objects). |
 | `items` | `UiSelectItem[]` | はい |  |
 | `selected` | `integer ≥ 0` |  | 0-based preselected index (default `0`) |
 | `filter` | `string \| null` |  |  |

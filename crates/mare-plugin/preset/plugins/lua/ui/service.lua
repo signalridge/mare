@@ -65,13 +65,278 @@ return function(D)
 		return release
 	end
 
-	--- invalidate(id): re-run render() once and cache the result in the core
-	function service.invalidate(_, _, id)
-		if widgets[id] then
-			widgets[id].draw()
-		else
-			U.status_redraw(id)
+	--- invalidate(component?, opts?): re-run render() once, or update viewport and emit ui/resize
+	function service.invalidate(_, _, component, opts)
+		local lib = require("mare_lib")
+		opts = type(opts) == "table" and opts or {}
+		local vp = opts.viewport
+		if type(vp) == "table" then
+			local ok, changed_or_err = pcall(U._set_viewport, vp.width, vp.height)
+			if not ok then
+				lib.fail("invalid_arguments", tostring(changed_or_err))
+			end
+			if changed_or_err then
+				ctx.bus:emit("ui/resize", {})
+			end
 		end
+		if type(component) == "string" and component ~= "" then
+			local id = component:match("^widget:(.+)$") or component
+			if widgets[id] then
+				widgets[id].draw()
+			else
+				U.status_redraw(id)
+			end
+		elseif type(vp) ~= "table" then
+			ctx.bus:emit("ui/resize", {})
+		end
+		return {}
+	end
+
+	--- get_keymap(context?): snapshot contexts, actions, bindings, and conflicts
+	function service.get_keymap(_, _, filter_context)
+		local lib = require("mare_lib")
+		if filter_context ~= nil and type(filter_context) ~= "string" then
+			lib.fail("invalid_arguments", "context must be a string")
+		end
+		local ok, snap = pcall(U._keymap_snapshot, filter_context)
+		if not ok then
+			lib.fail("invalid_arguments", tostring(snap))
+		end
+		return snap
+	end
+
+	--- set_keymap(context, key, action, opts?) -> disposer
+	function service.set_keymap(_, caller, context, key, action, opts)
+		local lib = require("mare_lib")
+		opts = type(opts) == "table" and opts or {}
+		if (type(action) ~= "string" and action ~= false) or (type(action) == "boolean" and action ~= false) then
+			lib.fail("invalid_arguments", "ui.set_keymap: action must be a string or false")
+		end
+		local norm = U._normalize_seq(key)
+		for tok in norm:gmatch("%S+") do
+			if U._is_reserved_key(tok) then
+				lib.fail("invalid_arguments", ("mare.keymap.set: %s is reserved by the core"):format(tok))
+			end
+		end
+		local ok, handle = pcall(mare.keymap.set, context, key, action, {
+			when = opts.when,
+			unique = opts.unique,
+			desc = opts.desc,
+		})
+		if not ok then
+			lib.fail("invalid_arguments", tostring(handle))
+		end
+		local norm_key = handle.key or norm
+		ctx.bus:emit("ui/keymap-changed", {
+			context = context,
+			key = norm_key,
+			action = type(action) == "string" and action or false,
+		})
+		return lib.owned(caller, function()
+			mare.keymap.remove(handle)
+			ctx.bus:emit("ui/keymap-changed", {
+				context = context,
+				key = norm_key,
+			})
+		end, "ui keymap " .. tostring(context) .. " " .. tostring(norm_key))
+	end
+
+	--- delete_keymap(context, key) -> { context, key }
+	function service.delete_keymap(_, _, context, key)
+		local lib = require("mare_lib")
+		local ok, removed, norm_key = pcall(U._keymap_del, context, key)
+		if not ok then
+			lib.fail("invalid_arguments", tostring(removed))
+		end
+		if not removed then
+			lib.fail("ui.keymap_not_found", ("no runtime keymap binding matched %s in %s"):format(norm_key, context))
+		end
+		ctx.bus:emit("ui/keymap-changed", {
+			context = context,
+			key = norm_key,
+		})
+		return { context = context, key = norm_key }
+	end
+
+	local function unwrap_shell(lib, res, allow_empty)
+		if type(res) ~= "table" then
+			lib.fail("internal", "invalid rpc shell response")
+		end
+		if res.empty_reason and allow_empty then
+			return nil, res.empty_reason
+		end
+		if res.error then
+			lib.fail(res.error.code or "internal", res.error.message or "rpc shell error")
+		end
+		return res.value
+	end
+
+	local function submit_editor_internal(text, opts, allow_empty_from_keymap)
+		local lib = require("mare_lib")
+		opts = type(opts) == "table" and opts or {}
+		local mode = opts.mode or "prompt"
+		if mode ~= "prompt" and mode ~= "steer" and mode ~= "follow_up" then
+			lib.fail("invalid_arguments", ("unknown editor submit mode `%s`"):format(tostring(mode)))
+		end
+		if U._rpc_shell and U._rpc_shell.send_editor then
+			local raw = U._rpc_shell.send_editor(text, mode, opts.attachments, allow_empty_from_keymap == true)
+			return unwrap_shell(lib, raw, allow_empty_from_keymap == true)
+		end
+		local ed = type(U.get_editor) == "function" and U.get_editor() or ""
+		local submitted = type(text) == "string" and text or ed
+		local atts = type(opts.attachments) == "table" and opts.attachments or {}
+		if not submitted:match("%S") and #atts == 0 then
+			if allow_empty_from_keymap then
+				return { revision = 0, handled = false }, "editor buffer is empty"
+			end
+			lib.fail("invalid_arguments", "submitted editor text must not be empty")
+		end
+		if type(text) ~= "string" and type(U.set_editor) == "function" then
+			U.set_editor("")
+		end
+		local ev = { text = submitted, mode = mode, handled = false }
+		ctx.bus:emit("input/submit", ev)
+		local handled = ev.handled == true
+		local res
+		if not handled then
+			local ag = ctx:get("agent")
+			if ag and ag[mode] then
+				res = ag[mode](ag, submitted, { source = "rpc", attachments = #atts > 0 and atts or nil })
+			end
+		end
+		return { revision = 0, handled = handled, result = type(res) == "table" and res or nil }
+	end
+
+	--- call_keymap(context?, key?, action?) -> dispatch result
+	function service.call_keymap(_, _, context, key, action)
+		local lib = require("mare_lib")
+		local target_ctx = context or "editor"
+		local function run_core(act)
+			if act == "interrupt" then
+				local ag = ctx:get("agent")
+				if ag and ag.abort then
+					pcall(ag.abort, ag)
+				end
+				return true, nil
+			elseif act == "editor.submit" then
+				local r, empty_reason = submit_editor_internal(nil, { mode = "prompt" }, true)
+				if empty_reason then
+					return false, empty_reason
+				end
+				return r ~= nil, nil
+			elseif U._is_core_action(act) then
+				return false, "frontend_owned"
+			else
+				lib.fail("invalid_arguments", ("unknown keymap action `%s`"):format(tostring(act)))
+			end
+		end
+
+		if action ~= nil then
+			if type(action) ~= "string" or not action:match("%S") then
+				lib.fail("invalid_arguments", "action must not be empty")
+			end
+			local handled_lua = U._keymap_invoke(action, key, target_ctx)
+			if handled_lua ~= nil then
+				return {
+					handled = handled_lua,
+					declined = not handled_lua,
+					masked = false,
+					context = target_ctx,
+					action = action,
+				}
+			end
+			local handled, reason = run_core(action)
+			return {
+				handled = handled,
+				declined = false,
+				masked = false,
+				context = target_ctx,
+				action = action,
+				reason = reason,
+			}
+		end
+
+		if type(key) ~= "string" or not key:match("%S") then
+			lib.fail("invalid_arguments", "ui.call_keymap requires either `key` or `action`")
+		end
+		local norm_seq = U._normalize_seq(key)
+		local sh = U._rpc_shell
+		local ed_empty = (sh and sh.editor_is_empty and sh.editor_is_empty())
+			or (not sh and type(U.editor_state) == "function" and U.editor_state().empty)
+			or false
+		local wk = (sh and sh.is_working and sh.is_working()) or false
+		local ok, resolved = pcall(U._keymap_resolve, target_ctx, norm_seq, ed_empty, wk)
+		if not ok then
+			lib.fail("invalid_arguments", tostring(resolved))
+		end
+		local declined = false
+		for _, cand in ipairs(resolved.candidates) do
+			local r = U._keymap_invoke(cand.action, resolved.key, cand.context)
+			if r == true then
+				return {
+					handled = true,
+					declined = false,
+					masked = false,
+					context = cand.context,
+					action = cand.action,
+				}
+			elseif r == false then
+				declined = true
+			else
+				local handled, reason = run_core(cand.action)
+				return {
+					handled = handled,
+					declined = false,
+					masked = false,
+					context = cand.context,
+					action = cand.action,
+					reason = reason,
+				}
+			end
+		end
+		return {
+			handled = false,
+			declined = declined,
+			masked = resolved.masked == true,
+			context = target_ctx,
+			reason = resolved.masked and "masked" or nil,
+		}
+	end
+
+	--- update_editor(text, opts?) -> synchronized editor state
+	function service.update_editor(_, _, text, opts)
+		local lib = require("mare_lib")
+		opts = type(opts) == "table" and opts or {}
+		if U._rpc_shell and U._rpc_shell.update_editor then
+			return unwrap_shell(lib, U._rpc_shell.update_editor(text, opts), false)
+		end
+		if type(U.set_editor) == "function" then
+			U.set_editor(text)
+		end
+		return {
+			text = text,
+			offset = opts.offset or #text,
+			shell_mode = opts.shell_mode == true,
+			image_markers = opts.image_markers,
+			attachments = opts.attachments,
+			external_editor_running = false,
+			revision = 0,
+		}
+	end
+
+	--- send_editor(text?, opts?) -> { revision, handled, result? }
+	function service.send_editor(_, _, text, opts)
+		local res = submit_editor_internal(text, opts, false)
+		return res
+	end
+
+	--- set_external_editor(action, text?) -> { running, text, revision, program? }
+	function service.set_external_editor(_, _, action, text)
+		local lib = require("mare_lib")
+		if U._rpc_shell and U._rpc_shell.set_external_editor then
+			return unwrap_shell(lib, U._rpc_shell.set_external_editor(action, text), false)
+		end
+		lib.fail("unavailable", "external editor control is only available on an RPC host")
 	end
 
 	--- action(name, fn, opts) — a plugin-scoped named action (mare.keymap.action), gone when
