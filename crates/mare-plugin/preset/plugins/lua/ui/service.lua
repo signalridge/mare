@@ -74,19 +74,8 @@ return function(D)
 		end
 	end
 
-	--- key(key, fn, description) — a plugin-scoped binding; disposing the plugin restores
-	--- whatever the key was bound to before (e.g. the user's init.lua binding)
-	function service.key(_, caller, key, fn, desc)
-		local h = mare.keymap.set("editor", key, fn, { desc = desc })
-		caller:effect(function()
-			return function()
-				mare.keymap.remove(h)
-			end
-		end, "ui key " .. tostring(key))
-	end
-
 	--- action(name, fn, opts) — a plugin-scoped named action (mare.keymap.action), gone when
-	--- the plugin is disposed; the keys bound to it stay with whoever bound them
+	--- the plugin is disposed; any default `opts.keys` bound by the plugin are removed with it.
 	function service.action(_, caller, name, fn, opts)
 		local h = mare.keymap.action(name, fn, opts)
 		caller:effect(function()

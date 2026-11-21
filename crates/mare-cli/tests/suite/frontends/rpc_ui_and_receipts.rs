@@ -1178,3 +1178,96 @@ async fn c9_interaction_interrupt_session_switch_and_tui_print_projection() {
     })
     .await
 }
+
+/// SPEC §6.6 & M9-U12: remote RPC responders cancelling with `reason = "interrupted"` must
+/// propagate `"interrupted"` to `ui.select`, `ui.input`, `ui.editor`, `ui.confirm`, and
+/// `ui.questions` callers while pairing closed-enum `interaction/requested|resolved` events.
+#[test]
+fn rpc_c9_ui_remote_interrupted_reason_propagates() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("c9_interrupted_probe.lua"),
+        r#"return { name = "c9-interrupted-probe", inject = { "commands", "ui" }, apply = function(ctx)
+      ctx.commands:register("c9-interrupted", { run = function()
+        local idx, sreason = ctx.ui:select({ title = "S", items = { "A" } })
+        assert(idx == nil and sreason == "interrupted", "select:" .. tostring(idx) .. ":" .. tostring(sreason))
+
+        local iv, ireason = ctx.ui:input({ title = "I" })
+        assert(iv == nil and ireason == "interrupted", "input:" .. tostring(iv) .. ":" .. tostring(ireason))
+
+        local ev, ereason = ctx.ui:editor({ title = "E" })
+        assert(ev == nil and ereason == "interrupted", "editor:" .. tostring(ev) .. ":" .. tostring(ereason))
+
+        local cv, creason = ctx.ui:confirm({ prompt = "C" })
+        assert(cv == nil and creason == "interrupted", "confirm:" .. tostring(cv) .. ":" .. tostring(creason))
+
+        local qres, qerr = ctx.ui:questions({
+          title = "Q",
+          questions = { { id = "q1", header = "H", question = "?", options = { { label = "A" } } } },
+        })
+        assert(qerr == nil and type(qres) == "table" and qres.dismissed == true and qres.reason == "interrupted",
+          "questions:" .. tostring(qerr) .. ":" .. mare.json.encode(qres or {}))
+      end })
+    end }"#,
+    )
+    .unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    c.call("events.subscribe", json!({"include": ["interaction/*"]}), |_| json!(null));
+
+    let cmd_id = c.request("commands.run", json!({"line": "/c9-interrupted"}));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut events = Vec::new();
+    let mut cmd_done = false;
+    while !cmd_done || events.len() < 10 {
+        let msg = c.read_timeout(deadline).unwrap_or_else(|e| panic!("stalled ({e}): events={events:?}"));
+        match msg.get("method").and_then(Value::as_str) {
+            Some("ui.select") if msg.get("id").is_some() => {
+                c.send(json!({"jsonrpc":"2.0","id":msg["id"],"result":{"index":null,"reason":"interrupted"}}));
+            }
+            Some("ui.input" | "ui.editor") if msg.get("id").is_some() => {
+                c.send(json!({"jsonrpc":"2.0","id":msg["id"],"result":{"text":null,"reason":"interrupted"}}));
+            }
+            Some("ui.confirm") if msg.get("id").is_some() => {
+                c.send(json!({"jsonrpc":"2.0","id":msg["id"],"result":{"confirmed":null,"reason":"interrupted"}}));
+            }
+            Some("ui.questions") if msg.get("id").is_some() => {
+                c.send(json!({"jsonrpc":"2.0","id":msg["id"],"result":{"answers":{},"dismissed":true,"reason":"interrupted"}}));
+            }
+            Some("event") => {
+                let p = msg["params"].clone();
+                if p["type"].as_str().is_some_and(|t| t.starts_with("interaction/")) {
+                    events.push(p);
+                }
+            }
+            None if msg["id"] == cmd_id => {
+                assert!(msg.get("error").is_none(), "cmd error: {msg}");
+                assert!(msg["result"].is_object(), "cmd failed: {msg}");
+                cmd_done = true;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(events.len(), 10, "expected 5 interaction event pairs: {events:?}");
+    for [req_ev, res_ev] in events.as_chunks::<2>().0 {
+        assert_eq!(req_ev["type"], "interaction/requested");
+        assert_eq!(res_ev["type"], "interaction/resolved");
+        assert_eq!(req_ev["data"]["interaction_id"], res_ev["data"]["interaction_id"]);
+        assert_eq!(res_ev["data"]["outcome"], "cancelled", "{res_ev}");
+    }
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}

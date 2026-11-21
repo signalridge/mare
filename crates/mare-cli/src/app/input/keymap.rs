@@ -64,8 +64,7 @@ impl App {
     }
 
     /// An action that isn't a core one: a Lua action (`mare.keymap.action`, or a function bound
-    /// with `set`) runs now; any other name is the event `key/<name>` for plugins (which can't
-    /// decline). False when the Lua action declined.
+    /// with `set`) runs now. False when the Lua action declined or no such action is registered.
     pub(super) fn lua_action(&mut self, action: &str, key: Option<(&str, &str)>) -> bool {
         let res = self.invoke_lua(action, key);
         self.keymap.sync_from(&self.ui.keymap.read().unwrap());
@@ -74,12 +73,7 @@ impl App {
             Ok(Some(taken)) => taken,
             // a function binding whose function is gone: the key is still taken
             Ok(None) if action.starts_with("fn:") => true,
-            Ok(None) => {
-                let h = self.host.clone();
-                let event = format!("key/{action}");
-                tokio::task::spawn_local(async move { h.emit_json(&event, serde_json::json!({})).await });
-                true
-            }
+            Ok(None) => false,
             Err(e) => {
                 self.notices.push((format!("keymap: {e}"), "error".into(), Instant::now()));
                 true

@@ -174,7 +174,6 @@ return {
 			widget = {},
 			status = {},
 			invalidate = {},
-			key = {},
 			action = {},
 			context = {},
 			handler = {},

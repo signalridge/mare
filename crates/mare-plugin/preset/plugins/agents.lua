@@ -56,22 +56,6 @@ return {
 		local peers = require("agents.peers")(svc)
 		local list = require("agents.list")(ctx, cfg, store, peers, svc)
 
-		ctx.ui:action("agents", function()
-			if not list.any() then
-				return false
-			end
-			list.open()
-		end, { desc = "sub-agents and other sessions (/agents)" })
-		ctx.ui:action("agents.back", function()
-			return list.back()
-		end, { desc = "back to the agents list" })
-		ctx.ui:action("agents.prev", function()
-			return list.step(-1)
-		end, { desc = "the previous sub-agent" })
-		ctx.ui:action("agents.next", function()
-			return list.step(1)
-		end, { desc = "the next sub-agent" })
-
 		local keys = type(cfg.keys) == "table" and cfg.keys or {}
 		local function key(name, default)
 			if keys[name] == nil then
@@ -79,21 +63,38 @@ return {
 			end
 			return keys[name] or nil
 		end
-		for _, b in ipairs({
-			{ "editor", key("open", "<Left>"), "agents", { "editor_empty" } },
-			{ "transcript", key("back", "<Esc>"), "agents.back" },
-			{ "transcript", key("prev", "<M-Left>"), "agents.prev" },
-			{ "transcript", key("next", "<M-Right>"), "agents.next" },
-		}) do
-			if b[2] then
-				local h = mare.keymap.set(b[1], b[2], b[3], { when = b[4] })
-				ctx:effect(function()
-					return function()
-						mare.keymap.remove(h)
-					end
-				end, "cleanup")
+		local open_key = key("open", "<Left>")
+		local back_key = key("back", "<Esc>")
+		local prev_key = key("prev", "<M-Left>")
+		local next_key = key("next", "<M-Right>")
+
+		ctx.ui:action("agents", function()
+			if not list.any() then
+				return false
 			end
-		end
+			list.open()
+		end, {
+			desc = "sub-agents and other sessions (/agents)",
+			keys = open_key and { editor = { { open_key, when = "editor_empty" } } } or nil,
+		})
+		ctx.ui:action("agents.back", function()
+			return list.back()
+		end, {
+			desc = "back to the agents list",
+			keys = back_key and { transcript = back_key } or nil,
+		})
+		ctx.ui:action("agents.prev", function()
+			return list.step(-1)
+		end, {
+			desc = "the previous sub-agent",
+			keys = prev_key and { transcript = prev_key } or nil,
+		})
+		ctx.ui:action("agents.next", function()
+			return list.step(1)
+		end, {
+			desc = "the next sub-agent",
+			keys = next_key and { transcript = next_key } or nil,
+		})
 
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)

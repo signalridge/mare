@@ -323,7 +323,7 @@ async fn a_backgrounded_persistent_command_ends_with_the_command() {
 }
 
 /// bash_job (workdir, escalation, fresh shells) moves a silent command to the background like
-/// the persistent shell, and Ctrl+B (`key/background`) moves a running command there at once.
+/// the persistent shell, and Ctrl+B (`background` action) moves a running command there at once.
 #[tokio::test]
 async fn silent_or_ctrl_b_commands_move_to_the_background() {
     local(async {
@@ -347,7 +347,7 @@ async fn silent_or_ctrl_b_commands_move_to_the_background() {
             );
             let v: mlua::Value = eval(
                 &h,
-                r#"mare.task.spawn(function() mare.task.sleep(300); C.cordis:get("bus"):emit("key/background", {}) end)
+                r#"mare.task.spawn(function() mare.task.sleep(300); mare.keymap._invoke("background", {}) end)
                    return T:execute(CALL, {})"#,
             )
             .await;

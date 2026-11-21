@@ -20,18 +20,21 @@ return function(D)
 	local start_cwd = mare.cwd
 	local shell_cwd = mare.cwd
 	local reset_shell -- the persistent shell (see tools.bash_persistent)
-	-- Ctrl+B (`key/background`, Kimi foreground-task.ts / Claude Code): every foreground bash
+	-- Ctrl+B (`background` action, Kimi foreground-task.ts / Claude Code): every foreground bash
 	-- command running now moves to the background; each waiting loop compares the generation
-	-- it started with
+	-- it started with; returns false when idle so editor cursor-left stays active.
 	local detach_gen, fg_commands = 0, 0
-	ctx:on("key/background", function()
-		if fg_commands == 0 then
-			if mare.ui.connected and mare.ui.connected() then
-				pcall(ui.notify, "No running command to move to the background")
+	ctx:inject({ "ui" }, function(ui_ctx)
+		ui_ctx.ui:action("background", function()
+			if fg_commands == 0 then
+				return false
 			end
-			return
-		end
-		detach_gen = detach_gen + 1
+			detach_gen = detach_gen + 1
+		end, {
+			desc = "move the running command to the background",
+			contexts = { "editor" },
+			keys = { editor = "<C-b>" },
+		})
 	end)
 	local function validate_timeout(a)
 		if

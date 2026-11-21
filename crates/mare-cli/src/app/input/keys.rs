@@ -4,7 +4,7 @@ use super::prompt_history::HistNav;
 use crate::app::*;
 
 impl App {
-    /// Run an action (core, Lua, or `key/<name>` for a plugin): false when it declined the key.
+    /// Run an action (core or Lua): false when it declined the key.
     pub(in crate::app) fn run_action(&mut self, action: &str) -> bool {
         self.run_action_on(action, None)
     }
@@ -106,9 +106,6 @@ impl App {
                 Ok(None) => return false, // no image: let the editor handle the key
                 Err(e) => self.notices.push((format!("clipboard: {e}"), "warning".into(), Instant::now())),
             },
-            // Ctrl+B: move the running foreground command to the background (`key/background`,
-            // the tools plugin); with nothing running the key stays the editor's (cursor left)
-            "background" if self.working.is_none() => return false,
             "editor.submit" => {
                 if self.modal.is_some() {
                     return false;

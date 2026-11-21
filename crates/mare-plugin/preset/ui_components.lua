@@ -1101,7 +1101,11 @@ do
 			if int_req then
 				local res = table.pack(f(...))
 				if res[1] ~= nil then
-					outcome = "answered"
+					if kind == "questions" and type(res[1]) == "table" and res[1].dismissed == true then
+						outcome = "cancelled"
+					else
+						outcome = "answered"
+					end
 				elseif res[2] == "unavailable" then
 					outcome = "unavailable"
 				else

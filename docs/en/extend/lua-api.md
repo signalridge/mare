@@ -601,8 +601,7 @@ Defined in `types/mare/presentations.lua`, `types/mare/services/session.lua`, `t
 | `ctx.ui:widget(id, def)` | `render(width, max_height)`: max_height = rows the widget area may currently use. |
 | `ctx.ui:status(id, def)` |  |
 | `ctx.ui:invalidate(id)` |  |
-| `ctx.ui:key(key, fn, desc)` |  |
-| `ctx.ui:action(name, fn, opts)` | A named key action (`mare.keymap.action`), removed when the plugin is disposed. |
+| `ctx.ui:action(name, fn, opts)` | A named key action (`mare.keymap.action`), with optional default `keys`, removed when the plugin is disposed. |
 | `ctx.ui:context(name, opts)` | A plugin-scoped keymap subcontext (`mare.keymap.context`), removed when the plugin is disposed. |
 | `ctx.ui:card(spec)` | Emit a durable, reflowable titled markdown card in the transcript. When `spec.persist` is true, confirms owner-bound durable `session:record` persistence (`sync = true`) before pushing UI blocks or emitting `"ui/card"`; returns `nil, err` on failure. |
 | `ctx.ui:renderer(kind, r)` | A renderer (`mare.ui.renderer`), removed when the plugin is disposed. |
