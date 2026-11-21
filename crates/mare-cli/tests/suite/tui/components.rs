@@ -1067,14 +1067,26 @@ async fn m9_w2_secret_input_is_masked_and_ignores_lua_frame_overrides() {
               _G.__secret_frame_calls = _G.__secret_frame_calls + 1
               return {title = "UNSAFE OVERRIDE", border = "MareNotifyError"}
             end"#).await;
-        for (title, secret, restore) in [("Secret custom", "smoke-password", false), ("Secret default", "páss密", true)] {
-            if restore {
+        for (title, secret, mode) in [
+            ("Secret custom", "smoke-password", "custom"),
+            ("Secret failing override", "páss密", "error"),
+            ("Secret default", "default-secret", "default"),
+        ] {
+            if mode == "error" {
+                exec(&t.vt.host, r#"function mare.ui.InputModal:frame()
+                    _G.__secret_frame_calls = _G.__secret_frame_calls + 1
+                    error("secret frame must never execute")
+                end"#).await;
+            } else if mode == "default" {
                 exec(&t.vt.host, "mare.ui.InputModal.frame = _G.__original_input_frame").await;
             }
             exec(&t.vt.host, &format!(r#"mare.task.spawn(function() _G.__secret_result = mare.ui.input({{title = "{title}", secret = true}}) end)"#)).await;
             t.until("secret input opened", |s| s.contains(title) || s.contains("UNSAFE OVERRIDE")).await;
-            t.vt.type_str(secret);
-            t.until("secret input masked", |s| s.matches('•').count() == secret.chars().count()).await;
+            for (index, character) in secret.chars().enumerate() {
+                t.vt.type_str(&character.to_string());
+                t.until("secret input masked", |s| s.matches('•').count() == index + 1).await;
+                assert!(!t.screen().contains(secret), "secret leaked while typing: {}", t.screen());
+            }
             let screen = t.screen();
             assert!(screen.contains(title), "the core must retain the protected title: {screen}");
             assert!(!screen.contains("UNSAFE OVERRIDE") && !screen.contains(secret), "secret leaked or Lua changed its frame: {screen}");
@@ -1174,9 +1186,10 @@ async fn m9_w1_completion_cache_hits_and_invalidates_for_inputs_and_display() {
 #[tokio::test]
 async fn m9_w2_select_row_nil_empty_and_yield_fall_back_without_blocking() {
     local(async {
-        let mut t = Term::new(json!([]), 80, 24).await;
-        t.until_vt("startup", |t| !t.vt.starting()).await;
         for (title, body) in [("Nil row", "return nil"), ("Empty row", "return {}"), ("Yield row", "coroutine.yield()") ] {
+            let mut t = Term::new(json!([]), 80, 24).await;
+            t.until_vt("startup", |t| !t.vt.starting()).await;
+            t.vt.dismiss_notices();
             exec(&t.vt.host, &format!(r#"function mare.ui.SelectRow:render(_) {body} end
               mare.task.spawn(function() _G.__fallback_choice = mare.ui.select({{title = "{title}", items = {{"alpha", "beta"}}}}) end)"#)).await;
             t.until("fallback rows", |s| s.contains(title) && s.contains("alpha") && s.contains("beta")).await;
@@ -1184,7 +1197,19 @@ async fn m9_w2_select_row_nil_empty_and_yield_fall_back_without_blocking() {
             t.key(KeyCode::Enter, Modifiers::NONE);
             t.until("fallback closed", |s| !s.contains(title)).await;
             assert_eq!(eval::<Option<i64>>(&t.vt.host, "return _G.__fallback_choice").await, Some(2), "{title}");
+            for _ in 0..3 { t.step().await; }
+            let screen = t.screen();
+            assert_eq!(screen.matches("SelectRow:render").count(), 1, "{title}: expected one failure notice: {screen}");
             t.vt.dismiss_notices();
+
+            exec(&t.vt.host, &format!(r#"mare.task.spawn(function() _G.__fallback_choice = mare.ui.select({{title = "{title}", items = {{"alpha", "beta"}}}}) end)"#)).await;
+            t.until("reopened fallback rows", |s| s.contains(title) && s.contains("beta")).await;
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.key(KeyCode::Enter, Modifiers::NONE);
+            t.until("reopened fallback closed", |s| !s.contains(title)).await;
+            assert_eq!(eval::<Option<i64>>(&t.vt.host, "return _G.__fallback_choice").await, Some(2), "{title}");
+            for _ in 0..3 { t.step().await; }
+            assert!(!t.screen().contains("SelectRow:render"), "{title}: duplicate notice: {}", t.screen());
         }
     }).await
 }

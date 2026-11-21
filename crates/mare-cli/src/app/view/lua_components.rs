@@ -139,6 +139,44 @@ impl App {
         }
     }
 
+    /// Return the decoded node too so Confirm can cache it and render each animation frame.
+    fn lua_render_node(
+        &self,
+        comp: &str,
+        props: serde_json::Value,
+        width: usize,
+        theme: &Theme,
+        frame: usize,
+        unbounded_line: bool,
+    ) -> Option<(Node, Vec<Line>)> {
+        let value = match self.lua_component(comp, "render", &[props]) {
+            Some(value) => value,
+            None => {
+                // lua_component already records call errors; a nil return needs the same notice.
+                let failed = self.component_caches.failed_components.borrow().contains(&(comp.into(), "render".into()));
+                if !failed {
+                    self.record_component_failure(comp, "render", "returned nil");
+                }
+                return None;
+            }
+        };
+        let node = match mare_binding::ui::node_from(theme, value) {
+            Ok(node) => node,
+            Err(error) => {
+                self.record_component_failure(comp, "render", &error.to_string());
+                return None;
+            }
+        };
+        let render_width = if unbounded_line && matches!(node, Node::Line(_)) { usize::MAX } else { width };
+        let lines = render_node(&node, render_width, theme, frame);
+        if lines.is_empty() || lines.iter().all(|line| line.spans.is_empty()) {
+            self.record_component_failure(comp, "render", "returned empty node");
+            return None;
+        }
+        self.clear_component_failure(comp, "render");
+        Some((node, lines))
+    }
+
     /// The working line through `mare.ui.Working:render(info)` (single Lua path, M9-U9),
     /// including the `stopping` state (`info.stopping = true`). When Lua returns `nil` or errors,
     /// the caller renders a U3 generic `Fallback::Lines` text fallback.
@@ -290,21 +328,7 @@ impl App {
             let c = serde_json::json!({
                 "prompt": prompt, "yes": yes, "no": no, "selected": selected.min(1) + 1, "width": pop_w,
             });
-            let v = self.lua_component("Confirm", "render", &[c])?;
-            let node = match mare_binding::ui::node_from(theme, v) {
-                Ok(n) => n,
-                Err(e) => {
-                    self.record_component_failure("Confirm", "render", &e.to_string());
-                    return None;
-                }
-            };
-            let check = render_node(&node, pop_w, theme, frame);
-            if check.is_empty() || check.iter().all(|l| l.spans.is_empty()) {
-                self.record_component_failure("Confirm", "render", "returned empty node");
-                return None;
-            }
-            self.clear_component_failure("Confirm", "render");
-            Some(node)
+            self.lua_render_node("Confirm", c, pop_w, theme, frame, false).map(|(node, _)| node)
         });
         self.component_caches.confirm_has_anim.set(node.as_ref().is_some_and(Node::has_animation));
         let node = node?;
@@ -347,22 +371,7 @@ impl App {
             "is_first": is_first,
             "max_rows": max_rows,
         });
-        let mut lines = self.lua_component("NoticeCard", "render", &[props]).and_then(|v| {
-            let node = match mare_binding::ui::node_from(theme, v) {
-                Ok(n) => n,
-                Err(e) => {
-                    self.record_component_failure("NoticeCard", "render", &e.to_string());
-                    return None;
-                }
-            };
-            let out = render_node(&node, card_w, theme, frame);
-            if out.is_empty() || out.iter().all(|l| l.spans.is_empty()) {
-                self.record_component_failure("NoticeCard", "render", "returned empty node");
-                return None;
-            }
-            self.clear_component_failure("NoticeCard", "render");
-            Some(out)
-        });
+        let mut lines = self.lua_render_node("NoticeCard", props, card_w, theme, frame, false).map(|(_, lines)| lines);
         if let Some(ref mut box_lines) = lines
             && box_lines.len() > max_rows + 2
             && let Some(bottom) = box_lines.pop()
@@ -431,24 +440,11 @@ impl App {
             "height": height,
             "commands": commands,
         });
-        let val = self.lua_component("CompletionPopup", "render", &[props]).and_then(|v| {
-            let node = match mare_binding::ui::node_from(theme, v) {
-                Ok(n) => n,
-                Err(e) => {
-                    self.record_component_failure("CompletionPopup", "render", &e.to_string());
-                    return None;
-                }
-            };
-            let mut out = render_node(&node, cw, theme, frame);
-            if out.is_empty() || out.iter().all(|l| l.spans.is_empty()) {
-                self.record_component_failure("CompletionPopup", "render", "returned empty node");
-                return None;
-            }
-            self.clear_component_failure("CompletionPopup", "render");
+        let val = self.lua_render_node("CompletionPopup", props, cw, theme, frame, false).map(|(_, mut out)| {
             if let Some(mh) = max_height {
                 out.truncate(mh);
             }
-            Some(out)
+            out
         });
         *self.component_caches.completion_popup.borrow_mut() = Some(CompletionPopupCache {
             theme_generation,
@@ -487,22 +483,7 @@ impl App {
             })
             .collect();
         let props = serde_json::json!({ "prefix": prefix, "bindings": entries, "width": pop_w });
-        let lines = self.lua_component("WhichKey", "render", &[props]).and_then(|v| {
-            let node = match mare_binding::ui::node_from(theme, v) {
-                Ok(n) => n,
-                Err(e) => {
-                    self.record_component_failure("WhichKey", "render", &e.to_string());
-                    return None;
-                }
-            };
-            let out = render_node(&node, pop_w, theme, frame);
-            if out.is_empty() || out.iter().all(|l| l.spans.is_empty()) {
-                self.record_component_failure("WhichKey", "render", "returned empty node");
-                return None;
-            }
-            self.clear_component_failure("WhichKey", "render");
-            Some(out)
-        });
+        let lines = self.lua_render_node("WhichKey", props, pop_w, theme, frame, false).map(|(_, lines)| lines);
         let res = lines.map(|l| (l, pop_w));
         *self.component_caches.which_key.borrow_mut() = Some((key, res.clone()));
         res
@@ -581,27 +562,13 @@ impl App {
             "filter": filter,
             "index": index + 1,
         });
-        let lines = self.lua_component("SelectRow", "render", &[props]).and_then(|v| {
-            let node = match mare_binding::ui::node_from(theme, v) {
-                Ok(n) => n,
-                Err(e) => {
-                    self.record_component_failure("SelectRow", "render", &e.to_string());
-                    return None;
-                }
-            };
-            // Let `frame::list_items` truncate single-line rows after filter highlighting.
-            let render_w = if matches!(node, mare_shared::ui::Node::Line(_)) { usize::MAX } else { inner };
-            let out = render_node(&node, render_w, theme, frame);
-            if out.is_empty() || out.iter().all(|l| l.spans.is_empty()) {
-                self.record_component_failure("SelectRow", "render", "returned empty node");
-                return None;
-            }
-            self.clear_component_failure("SelectRow", "render");
+        // Let `frame::list_items` truncate single-line rows after filter highlighting.
+        let lines = self.lua_render_node("SelectRow", props, inner, theme, frame, true).map(|(_, out)| {
             let hl = theme.style("MareAccent").bold();
             if filter.is_empty() {
-                Some(out)
+                out
             } else {
-                Some(out.into_iter().map(|l| frame::highlight_line(&l, filter, hl)).collect())
+                out.into_iter().map(|l| frame::highlight_line(&l, filter, hl)).collect()
             }
         });
         let mut cache = self.component_caches.select_row.borrow_mut();

@@ -575,7 +575,7 @@ impl App {
         layout: Option<NoticeLayout>,
         w: usize,
         theme: &Theme,
-        set: frame::BorderSet,
+        _set: frame::BorderSet,
         cursor: &mut Option<(usize, usize)>,
     ) -> usize {
         if self.notices.is_empty() {
@@ -605,7 +605,7 @@ impl App {
             {
                 (w.saturating_sub(card_w), lines)
             } else {
-                build_notice_card(text, level, is_first, w, cw, theme, set)
+                build_notice_card(text, w, theme, (style, name, icon), (card_w, max_rows))
             };
             let covers = x < w / 2;
             if budget.is_some_and(|b| cards.len() + card.len() > b)
@@ -818,19 +818,13 @@ fn box_fit_metrics(text: &str, is_first: bool, w: usize, cw: usize) -> (usize, u
     (card_w, max_rows)
 }
 
-pub(super) fn build_notice_card(
+fn build_notice_card(
     text: &str,
-    level: &str,
-    is_first: bool,
     w: usize,
-    cw: usize,
     theme: &Theme,
-    _set: frame::BorderSet,
+    (style, name, icon): (&str, &str, &str),
+    (card_w, max_rows): (usize, usize),
 ) -> (usize, Vec<Line>) {
-    let (style, name, icon_key) = alert_style_keys(level);
-    let icon = icon_for(theme, icon_key);
-    let cw = cw.max(6);
-    let (card_w, max_rows) = box_fit_metrics(text, is_first, w, cw);
     let inner = card_w.saturating_sub(4).max(1);
     let mut body = vec![];
     for part in text.lines().take(4) {
