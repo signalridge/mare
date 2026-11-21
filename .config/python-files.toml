@@ -161,17 +161,22 @@ max_lines = 0
 [[file]]
 path = "evals/agent/mare_agent.py"
 category = "eval"
-max_lines = 135
+max_lines = 167
 
 [[file]]
 path = "evals/lib/mare_log.py"
 category = "eval"
-max_lines = 194
+max_lines = 319
 
 [[file]]
 path = "evals/run.py"
 category = "eval"
-max_lines = 302
+max_lines = 554
+
+[[file]]
+path = "evals/test_evals_hardening.py"
+category = "eval"
+max_lines = 699
 
 [[file]]
 path = "evals/tasks/*/tests/check.py"

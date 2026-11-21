@@ -26,14 +26,19 @@ disables mare's dangerous-command reminder in throwaway containers), ``mare_time
 from __future__ import annotations
 
 import json
+import math
 import os
 import shlex
+import shutil
 import tempfile
 from pathlib import Path
 
 from harbor.agents.installed.base import BaseInstalledAgent, with_prompt_template
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
+
+from evals.lib import mare_log
+from evals.run import BINARIES, binary_digest
 
 DEFAULT_MODEL = "opencode-go/glm-5.3-flash"
 KEY_ENV = "OPENCODE_API_KEY"
@@ -71,35 +76,62 @@ class MareAgent(BaseInstalledAgent):
             raise RuntimeError(
                 f"mare: {local} not found (MARE_EVAL_BIN_DIR; build with `just eval`)"
             )
-        await self.exec_as_root(environment, command="mkdir -p /installed-agent")
-        await environment.upload_file(local, REMOTE_BIN)
+        try:
+            manifest = json.loads((bin_dir / "manifest.json").read_text(encoding="utf-8"))
+            if json.loads(os.environ.get("MARE_EVAL_IDENTITY", "")) != manifest:
+                raise ValueError("binary identity changed after runner validation")
+            revision, version, expected = manifest["commit"], manifest["version"], manifest["binaries"][name]
+            if not isinstance(revision, str) or len(revision) != 40 or not isinstance(version, str):
+                raise ValueError("invalid binary identity")
+            machine, target_arch = BINARIES[name]
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"mare binary validation failed: {name}") from exc
+        with tempfile.TemporaryDirectory(prefix="mare-eval-bin-") as tmp:
+            snapshot = Path(tmp) / name
+            try:
+                shutil.copyfile(local, snapshot)
+                if binary_digest(snapshot, machine, target_arch, revision, version) != expected:
+                    raise ValueError("binary SHA mismatch")
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"mare binary validation failed: {name}") from exc
+            await self.exec_as_root(environment, command="mkdir -p /installed-agent")
+            await environment.upload_file(snapshot, REMOTE_BIN)
         await self.exec_as_root(
             environment, command=f"chmod 755 {REMOTE_BIN} && {REMOTE_BIN} --version"
         )
+        try:
+            schema = json.loads((await environment.exec(command=f"{REMOTE_BIN} rpc schema")).stdout)
+            if not isinstance(schema, dict) or schema.get("protocolVersion") != "3.0":
+                raise ValueError("protocol version mismatch")
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError("mare binary does not expose protocol 3.0") from exc
 
     def populate_context_post_run(self, context: AgentContext) -> None:
-        """Token totals from the last `usage/changed` event (falling back to `settled.usage`)."""
+        """Validate this run's evidence and preserve unknown token cost as unknown."""
+        context.n_input_tokens = context.n_cache_tokens = context.n_output_tokens = context.cost_usd = None
         usage = None
-        path = self.logs_dir / "mare.jsonl"
-        if path.is_file():
-            for line in path.read_text(errors="replace").splitlines():
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    continue
-                if ev.get("type") == "usage/changed" and isinstance(
-                    ev.get("data"), dict
-                ):
-                    usage = ev["data"]
-                elif ev.get("type") == "settled" and usage is None:
-                    usage = (ev.get("data") or {}).get("usage")
+        unknown_cost = False
+        log = mare_log.Log(self.logs_dir)
+        for ev in log.events:
+            if ev["type"] == "usage/changed":
+                usage = ev["data"]
+                unknown_cost |= usage.get("cost_unknown") is True
+            elif ev["type"] == "settled":
+                final_usage = ev["data"].get("usage")
+                if isinstance(final_usage, dict):
+                    unknown_cost |= final_usage.get("cost_unknown") is True
+                    if usage is None:
+                        usage = final_usage
         if isinstance(usage, dict):
-            context.n_input_tokens = int(usage.get("input") or 0) + int(
-                usage.get("cache_read") or 0
-            )
-            context.n_cache_tokens = int(usage.get("cache_read") or 0)
-            context.n_output_tokens = int(usage.get("output") or 0)
-            context.cost_usd = float(usage.get("cost") or 0.0)
+            if type(usage.get("input")) is int and type(usage.get("cache_read")) is int:
+                context.n_input_tokens = usage["input"] + usage["cache_read"]
+            if type(usage.get("cache_read")) is int:
+                context.n_cache_tokens = usage["cache_read"]
+            if type(usage.get("output")) is int:
+                context.n_output_tokens = usage["output"]
+            cost = usage.get("cost")
+            if not unknown_cost and not usage.get("cost_unknown") and type(cost) in (int, float) and math.isfinite(cost) and cost >= 0:
+                context.cost_usd = float(cost)
 
     @with_prompt_template
     async def run(

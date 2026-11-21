@@ -22,11 +22,17 @@ batch, the dev tasks' test counts), and the cost total.
 
 import argparse
 import datetime as dt
+import hashlib
 import json
+import math
+import mmap
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tomllib
+from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,6 +51,102 @@ DATASETS = {
 }
 MAX_CONCURRENCY = {"featurebench": 1}
 GROUPS = ["own", "tbench", "dev", "swebench", "featurebench", "polyglot"]
+LOCAL_TASKS = {
+    "own": (
+        "qin-shi-huang", "pompeii", "tools-1-read-modify-read", "tools-2-read-before-edit",
+        "tools-3-ambiguous-edit", "tools-4-apply-patch", "tools-5-cd-carries-over",
+        "tools-6-parallel-reads", "tools-7-background", "tools-8-error-recovery",
+    ),
+    "dev": ("dev-todo-web", "dev-add-feature", "dev-multifile-bug", "dev-sandbox-escalation"),
+}
+LIST_HASHES = {
+    "tbench": "1dd2738f073e31b5d8bdfefe580734ccbc465f6c50095cdab25aa72eb1e95f6d",
+    "swebench": "99ad4abd5253119f8720eab5be3ee72c8896c3456e64c92237dbb1392d1f4888",
+    "featurebench": "453df69c17739c70e47db6d46cb066fff5cbe8cebf36b5fd53de200f5b2bdd24",
+    "polyglot": "870ff071c9e026cfcf1dde22d431e624e6f58cc835721e0dc39e7e55dd682d39",
+}
+BINARIES = {"mare-linux-amd64": (62, "x86_64"), "mare-linux-arm64": (183, "aarch64")}
+
+
+def source_identity():
+    """Identify clean runner and build sources; unverifiable archives must not be reused."""
+    source = Path(os.environ.get("MARE_EVAL_SRC") or ROOT).resolve()
+    env = {k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
+    revisions = []
+    for tree in (ROOT, source):
+        try:
+            top = subprocess.run(
+                ["git", "-C", str(tree), "rev-parse", "--show-toplevel"],
+                env=env, capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            revision = subprocess.run(
+                ["git", "-C", str(tree), "rev-parse", "--verify", "HEAD"],
+                env=env, capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            dirty = subprocess.run(
+                ["git", "-C", str(tree), "status", "--porcelain", "--untracked-files=normal"],
+                env=env, capture_output=True, text=True, check=True,
+            ).stdout
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise ValueError("binary source must be an identifiable Git checkout") from exc
+        if Path(top).resolve() != Path(tree).resolve():
+            raise ValueError("binary source must be the checkout root, not a nested archive")
+        if not re.fullmatch(r"[0-9a-f]{40}", revision) or dirty.strip():
+            raise ValueError("binary source checkout must be clean and have a full commit SHA")
+        revisions.append(revision)
+    if revisions[0] != revisions[1]:
+        raise ValueError("binary build source and eval runner have different commit SHAs")
+    with (source / "Cargo.toml").open("rb") as f:
+        version = tomllib.load(f)["workspace"]["package"]["version"]
+    return revisions[0], version
+
+
+def binary_digest(path, machine, arch, revision, version):
+    """Check ELF architecture and the build's embedded version without executing foreign binaries."""
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as f:
+            header = f.read(20)
+            if len(header) < 20 or header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != machine:
+                raise ValueError(f"invalid binary architecture: {path.name}")
+            f.seek(0)
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(chunk)
+            f.seek(0)
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                banner = re.compile(
+                    re.escape(f"{version}\ncommit: {revision[:12]}\ndate: ".encode())
+                    + rb"\d{4}-\d{2}-\d{2}\ntarget: " + re.escape(f"{arch}-unknown-linux-musl".encode())
+                )
+                if not banner.search(data):
+                    raise ValueError(f"binary version or commit mismatch: {path.name}")
+    except OSError as exc:
+        raise ValueError(f"missing or unreadable binary: {path.name}") from exc
+    return digest.hexdigest()
+
+
+def write_binary_manifest(directory, revision, version):
+    digests = {name: binary_digest(directory / name, machine, arch, revision, version)
+               for name, (machine, arch) in BINARIES.items()}
+    temporary = directory / "manifest.json.tmp"
+    temporary.write_text(json.dumps({"version": version, "commit": revision, "binaries": digests}) + "\n", encoding="utf-8")
+    temporary.replace(directory / "manifest.json")
+
+
+def validate_binaries(directory, revision, version):
+    try:
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("binary manifest is missing or invalid") from exc
+    if not isinstance(manifest, dict) or manifest.get("commit") != revision or manifest.get("version") != version:
+        raise ValueError("binary manifest version or commit SHA mismatch")
+    digests = manifest.get("binaries")
+    if not isinstance(digests, dict) or set(digests) != set(BINARIES):
+        raise ValueError("binary manifest must contain both architectures")
+    for name, (machine, arch) in BINARIES.items():
+        if binary_digest(directory / name, machine, arch, revision, version) != digests[name]:
+            raise ValueError(f"binary SHA mismatch: {name}")
+    return manifest
 
 
 def sh(cmd, **kw):
@@ -55,8 +157,7 @@ def sh(cmd, **kw):
 def build():
     """Static musl binaries for both architectures (Terminal-Bench images are amd64; our own
     tasks build natively). Docker volumes keep the build caches. Parallelism follows
-    CARGO_BUILD_JOBS (default 4). MARE_EVAL_SRC builds another source tree (e.g. a `git archive`
-    of HEAD while the working tree is mid-edit)."""
+    CARGO_BUILD_JOBS (default 4). MARE_EVAL_SRC must be a clean checkout at the runner's SHA."""
     BIN_DIR.mkdir(parents=True, exist_ok=True)
     common = [
         "docker",
@@ -76,6 +177,12 @@ def build():
         "CARGO_TARGET_DIR=/target",
         "-e",
         "CARGO_INCREMENTAL=0",
+        "-e",
+        "GIT_CONFIG_COUNT=1",
+        "-e",
+        "GIT_CONFIG_KEY_0=safe.directory",
+        "-e",
+        "GIT_CONFIG_VALUE_0=/src",
         "-e",
         f"CARGO_BUILD_JOBS={os.environ.get('CARGO_BUILD_JOBS', '4')}",
         "-w",
@@ -105,7 +212,7 @@ def sync_helpers():
             shutil.copyfile(src, t / "tests" / "mare_log.py")
 
 
-def harbor(job, model, args, agent_kwargs=()):
+def harbor(job, model, args, agent_kwargs=(), *, identity):
     cmd = [
         "harbor",
         "run",
@@ -125,10 +232,16 @@ def harbor(job, model, args, agent_kwargs=()):
         os.environ,
         PYTHONPATH=f"{ROOT}{os.pathsep}{os.environ.get('PYTHONPATH', '')}",
         MARE_EVAL_BIN_DIR=str(BIN_DIR),
+        MARE_EVAL_IDENTITY=json.dumps(identity, sort_keys=True),
+        MARE_EVAL_VERSION=f"{identity['version']}+{identity['commit'][:12]}",
     )
     print("+", " ".join(cmd), flush=True)
-    subprocess.run(cmd, env=env)  # a failing trial is a result, not an error
-    return JOBS / job
+    try:
+        result = subprocess.run(cmd, env=env, timeout=6 * 60 * 60, check=False)
+        return JOBS / job, result.returncode
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"harbor could not finish: {type(exc).__name__}", file=sys.stderr)
+        return JOBS / job, -1
 
 
 def task_list(name):
@@ -139,53 +252,150 @@ def task_list(name):
     ]
 
 
+def task_plan(group):
+    """The curated inventory is fixed: detect a changed or duplicated dataset selection."""
+    groups = GROUPS if group == "all" else [group]
+    if any(g not in GROUPS for g in groups):
+        raise ValueError(f"unknown eval group: {group}")
+    planned = []
+    for g in groups:
+        if g in LOCAL_TASKS:
+            planned.extend(LOCAL_TASKS[g])
+        else:
+            names = task_list(DATASETS[g][1])
+            digest = hashlib.sha256(("\n".join(names) + "\n").encode()).hexdigest()
+            if digest != LIST_HASHES[g]:
+                raise ValueError(f"curated eval task list changed: {g}")
+            planned.extend(names)
+    if len(set(planned)) != len(planned) or (group == "all" and len(planned) != 34):
+        raise ValueError("eval task inventory must contain 34 distinct tasks")
+    return planned
+
+
 def seconds(a, b):
     try:
         return (
-            dt.datetime.fromisoformat(b.replace("Z", "+00:00"))
-            - dt.datetime.fromisoformat(a.replace("Z", "+00:00"))
+            dt.datetime.fromisoformat(b)
+            - dt.datetime.fromisoformat(a)
         ).total_seconds()
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
-def trials(job_dir):
-    rows = []
-    for t in sorted(
-        p for p in job_dir.iterdir() if p.is_dir() and (p / "result.json").is_file()
-    ):
-        r = json.loads((t / "result.json").read_text())
-        reward = ((r.get("verifier_result") or {}).get("rewards") or {}).get("reward")
-        agent = r.get("agent_result") or {}
-        details = {}
-        dpath = t / "verifier" / "details.json"
-        if dpath.is_file():
+def error_row(task, error):
+    return {"task": task, "status": "ERROR", "pass": False, "reward": None, "secs": None,
+            "tok_in": None, "tok_out": None, "cost": None, "exit": "-", "error": error,
+            "details": {}, "failed": []}
+
+
+def expected_task(raw, expected, directory=False):
+    """Resolve Harbor's task name or directory against the known inventory only."""
+    if not isinstance(raw, str):
+        return None
+    matches = []
+    for task in expected:
+        leaf = task.rsplit("/", 1)[-1]
+        if raw in (task, leaf) or (directory and raw.startswith((task + "__", leaf + "__"))):
+            matches.append(task)
+    return matches[0] if len(matches) == 1 else None
+
+
+def trial_result(folder, task, result):
+    row = error_row(task, "missing or invalid result")
+    try:
+        if not isinstance(result, dict):
+            return row
+        agent = result.get("agent_result")
+        if not isinstance(agent, dict):
+            row["error"] = "missing agent result"
+            return row
+        cost = agent.get("cost_usd")
+        row.update(
+            secs=seconds(result.get("started_at", ""), result.get("finished_at", "")),
+            tok_in=agent.get("n_input_tokens"), tok_out=agent.get("n_output_tokens"),
+            cost=float(cost) if type(cost) in (int, float) and math.isfinite(cost) and cost >= 0 else None,
+        )
+        verifier = result.get("verifier_result")
+        reward = verifier.get("rewards", {}).get("reward") if isinstance(verifier, dict) else None
+        if type(reward) not in (int, float) or not math.isfinite(reward):
+            row["error"] = "missing verifier result"
+            return row
+        exit_code = (folder / "agent" / "exit_code").read_text(encoding="utf-8").strip()
+        exit_number = int(exit_code)
+        row["exit"] = str(exit_number)
+        if exit_number != 0:
+            row["error"] = f"agent exit {exit_number}"
+            return row
+        if result.get("exception_info"):
+            row["error"] = "trial crashed or timed out"
+            return row
+        details_path = folder / "verifier" / "details.json"
+        details = json.loads(details_path.read_text(encoding="utf-8")) if details_path.exists() else {}
+        if not isinstance(details, dict) or not isinstance(details.get("checks", {}), dict):
+            row["error"] = "invalid verifier details"
+            return row
+        status = "PASS" if reward == 1.0 else "FAIL"
+        row.update({
+            "status": status, "pass": status == "PASS", "reward": reward, "error": None,
+            "details": {k: v for k, v in details.items() if k != "checks"},
+            "failed": [k for k, v in details.get("checks", {}).items() if not v],
+        })
+    except (OSError, ValueError, TypeError, AttributeError):
+        return row
+    return row
+
+
+def trials(job_dir, expected, returncode):
+    """Produce exactly the planned task/attempt rows, including absent or corrupt trials."""
+    counts = Counter(expected)
+    if not expected or any(not isinstance(name, str) or not name for name in expected):
+        raise ValueError("expected eval tasks must be a nonempty list")
+    found = defaultdict(list)
+    unexpected = False
+    try:
+        folders = sorted(p for p in job_dir.iterdir() if p.is_dir()) if job_dir.is_dir() else []
+    except OSError:
+        reason = f"harbor exited with status {returncode}; cannot read job" if returncode != 0 else "cannot read Harbor job directory"
+        return [error_row(task, reason) for task in expected]
+    if folders:
+        for folder in folders:
+            by_dir = expected_task(folder.name, counts, directory=True)
+            result_path = folder / "result.json"
+            if not result_path.is_file():
+                if by_dir:
+                    found[by_dir].append(error_row(by_dir, "missing result"))
+                continue
             try:
-                details = json.loads(dpath.read_text())
-            except ValueError:
-                pass
-        exit_code = (
-            (t / "agent" / "exit_code").read_text().strip()
-            if (t / "agent" / "exit_code").is_file()
-            else "-"
-        )
-        rows.append(
-            {
-                "task": r.get("task_name") or t.name.split("__")[0],
-                "pass": reward == 1.0,
-                "reward": reward,
-                "secs": seconds(r.get("started_at", ""), r.get("finished_at", "")),
-                "tok_in": agent.get("n_input_tokens"),
-                "tok_out": agent.get("n_output_tokens"),
-                "cost": agent.get("cost_usd"),
-                "exit": exit_code,
-                "error": ((r.get("exception_info") or {}).get("exception_type")),
-                "details": {k: v for k, v in details.items() if k != "checks"},
-                "failed": [
-                    k for k, v in (details.get("checks") or {}).items() if not v
-                ],
-            }
-        )
+                result = json.loads(result_path.read_text(encoding="utf-8"))
+                by_result = expected_task(result.get("task_name"), counts) if isinstance(result, dict) else None
+            except (OSError, ValueError):
+                by_result = None
+            if not by_result:
+                if by_dir:
+                    found[by_dir].append(error_row(by_dir, "missing or mismatched result task identity"))
+                else:
+                    unexpected = True
+                continue
+            task = by_result
+            if by_result and by_dir and by_result != by_dir:
+                found[by_dir].append(error_row(by_dir, "result task identity mismatch"))
+                unexpected = True
+            else:
+                found[task].append(trial_result(folder, task, result))
+    rows = []
+    offsets = Counter()
+    for task in expected:
+        matches = found[task]
+        if unexpected or len(matches) > counts[task]:
+            row = error_row(task, "unexpected or duplicate task result")
+        elif offsets[task] >= len(matches):
+            row = error_row(task, "missing task result")
+        else:
+            row = matches[offsets[task]]
+        if returncode != 0:
+            row.update({"status": "ERROR", "pass": False, "error": f"harbor exited with status {returncode}"})
+        offsets[task] += 1
+        rows.append(row)
     return rows
 
 
@@ -215,14 +425,20 @@ def table(rows):
         if r["error"]:
             notes.append(f"error: {r['error']}")
         secs = f"{r['secs']:.0f}s" if r["secs"] is not None else "-"
-        res = "PASS" if r["pass"] else ("FAIL" if r["reward"] is not None else "ERROR")
-        cost = f"{r['cost']:.4f}" if r.get("cost") is not None else "-"
+        res = r["status"]
+        cost = f"{r['cost']:.4f}" if r.get("cost") is not None else "unknown"
+        tok_in = r["tok_in"] if r["tok_in"] is not None else "-"
+        tok_out = r["tok_out"] if r["tok_out"] is not None else "-"
         print(
-            f"{r['task']:44} {res:6} {secs:>7} {r['tok_in'] or '-'!s:>8} {r['tok_out'] or '-'!s:>8} {cost:>8} {r['exit']:>4}  {', '.join(notes)}"
+            f"{r['task']:44} {res:6} {secs:>7} {tok_in!s:>8} {tok_out!s:>8} {cost:>8} {r['exit']:>4}  {', '.join(notes)}"
         )
-    passed = sum(r["pass"] for r in rows)
-    total = sum(r.get("cost") or 0.0 for r in rows)
-    print(f"\n{passed}/{len(rows)} passed · usage.cost total ${total:.4f}")
+    tasks = defaultdict(list)
+    for row in rows:
+        tasks[row["task"]].append(row)
+    passed = sum(all(row["status"] == "PASS" for row in attempts) for attempts in tasks.values())
+    known = [row["cost"] for row in rows if row["cost"] is not None]
+    unknown = len(rows) - len(known)
+    print(f"\n{passed}/{len(tasks)} tasks passed ({len(rows)} trials) · known subtotal ${sum(known):.4f} · {unknown} unknown")
 
 
 def main():
@@ -233,28 +449,60 @@ def main():
         default=os.environ.get("MARE_LIVE_MODEL", "opencode-go/glm-5.3-flash"),
     )
     ap.add_argument("--no-build", action="store_true")
-    ap.add_argument("--concurrency", "-n", default="2")
+    ap.add_argument("--concurrency", "-n", type=int, default=2)
     # the model is billed (opencode Go glm-5.3-flash): one try per task; only tools-6 can repeat
     ap.add_argument("--parallel-tries", type=int, default=1)
     a = ap.parse_args()
-    if not os.environ.get("OPENCODE_API_KEY"):
-        sys.exit("OPENCODE_API_KEY is not set (`just eval` reads it from gopass)")
-    if not shutil.which("harbor"):
-        sys.exit("harbor not found: uv tool install harbor")
-    if not a.no_build:
-        build()
-    sync_helpers()
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    rows = []
+    if a.concurrency < 1 or a.parallel_tries < 1:
+        ap.error("--concurrency and --parallel-tries must be positive")
+    plans = {group: task_plan(group) for group in GROUPS}
+    all_tasks = [task for group in GROUPS for task in plans[group]]
+    if len(all_tasks) != 34 or len(set(all_tasks)) != 34:
+        raise ValueError("eval task inventory must contain 34 distinct tasks")
     groups = GROUPS if a.group == "all" else [a.group]
+    planned = [task for group in groups for task in plans[group]]
+    if a.group in ("all", "own"):
+        planned += [PARALLEL_TASK] * (a.parallel_tries - 1)
+
+    def preflight_error(stage):
+        table([error_row(task, f"preflight failed: {stage}") for task in planned])
+        return 1
+
+    if not os.environ.get("OPENCODE_API_KEY"):
+        return preflight_error("OPENCODE_API_KEY is not set")
+    if not shutil.which("harbor"):
+        return preflight_error("harbor not found")
+    manifest = BIN_DIR / "manifest.json"
+    if a.no_build and not manifest.is_file():
+        return preflight_error("binary manifest is missing")
+    stage = "binary source identity"
+    try:
+        revision, version = source_identity()
+        if not a.no_build:
+            stage = "binary build"
+            manifest.unlink(missing_ok=True)
+            build()
+            if source_identity() != (revision, version):
+                raise ValueError("binary source changed during build")
+            write_binary_manifest(BIN_DIR, revision, version)
+        stage = "binary validation"
+        identity = validate_binaries(BIN_DIR, revision, version)
+        stage = "verifier helper setup"
+        sync_helpers()
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"{stage}: {type(exc).__name__}", file=sys.stderr)
+        return preflight_error(stage)
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    rows = []
     if "own" in groups:
-        job = harbor(
+        job, code = harbor(
             f"own-{stamp}",
             a.model,
-            ["-p", str(EVALS / "tasks"), "-n", a.concurrency, "-x", PARALLEL_TASK, "-x", DEV_TASKS],
+            ["-p", str(EVALS / "tasks"), "-n", str(a.concurrency), "-x", PARALLEL_TASK, "-x", DEV_TASKS],
+            identity=identity,
         )
-        rows += trials(job)
-        job = harbor(
+        rows += trials(job, [name for name in plans["own"] if name != PARALLEL_TASK], code)
+        job, code = harbor(
             f"parallel-{stamp}",
             a.model,
             [
@@ -263,40 +511,44 @@ def main():
                 "-k",
                 str(a.parallel_tries),
                 "-n",
-                a.concurrency,
+                str(a.concurrency),
             ],
+            identity=identity,
         )
-        prow = trials(job)
+        prow = trials(job, [PARALLEL_TASK] * a.parallel_tries, code)
         rows += prow
         par = sum(1 for r in prow if r["details"].get("parallel"))
         print(
             f"\ntools-6: the three reads were issued in one assistant message in {par}/{len(prow)} runs"
         )
     if "dev" in groups:
-        job = harbor(
+        job, code = harbor(
             f"dev-{stamp}",
             a.model,
-            ["-p", str(EVALS / "tasks"), "-i", DEV_TASKS, "-n", a.concurrency, "-k", "1"],
+            ["-p", str(EVALS / "tasks"), "-i", DEV_TASKS, "-n", str(a.concurrency), "-k", "1"],
+            identity=identity,
         )
-        rows += trials(job)
+        rows += trials(job, plans["dev"], code)
     for g in groups:
         if g not in DATASETS:
             continue
-        ref, listing, timeout = DATASETS[g]
+        ref, _, timeout = DATASETS[g]
         # FeatureBench tasks ask for 8 GB each: one at a time on a 16 GB Docker VM
-        n = min(int(a.concurrency), MAX_CONCURRENCY.get(g, 99))
+        n = min(a.concurrency, MAX_CONCURRENCY.get(g, 99))
         args = ["-d", ref, "-n", str(n), "-k", "1"]
-        for n in task_list(listing):
-            args += ["-i", n]
-        job = harbor(
+        for task in plans[g]:
+            args += ["-i", task]
+        job, code = harbor(
             f"{g}-{stamp}",
             a.model,
             args,
             ["permission=full-access", "dangerous_guard=off", f"mare_timeout={timeout}"],
+            identity=identity,
         )
-        rows += trials(job)
+        rows += trials(job, plans[g], code)
     table(rows)
+    return 0 if rows and all(row["status"] == "PASS" for row in rows) else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

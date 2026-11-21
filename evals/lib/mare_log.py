@@ -7,25 +7,112 @@ The mare adapter (evals/agent/mare_agent.py) writes, inside the task container:
   /logs/agent/mare/state/sessions/**.jsonl   the session log (tool calls and results)
 """
 
-import glob
 import json
 import os
+from pathlib import Path, PurePosixPath
 
 LOGS = "/logs/agent"
 
 
-def events():
-    out = []
+class EvidenceError(ValueError):
+    """The evaluator cannot establish a complete, trustworthy run record."""
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(_):
+    raise ValueError("nonfinite JSON number")
+
+
+def _records(path):
+    """Read complete UTF-8 JSONL without hiding malformed or truncated records."""
     try:
-        with open(f"{LOGS}/mare.jsonl", errors="replace") as f:
-            for line in f:
-                try:
-                    out.append(json.loads(line))
-                except ValueError:
-                    pass
-    except FileNotFoundError:
-        pass
-    return out
+        data = Path(path).read_bytes().decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"cannot read complete JSONL: {Path(path).name}") from exc
+    if not data or not data.endswith("\n"):
+        raise ValueError(f"truncated JSONL: {Path(path).name}")
+    rows = []
+    for number, line in enumerate(data.split("\n")[:-1], 1):
+        try:
+            row = json.loads(line, parse_constant=_invalid_constant, object_pairs_hook=_unique_object)
+        except ValueError as exc:
+            raise ValueError(f"invalid JSONL at {Path(path).name}:{number}") from exc
+        if not isinstance(row, dict):
+            raise EvidenceError(f"invalid JSONL object at {Path(path).name}:{number}")
+        rows.append(row)
+    return rows
+
+
+def events(logs=None):
+    root = Path(logs if logs is not None else LOGS)
+    rows = _records(root / "mare.jsonl")
+    if len(rows) < 2 or rows[0].get("type") != "session" or rows[-1].get("type") != "settled":
+        raise ValueError("incomplete session event stream")
+    start = rows[0].get("data")
+    if not isinstance(start, dict) or start.get("protocol_version") != "3.0":
+        raise ValueError("session requires protocol 3.0")
+    sid, path = start.get("id"), start.get("path")
+    if not isinstance(sid, str) or not sid or not isinstance(path, str) or not path:
+        raise ValueError("session id and path are required")
+    active = {"turn": set(), "step": set(), "item": set()}
+    seen = {"turn": set(), "step": set(), "item": set()}
+    sequences = {}
+    session_epoch = None
+    for index, event in enumerate(rows):
+        kind = event.get("type")
+        if not isinstance(kind, str) or not isinstance(event.get("data"), dict):
+            raise EvidenceError("invalid event envelope")
+        if kind in {"dropped", "lagged", "stream.failed"}:
+            raise ValueError(f"incomplete event stream: {kind}")
+        if (kind == "session" and index != 0) or (kind == "settled" and index != len(rows) - 1):
+            raise ValueError("duplicate session or settled record")
+        if event.get("session_id") is not None and event["session_id"] != sid:
+            raise ValueError("event belongs to another session")
+        if kind not in {"session", "settled", "turn.failed"}:
+            epoch, seq = event.get("session_epoch"), event.get("seq")
+            if epoch is not None and (not isinstance(epoch, str) or not epoch):
+                raise ValueError("invalid session epoch")
+            if epoch is not None:
+                if session_epoch is not None and epoch != session_epoch:
+                    raise ValueError("session epoch changed during the run")
+                session_epoch = epoch
+            if type(seq) is not int or seq <= sequences.get(epoch, 0):
+                raise ValueError("invalid or duplicate event sequence")
+            sequences[epoch] = seq
+        if kind in {f"{group}/{phase}" for group in active for phase in ("started", "completed")}:
+            group, phase = kind.split("/")
+            data = event["data"]
+            ident = data.get(f"{group}_id")
+            turn = data.get("turn_id")
+            if not isinstance(ident, str) or not ident:
+                raise ValueError(f"missing {group} id")
+            if group != "turn" and turn is not None and turn not in active["turn"]:
+                raise ValueError(f"{group} belongs to an inactive turn")
+            if event.get("turn_id") is not None and event["turn_id"] != turn:
+                raise ValueError("event turn id mismatch")
+            key = ident if group == "turn" else (turn, ident)
+            if phase == "started":
+                if key in seen[group]:
+                    raise ValueError(f"duplicate {group} id")
+                seen[group].add(key)
+                active[group].add(key)
+            else:
+                if key not in active[group]:
+                    raise ValueError(f"unpaired {group} id")
+                if group == "turn" and any(pair[0] == key for g in ("step", "item") for pair in active[g]):
+                    raise ValueError("turn ended with unpaired step or item")
+                active[group].remove(key)
+    if not seen["turn"] or any(active.values()):
+        raise ValueError("incomplete turn or item lifecycle")
+    return rows
 
 
 def settled():
@@ -39,62 +126,99 @@ def final_text():
 
 def exit_code():
     try:
-        return int(open(f"{LOGS}/exit_code").read().strip())
+        return int((Path(LOGS) / "exit_code").read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return -1
 
 
-def session_file():
-    files = sorted(
-        glob.glob(f"{LOGS}/mare/state/sessions/**/*.jsonl", recursive=True),
-        key=os.path.getmtime,
-    )
-    files = [f for f in files if not os.path.basename(f).startswith(".")]
-    return files[-1] if files else None
+def _session(logs=None, stream=None):
+    """Resolve and validate the container session against the synced log root."""
+    root = Path(logs if logs is not None else LOGS)
+    first = (stream if stream is not None else events(root))[0]["data"]
+    path = PurePosixPath(first["path"])
+    prefix = PurePosixPath("/logs/agent/mare/state/sessions")
+    if ".." in path.parts:
+        raise ValueError("invalid session path")
+    try:
+        relative = path.relative_to(prefix)
+        base = (root / "mare/state/sessions").resolve(strict=True)
+        target = (base / str(relative)).resolve(strict=True)
+        if not target.is_relative_to(base) or not target.is_file():
+            raise ValueError("invalid session path")
+    except (OSError, ValueError) as exc:
+        raise ValueError("invalid or missing session path") from exc
+    rows = _records(target)
+    if rows[0].get("type") != "session" or rows[0].get("id") != first["id"]:
+        raise ValueError("session file header does not match session id")
+    return target, rows
+
+
+def session_file(logs=None, stream=None):
+    return _session(logs, stream)[0]
 
 
 class Log:
     """Tool calls (with the index of the assistant message that issued them) and results."""
 
-    def __init__(self):
+    def __init__(self, logs=None):
         self.calls, self.results = [], {}
-        path = session_file()
-        if not path:
-            return
+        self.events = events(logs)
+        _, rows = _session(logs, self.events)
+        entries, calls = set(), set()
         n = 0
-        for line in open(path, errors="replace"):
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            m = e.get("message") or {}
+        for e in rows[1:]:
+            if e.get("type") == "session":
+                raise ValueError("duplicate session header")
+            entry_id = e.get("id")
+            if entry_id is not None:
+                if not isinstance(entry_id, str) or not entry_id or entry_id in entries:
+                    raise ValueError("invalid or duplicate session entry id")
+                entries.add(entry_id)
+            m = e.get("message", {})
+            if not isinstance(m, dict):
+                raise EvidenceError("invalid session message")
             role = m.get("role")
+            if role == "toolResult":
+                raise ValueError("legacy tool result is not supported")
+            if role in {"assistant", "tool_result"}:
+                content = m.get("content")
+                if not isinstance(content, list) or any(not isinstance(b, dict) or not isinstance(b.get("type"), str) for b in content):
+                    raise ValueError("invalid message content")
             if role == "assistant":
                 n += 1
-                for b in m.get("content") or []:
-                    if isinstance(b, dict) and b.get("type") in (
-                        "toolCall",
-                        "tool_call",
-                    ):
+                for b in content:
+                    if isinstance(b, dict) and b.get("type") == "toolCall":
+                        raise ValueError("legacy tool call is not supported")
+                    if isinstance(b, dict) and b.get("type") == "tool_call":
+                        cid, name = b.get("id"), b.get("name")
+                        if not isinstance(cid, str) or not cid or cid in calls or not isinstance(name, str) or not name:
+                            raise ValueError("invalid or duplicate tool call id")
+                        calls.add(cid)
                         self.calls.append(
                             {
                                 "msg": n,
-                                "id": b.get("id"),
-                                "name": b.get("name"),
+                                "id": cid,
+                                "name": name,
                                 "raw": json.dumps(b),
                             }
                         )
-            elif role in ("tool_result", "toolResult"):
-                cid = m.get("tool_call_id") or m.get("toolCallId")
+            elif role == "tool_result":
+                cid = m.get("tool_call_id")
+                if not isinstance(cid, str) or cid not in calls or cid in self.results:
+                    raise ValueError("orphan or duplicate tool result id")
+                if any(b.get("type") == "text" and not isinstance(b.get("text"), str) for b in content):
+                    raise ValueError("invalid tool result text")
                 text = "\n".join(
                     b.get("text", "")
-                    for b in (m.get("content") or [])
+                    for b in content
                     if isinstance(b, dict)
                 )
                 self.results[cid] = {
                     "text": text,
-                    "is_error": bool(m.get("is_error") or m.get("isError")),
+                    "is_error": bool(m.get("is_error")),
                 }
+        if calls != self.results.keys():
+            raise ValueError("unpaired tool call id")
 
     def named(self, name):
         return [c for c in self.calls if c["name"] == name]
@@ -140,7 +264,7 @@ def common_checks(log):
     return {
         "exit code 0": exit_code() == 0,
         "session log exists": session_file() is not None,
-        "every tool call has a result": not log.unpaired(),
+        "every tool call has a result": bool(log.calls) and not log.unpaired(),
     }
 
 
@@ -164,6 +288,7 @@ def run_pytest(args, cwd, pythonpath=None, name="pytest"):
     try:
         p = subprocess.run(
             ["python3", "-m", "pytest", "-p", "no:cacheprovider", "-q", f"--junitxml={xml}", *args],
+            check=False,
             cwd=cwd,
             env=env,
             capture_output=True,
