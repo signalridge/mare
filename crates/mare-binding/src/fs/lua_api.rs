@@ -89,16 +89,7 @@ fn resolve_and_check_exec_read(lua: &Lua, path: &Path) -> mlua::Result<PathBuf> 
 pub fn resolve_policy_path(lua: &Lua, path: &Path) -> mlua::Result<mare_shared::paths::ResolvedPath> {
     let active = crate::exec_ctx::active(lua)?;
     let policy = active.as_ref().map(|a| a.policy.clone()).or_else(|| crate::ossandbox::current(lua));
-    let protected = crate::ossandbox::protected::host_protected();
-    let protected_paths = if policy.is_some() {
-        protected
-            .iter()
-            .map(|entry| mare_shared::paths::resolve_path(&entry.path).map(|p| p.physical))
-            .collect::<std::io::Result<Vec<_>>>()
-            .map_err(rt_err)?
-    } else {
-        Vec::new()
-    };
+    let protected = policy.as_ref().map(|_| crate::ossandbox::access::ProtectedHostMatcher::load());
     let checked = mare_shared::paths::resolve_path_checked(path, |part| {
         if let Some(policy) = &policy {
             let denied = policy.deny_read.iter().any(|d| {
@@ -106,8 +97,7 @@ pub fn resolve_policy_path(lua: &Lua, path: &Path) -> mlua::Result<mare_shared::
                     || crate::realpath::path_within(part, &d.input)
                     || crate::realpath::path_within(part, &d.target)
             });
-            let host_secret = protected.iter().any(|entry| crate::realpath::path_within(part, &entry.path))
-                || protected_paths.iter().any(|entry| crate::realpath::path_within(part, entry));
+            let host_secret = protected.as_ref().is_some_and(|m| m.matches_part(part));
             if denied || host_secret {
                 return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "path metadata is denied"));
             }

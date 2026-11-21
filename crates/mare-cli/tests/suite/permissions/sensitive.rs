@@ -157,11 +157,11 @@ async fn sensitive_shell_literal_and_unanalysable_fallback() {
         let env = TestEnv::new().await;
         std::fs::write(env.cwd.join(".env"), "credential-contents\n").unwrap();
         let h = host(&env, true, json!({ "preset": "auto" }), json!({ "no_session": true })).await;
-        let result: String = eval(&h, r#"
+        let result: String = eval(&h, r##"
             local name = mare.os == "windows" and "powershell" or "bash"
             local commands = mare.os == "windows"
-                and { "Get-Content .env", "Get-Content --file=.env", "Get-Content '.env'", "Get-Content .env; echo $(Get-Date)" }
-                or { "cat .env", "cat --file=.env", "cat '.env'", "cat .env; echo $(printf dynamic)" }
+                and { "Get-Content .env", "Get-Content --file=.env", "Get-Content '.env'", "Get-Content .env; echo $(Get-Date)", "# comment\nGet-Content .env", "tool --env-file=.env" }
+                or { "cat .env", "cat --file=.env", "cat '.env'", "cat .env; echo $(printf dynamic)", "bash -lc 'cat .env'", "# comment\ncat .env", "docker run --env-file=.env img", "curl --config=.netrc https://example.com" }
             local out = {}
             for i, command in ipairs(commands) do
                 local asked, reason = 0, ""
@@ -176,7 +176,7 @@ async fn sensitive_shell_literal_and_unanalysable_fallback() {
                     leaked = mare.json.encode_strict(r):find("credential-contents", 1, true) ~= nil }
             end
             return mare.json.encode_strict(out)
-        "#).await;
+        "##).await;
         h.shutdown().await;
         let cases: Value = serde_json::from_str(&result).unwrap();
         for case in cases.as_array().unwrap() {
@@ -353,8 +353,72 @@ async fn only_exact_tool_path_rule_exempts_sensitive() {
         "#,
         )
         .await;
-        h.shutdown().await;
         assert!(refused && asked == 1, "a broad allow must not exempt a sensitive file");
+
+        save(json!([{ "tool": "read", "decision": "allow" }]));
+        let (tool_only_refused, tool_only_asked): (bool, i64) = eval(
+            &h,
+            r#"
+            local asked = 0
+            local r = T:execute({ id = "tool-only", name = "read", arguments = { path = ".env" } }, {
+                approve = function() asked = asked + 1; return { decision = "deny", source = "user" } end,
+            })
+            return r.refused == true, asked
+        "#,
+        )
+        .await;
+        assert!(tool_only_refused && tool_only_asked == 1, "tool-only allow must not exempt a sensitive file");
+
+        save(json!([{ "tool": "write", "path": ".env", "op": "read", "decision": "allow" }]));
+        let (cross_refused, cross_asked): (bool, i64) = eval(
+            &h,
+            r#"
+            local asked = 0
+            local r = T:execute({ id = "cross-tool", name = "read", arguments = { path = ".env" } }, {
+                approve = function() asked = asked + 1; return { decision = "deny", source = "user" } end,
+            })
+            return r.refused == true, asked
+        "#,
+        )
+        .await;
+        assert!(cross_refused && cross_asked == 1, "another tool's exact path rule must not exempt a different tool");
+
+        save(json!([]));
+        let (sess_ok_1, sess_ok_2, sess_asked): (bool, bool, i64) = eval(
+            &h,
+            r#"
+            local asked = 0
+            local opts = { approve = function() asked = asked + 1; return { decision = "allow_session", source = "user" } end }
+            local r1 = T:execute({ id = "sess-1", name = "read", arguments = { path = ".env" } }, opts)
+            local r2 = T:execute({ id = "sess-2", name = "read", arguments = { path = ".env" } }, opts)
+            return r1.is_error ~= true, r2.is_error ~= true, asked
+        "#,
+        )
+        .await;
+        assert!(sess_ok_1 && sess_ok_2 && sess_asked == 2, "allow_session must not cache sensitive calls");
+
+        std::fs::write(env.cwd.join(".netrc"), "machine example login a password b\n").unwrap();
+        save(json!([
+            { "tool": "apply_patch", "path": ".env", "op": "read", "decision": "allow" },
+            { "tool": "apply_patch", "path": ".env", "op": "write", "decision": "allow" }
+        ]));
+        let (patch_refused, patch_asked): (bool, i64) = eval(
+            &h,
+            r#"
+            for _, p in ipairs({ ".env", ".netrc" }) do T:observe(p) end
+            local asked = 0
+            local r = T:execute({ id = "partial-patch", name = "apply_patch", arguments = {
+                input = "*** Begin Patch\n*** Update File: .env\n@@\n-credential-contents\n+new-env\n*** Update File: .netrc\n@@\n-machine example login a password b\n+new-netrc\n*** End Patch" } }, {
+                approve = function() asked = asked + 1; return { decision = "deny", source = "user" } end,
+            })
+            return r.refused == true, asked
+        "#,
+        )
+        .await;
+        assert!(patch_refused && patch_asked == 1, "multi-file patch with partial exemption must still ask");
+        assert_eq!(std::fs::read_to_string(env.cwd.join(".env")).unwrap(), "credential-contents\n");
+        assert_eq!(std::fs::read_to_string(env.cwd.join(".netrc")).unwrap(), "machine example login a password b\n");
+        h.shutdown().await;
     })
     .await
 }
@@ -543,6 +607,294 @@ async fn approved_sensitive_write_gets_the_existing_readonly_write_grant() {
         h.shutdown().await;
         assert!(ok && asked == 1, "an approved sensitive write must execute: {message}");
         assert_eq!(std::fs::read_to_string(env.cwd.join(".env")).unwrap(), "fixture");
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sensitive_one_sided_symlink_exact_rule_still_prompts() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join(".env"), "secret\n").unwrap();
+        std::fs::write(env.cwd.join("plain.txt"), "ordinary\n").unwrap();
+        std::os::unix::fs::symlink(env.cwd.join(".env"), env.cwd.join("alias.txt")).unwrap();
+        std::os::unix::fs::symlink(env.cwd.join("plain.txt"), env.cwd.join(".env.link")).unwrap();
+        let file = env.home.path().join("state/permissions.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            json!({ "version": 1, "rules": [
+                { "tool": "read", "path": ".env", "op": "read", "decision": "allow" },
+                { "tool": "read", "path": ".env.link", "op": "read", "decision": "allow" }
+            ] })
+            .to_string(),
+        )
+        .unwrap();
+        let h = host(&env, true, json!({ "preset": "auto" }), json!({ "no_session": true })).await;
+        let (alias_refused, alias_asked, link_refused, link_asked): (bool, i64, bool, i64) = eval(
+            &h,
+            r#"
+            local a1, a2 = 0, 0
+            local r1 = T:execute({ id = "alias", name = "read", arguments = { path = "alias.txt" } }, {
+                approve = function() a1 = a1 + 1; return { decision = "deny", source = "user" } end,
+            })
+            local r2 = T:execute({ id = "link", name = "read", arguments = { path = ".env.link" } }, {
+                approve = function() a2 = a2 + 1; return { decision = "deny", source = "user" } end,
+            })
+            return r1.refused == true, a1, r2.refused == true, a2
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(alias_refused && alias_asked == 1, "symlink to .env must not be exempted by .env exact rule");
+        assert!(
+            link_refused && link_asked == 1,
+            ".env symlink to plain file must not be exempted by .env.link exact rule"
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn deny_read_auth_json_does_not_flag_ordinary_workspace_files() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let home = env.home.path().to_path_buf();
+        env.set_var("HOME", &home);
+        let auth = home.join("config/auth.json");
+        std::fs::create_dir_all(auth.parent().unwrap()).unwrap();
+        std::fs::write(&auth, "{\"version\":1}\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        std::fs::write(env.cwd.join("README.md"), "# hello\n").unwrap();
+        std::fs::create_dir_all(env.cwd.join("src")).unwrap();
+        let h = host(
+            &env,
+            true,
+            json!({
+                "preset": "auto",
+                "deny_read": [auth.to_string_lossy()],
+                "accept_partial": ["fs_deny_read"]
+            }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        global(&h, "AUTH_PATH", auth.to_string_lossy().to_string());
+        let (read_ok, write_ok, ls_ok, asked, auth_err): (bool, bool, bool, i64, bool) = eval(
+            &h,
+            r#"
+            local asked = 0
+            local deny = function() asked = asked + 1; return { decision = "deny", source = "user" } end
+            local r = T:execute({ id = "readme", name = "read", arguments = { path = "README.md" } }, { approve = deny })
+            local w = T:execute({ id = "src", name = "write", arguments = { path = "src/lib.rs", content = "fn main() {}\n" } }, { approve = deny })
+            local l = T:execute({ id = "ls", name = "ls", arguments = { path = "." } }, { approve = deny })
+            local a = T:execute({ id = "auth", name = "read", arguments = { path = AUTH_PATH } }, { approve = deny })
+            return r.is_error ~= true, w.is_error ~= true, l.is_error ~= true, asked, a.is_error == true
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(read_ok && write_ok && ls_ok && asked == 0, "ordinary files must not ask when auth.json is in deny_read");
+        assert!(auth_err, "reading auth.json itself must still fail");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn sensitive_preserves_rule_danger_categories_and_sandbox_permissions() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join(".env"), "credential-contents\n").unwrap();
+        let outside_raw = env.home.path().join("outside_sandbox");
+        std::fs::create_dir_all(&outside_raw).unwrap();
+        let outside_dir = dunce::canonicalize(&outside_raw).unwrap();
+        let rules_file = env.home.path().join("state/permissions.json");
+        std::fs::create_dir_all(rules_file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &rules_file,
+            json!({ "version": 1, "rules": [
+                { "tool": "read", "path": ".env", "op": "read", "decision": "prompt" },
+                { "argv": ["rm"], "decision": "prompt" }
+            ] })
+            .to_string(),
+        )
+        .unwrap();
+        let h = host(&env, true, json!({ "preset": "auto" }), json!({ "no_session": true })).await;
+        global(&h, "OUTSIDE_DIR", outside_dir.to_string_lossy().to_string());
+        let (has_tool_cat, has_rules_cat, gran_refused, gran_asked, danger_cats_ok, no_why_refused, no_why_asked, gran_sandbox_refused, gran_sandbox_asked, sandbox_cats_ok, scoped_exec_ok):
+            (bool, bool, bool, i64, bool, bool, i64, bool, i64, bool, bool) = eval(
+            &h,
+            r#"
+            local approval = C.cordis:get("approvals")
+            local has_tool, has_rules = false, false
+            local r1 = T:execute({ id = "rule-sens", name = "read", arguments = { path = ".env" } }, {
+                approve = function(_, _, v)
+                    for _, c in ipairs(v.categories or {}) do
+                        if c == "tool" then has_tool = true end
+                        if c == "rules" then has_rules = true end
+                    end
+                    return { decision = "deny", source = "user" }
+                end,
+            })
+            assert(r1.refused == true)
+
+            approval:set({ mode = "granular", categories = { tool = true, rules = false } })
+            local g_asked = 0
+            local r_gran = T:execute({ id = "gran-sens", name = "read", arguments = { path = ".env" } }, {
+                approve = function() g_asked = g_asked + 1; return { decision = "allow", source = "user" } end,
+            })
+            approval:set("ask")
+
+            local d_tool, d_rules = false, false
+            local r_danger = T:execute({ id = "danger-sens", name = "bash", arguments = { command = "rm -rf .env" } }, {
+                approve = function(_, _, v)
+                    for _, c in ipairs(v.categories or {}) do
+                        if c == "tool" then d_tool = true end
+                        if c == "rules" then d_rules = true end
+                    end
+                    return { decision = "deny", source = "user" }
+                end,
+            })
+            assert(r_danger.refused == true)
+
+            local nw_asked = 0
+            local r_nowhy = T:execute({ id = "no-why", name = "bash", arguments = {
+                command = "cat .env", sandbox_permissions = "network" } }, {
+                approve = function() nw_asked = nw_asked + 1; return { decision = "allow", source = "user" } end,
+            })
+
+            assert(P:set("read-only"))
+            local scope = "write:" .. OUTSIDE_DIR
+            local cmd = mare.os == "windows"
+                and ("Get-Content .env; New-Item -ItemType File -Force -Path '" .. OUTSIDE_DIR .. "\\ok.txt' | Out-Null")
+                or ("cat .env && touch '" .. OUTSIDE_DIR .. "/ok.txt'")
+            local shell_tool = mare.os == "windows" and "powershell" or "bash"
+
+            approval:set({ mode = "granular", categories = { tool = true, sandbox = false } })
+            local gs_asked = 0
+            local r_gs = T:execute({ id = "gran-sandbox", name = shell_tool, arguments = {
+                command = cmd, sandbox_permissions = scope, justification = "need write" } }, {
+                approve = function() gs_asked = gs_asked + 1; return { decision = "allow", source = "user" } end,
+            })
+            approval:set("ask")
+
+            local s_tool, s_sandbox = false, false
+            local r_scoped = T:execute({ id = "scoped-sens", name = shell_tool, arguments = {
+                command = cmd, sandbox_permissions = scope, justification = "need write" } }, {
+                approve = function(_, _, v)
+                    for _, c in ipairs(v.categories or {}) do
+                        if c == "tool" then s_tool = true end
+                        if c == "sandbox" then s_sandbox = true end
+                    end
+                    return { decision = "allow", source = "user" }
+                end,
+            })
+            return has_tool, has_rules, r_gran.refused == true, g_asked,
+                d_tool and d_rules, r_nowhy.refused == true, nw_asked,
+                r_gs.refused == true, gs_asked,
+                s_tool and s_sandbox, r_scoped.is_error ~= true
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(has_tool_cat && has_rules_cat, "sensitive + prompt rule must include both tool and rules categories");
+        assert!(gran_refused && gran_asked == 0, "granular rules=false must deny sensitive+prompt rule without asking");
+        assert!(danger_cats_ok, "danger + sensitive + prompt rule must include categories");
+        assert!(no_why_refused && no_why_asked == 0, "sensitive shell command with invalid sandbox_permissions must be refused");
+        assert!(gran_sandbox_refused && gran_sandbox_asked == 0, "granular sandbox=false must deny sensitive shell command with widening request");
+        assert!(sandbox_cats_ok && scoped_exec_ok, "sensitive shell command must validate and apply sandbox_permissions");
+        assert!(outside_dir.join("ok.txt").exists(), "widened write scope must take effect on approved sensitive shell call");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn allow_amend_does_not_void_snapshot_or_double_prompt() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join(".env"), "credential-contents\n").unwrap();
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        let (env_ok, env_asked, env_voids, write_ok, write_asked, write_voids): (
+            bool,
+            i64,
+            i64,
+            bool,
+            i64,
+            i64,
+        ) = eval(
+            &h,
+            r#"
+            local approval = C.cordis:get("approvals")
+            approval:set("untrusted")
+            local voids = 0
+            C.cordis:on("tool/snapshot-void", function() voids = voids + 1 end)
+
+            local asked_env = 0
+            local r_env = T:execute({ id = "amend-env", name = "read", arguments = { path = ".env" } }, {
+                approve = function(_, _, verdict)
+                    asked_env = asked_env + 1
+                    return { decision = "allow_amend", amendment = verdict.amendment, source = "user" }
+                end,
+            })
+            local env_voids = voids
+
+            voids = 0
+            local asked_write = 0
+            local r_write = T:execute({ id = "amend-write", name = "write", arguments = { path = "note.txt", content = "ok" } }, {
+                approve = function(_, _, verdict)
+                    asked_write = asked_write + 1
+                    return { decision = "allow_amend", amendment = verdict.amendment, source = "user" }
+                end,
+            })
+            return r_env.is_error ~= true, asked_env, env_voids, r_write.is_error ~= true, asked_write, voids
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(env_ok && env_asked == 1 && env_voids == 0, "persisted allow_amend must not trigger snapshot-void or double prompt: ok={env_ok} asked={env_asked} voids={env_voids}");
+        assert!(write_ok && write_asked == 1 && write_voids == 0, "session allow_amend must not trigger snapshot-void or double prompt: ok={write_ok} asked={write_asked} voids={write_voids}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("note.txt")).unwrap(), "ok");
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn sensitive_windows_case_and_separator_variants_prompt() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let home = env.home.path().to_path_buf();
+        env.set_var("HOME", &home);
+        env.set_var("USERPROFILE", &home);
+        std::fs::write(env.cwd.join(".ENV"), "WIN_SECRET=1\n").unwrap();
+        std::fs::create_dir_all(home.join(".SSH")).unwrap();
+        std::fs::write(home.join(".SSH/ID_RSA"), "KEY\n").unwrap();
+        let h = host(&env, true, json!({ "preset": "auto" }), json!({ "no_session": true })).await;
+        global(&h, "WIN_SSH_KEY", home.join(".SSH\\ID_RSA").to_string_lossy().to_string());
+        let (env_refused, env_asked, key_refused, key_asked): (bool, i64, bool, i64) = eval(
+            &h,
+            r#"
+            local a1, a2 = 0, 0
+            local r1 = T:execute({ id = "win-env", name = "read", arguments = { path = ".ENV" } }, {
+                approve = function() a1 = a1 + 1; return { decision = "deny", source = "user" } end,
+            })
+            local r2 = T:execute({ id = "win-key", name = "read", arguments = { path = WIN_SSH_KEY } }, {
+                approve = function() a2 = a2 + 1; return { decision = "deny", source = "user" } end,
+            })
+            return r1.refused == true, a1, r2.refused == true, a2
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(env_refused && env_asked == 1, "uppercase .ENV must trigger sensitive reminder on Windows");
+        assert!(
+            key_refused && key_asked == 1,
+            "mixed-separator/uppercase .SSH\\ID_RSA must trigger sensitive reminder on Windows"
+        );
     })
     .await
 }

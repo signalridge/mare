@@ -24,14 +24,9 @@ return function(D)
 			if kind == "network" and type(paths) == "boolean" then
 				out.network = paths or nil
 			else
-				assert(type(paths) == "table", kind .. " must be a list")
+				assert(lib.is_dense_list(paths), "permission lists must be dense")
 				out[kind] = mare.json.array()
-				local count = 0
-				for k, path in pairs(paths) do
-					assert(
-						type(k) == "number" and k >= 1 and k <= #paths and k % 1 == 0,
-						"permission lists must be dense"
-					)
+				for _, path in ipairs(paths) do
 					assert(type(path) == "string" and path:match("%S"), "permission entries must be nonempty strings")
 					local resolved = path
 					if kind ~= "network" then
@@ -56,9 +51,7 @@ return function(D)
 						assert(not path:find("[/\\%s]"), "network entries must be host patterns")
 					end
 					out[kind][#out[kind] + 1] = resolved
-					count = count + 1
 				end
-				assert(count == #paths, "permission lists must not contain holes")
 			end
 		end
 		return clean(out)
@@ -193,15 +186,7 @@ return function(D)
 		assert(scope == nil or scope == "turn" or scope == "session", "permission scope must be turn or session")
 		if constraints ~= nil then
 			assert(type(constraints) == "table", "permission constraints must be a list")
-			local count = 0
-			for key in pairs(constraints) do
-				assert(
-					type(key) == "number" and key >= 1 and key <= #constraints and key % 1 == 0,
-					"permission constraints must be dense"
-				)
-				count = count + 1
-			end
-			assert(count == #constraints, "permission constraints must not contain holes")
+			assert(lib.is_dense_list(constraints), "permission constraints must be dense")
 		end
 		local granted = D.copy(v.request or v.increment or v.permissions or {})
 		for _, constraint in ipairs(constraints or {}) do

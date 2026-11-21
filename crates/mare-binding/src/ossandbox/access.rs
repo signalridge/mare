@@ -1,6 +1,6 @@
 //! Policy-layer access checks, with the rules the spawned sandbox enforces.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::backend::backend;
 use super::caps::Cap;
@@ -8,22 +8,51 @@ use super::roots::{SYSTEM_READ_ROOTS, is_write_device};
 use super::{Backend, Denial, Network, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
 use crate::realpath::{expand, path_within, resolve};
 
+pub(crate) struct ProtectedHostMatcher {
+    entries: Vec<(PathBuf, Option<PathBuf>, super::protected::HostShape)>,
+}
+
+impl ProtectedHostMatcher {
+    pub(crate) fn load() -> Self {
+        let entries = super::protected::host_protected()
+            .into_iter()
+            .map(|entry| {
+                let resolved = resolve(&entry.path).ok();
+                (entry.path, resolved, entry.shape)
+            })
+            .collect();
+        Self { entries }
+    }
+
+    pub(crate) fn matches_part(&self, part: &Path) -> bool {
+        self.entries.iter().any(|(raw, resolved, _)| {
+            path_within(part, raw) || resolved.as_ref().is_none_or(|resolved_entry| path_within(part, resolved_entry))
+        })
+    }
+
+    pub(crate) fn matches_resolved(&self, resolved_path: &Path, include_ancestors: bool) -> bool {
+        self.entries.iter().any(|(_, resolved, shape)| {
+            let Some(resolved_entry) = resolved else {
+                return true;
+            };
+            match shape {
+                super::protected::HostShape::Dir => {
+                    path_within(resolved_path, resolved_entry)
+                        || (include_ancestors && path_within(resolved_entry, resolved_path))
+                }
+                super::protected::HostShape::File => {
+                    resolved_path == resolved_entry || (include_ancestors && path_within(resolved_entry, resolved_path))
+                }
+            }
+        })
+    }
+}
+
 fn is_protected_host_token_path(path: &Path, include_ancestors: bool) -> bool {
     let Some(resolved_path) = super::deny_path::access_path(path) else {
         return true;
     };
-    super::protected::host_protected().into_iter().any(|entry| {
-        let Ok(resolved_entry) = resolve(&entry.path) else { return true };
-        match entry.shape {
-            super::protected::HostShape::Dir => {
-                path_within(&resolved_path, &resolved_entry)
-                    || (include_ancestors && path_within(&resolved_entry, &resolved_path))
-            }
-            super::protected::HostShape::File => {
-                resolved_path == resolved_entry || (include_ancestors && path_within(&resolved_entry, &resolved_path))
-            }
-        }
-    })
+    ProtectedHostMatcher::load().matches_resolved(&resolved_path, include_ancestors)
 }
 
 impl Policy {

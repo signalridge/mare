@@ -14,7 +14,7 @@ return function(D, projection)
 		value.description = nil
 		return mare.json.encode_strict(value)
 	end
-	local function only_added_rule(before, after, amendment)
+	local function rule_delta_matches(before, after, amendment, allow_unchanged)
 		if type(before) ~= "table" or type(after) ~= "table" or type(amendment) ~= "table" then
 			return false
 		end
@@ -28,12 +28,19 @@ return function(D, projection)
 			counts[key] = (counts[key] or 0) - 1
 		end
 		local expected = rule_signature(amendment)
+		local added_expected = false
 		for key, count in pairs(counts) do
-			if count ~= (key == expected and -1 or 0) then
+			if key == expected then
+				if count == -1 then
+					added_expected = true
+				elseif count ~= 0 or not allow_unchanged then
+					return false
+				end
+			elseif count ~= 0 then
 				return false
 			end
 		end
-		return counts[expected] == -1
+		return added_expected or (allow_unchanged == true and (counts[expected] or 0) == 0)
 	end
 	local function without_rule_revision(version)
 		local first, rest = tostring(version):match("^([^:]*):[^:]*:(.*)$")
@@ -252,22 +259,26 @@ return function(D, projection)
 						and frozen.protected_arguments == protected
 						and mare.json.encode_strict(frozen.access) == mare.json.encode_strict(snap.access)
 				end
-				local function snapshot_current(amendment)
+				local function snapshot_current(amendment, after_decided)
 					local permissions = D.svc.permissions
 					local current_rules = permissions and permissions.rules and permissions:rules() or nil
 					local current_version = policy_version()
 					if current_version ~= snap.policy_version then
-						-- A parent may have persisted exactly the child command's approved amendment
-						-- before replying. Accept only that single addition and only if every other
-						-- policy generation is unchanged; all other changes restart admission.
-						if
-							amendment
+						-- A parent (for a child) or this session's `allow_amend` persistence may
+						-- have added only the approved amendment rule. Accept only that delta and
+						-- only if every other policy generation is unchanged.
+						local allow_child = amendment
 							and mare.mode == "child"
 							and snap.access.state == "unknown"
 							and info.command_tool
 							and same_non_rule_version(current_version, snap.policy_version)
-							and only_added_rule(initial_rules, current_rules, amendment)
-						then
+							and rule_delta_matches(initial_rules, current_rules, amendment, false)
+						local allow_self = after_decided == true
+							and amendment
+							and mare.mode ~= "child"
+							and same_non_rule_version(current_version, snap.policy_version)
+							and rule_delta_matches(initial_rules, current_rules, amendment, true)
+						if allow_child or allow_self then
 							accepted_rule_version = current_version
 						end
 						if accepted_rule_version == current_version then
@@ -363,7 +374,7 @@ return function(D, projection)
 						})
 					end
 				end
-				local permission_constraints, permission_scope, effective_permissions, approval_constraints, approval_sandbox, projection_authorization
+				local permission_constraints, permission_scope, effective_permissions, approval_constraints, approval_sandbox, projection_authorization, post_amendment
 				if verdict.decision == "ask" then
 					local req_opts = { emit_resolved = false }
 					-- Pair hard task cancellations (when pcall never resumes) with a fallback resolved.
@@ -659,6 +670,12 @@ return function(D, projection)
 					for _, constraint in ipairs(approval_constraints or {}) do
 						sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 					end
+					if a.decision == "allow_amend" and type(a.amendment) == "table" and mare.mode ~= "child" then
+						post_amendment = clone(a.amendment)
+						if post_amendment.expires == "session" and post_amendment.tool_version == nil then
+							post_amendment.tool_version = tostring(info and info.tool_version or "")
+						end
+					end
 				elseif verdict.decision ~= "allow" then
 					if verdict.abort and (run_cancel or opts.cancel) then
 						(run_cancel or opts.cancel):cancel()
@@ -706,7 +723,7 @@ return function(D, projection)
 					end
 				end
 				-- re-check right before running: an approval binds this exact snapshot
-				if snapshot_current() then
+				if snapshot_current(post_amendment, post_amendment ~= nil) then
 					if opts.cancel and opts.cancel:is_cancelled() then
 						return { content = "Tool call cancelled", is_error = true, refused = true }, frozen
 					end

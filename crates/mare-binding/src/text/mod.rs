@@ -245,6 +245,13 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                     });
                 }
             };
+            if let Some(script) = p.script.as_deref() {
+                for candidate in literal_candidates(script, shell, budget) {
+                    if !literals.iter().any(|existing| existing == &candidate) {
+                        literals.push(candidate);
+                    }
+                }
+            }
             literals
                 .retain(|s| !matches!(s.as_str(), "/dev/null" | "/dev/stdout" | "/dev/stderr" | "NUL" | "&1" | "&2"));
             let out = lua.create_table()?;

@@ -37,7 +37,7 @@ use mlua::{Lua, Table};
 
 use crate::netproxy::NetPolicy;
 
-mod access;
+pub(crate) mod access;
 mod backend;
 mod bwrap;
 #[cfg(target_os = "linux")]

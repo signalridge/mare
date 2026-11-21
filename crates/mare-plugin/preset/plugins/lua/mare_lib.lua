@@ -1657,6 +1657,24 @@ end
 M.is_json_array = is_json_array
 M.has_error_field = has_error_field
 
+--- True (plus element count) when `value` is a table whose keys are dense integers `1..n` (`0..n`).
+function M.is_dense_list(value)
+	if type(value) ~= "table" then
+		return false, 0
+	end
+	local count, max = 0, 0
+	for k in pairs(value) do
+		if type(k) ~= "number" or k < 1 or k >= math.huge or k % 1 ~= 0 then
+			return false, 0
+		end
+		count, max = count + 1, math.max(max, k)
+	end
+	if count ~= max then
+		return false, 0
+	end
+	return true, count
+end
+
 --- Decode and validate a provider model-listing JSON envelope (`{ [field] = [ { [id_field] = "..." }, ... ] }`).
 --- Throws on malformed JSON, error payloads, non-array lists, or invalid items so callers keep the cache.
 function M.decode_models_envelope(raw, field, id_field, label)

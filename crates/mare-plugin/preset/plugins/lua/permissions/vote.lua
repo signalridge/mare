@@ -126,7 +126,7 @@ return function(D)
 					.. (rule.justification and (": " .. rule.justification) or ""),
 			}
 		end
-		local sensitive = D.sensitive.collect(call, info, repr)
+		local sensitive = D.sensitive.collect(call, info, repr, sv and sv.parsed)
 		local sensitive_reason
 		if sensitive then
 			local paths = {}
@@ -171,45 +171,38 @@ return function(D)
 			end
 			if structured then
 				structured.decision = "ask"
+				structured.categories = structured.categories or {}
+				if rule and rule.decision == "prompt" then
+					local has_rules = false
+					for _, c in ipairs(structured.categories) do
+						if c == "rules" then
+							has_rules = true
+							break
+						end
+					end
+					if not has_rules then
+						structured.categories[#structured.categories + 1] = "rules"
+					end
+				end
 				structured.reason = (structured.reason and (structured.reason .. " · ") or "") .. reason
 				return structured
 			end
-			return { decision = "ask", category = sensitive_reason and "tool" or nil, reason = reason }
-		end
-		if structured then
-			return structured
-		end
-		if sensitive_reason then
-			local amendment
-			if
-				#sensitive == 1
-				and not sensitive[1].shell
-				and not sensitive[1].recursive
-				and mare.fs.path_within(sensitive[1].logical, sensitive[1].physical)
-				and mare.fs.path_within(sensitive[1].physical, sensitive[1].logical)
-			then
-				local item = sensitive[1]
-				amendment = {
-					tool = call.name,
-					path = item.logical,
-					op = item.op,
-					decision = "allow",
-					expires = "never",
-					description = "allow this tool and file",
-				}
+			local danger_categories = {}
+			if sensitive_reason then
+				danger_categories[#danger_categories + 1] = "tool"
 			end
-			local sandbox
-			if (LIKE[P.preset] or P.preset) == "read-only" and info.side_effect == "write" then
-				sandbox = writes_widened(base_spec())
+			if rule and rule.decision == "prompt" then
+				danger_categories[#danger_categories + 1] = "rules"
 			end
 			return {
 				decision = "ask",
-				category = "tool",
-				categories = { "tool" },
-				reason = sensitive_reason,
-				amendment = amendment,
-				sandbox = sandbox,
+				category = danger_categories[1],
+				categories = #danger_categories > 0 and danger_categories or nil,
+				reason = reason,
 			}
+		end
+		if structured then
+			return structured
 		end
 		-- `like` decides only the approval behaviour; the sandbox is always the preset's own
 		-- effective policy (the session's current one) — never switched off by a vote
@@ -378,9 +371,73 @@ return function(D)
 		local granted_write = sandbox
 			and type(args.path) == "string"
 			and mare.proc.sandbox.check("write", mare.fs.resolve(args.path), sandbox) == true
-		if not granted_write and preset == "read-only" and info.side_effect == "write" then
+		if
+			not granted_write
+			and preset == "read-only"
+			and (
+				info.side_effect == "write" or (rule and rule.decision == "allow" and rule.path_rule and rule.has_write)
+			)
+		then
 			local base = base_spec()
 			sandbox = base and writes_widened(base) or nil
+		end
+
+		if sensitive_reason then
+			local amendment
+			if
+				#sensitive == 1
+				and not sensitive[1].shell
+				and not sensitive[1].recursive
+				and not (rule and rule.decision == "prompt")
+				and not needs
+				and mare.fs.path_within(sensitive[1].logical, sensitive[1].physical)
+				and mare.fs.path_within(sensitive[1].physical, sensitive[1].logical)
+			then
+				local item = sensitive[1]
+				amendment = {
+					tool = call.name,
+					path = item.logical,
+					op = item.op,
+					decision = "allow",
+					expires = "never",
+					description = "allow this tool and file",
+				}
+			end
+			local categories = { "tool" }
+			local reason = sensitive_reason
+			if rule and rule.decision == "prompt" then
+				categories[#categories + 1] = "rules"
+				reason = reason
+					.. " · "
+					.. (
+						unresolved and "a permission rule may apply to this command, which could not be analyzed"
+						or "a rule asks before this command"
+					)
+			end
+			if needs or net_note then
+				categories[#categories + 1] = "sandbox"
+				if request then
+					reason = reason .. " · requests " .. inc_text(request)
+				elseif scope and needs then
+					reason = reason .. " · requests " .. scope
+				end
+				if why and needs then
+					reason = reason .. " · because: " .. why
+				end
+				if net_note then
+					reason = reason .. " · " .. net_note
+				end
+			end
+			record("request", { tool = call.name, command = cmd_text, scope = scope, justification = why })
+			return {
+				decision = "ask",
+				category = "tool",
+				categories = categories,
+				reason = reason,
+				amendment = amendment,
+				sandbox = sandbox,
+				request = request,
+			}
 		end
 
 		-- rule allow / prompt
@@ -392,9 +449,6 @@ return function(D)
 			and (sv == nil or sv.parsed.analyzable)
 			and (rule.tool_version == nil or rule.tool_version == tostring(info.tool_version or ""))
 		then
-			if rule.path_rule and preset == "read-only" and #rule.write_roots > 0 then
-				sandbox = E.apply_inc(base_spec(), { write = rule.write_roots })
-			end
 			if rule.scope then
 				local s = widen(rule.scope)
 				if s ~= nil then
@@ -405,6 +459,9 @@ return function(D)
 			-- decided by this agent's own session-only rules (they never reach other agents)
 			for _, r in ipairs(P.session_rules) do
 				v.own_rule = v.own_rule or r == rule
+				for _, pr in ipairs(rule.rules or {}) do
+					v.own_rule = v.own_rule or pr == r
+				end
 				for _, sg in ipairs(sv and sv.segs or {}) do
 					v.own_rule = v.own_rule or sg.rule == r
 				end

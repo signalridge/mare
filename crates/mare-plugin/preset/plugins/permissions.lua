@@ -138,7 +138,7 @@ return {
 						on_invalid = "fail",
 						desc = "Arguments disallowed for an allow rule.",
 					},
-					scope = { type = { "string", "table" }, on_invalid = "fail", desc = "Scope for an allow rule." },
+					scope = { type = "string", on_invalid = "fail", desc = "Scope for an allow rule." },
 					justification = { type = "string", on_invalid = "fail", desc = "Reason shown when forbidden." },
 					description = { type = "string", on_invalid = "fail", desc = "Human-readable description." },
 					name = { type = "string", on_invalid = "fail", desc = "Rule label." },
@@ -262,9 +262,10 @@ return {
 		-- detection live in permissions.rules_file (SPEC §5.9 part six)
 		local shared = require("permissions.rules_file")(rules_file, bump_policy_revision)
 		local function persist_rule(rule)
-			bump_policy_revision()
 			local ok, err = shared.add(rule)
-			if not ok then
+			if ok then
+				bump_policy_revision()
+			else
 				mare.log("warn", "permissions: could not save the rule: " .. tostring(err))
 			end
 		end

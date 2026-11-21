@@ -27,6 +27,10 @@ fn path_globs_respect_components_and_recursive_overlap() {
         assert(not mare.fs.compile_path_glob('', mare.fs.cwd))
         assert(not mare.fs.compile_path_glob('docs/[broken', mare.fs.cwd))
         assert(not mare.fs.compile_path_glob('docs/*/../secret', mare.fs.cwd))
+        assert(mare.fs.path_within('/ws/docs', '/ws/docs/'))
+        assert(mare.fs.path_within('/ws/docs/', '/ws/docs'))
+        assert(mare.fs.path_within('/', '/'))
+        assert(not mare.fs.path_within('/ws/docs2', '/ws/docs/'))
         "#,
     )
     .exec()

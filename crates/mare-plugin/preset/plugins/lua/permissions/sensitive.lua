@@ -6,8 +6,8 @@ return function(D)
 		off[id] = true
 	end
 	for _, pattern in ipairs(cfg.patterns or {}) do
-		local glob, err = D.rules.path_glob(pattern)
-		assert(glob, "invalid sensitive pattern: " .. tostring(err))
+		local globs, err = D.rules.path_globs(pattern)
+		assert(globs, "invalid sensitive pattern: " .. tostring(err))
 	end
 	local dirs = {
 		{ "ssh_dir", ".ssh" },
@@ -52,15 +52,64 @@ return function(D)
 			or (not off.npmrc and name == ".npmrc")
 			or (not off.pypirc and name == ".pypirc")
 	end
+	local function split_rel_tail(path, root)
+		if path == root then
+			return ""
+		end
+		local n = #root
+		local next_ch = path:sub(n + 1, n + 1)
+		if path:sub(1, n) == root and (next_ch == "/" or (mare.os == "windows" and next_ch == "\\")) then
+			return path:sub(n + 1)
+		end
+		return nil
+	end
+	local function dirname(p)
+		if mare.os == "windows" then
+			local d = p:match("^(.*)[/\\][^/\\]+$")
+			if d and d:match("^%a:$") then
+				return d .. "\\"
+			end
+			return d
+		end
+		local d = p:match("^(.*)/[^/]+$")
+		if d == "" and p:sub(1, 1) == "/" then
+			return "/"
+		end
+		return d
+	end
 	local function roots(path)
 		if not path then
 			return {}
 		end
 		local ok, resolved = pcall(mare.fs.resolve_path, path)
-		if not ok then
-			return nil
+		if ok and type(resolved) == "table" then
+			if resolved.logical == resolved.physical then
+				return { resolved.logical }
+			end
+			return { resolved.logical, resolved.physical }
 		end
-		return { resolved.logical, resolved.physical }
+		local logical = mare.fs.resolve(path)
+		local out = { logical }
+		local cur = dirname(logical)
+		while cur and cur ~= "" do
+			local pok, pres = pcall(mare.fs.resolve_path, cur)
+			if pok and type(pres) == "table" then
+				local tail = split_rel_tail(logical, cur)
+				if tail then
+					local phys = pres.physical .. tail
+					if phys ~= logical then
+						out[#out + 1] = phys
+					end
+				end
+				break
+			end
+			local parent = dirname(cur)
+			if not parent or parent == cur then
+				break
+			end
+			cur = parent
+		end
+		return out
 	end
 	local function hit(path, recursive, home, state, auth)
 		if basename_hit(basename(path)) then
@@ -95,14 +144,16 @@ return function(D)
 			end
 		end
 		for _, pattern in ipairs(cfg.patterns or {}) do
-			local glob = assert(D.rules.path_glob(pattern))
-			if (recursive and glob:overlaps(path)) or (not recursive and glob:matches(path, true)) then
-				return true
+			local globs = assert(D.rules.path_globs(pattern))
+			for _, glob in ipairs(globs) do
+				if (recursive and glob:overlaps(path)) or (not recursive and glob:matches(path, true)) then
+					return true
+				end
 			end
 		end
 		return false
 	end
-	local function collect(call, info, repr)
+	local function collect(call, info, repr, parsed)
 		if cfg.enabled == false or info.unconfined or (D.presets.LIKE[D.P.preset] or D.P.preset) == "full-access" then
 			return nil
 		end
@@ -126,11 +177,13 @@ return function(D)
 		end
 		-- These are advisory argv candidates, never an access declaration or a path-rule allow.
 		if info.command_tool and repr and (repr.text or repr.argv) then
-			local input = repr.kind == "argv" and repr.argv or repr.text
-			local parsed = mare.text.shell_parse(
-				input,
-				{ shell = repr.shell or "bash", safe_sinks = (D.cfg.parse or {}).safe_sinks }
-			)
+			if not (type(parsed) == "table" and parsed.literal_paths ~= nil) then
+				local input = repr.kind == "argv" and repr.argv or repr.text
+				parsed = mare.text.shell_parse(
+					input,
+					{ shell = repr.shell or "bash", safe_sinks = (D.cfg.parse or {}).safe_sinks }
+				)
+			end
 			for _, candidate in ipairs(parsed.literal_paths or {}) do
 				local ok, path = pcall(mare.fs.resolve_path, candidate, call.cwd or mare.cwd)
 				local item = {

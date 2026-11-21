@@ -10,15 +10,21 @@ return function(D)
 			return true
 		end
 		local here = cwd or mare.cwd
-		local glob = D.rules.path_glob(pattern)
-		if not glob then
+		local globs = D.rules.path_globs(pattern)
+		if not globs then
 			return false
 		end
-		local literal = glob:literal()
-		if literal then
-			return mare.fs.path_within(here, literal, conservative == true)
+		for _, glob in ipairs(globs) do
+			local literal = glob:literal()
+			if literal then
+				if mare.fs.path_within(here, literal, conservative == true) then
+					return true
+				end
+			elseif glob:matches(here, conservative == true) or glob:covers_recursive(here, conservative == true) then
+				return true
+			end
 		end
-		return glob:matches(here, conservative == true) or glob:covers_recursive(here, conservative == true)
+		return false
 	end
 	-- Executable key (Codex execpolicy): basename and platform case normalization.
 	-- Only deny/prompt matching may use the core's unwrapped command; allow rules and session

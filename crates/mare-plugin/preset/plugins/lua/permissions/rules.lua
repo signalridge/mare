@@ -25,34 +25,126 @@ return function(D)
 	local SEVERITY = { forbidden = 3, prompt = 2, allow = 1 }
 	local OP = { read = true, write = true, create = true, delete = true }
 	local glob_revision, glob_cache
-	local function path_glob(pattern)
+	local function dedup_push(list, value)
+		if type(value) ~= "string" or value == "" then
+			return
+		end
+		for _, existing in ipairs(list) do
+			if existing == value then
+				return
+			end
+		end
+		list[#list + 1] = value
+	end
+	local function path_suffix_after(path, root)
+		if path == root then
+			return ""
+		end
+		local n = #root
+		local next_ch = path:sub(n + 1, n + 1)
+		if path:sub(1, n) == root and (next_ch == "/" or (mare.os == "windows" and next_ch == "\\")) then
+			return path:sub(n + 1)
+		end
+		return nil
+	end
+	local function anchor_roots_for_project(proj)
+		local roots = {}
+		local ok_p, proj_res = pcall(mare.fs.resolve_path, proj)
+		local proj_phys
+		if ok_p and type(proj_res) == "table" then
+			dedup_push(roots, proj_res.logical)
+			dedup_push(roots, proj_res.physical)
+			proj_phys = proj_res.physical
+		else
+			dedup_push(roots, proj)
+			proj_phys = mare.fs.resolve(proj)
+		end
+		-- `mare.fs.project_root()` canonicalizes `cwd` when `.mare/` exists; recover the
+		-- logical symlink root from `mare.cwd` so relative rules match both spellings.
+		local ok_c, cwd_res = pcall(mare.fs.resolve_path, mare.cwd)
+		if ok_c and type(cwd_res) == "table" and cwd_res.logical ~= cwd_res.physical then
+			local suffix = path_suffix_after(cwd_res.physical, proj_phys)
+			if suffix == "" then
+				dedup_push(roots, cwd_res.logical)
+			elseif suffix and cwd_res.logical:sub(-#suffix) == suffix then
+				local cand = cwd_res.logical:sub(1, #cwd_res.logical - #suffix)
+				local ok_cand, cand_res = pcall(mare.fs.resolve_path, cand)
+				if cand ~= "" and ok_cand and type(cand_res) == "table" and cand_res.physical == proj_phys then
+					dedup_push(roots, cand_res.logical)
+				end
+			end
+		end
+		return roots
+	end
+	local function anchor_roots_for_home()
+		local home = mare.fs.home
+		local roots = {}
+		if type(home) == "string" and home ~= "" then
+			local ok, res = pcall(mare.fs.resolve_path, home)
+			if ok and type(res) == "table" then
+				dedup_push(roots, res.logical)
+				dedup_push(roots, res.physical)
+			else
+				dedup_push(roots, home)
+			end
+		end
+		return roots
+	end
+	local function path_globs(pattern)
+		if type(pattern) ~= "string" or pattern == "" then
+			return nil, "invalid path pattern"
+		end
 		local revision = D.policy_revision()
 		if glob_revision ~= revision then
 			glob_revision, glob_cache = revision, {}
 		end
-		local root = mare.fs.project_root()
-		local key = root .. "\0" .. pattern
-		if not glob_cache[key] then
-			local glob, err = mare.fs.compile_path_glob(pattern, root)
-			if not glob then
-				return nil, err
+		local proj = mare.fs.project_root()
+		local is_home = pattern == "~"
+			or pattern:sub(1, 2) == "~/"
+			or (mare.os == "windows" and pattern:sub(1, 2) == "~\\")
+		local roots
+		if is_home then
+			roots = anchor_roots_for_home()
+		elseif D.lib.is_project_relative(pattern) then
+			roots = anchor_roots_for_project(proj)
+		end
+		if not roots or #roots == 0 then
+			local key = proj .. "\0\2" .. pattern
+			if not glob_cache[key] then
+				local glob, err = mare.fs.compile_path_glob(pattern, proj)
+				if not glob then
+					return nil, err
+				end
+				glob_cache[key] = { glob }
 			end
-			glob_cache[key] = glob
+			return glob_cache[key]
+		end
+		local key = proj .. "\0" .. table.concat(roots, "\1") .. "\0" .. pattern
+		if not glob_cache[key] then
+			local compiled = {}
+			for _, anchor in ipairs(roots) do
+				local p = is_home and (pattern == "~" and anchor or (anchor .. pattern:sub(2))) or pattern
+				local glob, err = mare.fs.compile_path_glob(p, anchor)
+				if not glob then
+					return nil, err
+				end
+				compiled[#compiled + 1] = glob
+			end
+			glob_cache[key] = compiled
 		end
 		return glob_cache[key]
 	end
 	local function string_list(value, nonempty)
-		if type(value) ~= "table" then
+		local dense, count = D.lib.is_dense_list(value)
+		if not dense or (nonempty and count == 0) then
 			return false
 		end
-		local count, max = 0, 0
-		for k, v in pairs(value) do
-			if type(k) ~= "number" or k < 1 or k % 1 ~= 0 or type(v) ~= "string" or v == "" then
+		for _, v in ipairs(value) do
+			if type(v) ~= "string" or v == "" then
 				return false
 			end
-			count, max = count + 1, math.max(max, k)
 		end
-		return count == max and (not nonempty or count > 0)
+		return true
 	end
 	local function validate_rule(r)
 		if type(r) ~= "table" then
@@ -91,8 +183,8 @@ return function(D)
 			return "invalid rule expiry"
 		end
 		if r.cwd then
-			local glob, err = path_glob(r.cwd)
-			if not glob then
+			local globs, err = path_globs(r.cwd)
+			if not globs then
 				return "invalid cwd pattern: " .. tostring(err)
 			end
 		end
@@ -116,8 +208,8 @@ return function(D)
 			if type(r.path) ~= "string" or r.path == "" then
 				return "invalid path pattern"
 			end
-			local glob, err = path_glob(r.path)
-			if not glob then
+			local globs, err = path_globs(r.path)
+			if not globs then
 				return "invalid path pattern: " .. tostring(err)
 			end
 		end
@@ -126,22 +218,18 @@ return function(D)
 		end
 	end
 	local function validate_source(src)
-		if type(src) ~= "table" then
+		local dense, count = D.lib.is_dense_list(src)
+		if not dense then
 			return nil, "rules must be a dense list"
 		end
-		local count, max = 0, 0
-		for k, r in pairs(src) do
-			if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then
-				return nil, "rules must be a dense list"
+		for i = 1, count do
+			local err, ignored = validate_rule(src[i])
+			if ignored then
+				return nil, ("rule %d: invalid rule decision"):format(i)
 			end
-			count, max = count + 1, math.max(max, k)
-			local err = validate_rule(r)
 			if err then
-				return nil, ("rule %d: %s"):format(k, err)
+				return nil, ("rule %d: %s"):format(i, err)
 			end
-		end
-		if count ~= max then
-			return nil, "rules must be a dense list"
 		end
 		return true
 	end
@@ -228,9 +316,18 @@ return function(D)
 				and (not r.tool_version or r.tool_version == tostring(tool_version or ""))
 				and cwd_ok(r.cwd, call.cwd, false)
 			then
-				local glob = path_glob(r.path)
-				if glob and glob:literal() and glob:matches(item.logical) and glob:matches(item.physical) then
-					return true
+				local globs = path_globs(r.path)
+				if globs then
+					local logical_hit, physical_hit = false, false
+					for _, glob in ipairs(globs) do
+						if glob:literal() then
+							logical_hit = logical_hit or glob:matches(item.logical)
+							physical_hit = physical_hit or glob:matches(item.physical)
+						end
+					end
+					if logical_hit and physical_hit then
+						return true
+					end
 				end
 			end
 		end
@@ -266,26 +363,34 @@ return function(D)
 		if #info.access == 0 then
 			return nil
 		end
-		local all_allowed, prompt, write_roots = true, nil, {}
+		local all_allowed, prompt, has_write, matched_rules = true, nil, false, {}
+		local scope, scope_ok = nil, true
 		for _, item in ipairs(info.access) do
 			local logical_allowed, physical_allowed = false, false
 			for _, r in ipairs(candidates) do
 				if operation_matches(r, item.op) then
-					local glob = r.path and path_glob(r.path) or nil
-					if r.path and not glob then
+					local globs = r.path and path_globs(r.path) or nil
+					if r.path and not globs then
 						return { decision = "forbidden", justification = "path pattern could not be evaluated" }
 					end
 					local function hit(path)
-						if not glob then
+						if not globs then
 							return not item.recursive or r.decision ~= "allow"
 						end
-						if item.recursive then
-							if r.decision == "allow" then
-								return glob:covers_recursive(path)
+						for _, glob in ipairs(globs) do
+							if item.recursive then
+								if r.decision == "allow" then
+									if glob:covers_recursive(path) then
+										return true
+									end
+								elseif glob:overlaps(path) then
+									return true
+								end
+							elseif glob:matches(path, r.decision ~= "allow") then
+								return true
 							end
-							return glob:overlaps(path)
 						end
-						return glob:matches(path, r.decision ~= "allow")
+						return false
 					end
 					local logical, physical = hit(item.logical), hit(item.physical)
 					if (logical or physical) and r.decision == "forbidden" then
@@ -298,26 +403,36 @@ return function(D)
 						if scope_covers(r, item) then
 							logical_allowed = logical_allowed or logical
 							physical_allowed = physical_allowed or physical
+							if logical or physical then
+								matched_rules[#matched_rules + 1] = r
+								if r.scope ~= nil then
+									if scope == nil then
+										scope = r.scope
+									elseif r.scope ~= scope then
+										scope_ok = false
+									end
+								end
+							end
 						end
 					end
 				end
 			end
 			all_allowed = all_allowed and logical_allowed and physical_allowed
 			if item.op ~= "read" then
-				local parent = item.recursive and item.physical
-					or item.physical:match(mare.os == "windows" and "^(.*)[/\\][^/\\]+$" or "^(.*)/[^/]+$")
-				if not parent or parent == "" then
-					all_allowed = false
-				else
-					write_roots[#write_roots + 1] = parent
-				end
+				has_write = true
 			end
 		end
 		if prompt then
 			return prompt
 		end
 		if all_allowed and not info.unconfined then
-			return { decision = "allow", path_rule = true, write_roots = write_roots }
+			return {
+				decision = "allow",
+				path_rule = true,
+				has_write = has_write,
+				scope = scope_ok and scope or nil,
+				rules = matched_rules,
+			}
 		end
 	end
 	--- permission/parse: listeners see a copy of the authoritative parse; only tightening
@@ -541,6 +656,8 @@ return function(D)
 						analyzable = false,
 						reason = ("`%s` is configured as not analyzable"):format(w),
 						segments = {},
+						script = parsed.script,
+						literal_paths = parsed.literal_paths,
 					}
 					break
 				end
@@ -750,7 +867,7 @@ return function(D)
 		validate_source = validate_source,
 		invalid_deny = invalid_deny,
 		path_verdict = path_verdict,
-		path_glob = path_glob,
+		path_globs = path_globs,
 		sensitive_exempt = sensitive_exempt,
 		resolve_command = resolve_command,
 		command_text = command_text,

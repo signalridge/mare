@@ -18,16 +18,6 @@ fn normalized_string(p: &Path) -> String {
     if cfg!(windows) { s.replace('\\', "/") } else { s }
 }
 
-fn folded(s: &str, conservative: bool) -> String {
-    if cfg!(windows) || (cfg!(target_os = "macos") && conservative) { s.to_lowercase() } else { s.to_owned() }
-}
-
-fn within(path: &Path, root: &Path, conservative: bool) -> bool {
-    let path = folded(&normalized_string(path), conservative);
-    let root = folded(&normalized_string(root), conservative);
-    path == root || path.strip_prefix(root.trim_end_matches('/')).is_some_and(|rest| rest.starts_with('/'))
-}
-
 impl PathGlob {
     fn compile(pattern: &str, base: &Path) -> Result<Self, String> {
         if pattern.is_empty() || pattern.contains('\0') || pattern.len() > mare_store::bounded::MAX_BYTES as usize {
@@ -85,13 +75,13 @@ impl UserData for PathGlob {
         });
         methods.add_method("overlaps", |_, this, path: String| {
             let path = Path::new(&path);
-            Ok(within(path, &this.prefix, true) || within(&this.prefix, path, true))
+            Ok(crate::realpath::path_within_with(path, &this.prefix, true)
+                || crate::realpath::path_within_with(&this.prefix, path, true))
         });
         methods.add_method("covers_recursive", |_, this, (path, conservative): (String, Option<bool>)| {
-            Ok(this
-                .recursive_root
-                .as_ref()
-                .is_some_and(|root| within(Path::new(&path), root, conservative == Some(true))))
+            Ok(this.recursive_root.as_ref().is_some_and(|root| {
+                crate::realpath::path_within_with(Path::new(&path), root, conservative == Some(true))
+            }))
         });
         methods.add_method("literal", |_, this, ()| Ok(this.literal.clone()));
     }
@@ -102,7 +92,7 @@ pub(super) fn install(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     t.set(
         "path_within",
         lua.create_function(|_, (path, root, conservative): (String, String, Option<bool>)| {
-            Ok(within(Path::new(&path), Path::new(&root), conservative == Some(true)))
+            Ok(crate::realpath::path_within_with(Path::new(&path), Path::new(&root), conservative == Some(true)))
         })?,
     )?;
     t.set(

@@ -1,5 +1,6 @@
 -- One evaluation and canonicalization path for tool-declared file access.
 return function(D)
+	local mare_lib = require("mare_lib")
 	local clone = D.results.clone
 	local evaluating = false
 	local OPS = { read = true, write = true, create = true, delete = true }
@@ -23,12 +24,8 @@ return function(D)
 		assert(ok and coroutine.status(co) == "dead", "access declaration failed or yielded")
 		assert(mare.json.encode_strict(copied) == original, "access declaration changed its arguments")
 		assert(type(value) == "table" and not rawequal(value, copied), "access declaration must return a list")
-		local count, max = 0, 0
-		for k in pairs(value) do
-			assert(type(k) == "number" and k >= 1 and k % 1 == 0, "access must be a dense list")
-			count, max = count + 1, math.max(max, k)
-		end
-		assert(count == max, "access must be a dense list")
+		local dense, count = mare_lib.is_dense_list(value)
+		assert(dense, "access must be a dense list")
 		mare.json.encode_strict(value) -- enforce the shared JSON budget before path inspection
 		local entries, seen = mare.json.array(), {}
 		for i = 1, count do

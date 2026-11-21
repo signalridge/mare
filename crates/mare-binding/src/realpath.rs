@@ -40,17 +40,45 @@ pub fn canonical_path_key(p: &Path) -> std::io::Result<String> {
     Ok(if cfg!(windows) { s.replace('\\', "/").to_lowercase() } else { s })
 }
 
+fn normalize_within_path(s: &str, windows: bool, fold_case: bool) -> String {
+    let mut norm = if windows { s.replace('\\', "/") } else { s.to_owned() };
+    if fold_case {
+        norm = norm.to_lowercase();
+    }
+    while norm.ends_with('/') && norm.len() > 1 {
+        if windows && norm.len() == 3 && norm.as_bytes()[1] == b':' {
+            break;
+        }
+        norm.pop();
+    }
+    norm
+}
+
+fn path_within_normalized(p: &Path, root: &Path, windows: bool, fold_case: bool) -> bool {
+    let p = normalize_within_path(&p.to_string_lossy(), windows, fold_case);
+    let r = normalize_within_path(&root.to_string_lossy(), windows, fold_case);
+    if r.is_empty() {
+        return p.is_empty();
+    }
+    p == r
+        || if r == "/" || (windows && r.len() == 3 && r.ends_with(":/")) {
+            p.starts_with(&r)
+        } else {
+            p.strip_prefix(&r).is_some_and(|rest| rest.starts_with('/'))
+        }
+}
+
+/// `p` is `root` or inside it, normalizing trailing slashes on both sides and folding case when
+/// required by the platform or `conservative` mode.
+pub fn path_within_with(p: &Path, root: &Path, conservative: bool) -> bool {
+    let fold_case = cfg!(windows) || (cfg!(target_os = "macos") && conservative);
+    path_within_normalized(p, root, cfg!(windows), fold_case)
+}
+
 /// `p` is `root` or inside it, compared case-insensitively where the file system is
 /// (`.GIT/config` is `.git/config` on macOS and Windows). Both sides are already resolved.
 pub fn path_within(p: &Path, root: &Path) -> bool {
-    if cfg!(any(target_os = "macos", windows)) {
-        let fold = |x: &Path| x.to_string_lossy().replace('\\', "/").to_lowercase();
-        let (p, r) = (fold(p), fold(root));
-        let r = r.trim_end_matches('/');
-        p == r || p.starts_with(&format!("{r}/"))
-    } else {
-        p.starts_with(root)
-    }
+    path_within_with(p, root, true)
 }
 
 /// Whether `p` or one of its ancestors is a symlink whose target doesn't exist.
@@ -64,4 +92,22 @@ pub fn gitdir_from_file(dot_git: &Path) -> Option<PathBuf> {
     }
     let p = dot_git.parent()?.join(raw.trim());
     resolve(&p).ok().filter(|p| p.exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_within_handles_trailing_slashes_and_case_folding() {
+        assert!(path_within_with(Path::new("/ws/docs"), Path::new("/ws/docs/"), false));
+        assert!(path_within_with(Path::new("/ws/docs/"), Path::new("/ws/docs"), false));
+        assert!(path_within_with(Path::new("/ws/docs/a.md"), Path::new("/ws/docs/"), false));
+        assert!(path_within_with(Path::new("/"), Path::new("/"), false));
+        assert!(!path_within_with(Path::new("/ws/docs2"), Path::new("/ws/docs/"), false));
+
+        assert!(path_within_normalized(Path::new(r"C:\WS\Docs\"), Path::new("c:/ws/docs/"), true, true));
+        assert!(path_within_normalized(Path::new(r"C:\ws"), Path::new(r"C:\"), true, true));
+        assert!(!path_within_normalized(Path::new(r"C:\ws2"), Path::new(r"C:\ws\"), true, true));
+    }
 }

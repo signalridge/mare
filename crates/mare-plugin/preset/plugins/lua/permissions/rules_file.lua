@@ -13,6 +13,7 @@
 --
 -- Format: { version = 1, rules = {...}, ... } — unknown top-level fields and unknown rule fields
 -- are kept verbatim (SPEC §1 "格式能演进").
+local lib = require("mare_lib")
 local VERSION = 1
 
 --- structural equality of two decoded JSON values (a rule already in the file isn't added twice)
@@ -69,17 +70,7 @@ return function(path, bump_policy_revision)
 				"bytes:" .. text
 		end
 		if doc.rules ~= nil then
-			if type(doc.rules) ~= "table" or not mare.json.is_array(doc.rules) then
-				return nil, path .. ": rules must be a dense list", "bytes:" .. text
-			end
-			local count, max = 0, 0
-			for k in pairs(doc.rules) do
-				if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then
-					return nil, path .. ": rules must be a dense list", "bytes:" .. text
-				end
-				count, max = count + 1, math.max(max, k)
-			end
-			if count ~= max then
+			if not mare.json.is_array(doc.rules) or not lib.is_dense_list(doc.rules) then
 				return nil, path .. ": rules must be a dense list", "bytes:" .. text
 			end
 		end
