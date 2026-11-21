@@ -27,14 +27,8 @@ return function(D)
 		if S.prepared then
 			local current = (ctx.agent --[[@as mare.AgentSpi]]):messages()
 			local expected = S.prepared.history
-			if #current ~= #expected then
+			if not require("mare_lib").equal_messages(current, expected) then
 				return false
-			end
-			local equal = require("mare_lib").equal_values
-			for i = 1, #expected do
-				if not equal(current[i], expected[i]) then
-					return false
-				end
 			end
 		end
 		local tx = S.transaction

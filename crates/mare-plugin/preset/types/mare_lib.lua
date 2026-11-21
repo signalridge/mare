@@ -7,6 +7,20 @@
 ---@class mare_lib
 local M = {}
 
+---@param value any
+---@return boolean
+function M.positive_integer(value) end
+
+---@param requested any
+---@param model_limit any
+---@return integer|nil
+function M.output_limit(requested, model_limit) end
+
+---@param left table[]
+---@param right table[]
+---@return boolean
+function M.equal_messages(left, right) end
+
 --- Track selected fields of a streaming record without copying each string fragment.
 --- The selected values remain available through ordinary field reads/writes. Tracking is
 --- local to this Lua module; use stream_materialize before passing a final record across

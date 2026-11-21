@@ -171,6 +171,7 @@ return {
 			-- A CLI override or a compaction/projection in the session log after the last
 			-- assistant usage invalidates old provider usage so it must not become current again
 			-- when session restoration completes.
+			S.usage_model = nil
 			if require("mare_lib").session_usage_stale(S.svc.session, ev) then
 				S.usage_version = -1
 				if S.svc.usage then
@@ -181,6 +182,16 @@ return {
 				end
 			else
 				S.usage_version = S.version
+				local msgs = (ev and ev.messages) or (ctx.agent --[[@as mare.AgentSpi]]):messages()
+				for i = #msgs, 1, -1 do
+					local m = msgs[i] --[[@as table<string, any>]]
+					if m.role == "assistant" and m.usage then
+						if type(m.provider) == "string" and type(m.model) == "string" then
+							S.usage_model = m.provider .. "/" .. m.model
+						end
+						break
+					end
+				end
 			end
 		end)
 		ctx:on("llm/model-changed", function(ev)

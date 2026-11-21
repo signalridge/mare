@@ -50,6 +50,37 @@ return function(P, D)
 		t[parts[#parts]] = v
 	end
 
+	local OUTPUT_CAP_FIELDS =
+		{ "max_tokens", "max_output_tokens", "max_completion_tokens", "generationConfig.maxOutputTokens" }
+
+	function P.output_cap(body, base, operations)
+		local limit
+		for _, path in ipairs(OUTPUT_CAP_FIELDS) do
+			local value = get_path(body, path)
+			if value ~= nil then
+				if not D.lib.positive_integer(value) then
+					error("invalid mapped output cap " .. path, 0)
+				end
+				for _, op in ipairs(operations) do
+					if op.path == path and op.at_least ~= nil then
+						value = math.max(value, base)
+					end
+				end
+				limit = limit and math.max(limit, value) or value
+			end
+		end
+		return limit or base
+	end
+
+	function P.cap_output(body, cap)
+		for _, path in ipairs(OUTPUT_CAP_FIELDS) do
+			local value = get_path(body, path)
+			if type(value) == "number" then
+				set_path(body, path, math.min(value, cap))
+			end
+		end
+	end
+
 	--- runs a field table on `body`: "$value" → the value, false → removed, {at_least = n} →
 	--- raised to n; returns the writes ({path, value}) for explain
 	local function run_fields(map, body, value)
@@ -154,7 +185,30 @@ return function(P, D)
 				for k, x in pairs(opts.ctx or {}) do
 					fctx[k] = x
 				end
+				local body, tracked, seed_touched = wire.body, nil, false
+				if opts.prepare then
+					tracked = setmetatable({}, {
+						__index = body,
+						__newindex = function(_, key, value)
+							if key == "max_tokens" then
+								seed_touched = true
+							end
+							body[key] = value
+						end,
+						__pairs = function()
+							return pairs(body)
+						end,
+					})
+					wire.body = tracked
+				end
 				local ok, err = pcall(m, wire, fctx)
+				if tracked then
+					if wire.body == tracked then
+						wire.body = body
+					else
+						seed_touched = true
+					end
+				end
 				if not ok then
 					error(
 						("params: %s mapping (%s) failed: %s"):format(name, rule and rule.where or "?", tostring(err)),
@@ -189,7 +243,14 @@ return function(P, D)
 						)
 					end
 				end
-				applied[#applied + 1] = { param = name, value = v, fn = true, where = rule and rule.where }
+				applied[#applied + 1] = {
+					param = name,
+					value = v,
+					fn = true,
+					where = rule and rule.where,
+					seed_touched = seed_touched,
+					seed_written = seed_touched and wire.body.max_tokens ~= nil,
+				}
 			end
 		end
 		return applied
@@ -200,6 +261,9 @@ return function(P, D)
 		local final = {}
 		local seed_written = false
 		for _, entry in ipairs(applied) do
+			if entry.seed_touched then
+				seed_written = entry.seed_written
+			end
 			for _, write in ipairs(entry.writes or {}) do
 				if write.path == "max_tokens" then
 					seed_written = not write.removed and write.at_least == nil

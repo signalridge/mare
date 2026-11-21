@@ -8,6 +8,21 @@
 
 local M = {}
 
+function M.positive_integer(value)
+	return type(value) == "number" and value == value and value ~= math.huge and value > 0 and value % 1 == 0
+end
+
+function M.output_limit(requested, model_limit)
+	local value = requested
+	if value == nil then
+		value = model_limit
+	end
+	if value == nil then
+		value = 16384
+	end
+	return M.positive_integer(value) and value or nil
+end
+
 --- Generate a deterministic tool-call ID, advancing the sequence past collisions.
 function M.next_hashed_call_id(seen, seed, hex_len, seq)
 	while true do
@@ -327,6 +342,19 @@ function M.equal_values(left, right)
 					end
 				end
 			end
+		end
+	end
+	return true
+end
+
+--- Compare message arrays regardless of whether their outer table has a JSON array marker.
+function M.equal_messages(left, right)
+	if #left ~= #right then
+		return false
+	end
+	for i = 1, #left do
+		if not M.equal_values(left[i], right[i]) then
+			return false
 		end
 	end
 	return true

@@ -237,7 +237,7 @@ async fn prepared_lower_bound_is_sent_when_the_encoder_omits_the_cap() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
-        server.route("/compat", vec![Resp::sse(compat_events(&[compat_text("ok"), compat_stop()])); 2]);
+        server.route("/compat", vec![Resp::sse(compat_events(&[compat_text("ok"), compat_stop()])); 3]);
         let h = provider_host(
             &mut env,
             &server,
@@ -274,6 +274,20 @@ async fn prepared_lower_bound_is_sent_when_the_encoder_omits_the_cap() {
         assert!(result["error"].is_null(), "{result}");
         let body = server.requests()[1].json();
         assert_eq!(body["max_tokens"], 8000, "an explicit mapping equal to the seed is still a real write");
+        exec(
+            &h,
+            r#"
+            mare.config.param_rules = { { match = "deepseek/deepseek-reasoner", define = { effort = {
+                only = { "deep" }, options = { { value = "deep", wire = { chat = function(req)
+                    req.body.max_tokens = req.body.max_tokens
+                end } } } } } } }
+        "#,
+        )
+        .await;
+        let result = h.prompt("function mapping", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let body = server.requests()[2].json();
+        assert_eq!(body["max_tokens"], 8000, "a function mapping explicitly writing the seed must reach the wire");
         h.shutdown().await;
     })
     .await
@@ -285,7 +299,7 @@ async fn prepared_overlay_retry_honors_the_server_reply_room() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
-        let message = "This model's maximum context length is 60000 tokens. However, you requested 67000 tokens (57000 in the messages, 10000 in the completion).";
+        let message = "This model's maximum context length is 60000 tokens. However, you requested 70000 tokens (50000 in the messages, 20000 in the completion).";
         server.route("/openai", vec![
             Resp::status(400, json!({ "error": { "message": message, "code": "invalid_request_error" } }).to_string()),
             Resp::sse(responses_text("ok")),
@@ -312,7 +326,7 @@ async fn prepared_overlay_retry_honors_the_server_reply_room() {
         let requests = server.requests();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].json()["max_output_tokens"], 20000);
-        assert_eq!(requests[1].json()["max_output_tokens"], 3000);
+        assert_eq!(requests[1].json()["max_output_tokens"], 10000);
         assert_eq!(eval::<(i64, i64)>(&h, "return BUILDS, MAPS").await, (1, 1));
         h.shutdown().await;
     }).await

@@ -58,15 +58,7 @@ return function(D)
 			end
 			-- A reply-room retry reuses the overlay, but must honor the server's lower cap.
 			if req._reply_cap then
-				for _, name in ipairs({ "max_tokens", "max_output_tokens", "max_completion_tokens" }) do
-					if type(wire.body[name]) == "number" then
-						wire.body[name] = math.min(wire.body[name], req._reply_cap)
-					end
-				end
-				local generation = wire.body.generationConfig
-				if type(generation) == "table" and type(generation.maxOutputTokens) == "number" then
-					generation.maxOutputTokens = math.min(generation.maxOutputTokens, req._reply_cap)
-				end
+				D.params.cap_output(wire.body, req._reply_cap)
 			end
 			wire = ctx.bus:waterfall("provider/request", wire) or wire
 			guard_tools(wire)

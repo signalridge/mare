@@ -141,55 +141,13 @@ return function(D)
 		local decl_holder = { tools = declared_tools }
 		req.tools = request_tools
 		local function prepare_parameters(prepared)
-			local base = prepared.max_tokens
-			if base == nil then
-				base = prepared.model.max_output
-			end
-			if base == nil then
-				base = 16384
-			end
-			local function valid(value)
-				return type(value) == "number"
-					and value == value
-					and value ~= math.huge
-					and value > 0
-					and value % 1 == 0
-			end
-			if not valid(base) then
+			local base = lib.output_limit(prepared.max_tokens, prepared.model.max_output)
+			if not base then
 				error("invalid request max_tokens or model max_output", 0)
 			end
 			local overlay = { body = { max_tokens = base }, headers = {} }
-			local seed_written
-			overlay.operations, overlay.effort, overlay.route, seed_written =
+			overlay.operations, overlay.effort, overlay.route, overlay.reserved =
 				ctx.llm:apply_params(prepared, overlay, { prepare = true })
-			local body = overlay.body
-			if body.max_tokens == base and not seed_written then
-				body.max_tokens = nil
-			end
-			local limit
-			for _, field in ipairs({
-				{ "max_tokens", body.max_tokens },
-				{ "max_output_tokens", body.max_output_tokens },
-				{ "max_completion_tokens", body.max_completion_tokens },
-				{
-					"generationConfig.maxOutputTokens",
-					type(body.generationConfig) == "table" and body.generationConfig.maxOutputTokens or nil,
-				},
-			}) do
-				local value = field[2]
-				if value ~= nil then
-					if not valid(value) then
-						error("invalid mapped output cap " .. field[1], 0)
-					end
-					for _, op in ipairs(overlay.operations) do
-						if op.path == field[1] and op.at_least ~= nil then
-							value = math.max(value, base)
-						end
-					end
-					limit = limit and math.max(limit, value) or value
-				end
-			end
-			overlay.reserved = limit or base
 			prepared._params_overlay = overlay
 		end
 		local function prepare(prepared, original)
@@ -244,6 +202,9 @@ return function(D)
 				error("request/build changed the fallback model after tool declaration")
 			end
 			fallback_req = ctx.llm:constrain_request(fallback_req)
+			if fallback_req.effort ~= nil then
+				fallback_req.effort = ctx.llm:clamp_effort(fallback_model, fallback_req.effort)
+			end
 			local bound, wire = ctx.tools:bind_declarations(fallback_req.tools)
 			fallback_req.tools, decl_holder.tools = wire, bound
 			if prepare(fallback_req, fallback_history) then

@@ -1,5 +1,96 @@
 use super::*;
 
+/// dsh compaction-basic.spec.ts:1561-1620: a switched route must use a compatible summary.
+#[tokio::test]
+async fn cross_provider_fallback_never_calls_openai_remote_compaction() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        let base = super::stages::overhead(&env).await;
+        let cfg = json!({ "model": "openai/gpt-6.1-terra", "fallback_models": ["cmpfb/one"], "plugins": {
+            "llm": { "retries": 0, "overloaded_retries": 0 },
+            "compact": { "threshold_tokens": base + 5000, "keep_recent_tokens": 1, "recent_user_tokens": 0 }
+        } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        let (offloads, reason): (i64, String) = eval(&h, r#"
+            local offloads = 0
+            local d = {
+                ctx = {llm = {
+                    current = function() return {ref = 'openai/gpt-6.1-terra'} end,
+                    compact_remote = function() return nil, 'unavailable', 'server' end,
+                }},
+                cfg = {remote = true},
+                S = {prepared = {model = {ref = 'cmpfb/one'}}, token = {is_cancelled = function() return false end}},
+                tokens = function() return 1 end, estimate = function() return 1 end,
+                threshold = function() return 100 end,
+                offload_plan = function() offloads = offloads + 1; return {}, 0, 0 end,
+                stage_impl = {}, prompts = {}, cut = {}, commit = {},
+                messages = function() return {
+                    {role = 'user', content = {{type = 'image', mime = 'image/png', data = 'UE5H'}}},
+                    {role = 'assistant', content = {{type = 'text', text = 'answer'}}},
+                } end,
+            }
+            require('compact.stages.remote')(d)
+            local _, why = d.stage_impl.remote({})
+            return offloads, tostring(why)
+        "#).await;
+        assert_eq!(offloads, 0, "cross-model rejection must precede even image offloading");
+        assert!(reason.contains("text summary"), "{reason}");
+        exec(&h, &long_history(8)).await;
+        exec(&h, r###"
+            REMOTE_CALLS, FALLBACK_REQUEST, AUTO_COMPACTED, FALLBACK_EFFORT = 0, nil, 0, nil
+            C.cordis:on('compact/completed', function(ev)
+                if ev.reason == 'auto' and ev.status == 'completed' then AUTO_COMPACTED = AUTO_COMPACTED + 1 end
+            end)
+            C.cordis:on('request/build', function(req, next)
+                if req.model.ref == 'cmpfb/one' then
+                    req.system = req.system .. string.rep('x', 10200)
+                    req.effort = 'max'
+                end
+                return next()
+            end)
+            L:provider('openai').stream = function(req, sink)
+                if req.purpose == 'compact' then
+                    return {role = 'assistant', stop_reason = 'stop', content = {{type = 'text', text = '## Summary\nPORTABLE-SUMMARY'}}}
+                end
+                error({message = 'quota', kind = 'quota', retryable = false})
+            end
+            L.compact_remote = function()
+                REMOTE_CALLS = REMOTE_CALLS + 1
+                return nil, 'remote should not run for another provider', 'server'
+            end
+            L:register_provider({name = 'cmpfb', is_configured = function() return true end,
+                models = {{id = 'one', context_window = 100000, max_output = 4096, reasoning = true, efforts = {'low', 'medium', 'high'}}},
+                stream = function(req, sink)
+                    FALLBACK_REQUEST = mare.json.encode(req.messages)
+                    FALLBACK_EFFORT = req.effort
+                    sink({type = 'text_delta', delta = 'done'})
+                    return {role = 'assistant', stop_reason = 'stop', content = {{type = 'text', text = 'done'}}}
+                end})
+        "###).await;
+        let (direct, expected, error): (String, String, String) = eval(&h, r#"
+            local res = L:stream({model = L:current(), effort = 'max',
+                messages = {{role = 'user', content = {{type = 'text', text = 'direct'}}}}}, function() end)
+            return tostring(FALLBACK_EFFORT), tostring(L:clamp_effort(L:resolve('cmpfb/one'), 'max')), tostring(res.error or '')
+        "#).await;
+        assert!(error.is_empty(), "direct llm fallback failed: {error}");
+        assert!(expected != "nil" && expected != "max", "fallback must support a lower effort: {expected}");
+        assert_eq!(direct, expected, "direct llm calls must also clamp fallback effort");
+        let result = h.prompt("CURRENT", json!({})).await.unwrap();
+        let (remote, compacted, fallback, effort, expected): (i64, i64, String, String, String) =
+            eval(&h, "return REMOTE_CALLS, AUTO_COMPACTED, FALLBACK_REQUEST or '', tostring(FALLBACK_EFFORT), tostring(L:clamp_effort(L:resolve('cmpfb/one'), 'max'))").await;
+        assert_eq!(remote, 0, "OpenAI opaque compaction cannot run for a different fallback model: {result}");
+        assert!(result["error"].is_null(), "{result}");
+        assert_eq!(compacted, 1, "fallback must use portable local compaction");
+        assert!(fallback.contains("PORTABLE-SUMMARY"), "{fallback}");
+        assert!(expected != "nil" && expected != "max", "the fallback must define a lower supported effort: {expected}");
+        assert_eq!(effort, expected, "fallback effort must be clamped before preparing its overlay");
+        h.shutdown().await;
+    }).await
+}
+
 /// dsh compaction-loop-repro.spec.ts:296-365 and Codex history_tests.rs:1935-1974:
 /// pressure includes system instructions admitted after the stored history was assembled.
 #[tokio::test]
@@ -9,16 +100,21 @@ async fn request_build_additions_trigger_compaction_once_and_reach_provider() {
         let base = super::stages::overhead(&env).await;
         let cfg = json!({ "plugins": { "compact": {
             "threshold_tokens": base + 2700, "keep_recent_tokens": 1,
-            "recent_user_tokens": 0, "stages": ["local"]
+            "recent_user_tokens": 0, "stages": ["remote", "local"]
         } } });
         let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
         exec(&h, &long_history(4)).await;
         exec(
             &h,
             r###"
-            BUILDS, COMPACTED, SENT = 0, 0, nil
+            BUILDS, COMPACTED, SENT, BREAKDOWN, REMOTE_MATCH = 0, 0, nil, nil, false
+            C.cordis:on("compact/before", function()
+                local ok, result = pcall(K.measure, K, { by_source = true })
+                BREAKDOWN = ok and type(result) == "table" and type(result.tools) == "number"
+            end)
             C.cordis:on("compact/completed", function(ev)
                 if ev.status == "completed" then COMPACTED = COMPACTED + 1 end
             end)
@@ -27,8 +123,14 @@ async fn request_build_additions_trigger_compaction_once_and_reach_provider() {
                 req.system = req.system .. "\nSYSTEM-HOOK " .. string.rep("system-extra ", 350)
                 req.messages[#req.messages + 1] = { role = "user", content = {
                     { type = "text", text = "EXTRA-HOOK " .. string.rep("message-extra ", 200) } } }
+                EXPECTED_SYSTEM, EXPECTED_TOOLS = req.system, mare.json.encode(req.tools)
                 return next()
             end)
+            L.supports_remote_compact = function() return true end
+            L.compact_remote = function(_, req)
+                REMOTE_MATCH = req.system == EXPECTED_SYSTEM and mare.json.encode(req.tools) == EXPECTED_TOOLS
+                return nil, "remote unavailable", "server"
+            end
             local provider = L:provider("faux")
             provider.stream = function(req, sink)
                 if req.purpose == "compact" then
@@ -46,6 +148,14 @@ async fn request_build_additions_trigger_compaction_once_and_reach_provider() {
         let (builds, compacted, sent): (i64, i64, String) = eval(&h, "return BUILDS, COMPACTED, SENT or ''").await;
         assert!(res["error"].is_null(), "{res}");
         assert_eq!(compacted, 1, "prepared request additions should trigger compaction");
+        assert!(
+            eval::<bool>(&h, "return BREAKDOWN == true").await,
+            "by-source measurement must work during compaction"
+        );
+        assert!(
+            eval::<bool>(&h, "return REMOTE_MATCH == true").await,
+            "remote compaction must reuse the prepared system and tools"
+        );
         assert_eq!(builds, 1, "request/build has side effects and must run once");
         let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
         assert!(sent["system"].as_str().unwrap().contains("SYSTEM-HOOK"));
@@ -415,7 +525,7 @@ async fn budgets_honor_output_cap_and_reject_nonfinite_values() {
             .await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
-        let (threshold, explicit, fallback, invalid): (i64, i64, i64, bool) = eval(
+        let (threshold, explicit, fallback, invalid, empty_tools): (i64, i64, i64, bool, i64) = eval(
             &h,
             r#"
             local model = { ref = "test/big", context_window = 300000, max_output = 64000 }
@@ -434,25 +544,84 @@ async fn budgets_honor_output_cap_and_reject_nonfinite_values() {
                 local b = metrics.budgets(model, value)
                 invalid = invalid and b == nil
             end
-            for _, name in ipairs({ "threshold_ratio", "threshold_percent", "threshold_tokens", "headroom_tokens" }) do
+            for _, name in ipairs({ "threshold_ratio", "threshold_percent", "threshold_tokens", "headroom_tokens", "summary_max_tokens" }) do
                 local old = cfg[name]
                 cfg[name] = 0/0
                 invalid = invalid and not metrics.validate_config()
                 cfg[name] = old
             end
+            for _, value in ipairs({ 0, -1, 1.5, math.huge }) do
+                cfg.summary_max_tokens = value
+                invalid = invalid and not metrics.validate_config()
+            end
+            cfg.summary_max_tokens = nil
             for _, name in ipairs({ "ratio", "percent", "tokens", "headroom_tokens" }) do
                 cfg.model_thresholds = { ["test/big"] = { [name] = 0/0 } }
                 invalid = invalid and not metrics.validate_config()
             end
-            return threshold, observed, fallback, invalid
+            local empty_tools = metrics.request_tokens({system = '', tools = {}, messages = mare.json.array()})
+            return threshold, observed, fallback, invalid, empty_tools
         "#,
         )
         .await;
         assert_eq!(threshold, 226000);
         assert_eq!(explicit, 210000, "request max_tokens overrides the model reserve");
         assert_eq!(fallback, 73616, "missing output limit uses the 16384 catalog default");
+        assert_eq!(empty_tools, 0, "an empty tools list adds no token overhead");
         assert!(invalid, "NaN, infinity, fractional and invalid caps or thresholds must be rejected");
         h.shutdown().await;
+    })
+    .await
+}
+
+/// dsh compaction-basic.spec.ts:463-475 rejects requests with no remaining budget.
+#[tokio::test]
+async fn prepared_request_rejects_exhausted_pressure_and_unserializable_messages() {
+    local(async {
+        for mode in ["budget", "unserializable"] {
+            let env = TestEnv::new().await;
+            let h = env.host().faux(json!([])).no_session().build().await;
+            expose(&h);
+            global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "K", h.service_table("compact").unwrap());
+            global(&h, "MODE", mode);
+            if mode == "unserializable" {
+                let (ok, error): (bool, String) = eval(
+                    &h,
+                    r#"
+                    A:set_messages({{role = 'user', content = {{type = 'text', text = 'history'}}}})
+                    local history = C.cordis:get('agent'):messages()
+                    local messages = require('mare_lib').copy_deep(history)
+                    messages[1].unsupported = function() end
+                    local ok, err = pcall(K.prepare_request, K,
+                        {model = L:current(), messages = messages, system = '', tools = {}}, history)
+                    return ok, tostring(err)
+                "#,
+                )
+                .await;
+                assert!(!ok, "strict message validation must reject an unserializable field: {error}");
+            }
+            exec(
+                &h,
+                r#"
+                SENT = 0
+                C.cordis:on('request/build', function(req, next)
+                    if MODE == 'budget' then req.max_tokens = req.model.context_window - 32768
+                    else req.messages[1].unsupported = function() end end
+                    return next()
+                end)
+                L:provider('faux').stream = function() SENT = SENT + 1; error('provider must not run') end
+            "#,
+            )
+            .await;
+            let result = h.prompt("input", json!({})).await.unwrap();
+            assert!(!result["error"].is_null(), "{mode}: invalid request must fail: {result}");
+            if mode == "budget" {
+                assert!(result["error"].as_str().unwrap_or("").contains("pressure budget"), "{result}");
+            }
+            assert_eq!(eval::<i64>(&h, "return SENT").await, 0, "{mode}: provider must not be called");
+            h.shutdown().await;
+        }
     })
     .await
 }

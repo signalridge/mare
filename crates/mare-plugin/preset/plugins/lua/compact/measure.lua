@@ -21,7 +21,7 @@ function M.create(ctx, cfg, S)
 	--- declarations can change in place, so count the actual definitions on every measurement.
 	function m.overhead(model)
 		if S.prepared and (not model or model.ref == S.prepared.model.ref) then
-			return S.prepared.overhead
+			return S.prepared.overhead, S.prepared.breakdown
 		end
 		if not model then
 			model = ctx.llm:current()
@@ -71,23 +71,23 @@ function M.create(ctx, cfg, S)
 	end
 
 	--- The exact request-side cost outside the persisted history, including hook additions.
-	function m.request_overhead(req, start, count)
+	function m.request_tokens(req)
 		assert(type(req.system or "") == "string", "compaction: request system must be text")
 		mare.json.encode_strict(req.messages)
 		mare.json.encode_strict(req.tools or {})
 		if req.output_schema ~= nil then
 			mare.json.encode_strict(req.output_schema)
 		end
-		local total = tokens(req.system or "") + tokens(req.tools or {})
+		local breakdown =
+			{ system = tokens(req.system or ""), tools = #(req.tools or {}) > 0 and tokens(req.tools) or 0 }
+		local total = breakdown.system + breakdown.tools
 		if req.output_schema ~= nil then
 			total = total + tokens(req.output_schema)
 		end
-		for i, message in ipairs(req.messages) do
-			if not start or i < start or i >= start + count then
-				total = total + msg_tokens(message)
-			end
+		for _, message in ipairs(req.messages) do
+			total = total + msg_tokens(message)
 		end
-		return total
+		return total, breakdown
 	end
 
 	function m.changed(new, prepared_overhead, notify)
@@ -151,6 +151,12 @@ function M.create(ctx, cfg, S)
 	end
 
 	function m.validate_config()
+		if cfg.summary_max_tokens ~= nil then
+			local _, err = number(cfg.summary_max_tokens, "compact.summary_max_tokens", 1, nil, true)
+			if err then
+				return nil, err
+			end
+		end
 		local ok, err = thresholds({
 			ratio = cfg.threshold_ratio,
 			percent = cfg.threshold_percent,
@@ -188,15 +194,9 @@ function M.create(ctx, cfg, S)
 		local name = model and (model.ref or model.id) or "the model"
 		local per = model and cfg.model_thresholds and cfg.model_thresholds[model.ref or ""] or {}
 		local headroom = per.headroom_tokens or cfg.headroom_tokens
-		local reserved = request_max_tokens
-		if reserved == nil then
-			reserved = model and model.max_output
-		end
-		if reserved == nil then
-			reserved = 16384
-		end
+		local reserved = mare_lib.output_limit(request_max_tokens, model and model.max_output)
 		local _, window_error = number(window, tostring(name) .. " context_window", 1, nil, true)
-		local _, reserved_error = number(reserved, tostring(name) .. " max_output/max_tokens", 1, nil, true)
+		local reserved_error = not reserved and ("compaction: invalid " .. tostring(name) .. " max_output/max_tokens")
 		if window_error or reserved_error then
 			return nil, window_error or reserved_error
 		end

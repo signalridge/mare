@@ -515,6 +515,7 @@ return function(D)
 					min_reply =
 						math.min(1024, math.max(1, tonumber(type(model) == "table" and model.max_tokens) or 1024))
 				end
+				local current_cap = (req._params_overlay and req._params_overlay.reserved) or req.max_tokens
 				if
 					not cancelled
 					and not reply_capped
@@ -522,7 +523,7 @@ return function(D)
 					and type(res) == "table"
 					and type(res.reply_left) == "number"
 					and res.reply_left >= min_reply
-					and (req.max_tokens == nil or req.max_tokens > res.reply_left)
+					and (current_cap == nil or current_cap > res.reply_left)
 				then
 					reply_capped = true
 					req.max_tokens = res.reply_left
@@ -736,8 +737,8 @@ return function(D)
 				r2.model = m
 				if r2._rebuild_tool_declarations then
 					r2 = r2._rebuild_tool_declarations(r2)
-				end
-				if r2.effort ~= nil then
+				elseif r2.effort ~= nil then
+					-- Direct llm:stream callers have no agent rebuild to clamp the fallback.
 					r2.effort = llm.clamp_effort(llm, caller, m, r2.effort)
 				end
 				if emitted then

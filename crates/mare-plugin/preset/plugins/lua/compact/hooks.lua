@@ -123,7 +123,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 				error(err, 0)
 			end
 			local limit = budget.limit
-			local local_used = metrics.request_overhead(req)
+			local local_used, breakdown = metrics.request_tokens(req)
 			local used = local_used
 			if S.svc.usage and S.usage_version == S.version and S.usage_model == model.ref then
 				used = math.max(used, S.svc.usage:context_tokens() or 0)
@@ -140,13 +140,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 			then
 				local lib = require("mare_lib")
 				local current = (ctx.agent --[[@as mare.AgentSpi]]):messages()
-				local same = #current == #history
-				for i = 1, #history do
-					if not same or not lib.equal_values(current[i], history[i]) then
-						same = false
-						break
-					end
-				end
+				local same = lib.equal_messages(current, history)
 				local start = same and lib.find_history(msgs, history) or nil
 				if not start then
 					ctx.bus:emit("notice", {
@@ -159,6 +153,9 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 					model = model,
 					budget = budget,
 					overhead = local_used - metrics.estimate(history),
+					breakdown = breakdown,
+					system = req.system,
+					tools = req.tools,
 					history = lib.copy_deep(history),
 				}
 				local cleanup <close> = setmetatable({}, {
@@ -203,6 +200,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 	ctx:on("session/new", function()
 		S.warned_near = false
 		S.version = S.version + 1
+		S.usage_model = nil
 		reset_compaction_guard()
 	end)
 	ctx:on("session/loaded", reset_compaction_guard)
