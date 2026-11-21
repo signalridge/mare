@@ -33,7 +33,8 @@ mare.os = ""
 mare.arch = ""
 ---@type table
 mare.config = {}
----@type table
+---@type {session_id?: string, [string]: any}
+--- `mare.args.session_id` is the requested session id; in a child VM it is assigned by the host.
 --- `mare.args.trust`: "trusted" | "untrusted" | "undecided" (protected project resources were
 --- skipped because nobody could be asked) | "none" (nothing protected, nothing saved). Context
 --- labels a project's AGENTS.md "from an untrusted project" when untrusted or undecided.

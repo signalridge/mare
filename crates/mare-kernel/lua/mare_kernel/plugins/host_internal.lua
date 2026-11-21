@@ -51,14 +51,6 @@ return function(prims)
 		return call_internal(self, "set_session_identity", "session", id)
 	end
 
-	function HostInternalService:child_session_id()
-		local owner = consumer_owner(self)
-		if owner == nil then
-			error("permission denied: host-internal `session` capability is restricted to built-in `session` plugin", 2)
-		end
-		return enter(owner, call, "session", "child_session_id")
-	end
-
 	function HostInternalService:request_lease()
 		return call_internal(self, "request_lease", "agent")
 	end

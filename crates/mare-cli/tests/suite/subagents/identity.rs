@@ -297,6 +297,8 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
               if mare.mode ~= "child" then
                 return
               end
+              -- A replacement session provider needs the public id during plugin startup.
+              local public_session_id = mare.args and mare.args.session_id or nil
               local start_id
               ctx:on("session/start", function(ev)
                 start_id = type(ev) == "table" and ev.id or nil
@@ -304,16 +306,11 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
               ctx:on("agent/start", function()
                 local sinfo = ctx.session:info()
                 local act = ctx.agent:activity()
-                local hi = ctx:get("host_internal")
-                local leaked = false
-                if hi and hi.child_session_id then
-                  leaked = pcall(hi.child_session_id, hi)
-                end
                 ctx.bus:emit("probe/child-identity", {
                   session_id = sinfo and sinfo.id or nil,
                   activity_session_id = act and act.session_id or nil,
                   start_id = start_id,
-                  leaked_internal = leaked,
+                  public_session_id = public_session_id,
                 })
               end)
             end,
@@ -353,7 +350,8 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
             local binding = mare.subagent.identity(child_id)
             assert(got and got.session_id == child_id)
             assert(binding and binding.child_session_id == child_id)
-            assert(not seen.leaked_internal, "user plugin must not invoke host_internal:child_session_id")
+            assert(seen.public_session_id == child_id,
+              "public child session id must match host: " .. tostring(seen.public_session_id))
             return child_id, seen.session_id, seen.activity_session_id, seen.start_id
         "#,
         )
@@ -387,6 +385,8 @@ async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec(
             assert(done and done.text == "done")
             local listed = mare.subagent.list()
             local info = assert(listed[1])
+            assert(seen.public_session_id == info.session_id,
+              "public ephemeral child session id must match host: " .. tostring(seen.public_session_id))
             return info.session_id, seen.session_id, seen.activity_session_id
         "#,
         )

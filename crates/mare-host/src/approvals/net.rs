@@ -773,6 +773,7 @@ mod tests {
                     Default::default(),
                     scope,
                     approver(lua),
+                    "child-recheck".into(),
                 )
                 .await
                 .unwrap();
