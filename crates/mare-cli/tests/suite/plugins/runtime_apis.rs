@@ -94,6 +94,93 @@ async fn keymap_uses_rust_shadowing_and_keeps_shared_callbacks() {
     .await
 }
 
+/// dsh commands.client.spec.ts:17-52 and Codex conflict_tests.rs:90-143: rejecting
+/// a new owner's invalid bindings must leave earlier owners and their keys intact.
+#[tokio::test]
+async fn keymap_action_rejects_invalid_key_records_without_partial_registration() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let cases: Vec<String> = eval(
+            &h,
+            r#"
+            local name = "u7.validation"
+            local base = mare.keymap.action(name, function() return false end, { keys = { editor = "<F6>" } })
+            local before = table.concat(mare.keymap.hint(name, "editor"), ",")
+            local cases = {
+                { "numeric key", { key = 123, when = "working" } },
+                { "missing key", { when = "working" } },
+                { "false key", { key = false } },
+                { "unknown dictionary", { typo = "<F8>" } },
+                { "sparse list", { [2] = "<F8>" } },
+                { "invalid list record", { { key = 123 } } },
+            }
+            local results = {}
+            local function has_binding(action, key)
+                for _, binding in ipairs(mare.keymap.list()) do
+                    if binding.action == action and (not key or binding.key == key) then return true end
+                end
+                return false
+            end
+            for i, case in ipairs(cases) do
+                -- editor is sorted before transcript: a failure must not leave its valid key behind.
+                local opts = { keys = { editor = "<F7>", transcript = case[2] } }
+                local ok, result = pcall(mare.keymap.action, name, function() return true end, opts)
+                local message = not ok and tostring(result):find("opts.keys entry requires a key string", 1, true) ~= nil
+                local unchanged = mare.keymap._invoke(name, {}) == false
+                    and table.concat(mare.keymap.hint(name, "editor"), ",") == before
+                    and not has_binding(name, "f7")
+                if ok then result:remove() end
+                local fresh = "u7.fresh." .. i
+                local fresh_ok, fresh_result = pcall(mare.keymap.action, fresh, function() return true end, opts)
+                local no_partial = mare.keymap._invoke(fresh, {}) == nil and not has_binding(fresh)
+                if fresh_ok then fresh_result:remove() end
+                results[#results + 1] = case[1] .. ":" .. tostring(not ok) .. ":" .. tostring(message)
+                    .. ":" .. tostring(unchanged) .. ":" .. tostring(not fresh_ok and no_partial)
+            end
+            base:remove()
+            return results
+            "#,
+        )
+        .await;
+        assert_eq!(cases.len(), 6, "all invalid forms must be exercised");
+        assert!(cases.iter().all(|case| case.ends_with(":true:true:true:true")), "invalid key records: {cases:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn keymap_action_accepts_empty_key_lists_and_valid_record_forms() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (empty, valid, removed): (bool, bool, bool) = eval(
+            &h,
+            r#"
+            local empty = mare.keymap.action("u7.empty", function() return true end, { keys = { editor = {} } })
+            local empty_ok = mare.keymap._invoke("u7.empty", {}) and #mare.keymap.hint("u7.empty", "editor") == 0
+            local valid = mare.keymap.action("u7.valid", function() return true end, { keys = {
+                editor = { key = "<F9>", when = "working" },
+                transcript = { "<F10>", { key = "<F11>", when = "working" }, { "<F12>", "working" } },
+            } })
+            local count = 0
+            for _, binding in ipairs(mare.keymap.list()) do
+                if binding.action == "u7.valid" then count = count + 1 end
+            end
+            empty:remove(); valid:remove()
+            return empty_ok, count == 4, mare.keymap._invoke("u7.valid", {}) == nil
+            "#,
+        )
+        .await;
+        assert!(empty, "an empty list registers an action without default keys");
+        assert!(valid, "single records and list entries retain their existing forms");
+        assert!(removed, "removing the handle unregisters the action");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn loader_reset_and_prune_clear_the_bytecode_cache() {
     local(async {

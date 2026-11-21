@@ -150,6 +150,8 @@ mare.keymap.set("editor", "<M-c>", "copy.last", { desc = "copy the last response
 
 `mare.keymap.action(name, fn, opts)` 注册一个具名动作，这样用户可以按名称重新绑定它，提示也能找到它的按键。`fn(ev)` 接收 `{ key, context }`。它会立即运行，直到第一次 yield 为止，所以请在等待任何东西之前做出决定。恰好返回 `false` 表示放弃：按键继续传给下面的绑定和查找链，然后传给编辑器。其他任何结果都会接管按键。
 
+`opts.keys` 按上下文声明默认按键：值可以是按键字符串、类似 `{ key = "<F5>", when = "working" }` 的记录，或字符串和记录组成的列表。单条记录必须有字符串 `key`；空表表示不设置按键。移除动作时也会移除它的默认绑定。
+
 ```lua
 mare.keymap.action("greet", function(ev)
   if ev.context ~= "editor" then return false end   -- decline: the key falls through
@@ -217,7 +219,7 @@ mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 | `Tab` | `complete` |
 | `Ctrl+L` | `redraw` |
 | `Ctrl+Z` | `suspend` |
-| `Ctrl+B` | 命令运行时为 `background`；否则光标左移 |
+| `Ctrl+B` | 命令运行时为 `tools` 插件的 `background` 动作；否则光标左移 |
 | `Alt+S` | `select-mode` |
 | `?` | `keymap-help`，仅在空输入上 |
 | `Left` | 打开子智能体列表，仅在空输入上（`agents` 插件） |

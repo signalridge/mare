@@ -150,6 +150,8 @@ mare.keymap.set("editor", "<M-c>", "copy.last", { desc = "copy the last response
 
 `mare.keymap.action(name, fn, opts)` は名前付きのアクションを登録します。これにより、ユーザーは名前で再割り当てでき、ヒントもそのキーを見つけられます。`fn(ev)` は `{ key, context }` を受け取ります。最初の yield まで即座に実行されるため、何かを待つ前に判断してください。ちょうど `false` を返すと辞退となり、キーは下にあるバインドと検索チェーンへ、次にエディターへと渡ります。それ以外の結果は、キーを受け取ったことになります。
 
+`opts.keys` ではコンテキストごとに既定キーを指定します。値はキー文字列、`{ key = "<F5>", when = "working" }` のようなレコード、または文字列とレコードのリストです。単一レコードには文字列の `key` が必要で、空のテーブルはキーなしを表します。アクションを解除すると既定バインドも解除されます。
+
 ```lua
 mare.keymap.action("greet", function(ev)
   if ev.context ~= "editor" then return false end   -- decline: the key falls through
@@ -217,7 +219,7 @@ mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 | `Tab` | `complete` |
 | `Ctrl+L` | `redraw` |
 | `Ctrl+Z` | `suspend` |
-| `Ctrl+B` | コマンドの実行中は `background`、それ以外はカーソルを左へ |
+| `Ctrl+B` | コマンドの実行中は `tools` プラグインの `background`、それ以外はカーソルを左へ |
 | `Alt+S` | `select-mode` |
 | `?` | `keymap-help`。入力が空のときのみ |
 | `Left` | サブエージェントの一覧を開く。入力が空のときのみ (`agents` プラグイン) |

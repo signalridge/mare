@@ -516,7 +516,7 @@ end
 --- It runs at once, up to its first yield: decide before waiting on anything (a dialog, a
 --- sleep), as the rest runs on its own. An error swallows the key and shows a notice.
 --- Registering a name again shadows the previous action until the handle removes it.
---- `opts.keys` declares plugin/action default keys as `{ [context] = key | { key | { key, when = ... }, ... } }`;
+--- `opts.keys` maps contexts to a key string, a `{ key = ..., when = ... }` record, or a list of keys/records;
 --- removing the handle removes those default bindings too (leaving user bindings untouched).
 function mare.keymap.action(name, fn, opts)
 	if type(name) ~= "string" or type(fn) ~= "function" then
@@ -544,7 +544,10 @@ function mare.keymap.action(name, fn, opts)
 			if type(spec) == "string" then
 				bind_specs[#bind_specs + 1] = { context = ctx, key = spec }
 			elseif type(spec) == "table" then
-				if type(spec.key) == "string" then
+				if spec.key ~= nil or spec.when ~= nil or (next(spec) ~= nil and spec[1] == nil) then
+					if type(spec.key) ~= "string" then
+						error("mare.keymap.action: opts.keys entry requires a key string", 2)
+					end
 					bind_specs[#bind_specs + 1] = { context = ctx, key = spec.key, when = spec.when }
 				else
 					for _, entry in ipairs(spec) do

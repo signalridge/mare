@@ -150,6 +150,8 @@ mare.keymap.set("editor", "<M-c>", "copy.last", { desc = "copy the last response
 
 `mare.keymap.action(name, fn, opts)` registers a named action, so users can rebind it by name and hints can find its keys. `fn(ev)` receives `{ key, context }`. It runs at once, up to its first yield, so decide before waiting on anything. Returning exactly `false` declines: the key goes on to the binding below, then along the chain to the editor. Any other result takes the key.
 
+`opts.keys` declares default keys by context: a key string, a record such as `{ key = "<F5>", when = "working" }`, or a list of strings and records. A single record needs a string `key`; an empty table declares no keys. Removing the action also removes its default bindings.
+
 ```lua
 mare.keymap.action("greet", function(ev)
   if ev.context ~= "editor" then return false end   -- decline: the key falls through
@@ -217,7 +219,7 @@ Editor context:
 | `Tab` | `complete` |
 | `Ctrl+L` | `redraw` |
 | `Ctrl+Z` | `suspend` |
-| `Ctrl+B` | `background` while a command runs; otherwise cursor left |
+| `Ctrl+B` | The `tools` plugin's `background` action while a command runs; otherwise cursor left |
 | `Alt+S` | `select-mode` |
 | `?` | `keymap-help`, only on an empty input |
 | `Left` | Open the sub-agents list, only on an empty input (`agents` plugin) |
