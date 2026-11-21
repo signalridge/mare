@@ -276,7 +276,6 @@ return {
 				mode = "emit",
 				expose = "spi",
 				on_error = "abort",
-				emitters = { "session" },
 			},
 			["params-adjusted"] = {
 				doc = "A model parameter value was clamped or adjusted to satisfy constraints.",

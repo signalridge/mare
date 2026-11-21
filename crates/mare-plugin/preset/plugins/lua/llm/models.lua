@@ -403,6 +403,7 @@ return function(D)
 			model = m,
 			effort = self:clamp_effort(caller, m, pinned and pinned.effort),
 			restoring = opts and opts.restoring,
+			source_unknown = opts and opts.source_unknown and true or nil,
 			-- One owner may prepare a context replacement. All listeners must admit
 			-- the switch before its single durable commit can publish the model.
 			stage = function(fn)

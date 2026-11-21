@@ -585,6 +585,75 @@ async fn resume_without_a_source_admits_only_history_already_below_the_target_bu
 }
 
 #[tokio::test]
+async fn ui_resume_command_to_sourceless_session_with_cli_model_admits_via_llm_spi() {
+    local(async {
+        for fits in [true, false] {
+            let env = TestEnv::new().await;
+            let base = super::stages::overhead(&env).await;
+            let text = if fits { "small history".to_string() } else { "UNSOURCED-DETAIL ".repeat(2000) };
+            let path = env.write_session("no-model-source.jsonl", &[msg("u1", None, "user", &text)]);
+            let h = env
+                .host()
+                .user_config(true)
+                .faux(json!([{ "text": "target reply" }]))
+                .config(switch_config(base))
+                .config(json!({ "model": "faux/echo2", "plugins": { "permissions": { "enabled": false } } }))
+                .build()
+                .await;
+            setup(&h, base).await;
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            exec(
+                &h,
+                r#"
+                N = {}
+                RESUMED = false
+                mare.ui.connected = function() return true end
+                mare.ui.notify = function(msg) N[#N + 1] = tostring(msg) end
+                C.cordis:on("session/changed", function(ev)
+                    if ev and ev.path == TARGET then RESUMED = true end
+                end)
+            "#,
+            )
+            .await;
+
+            let reply = h.submit_command(&format!("/resume {}", path.display())).await;
+            assert!(reply.get("message").and_then(|m| m.as_str()).is_none_or(|m| !m.contains("unhandled")), "{reply}");
+            wait_until(WAIT_SECS, "UI /resume outcome", || {
+                let h = h.clone();
+                async move {
+                    if fits {
+                        eval::<bool>(&h, "return RESUMED and not S:switching()").await
+                    } else {
+                        eval::<bool>(&h, r#"return table.concat(N, "\n"):find("no source model is recorded", 1, true) ~= nil"#)
+                            .await
+                    }
+                }
+            })
+            .await;
+
+            let notices: String = eval(&h, r#"return table.concat(N, "\n")"#).await;
+            assert!(!notices.contains("cannot dispatch llm/model-changing"), "unexpected C3 failure: {notices}");
+            if fits {
+                assert!(
+                    !notices.contains("completion failed"),
+                    "unexpected completion failure on /resume: {notices}"
+                );
+                assert!(eval::<bool>(&h, "return RESUMED").await, "session should switch to TARGET");
+                assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
+                assert_eq!(h.prompt("continue", json!({})).await.unwrap()["text"], "target reply");
+                assert_eq!(eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await, "faux/echo2");
+            } else {
+                assert!(notices.contains("no source model is recorded"), "expected budget refusal notice: {notices}");
+                assert!(h.prompt("must not send", json!({})).await.is_err());
+                assert_eq!(eval::<i64>(&h, "return #REQUEST_MODELS").await, 0);
+            }
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
 async fn cancellation_after_summary_persistence_finishes_the_admitted_model_switch() {
     local(async {
         let env = TestEnv::new().await;
