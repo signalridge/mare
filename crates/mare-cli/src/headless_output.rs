@@ -92,7 +92,11 @@ impl Output {
     }
 
     pub fn stderr(&self, text: &str) {
-        eprintln!("{}", self.project_text(text));
+        let _ = self.write_stderr(text, io::stderr().lock());
+    }
+
+    fn write_stderr(&self, text: &str, mut writer: impl Write) -> io::Result<()> {
+        writeln!(writer, "{}", self.project_text(text))
     }
 }
 
@@ -102,6 +106,25 @@ mod tests {
     use std::io::{self, Write};
     use std::sync::{Arc, Mutex, mpsc};
     use tokio::sync::oneshot;
+
+    #[test]
+    fn stderr_projects_registered_values_at_the_writer_boundary() {
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        lua.globals().set("mare", mare.clone()).unwrap();
+        mare_binding::projection::install(&lua, &mare).unwrap();
+        let secret = "HEADLESS_STDERR_SECRET_42";
+        lua.globals().set("SECRET", secret).unwrap();
+        let _lease: mlua::Value = lua.load("return mare.projection.register(SECRET)").eval().unwrap();
+        let projector = mare_shared::wire_projection::hook(&lua).unwrap();
+        let output = Output::from_writer(io::sink(), Some(projector)).unwrap();
+        let mut bytes = Vec::new();
+        output.write_stderr(&format!("failure: {secret}"), &mut bytes).unwrap();
+        let written = String::from_utf8(bytes).unwrap();
+        assert!(!written.contains(secret), "stderr leaked registered text: {written}");
+        assert!(written.contains("[[mare-value:"));
+        assert!(written.ends_with('\n'));
+    }
 
     struct GatedWriter {
         lines: Arc<Mutex<Vec<u8>>>,

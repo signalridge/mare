@@ -27,11 +27,13 @@ fn project_value(mut json: Value, projectors: &[WireProjector]) -> Value {
 
 pub(super) fn project_error(
     mut error: agent_client_protocol::Error,
-    projector: &WireProjector,
+    projectors: &[WireProjector],
 ) -> agent_client_protocol::Error {
-    error.message = projector.project_str(&error.message);
-    if let Some(data) = &mut error.data {
-        projector.project_json(data);
+    for projector in projectors {
+        error.message = projector.project_str(&error.message);
+        if let Some(data) = &mut error.data {
+            projector.project_json(data);
+        }
     }
     error
 }
@@ -55,11 +57,13 @@ where
 
 pub(super) fn send_update(conn: &ConnectionTo<Client>, session: &str, update: Value, projectors: &[WireProjector]) {
     let notification = json!({ "sessionId": session, "update": update });
-    if serde_json::from_value::<SessionNotification>(notification.clone()).is_err() {
-        return;
-    }
-    if let Ok(notification) = UntypedMessage::new("session/update", project_value(notification, projectors)) {
-        let _ = conn.send_notification(notification);
+    let sent = serde_json::from_value::<SessionNotification>(notification)
+        .map_err(|_| agent_client_protocol::Error::internal_error())
+        .and_then(|notification| project(notification, projectors))
+        .and_then(|notification| UntypedMessage::new("session/update", notification))
+        .and_then(|notification| conn.send_notification(notification));
+    if sent.is_err() {
+        tracing::warn!("failed to send projected ACP session update");
     }
 }
 
@@ -78,8 +82,99 @@ pub(super) async fn request_permission(
 mod tests {
     use super::*;
     use agent_client_protocol::v1::schema::{
-        PermissionOption, PermissionOptionKind, ToolCallUpdate, ToolCallUpdateFields,
+        PermissionOption, PermissionOptionKind, PromptRequest, PromptResponse, StopReason, ToolCallUpdate,
+        ToolCallUpdateFields,
     };
+    use agent_client_protocol::{Agent, Channel, ErrorCode, RawJsonRpcMessage, TransportFrame};
+    use futures_util::StreamExt;
+
+    fn registered(secret: &str) -> (mlua::Lua, mlua::Value, WireProjector) {
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        lua.globals().set("mare", mare.clone()).unwrap();
+        mare_binding::projection::install(&lua, &mare).unwrap();
+        lua.globals().set("SECRET", secret).unwrap();
+        let lease = lua.load("return mare.projection.register(SECRET)").eval().unwrap();
+        let projector = mare_shared::wire_projection::hook(&lua).unwrap();
+        (lua, lease, projector)
+    }
+
+    #[test]
+    fn projecting_invalid_response_returns_internal_error() {
+        let (_lua, _lease, projector) = registered("end_turn");
+        let err = project(PromptResponse::new(StopReason::EndTurn), std::slice::from_ref(&projector)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::INTERNAL_ERROR);
+        assert!(!serde_json::to_string(&err).unwrap().contains("end_turn"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn reply_with_projected_invalid_enum_returns_internal_error() {
+        let (_lua, _lease, projector) = registered("end_turn");
+        let agent = Agent.v1().on_receive_request(
+            async move |_: PromptRequest, responder, _conn| {
+                send_reply(responder, Ok(PromptResponse::new(StopReason::EndTurn)), std::slice::from_ref(&projector))
+            },
+            agent_client_protocol::on_receive_request!(),
+        );
+        Client
+            .v1()
+            .connect_with(agent, async |conn| {
+                let err = conn.send_request(PromptRequest::new("s", vec![])).block_task().await.unwrap_err();
+                assert_eq!(err.code, ErrorCode::INTERNAL_ERROR);
+                assert!(!serde_json::to_string(&err).unwrap().contains("end_turn"));
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn updates_validate_the_projected_notification_before_sending() {
+        let (_lua, _lease, projector) = registered("notification-secret");
+        let (_tag_lua, _tag_lease, tag_projector) = registered("agent_message_chunk");
+        let (transport, mut peer) = Channel::duplex();
+        let connection = Agent.v1().connect_with(transport, async move |conn| {
+            let update =
+                |text| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+            send_update(&conn, "s", update("notification-secret"), &[projector]);
+            send_update(&conn, "s", update("must-not-be-sent"), &[tag_projector]);
+            send_update(&conn, "s", update("barrier"), &[]);
+            Ok(())
+        });
+        let receive = async {
+            let mut messages = Vec::new();
+            for _ in 0..2 {
+                let frame = peer.rx.next().await.unwrap();
+                let TransportFrame::Single(RawJsonRpcMessage::Notification(message)) = frame else {
+                    panic!("expected notification");
+                };
+                messages.push(serde_json::to_value(message).unwrap());
+            }
+            assert!(!messages[0].to_string().contains("notification-secret"));
+            assert!(messages[0].to_string().contains("[[mare-value:"));
+            assert!(messages[1].to_string().contains("barrier"), "unexpected projected notification: {}", messages[1]);
+        };
+        let (result, ()) = tokio::join!(connection, receive);
+        result.unwrap();
+    }
+
+    #[test]
+    fn scoped_error_projects_values_from_multiple_registries() {
+        let (_lua1, _lease1, first) = registered("first-secret");
+        let (_lua2, _lease2, second) = registered("second-secret");
+        let mut error = agent_client_protocol::Error::internal_error().data("first-secret and second-secret");
+        error.message = "first-secret and second-secret".into();
+        let projected = project_error(error, &[first.clone(), second.clone()]);
+        assert!(!projected.message.contains("first-secret"));
+        assert!(!projected.message.contains("second-secret"));
+        assert_eq!(projected.message.matches("[[mare-value:").count(), 2);
+        let error =
+            AcpErr::InvalidParams("first-secret and second-secret".into()).with_hooks(vec![first, second]).into_rpc();
+        let output = serde_json::to_string(&error).unwrap();
+        assert!(!output.contains("first-secret"));
+        assert!(!output.contains("second-secret"));
+        assert_eq!(output.matches("[[mare-value:").count(), 2);
+    }
 
     #[test]
     fn outgoing_responses_errors_requests_and_notifications_hide_registered_values() {
@@ -98,7 +193,7 @@ mod tests {
 
         let mut error = agent_client_protocol::Error::invalid_params().data(json!({ "reason": secret }));
         error.message = format!("failure: {secret}");
-        let error = project_error(error, &projector);
+        let error = project_error(error, std::slice::from_ref(&projector));
         assert!(!serde_json::to_string(&error).unwrap().contains("ACP_WIRE_SECRET_42"));
         assert!(error.message.contains("[[mare-value:"));
         assert!(error.data.unwrap()["reason"].as_str().unwrap().contains("[[mare-value:"));

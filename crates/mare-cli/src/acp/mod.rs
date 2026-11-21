@@ -41,7 +41,7 @@ use wire::{send_reply, send_update};
 enum AcpErr {
     InvalidParams(String),
     Internal(String),
-    Scoped(Box<Self>, WireProjector),
+    Scoped(Box<Self>, Vec<WireProjector>),
 }
 
 impl AcpErr {
@@ -49,7 +49,7 @@ impl AcpErr {
         match self {
             Self::InvalidParams(msg) => agent_client_protocol::Error::invalid_params().data(msg),
             Self::Internal(msg) => agent_client_protocol::Error::internal_error().data(msg),
-            Self::Scoped(error, projector) => wire::project_error(error.into_rpc(), &projector),
+            Self::Scoped(error, projectors) => wire::project_error(error.into_rpc(), &projectors),
         }
     }
 
@@ -58,9 +58,19 @@ impl AcpErr {
     }
 
     fn with_hook(self, projector: Option<WireProjector>) -> Self {
-        match projector {
-            Some(projector) => Self::Scoped(Box::new(self), projector),
-            None => self,
+        self.with_hooks(projector.into_iter().collect())
+    }
+
+    fn with_hooks(self, projectors: Vec<WireProjector>) -> Self {
+        if projectors.is_empty() {
+            return self;
+        }
+        match self {
+            Self::Scoped(error, mut existing) => {
+                existing.extend(projectors);
+                Self::Scoped(error, existing)
+            }
+            error => Self::Scoped(Box::new(error), projectors),
         }
     }
 }
@@ -703,9 +713,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     .collect();
                 let res = match list_sessions(cwd.as_deref(), cursor.as_deref(), &active) {
                     Ok(result) => Ok((result, projectors)),
-                    Err(error) => Err(projectors
-                        .into_iter()
-                        .fold(AcpErr::InvalidParams(error), |error, projector| error.with_hook(Some(projector)))),
+                    Err(error) => Err(AcpErr::InvalidParams(error).with_hooks(projectors)),
                 };
                 let _ = reply.send(res);
             }
