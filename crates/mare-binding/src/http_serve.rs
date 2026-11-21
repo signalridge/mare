@@ -198,7 +198,7 @@ async fn handle_http_request(
         Err(resp) => return Ok(*resp),
     };
     if let Some(resp) =
-        validate_request_origin(req.headers(), host_str, &ctx.allowed_origins, conn_ctx.peer_addr, &path, Some("http"))
+        validate_request_origin(req.headers(), host_str, &ctx.allowed_origins, conn_ctx.peer_addr, &path, None)
     {
         return Ok(resp);
     }

@@ -1215,6 +1215,13 @@ async fn tdd_ws_slow_send_shutdown_and_max_connections_and_oversized_1009() {
             tokio::time::timeout(Duration::from_secs(3), srv.shutdown())
                 .await
                 .expect("srv.shutdown must not hang on stalled WS sink.send");
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !rpc.connections.borrow().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("stalled WS connection must exit and leave rpc.connections empty after srv.shutdown");
             tokio::time::timeout(Duration::from_secs(3), rpc.manager.shutdown_all())
                 .await
                 .expect("shutdown_all timed out");
@@ -1292,9 +1299,89 @@ async fn tdd_tls_handshake_timeout_and_http_keepalive_shutdown() {
             tokio::time::timeout(Duration::from_secs(3), srv.shutdown())
                 .await
                 .expect("srv.shutdown must interrupt idle keep-alive TLS/HTTP connections");
+            let mut keepalive_eof = [0u8; 16];
+            let eof_n = tokio::time::timeout(Duration::from_secs(2), tls2.read(&mut keepalive_eof))
+                .await
+                .expect("idle keep-alive TLS/HTTP connection must close within 2s after srv.shutdown")
+                .unwrap();
+            assert_eq!(eof_n, 0, "expected clean EOF on idle keep-alive TLS socket after shutdown");
             tokio::time::timeout(Duration::from_secs(3), rpc.manager.shutdown_all())
                 .await
                 .expect("shutdown_all timed out");
+            drop(guard);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_plaintext_listener_behind_https_reverse_proxy_allows_same_authority_origin() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let opts = HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "webserver": {
+                        "enabled": true,
+                        "host": "127.0.0.1",
+                        "port": 0,
+                        "token": "test-proxy-token-0123456789abcdef",
+                        "trusted_hosts": ["mare.example.test"]
+                    }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), false);
+            let cfg = rt.host.config();
+            let mut srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            assert!(!srv.tls);
+
+            // Stage A HTTPS reverse proxy / Tailscale Serve forwarding to plaintext loopback listener:
+            // Host: mare.example.test + Origin: https://mare.example.test must succeed (200), not 403!
+            let proxy_ready = raw_http(
+                srv.addr,
+                "GET /readyz HTTP/1.1\r\nHost: mare.example.test\r\nOrigin: https://mare.example.test\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+            assert!(proxy_ready.starts_with("HTTP/1.1 200"), "HTTPS reverse proxy Origin must be accepted: {proxy_ready}");
+
+            // Same-authority WS upgrade behind HTTPS reverse proxy must succeed too.
+            let mut ws_req = format!("ws://{}/rpc?token=test-proxy-token-0123456789abcdef", srv.addr)
+                .into_client_request()
+                .unwrap();
+            ws_req.headers_mut().insert("host", http::HeaderValue::from_static("mare.example.test"));
+            ws_req.headers_mut().insert("origin", http::HeaderValue::from_static("https://mare.example.test"));
+            let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await.expect("HTTPS proxy WS upgrade must succeed");
+            ws.send(Message::Text(
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+            let init_txt = ws_next_text(&mut ws).await;
+            assert!(init_txt.contains("\"id\":1"), "{init_txt}");
+            drop(ws);
+
+            // Cross-authority Origin must still be rejected 403.
+            let cross_origin = raw_http(
+                srv.addr,
+                "GET /readyz HTTP/1.1\r\nHost: mare.example.test\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+            assert!(cross_origin.starts_with("HTTP/1.1 403"), "cross-authority Origin must remain 403: {cross_origin}");
+
+            tokio::time::timeout(Duration::from_secs(3), srv.shutdown()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), rpc.manager.shutdown_all()).await.unwrap();
             drop(guard);
         })
         .await;

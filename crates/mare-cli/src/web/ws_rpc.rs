@@ -106,7 +106,7 @@ async fn close_after_token_rotation<S>(
     tracing::info!(target: "mare::web_audit", reason = "token_rotated", "closing ws after token rotation");
     close_code_hint.store(WS_CLOSE_AUTH_REVOKED, Ordering::Release);
     send_close_best_effort(sink, CloseCode::Library(WS_CLOSE_AUTH_REVOKED), "token rotated").await;
-    let _ = inbound_tx.send(Line::Eof).await;
+    let _ = inbound_tx.try_send(Line::Eof);
 }
 
 struct WsPumpArgs<S> {
@@ -189,7 +189,7 @@ where
                     }
                     Some(Ok(Message::Binary(_))) => {
                         send_close_best_effort(&mut sink, CloseCode::Unsupported, "binary frames not supported").await;
-                        let _ = inbound_tx.send(Line::Eof).await;
+                        let _ = inbound_tx.try_send(Line::Eof);
                         return Ok(());
                     }
                     Some(Ok(Message::Ping(payload))) => {
@@ -201,14 +201,14 @@ where
                         waiting_pong = false;
                     }
                     Some(Ok(Message::Close(_))) | None => {
-                        let _ = inbound_tx.send(Line::Eof).await;
+                        let _ = inbound_tx.try_send(Line::Eof);
                         break;
                     }
                     Some(Ok(Message::Frame(_))) => {}
                     Some(Err(WsError::Capacity(cap))) => {
                         tracing::debug!(error = %cap, "ws inbound message exceeded configured capacity");
                         send_close_best_effort(&mut sink, CloseCode::Size, "message too large").await;
-                        let _ = inbound_tx.send(Line::Eof).await;
+                        let _ = inbound_tx.try_send(Line::Eof);
                         break;
                     }
                     Some(Err(e)) => {
@@ -232,7 +232,7 @@ where
                 () = &mut pong_deadline, if waiting_pong => {
                     tracing::warn!(target: "mare::web_audit", "ws keepalive pong timed out; disconnecting");
                     send_close_best_effort(&mut sink, CloseCode::Policy, "ping timeout").await;
-                    let _ = inbound_tx.send(Line::Eof).await;
+                    let _ = inbound_tx.try_send(Line::Eof);
                     break;
                 }
             }

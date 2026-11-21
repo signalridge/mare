@@ -472,15 +472,10 @@ async fn handle_http_request(
         Ok(h) => h.to_string(),
         Err(resp) => return Ok(*resp),
     };
-    let expected_scheme = if ctx.has_tls { "https" } else { "http" };
-    if let Some(resp) = validate_request_origin(
-        req.headers(),
-        &host_header,
-        &ctx.allowed_origins,
-        peer_addr,
-        &path,
-        Some(expected_scheme),
-    ) {
+    let expected_scheme = ctx.has_tls.then_some("https");
+    if let Some(resp) =
+        validate_request_origin(req.headers(), &host_header, &ctx.allowed_origins, peer_addr, &path, expected_scheme)
+    {
         return Ok(resp);
     }
 
