@@ -320,7 +320,7 @@ impl Renderer {
         self.invalidate();
         // cursor home: the live area starts at the first row
         self.top = Some(1);
-        crate::out::write(b"\x1b[2J\x1b[H".to_vec());
+        crate::out::write(b"\x1b[0m\x1b[2J\x1b[H".to_vec());
     }
 
     /// Draw one frame (see [`Renderer::frame`]).
@@ -636,6 +636,31 @@ mod tests {
             assert!(out[..i].ends_with("\x1b[0m"), "erase without reset at {i}: {out:?}");
         }
         t.resize_bytes(10, 10);
+    }
+
+    #[test]
+    fn shrinking_styled_rows_erase_to_default_or_paint_the_fill_background() {
+        let old_bg = crate::style::Color::Rgb(10, 20, 30);
+        let new_bg = crate::style::Color::Rgb(40, 50, 60);
+        let mut t = r(8, 10);
+        t.frame(&[], &[Line::styled("long", Style::new().bg(old_bg))], None);
+        let cleared = s(t.frame(&[], &[Line::styled("x", Style::new().bg(new_bg))], None));
+        assert!(cleared.contains("\x1b[48;2;40;50;60mx\x1b[0m\x1b[0m\x1b[0m\x1b[K"), "{cleared:?}");
+
+        t.frame(&[], &[Line::styled("long", Style::new().bg(old_bg)).with_fill(old_bg)], None);
+        let filled = s(t.frame(&[], &[Line::styled("x", Style::new().bg(new_bg)).with_fill(new_bg)], None));
+        assert!(filled.contains("\x1b[48;2;40;50;60mx       \x1b[0m"), "{filled:?}");
+        assert!(!filled.contains("\x1b[K"), "filled cells must keep the requested background: {filled:?}");
+    }
+
+    #[test]
+    fn clear_screen_resets_background_before_erasing() {
+        let _guard = crate::out::test_lock();
+        crate::out::capture(true);
+        crate::out::write(b"\x1b[48;2;10;20;30mstyled".to_vec());
+        r(8, 10).clear_screen();
+        let out = s(crate::out::capture(false));
+        assert_eq!(out, "\x1b[48;2;10;20;30mstyled\x1b[0m\x1b[2J\x1b[H");
     }
 
     #[test]
