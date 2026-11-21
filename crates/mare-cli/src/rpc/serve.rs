@@ -214,7 +214,7 @@ pub(super) async fn serve_inner<R, W>(
         inflight_notify: tokio::sync::Notify::new(),
         principal,
         peer_pid,
-        keymap_handles: RefCell::new(HashMap::new()),
+        ui_keymap_regs: RefCell::new(HashMap::new()),
     });
     for rt in rpc.active_sessions() {
         if conn.ensure_session_ctx(&rt.session_id, &rt.host).await.is_err() {

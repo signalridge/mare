@@ -4,7 +4,6 @@
 
 mod chrome;
 pub mod completion;
-pub mod keymap_rpc;
 mod modals;
 mod surface;
 #[cfg(test)]

@@ -38,6 +38,7 @@ struct Inner {
     editor_revision: u64,
     external_editor_owner: Option<ConnId>,
     callback_editor_active: bool,
+    mirror_installed: bool,
 }
 
 impl Inner {
@@ -106,6 +107,26 @@ impl UiShellState {
 
     pub fn is_attached(&self, conn_id: ConnId) -> bool {
         self.inner.borrow().attachments.contains_key(&conn_id)
+    }
+
+    pub fn try_mark_mirror_installed(&self) -> bool {
+        let mut guard = self.inner.borrow_mut();
+        if guard.mirror_installed {
+            false
+        } else {
+            guard.mirror_installed = true;
+            true
+        }
+    }
+
+    pub fn is_external_editor_running(&self) -> bool {
+        let guard = self.inner.borrow();
+        guard.external_editor_owner.is_some() || guard.callback_editor_active
+    }
+
+    pub fn peek_editor(&self) -> (String, Vec<UiEditorAttachment>) {
+        let guard = self.inner.borrow();
+        (guard.editor_text.clone(), guard.editor_attachments.clone())
     }
 
     pub fn set_viewport(&self, conn_id: ConnId, viewport: UiViewport) {
@@ -244,8 +265,11 @@ impl UiShellState {
         shell_mode: Option<bool>,
         image_markers: Option<Vec<String>>,
         attachments: Option<Vec<UiEditorAttachment>>,
-    ) -> UiEditorStateParams {
+    ) -> Result<UiEditorStateParams, &'static str> {
         let mut guard = self.inner.borrow_mut();
+        if guard.external_editor_owner.is_some() {
+            return Err("editor buffer is locked while external editor is active");
+        }
         let char_len = text.chars().count();
         guard.editor_text = text;
         guard.editor_cursor = cursor.unwrap_or(char_len).min(char_len);
@@ -259,46 +283,56 @@ impl UiShellState {
             guard.editor_attachments = atts;
         }
         guard.editor_revision = guard.editor_revision.wrapping_add(1);
-        guard.editor_state(session_id)
+        Ok(guard.editor_state(session_id))
     }
 
     pub fn take_editor_submit(
         &self,
         session_id: Option<&str>,
         override_text: Option<String>,
-    ) -> (String, UiEditorStateParams) {
+    ) -> (String, Vec<UiEditorAttachment>, UiEditorStateParams) {
         let mut guard = self.inner.borrow_mut();
         let submitted = override_text.unwrap_or_else(|| guard.editor_text.clone());
+        let attachments = std::mem::take(&mut guard.editor_attachments);
         guard.editor_text.clear();
         guard.editor_cursor = 0;
         guard.editor_image_markers.clear();
-        guard.editor_attachments.clear();
         guard.editor_revision = guard.editor_revision.wrapping_add(1);
         let state = guard.editor_state(session_id);
-        (submitted, state)
+        (submitted, attachments, state)
     }
 
     pub fn editor_is_empty(&self) -> bool {
         self.inner.borrow().editor_text.is_empty()
     }
 
-    pub fn set_callback_editor_active(&self, session_id: Option<&str>, active: bool) -> UiEditorStateParams {
+    pub fn set_callback_editor_active(
+        &self,
+        session_id: Option<&str>,
+        active: bool,
+    ) -> Result<UiEditorStateParams, &'static str> {
         let mut guard = self.inner.borrow_mut();
+        if active && guard.external_editor_owner.is_some() {
+            return Err("external editor is already active");
+        }
         guard.callback_editor_active = active;
         guard.editor_revision = guard.editor_revision.wrapping_add(1);
-        guard.editor_state(session_id)
+        Ok(guard.editor_state(session_id))
     }
 
     pub fn start_external_editor(
         &self,
         session_id: Option<&str>,
         conn_id: ConnId,
-    ) -> Result<UiEditorStateParams, ConnId> {
+    ) -> Result<UiEditorStateParams, &'static str> {
         let mut guard = self.inner.borrow_mut();
+        if guard.callback_editor_active {
+            return Err("callback editor dialog is currently active");
+        }
         if let Some(owner) = guard.external_editor_owner
             && owner != conn_id
         {
-            return Err(owner);
+            return Err("external editor is already active on another connection");
         }
         guard.external_editor_owner = Some(conn_id);
         guard.editor_revision = guard.editor_revision.wrapping_add(1);

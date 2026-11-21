@@ -1714,6 +1714,37 @@ Result: `ToolsRegisterResult`
 
 ### ui
 
+#### `ui.attach`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `responder` | `boolean \| null` |  |  |
+| `takeover` | `string[]` |  | (default `[]`) |
+| `viewport` | `UiViewport \| null` |  |  |
+
+Result: `UiAttachResult`
+
+#### `ui.call_keymap`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `action` | `string` |  |  |
+| `context` | `string` |  |  |
+| `key` | `string` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `action` | `string` |  |  |
+| `context` | `string` |  |  |
+| `declined` | `boolean` | yes |  |
+| `handled` | `boolean` | yes |  |
+| `masked` | `boolean` | yes |  |
+| `reason` | `string` |  |  |
+
 #### `ui.cancel_markdown`
 
 | Field | Type | Required | Description |
@@ -1722,6 +1753,21 @@ Result: `ToolsRegisterResult`
 | `session_id` | `string` | yes |  |
 
 Result: `object`
+
+#### `ui.delete_keymap`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `context` | `string` | yes |  |
+| `key` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `context` | `string` | yes |  |
+| `key` | `string` | yes |  |
 
 #### `ui.delete_markdown`
 
@@ -1732,6 +1778,30 @@ Result: `object`
 
 Result: `object`
 
+#### `ui.detach`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+
+Result: `UiDetachResult`
+
+#### `ui.get_keymap`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `context` | `string` |  | Optional context name to filter by. |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `actions` | `{ contexts?: string[], core?: boolean, desc?: string, essential?: boolean, keys?: string[], name: string }[]` | yes |  |
+| `bindings` | `object[]` | yes |  |
+| `conflicts` | `{ missing_essential: { action: string, context: string }[], unbound_essential: { action: string, context: string }[] }` | yes |  |
+| `contexts` | `{ bindable: boolean, chain: string[], core: boolean, name: string, parents: string[] }[]` | yes |  |
+
 #### `ui.get_markdown`
 
 | Field | Type | Required | Description |
@@ -1740,6 +1810,16 @@ Result: `object`
 | `session_id` | `string` | yes |  |
 
 Result: `mare.MarkdownSnapshot`
+
+#### `ui.invalidate`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `component` | `string` |  | Widget (`widget:<id>` or widget id) or status segment id to redraw. |
+| `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result: `object`
 
 #### `ui.list_markdown_presenters`
 
@@ -1801,6 +1881,58 @@ Result: `mare.MarkdownSnapshot`
 
 Result: `UiSelectHighlightResult`
 
+#### `ui.send_editor`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `attachments` | `object[]` |  |  |
+| `mode` | `"prompt" \| "steer" \| "follow_up"` |  |  |
+| `text` | `string` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `handled` | `boolean` | yes |  |
+| `result` | `object` |  |  |
+| `revision` | `integer` | yes |  |
+
+#### `ui.set_external_editor`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `action` | `"start" \| "commit" \| "cancel"` | yes |  |
+| `text` | `string` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `program` | `string` |  |  |
+| `revision` | `integer` | yes |  |
+| `running` | `boolean` | yes |  |
+| `text` | `string` | yes |  |
+
+#### `ui.set_keymap`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `action` | `string \| boolean` | yes |  |
+| `context` | `string` | yes |  |
+| `desc` | `string` |  |  |
+| `key` | `string` | yes |  |
+| `unique` | `boolean` |  |  |
+| `when` | `string[]` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+
 #### `ui.transform_markdown`
 
 | Field | Type | Required | Description |
@@ -1816,6 +1948,29 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `text` | `string` | yes |  |
+
+#### `ui.update_editor`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `attachments` | `{ attachment_id: string, height?: integer, label?: string, mime_type?: string, width?: integer }[]` |  |  |
+| `image_markers` | `string[]` |  |  |
+| `offset` | `integer` |  |  |
+| `shell_mode` | `boolean` |  |  |
+| `text` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `attachments` | `{ attachment_id: string, height?: integer, label?: string, mime_type?: string, width?: integer }[]` |  |  |
+| `external_editor_running` | `boolean` | yes |  |
+| `image_markers` | `string[]` |  |  |
+| `offset` | `integer` | yes |  |
+| `revision` | `integer` | yes |  |
+| `shell_mode` | `boolean` | yes |  |
 | `text` | `string` | yes |  |
 
 ### usage
@@ -2017,10 +2172,19 @@ An event stream is incomplete and this connection will close.
 |---|---|---|---|
 | `error` | `string` | yes |  |
 
+### `ui.component.update`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+| `component` | `string` | yes |  |
+| `payload` | `any` |  |  |
+
 ### `ui.editor_config`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `prompt` | `string \| null` |  |  |
 | `placeholder` | `string \| null` |  |  |
 | `busyPlaceholder` | `string \| null` |  |  |
@@ -2030,7 +2194,21 @@ An event stream is incomplete and this connection will close.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | yes |  |
+
+### `ui.editor_state`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `text` | `string` | yes |  |
+| `cursor` | `integer ≥ 0` | yes |  |
+| `shellMode` | `boolean` |  | (default `false`) |
+| `imageMarkers` | `string[]` |  |  |
+| `attachments` | `UiEditorAttachment[]` |  |  |
+| `externalEditorRunning` | `boolean` |  | (default `false`) |
+| `revision` | `integer ≥ 0` | yes |  |
 
 ### `ui.markdown_changed`
 
@@ -2053,8 +2231,19 @@ An event stream is incomplete and this connection will close.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | yes |  |
 | `level` | `string \| null` |  | info \| success \| warning \| error |
+
+### `ui.overlay`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `title` | `string` | yes |  |
+| `node` | `any` |  |  |
+| `open` | `boolean` | yes |  |
+| `context` | `string \| null` |  |  |
 
 ### `ui.select.close`
 
@@ -2074,6 +2263,7 @@ An event stream is incomplete and this connection will close.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | yes |  |
 | `keepDraft` | `boolean` |  | (default `false`) |
 | `prepend` | `boolean` |  | (default `false`) |
@@ -2082,20 +2272,22 @@ An event stream is incomplete and this connection will close.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `id` | `string` | yes |  |
 | `align` | `string` | yes |  |
 | `order` | `integer` |  | (default `0`) |
 | `keep` | `boolean` |  | (default `false`) |
-| `text` | `string \| null` |  |  |
+| `node` | `any` |  |  |
 
 ### `ui.widget`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `id` | `string` | yes |  |
 | `slot` | `string` | yes |  |
 | `order` | `integer` |  | (default `0`) |
-| `text` | `string \| null` |  |  |
+| `node` | `any` |  |  |
 
 ## Notifications (client → mare)
 
@@ -2175,6 +2367,7 @@ Result: `McpElicitationResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `prompt` | `string` | yes |  |
 | `default` | `boolean \| null` |  |  |
 
@@ -2184,6 +2377,7 @@ Result: `UiConfirmResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `title` | `string` |  | (default `""`) |
 | `prefill` | `string` |  | (default `""`) |
 
@@ -2193,6 +2387,7 @@ Result: `UiEditorResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `title` | `string` |  | (default `""`) |
 | `placeholder` | `string` |  | (default `""`) |
 | `default` | `string \| null` |  |  |
@@ -2204,6 +2399,7 @@ Result: `UiInputResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `title` | `string \| null` |  |  |
 | `questions` | `UiQuestionItem[]` | yes |  |
 
@@ -2213,10 +2409,11 @@ Result: `UiQuestionsResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `selectId` | `string \| null` |  |  |
 | `title` | `string` |  | (default `""`) |
-| `titleRight` | `string \| null` |  |  |
-| `body` | `string[]` |  | Explanatory lines shown above the options. |
+| `titleRight` | `any` |  |  |
+| `body` | `any[]` |  | Explanatory lines shown above the options (strings or wire `Node` objects). |
 | `items` | `UiSelectItem[]` | yes |  |
 | `selected` | `integer ≥ 0` |  | 0-based preselected index (default `0`) |
 | `filter` | `string \| null` |  |  |

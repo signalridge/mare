@@ -385,25 +385,3 @@ Open JSON payload (provider/extension-defined fields).
   "outcome": "answered"
 }
 ```
-
-## keymap
-
-### `keymap/changed`
-
-Runtime keymap bindings changed (set, del, or detach cleanup).
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `lossy` | no | yes | `continue` |
-
-Open JSON payload (provider/extension-defined fields).
-
-**Example**
-
-```json
-{
-  "context": "editor",
-  "key": "ctrl+t",
-  "action": "transcript"
-}
-```

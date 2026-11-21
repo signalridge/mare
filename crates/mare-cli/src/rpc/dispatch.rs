@@ -378,14 +378,6 @@ async fn handle(
         }
         methods::UI_ATTACH => ui_bridge::handle_ui_attach(conn, p).await,
         methods::UI_DETACH => ui_bridge::handle_ui_detach(conn, p).await,
-        methods::UI_INVALIDATE => ui_bridge::handle_ui_invalidate(conn, p).await,
-        methods::KEYMAP_SNAPSHOT => ui_bridge::handle_keymap_snapshot(conn, p).await,
-        methods::KEYMAP_SET => ui_bridge::handle_keymap_set(conn, p).await,
-        methods::KEYMAP_DEL => ui_bridge::handle_keymap_del(conn, p).await,
-        methods::KEYMAP_INVOKE => ui_bridge::handle_keymap_invoke(conn, p).await,
-        methods::UI_EDITOR_INPUT => ui_bridge::handle_editor_input(conn, p).await,
-        methods::UI_EDITOR_SUBMIT => ui_bridge::handle_editor_submit(conn, p).await,
-        methods::UI_EXTERNAL_EDITOR => ui_bridge::handle_external_editor(conn, p).await,
         other => Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{other}`"))),
     }
 }

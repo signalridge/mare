@@ -626,12 +626,6 @@ payload!(InteractionResolved {
     session_id: Option<String>,
 });
 payload!(UiPrint { text: String, lines: Option<Vec<String>>, node: Option<Value> });
-payload!(KeymapChanged {
-    context: Option<String>,
-    key: Option<String>,
-    action: Option<String>,
-    session_id: Option<String>,
-});
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UiCard {
     pub id: Option<String>,

@@ -385,25 +385,3 @@ Interactive prompt finished with answered, cancelled, or unavailable.
   "outcome": "answered"
 }
 ```
-
-## keymap
-
-### `keymap/changed`
-
-Runtime keymap bindings changed (set, del, or detach cleanup).
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `lossy` | いいえ | はい | `continue` |
-
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
-
-**例**
-
-```json
-{
-  "context": "editor",
-  "key": "ctrl+t",
-  "action": "transcript"
-}
-```

@@ -538,7 +538,11 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 None
             };
             let ctx_id = conn.ensure_session_ctx(&sid, target_host).await?;
-            let mut out = invoke_export_on(target_host, ctx_id, service, method, arguments, spec.confined, cancel)
+            let mut out = CALL_CONN
+                .scope(
+                    Rc::downgrade(conn),
+                    invoke_export_on(target_host, ctx_id, service, method, arguments, spec.confined, cancel),
+                )
                 .await
                 .map_err(error)?;
             if service == "session"
@@ -571,7 +575,11 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 object.remove("cwd").as_ref().and_then(J::as_str).ok_or_else(|| invalid("cwd is required"))?.to_owned();
             let rt = resolve_workspace_host(conn, &cwd)?;
             let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
-            invoke_export_on(&rt.host, ctx_id, service, method, arguments, spec.confined, request_cancel())
+            CALL_CONN
+                .scope(
+                    Rc::downgrade(conn),
+                    invoke_export_on(&rt.host, ctx_id, service, method, arguments, spec.confined, request_cancel()),
+                )
                 .await
                 .map_err(error)
         }
@@ -589,12 +597,8 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
             let session_cancel = rt.host.session_cancel_token();
             let call = invoke_export_on(&rt.host, ctx_id, service, method, arguments, spec.confined, request_cancel());
-            let value = match mare_shared::cancel::OrCancelExt::or_cancel(
-                CALL_SESSION.scope(named.clone(), call),
-                &session_cancel,
-            )
-            .await
-            {
+            let scoped = CALL_SESSION.scope(named.clone(), CALL_CONN.scope(Rc::downgrade(conn), call));
+            let value = match mare_shared::cancel::OrCancelExt::or_cancel(scoped, &session_cancel).await {
                 Ok(res) => res.map_err(error),
                 Err(_) => Err(failure("cancelled", format!("`{service}.{method}` cancelled"))),
             }?;
@@ -605,6 +609,12 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                     format!("session `{named}` changed while `{service}.{method}` ran"),
                 ));
             }
+            if service == "ui"
+                && method == "set_keymap"
+                && let Some(reg_id) = value.get("registration_id").and_then(J::as_str)
+            {
+                conn.ui_keymap_regs.borrow_mut().entry(rt.session_id.clone()).or_default().push(reg_id.to_owned());
+            }
             Ok(value)
         }
     }
@@ -613,6 +623,8 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
 tokio::task_local! {
     /// The session a session-scoped call is bound to; reverse callbacks carry it.
     static CALL_SESSION: String;
+    /// Active JSON-RPC caller connection for UI shell contract methods.
+    pub(super) static CALL_CONN: std::rc::Weak<Conn>;
 }
 
 /// The current session instance: its id and in-memory `session_epoch` (rotates on every

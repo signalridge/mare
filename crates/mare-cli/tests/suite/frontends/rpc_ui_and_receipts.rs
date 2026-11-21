@@ -179,7 +179,9 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
         seen_notes.iter().any(|(m, p)| m == "ui.notify" && p["text"] == "c9-widgets:ok" && p["level"] == "info"),
         "c9-widgets did not complete post-assert notify: {seen_notes:?}"
     );
-    assert_eq!(editor_params, json!({"title": "Edit", "prefill": "abc"}));
+    assert_eq!(editor_params["title"], "Edit", "{editor_params}");
+    assert_eq!(editor_params["prefill"], "abc", "{editor_params}");
+    assert!(editor_params["session_id"].as_str().is_some_and(|s| !s.is_empty()), "{editor_params}");
     assert_eq!(questions_params["title"], "Qs");
     assert_eq!(questions_params["questions"][0]["multiSelect"], true);
     assert!(
@@ -199,12 +201,11 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
     );
     assert!(
         seen_notes.iter().any(|(m, p)| m == "ui.status"
-            && p["id"] == "left"
+            && p["id"] == "s1"
             && p["align"] == "left"
             && p["node"].to_string().contains("stat")),
         "{seen_notes:?}"
     );
-
 
     c.shutdown_and_wait();
 }

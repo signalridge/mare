@@ -650,7 +650,17 @@ impl UiShared {
     pub fn normalize_key(&self, k: &str) -> String {
         match HOOKS.get() {
             Some(h) => (h.normalize_key)(k),
-            None => k.trim().trim_start_matches('<').trim_end_matches('>').to_lowercase(),
+            None => {
+                let mut s = k.trim().trim_start_matches('<').trim_end_matches('>').to_lowercase();
+                if let Some(rest) = s.strip_prefix("c-") {
+                    s = format!("ctrl+{rest}");
+                } else if let Some(rest) = s.strip_prefix("m-") {
+                    s = format!("alt+{rest}");
+                } else if let Some(rest) = s.strip_prefix("s-") {
+                    s = format!("shift+{rest}");
+                }
+                s
+            }
         }
     }
 

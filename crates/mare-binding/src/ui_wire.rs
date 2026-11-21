@@ -201,17 +201,6 @@ pub fn encode_node_or_string_json(lua: &Lua, value: Value) -> mlua::Result<Optio
     }
 }
 
-/// Return `true` when any encoded wire node contains an artifact image `resource`.
-pub fn wire_contains_resource(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Object(object) => {
-            object.contains_key("resource") || object.values().any(wire_contains_resource)
-        }
-        serde_json::Value::Array(values) => values.iter().any(wire_contains_resource),
-        _ => false,
-    }
-}
-
 pub(crate) fn install(lua: &Lua, ui: &Table) -> mlua::Result<()> {
     for (name, mode) in
         [("snapshot_node", Mode::Snapshot), ("node_to_wire", Mode::Encode), ("node_from_wire", Mode::Decode)]

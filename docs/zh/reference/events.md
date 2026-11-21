@@ -385,25 +385,3 @@ Interactive prompt finished with answered, cancelled, or unavailable.
   "outcome": "answered"
 }
 ```
-
-## keymap
-
-### `keymap/changed`
-
-Runtime keymap bindings changed (set, del, or detach cleanup).
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `lossy` | 否 | 是 | `continue` |
-
-开放 JSON 载荷（字段由 provider/扩展定义）。
-
-**示例**
-
-```json
-{
-  "context": "editor",
-  "key": "ctrl+t",
-  "action": "transcript"
-}
-```

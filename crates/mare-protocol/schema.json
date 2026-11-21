@@ -3161,15 +3161,445 @@
         "title": "UiSelectHighlightResult",
         "type": "object",
         "properties": {
-          "preview": {
+          "preview": true
+        }
+      },
+      "access": "peer"
+    },
+    "ui.attach": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiAttachParams",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "responder": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "takeover": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "viewport": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/ui.attach/params/$defs/UiViewport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "$defs": {
+          "UiViewport": {
+            "type": "object",
+            "properties": {
+              "width": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint16",
+                "minimum": 1,
+                "maximum": 10000
+              },
+              "height": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint16",
+                "minimum": 1,
+                "maximum": 10000
+              },
+              "supportsImages": {
+                "description": "This consumer can display image data. Does not alter native terminal capabilities.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "supportsArtifactImages": {
+                "description": "This consumer resolves output-backed image references through the same connection.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiAttachResult",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "sessionEpoch": {
+            "type": "string"
+          },
+          "responder": {
+            "type": "boolean"
+          },
+          "takeover": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "snapshot": {
+            "$ref": "#/methods/ui.attach/result/$defs/UiShellSnapshot"
+          }
+        },
+        "required": [
+          "session_id",
+          "sessionEpoch",
+          "responder",
+          "takeover",
+          "snapshot"
+        ],
+        "$defs": {
+          "UiShellSnapshot": {
+            "type": "object",
+            "properties": {
+              "widgets": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/methods/ui.attach/result/$defs/UiWidgetParams"
+                }
+              },
+              "statuses": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/methods/ui.attach/result/$defs/UiStatusParams"
+                }
+              },
+              "working": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/ui.attach/result/$defs/UiWorkingSnapshot"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "editorConfig": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/ui.attach/result/$defs/UiEditorConfigParams"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "editorHint": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "editorState": {
+                "$ref": "#/methods/ui.attach/result/$defs/UiEditorStateParams"
+              },
+              "overlays": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/methods/ui.attach/result/$defs/UiOverlayParams"
+                }
+              },
+              "flags": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "required": [
+              "editorState"
+            ]
+          },
+          "UiWidgetParams": {
+            "type": "object",
+            "properties": {
+              "session_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "slot": {
+                "type": "string"
+              },
+              "order": {
+                "type": "integer",
+                "format": "int64",
+                "default": 0
+              },
+              "node": true
+            },
+            "required": [
+              "id",
+              "slot"
+            ]
+          },
+          "UiStatusParams": {
+            "type": "object",
+            "properties": {
+              "session_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "align": {
+                "type": "string"
+              },
+              "order": {
+                "type": "integer",
+                "format": "int64",
+                "default": 0
+              },
+              "keep": {
+                "type": "boolean",
+                "default": false
+              },
+              "node": true
+            },
+            "required": [
+              "id",
+              "align"
+            ]
+          },
+          "UiWorkingSnapshot": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "detail": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "background": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "UiEditorConfigParams": {
+            "type": "object",
+            "properties": {
+              "session_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "prompt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "placeholder": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "busyPlaceholder": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "border": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "UiEditorStateParams": {
+            "type": "object",
+            "properties": {
+              "session_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": "string"
+              },
+              "cursor": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "shellMode": {
+                "type": "boolean",
+                "default": false
+              },
+              "imageMarkers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "attachments": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/methods/ui.attach/result/$defs/UiEditorAttachment"
+                }
+              },
+              "externalEditorRunning": {
+                "type": "boolean",
+                "default": false
+              },
+              "revision": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "text",
+              "cursor",
+              "revision"
+            ]
+          },
+          "UiEditorAttachment": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mimeType": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "width": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint32",
+                "minimum": 0
+              },
+              "height": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "id"
+            ]
+          },
+          "UiOverlayParams": {
+            "type": "object",
+            "properties": {
+              "session_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "node": true,
+              "open": {
+                "type": "boolean"
+              },
+              "context": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "title",
+              "open"
+            ]
+          }
+        }
+      },
+      "access": "primary"
+    },
+    "ui.detach": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiDetachParams",
+        "type": "object",
+        "properties": {
+          "session_id": {
             "type": [
               "string",
               "null"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
-      "access": "peer"
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiDetachResult",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      },
+      "access": "primary"
     }
   },
   "clientNotifications": {
@@ -4936,6 +5366,12 @@
       "title": "UiNotifyParams",
       "type": "object",
       "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text": {
           "type": "string"
         },
@@ -4996,12 +5432,7 @@
               ],
               "default": null
             },
-            "preview": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
+            "preview": true,
             "header": {
               "type": [
                 "boolean",
@@ -5017,9 +5448,7 @@
             },
             "lines": {
               "type": "array",
-              "items": {
-                "type": "string"
-              }
+              "items": true
             }
           },
           "required": [
@@ -5071,6 +5500,12 @@
       "title": "UiSetEditorParams",
       "type": "object",
       "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text": {
           "type": "string"
         },
@@ -5092,6 +5527,12 @@
       "title": "UiEditorHintParams",
       "type": "object",
       "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text": {
           "type": "string"
         }
@@ -5105,6 +5546,12 @@
       "title": "UiEditorConfigParams",
       "type": "object",
       "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "prompt": {
           "type": [
             "string",
@@ -5136,6 +5583,12 @@
       "title": "UiWidgetParams",
       "type": "object",
       "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -5147,12 +5600,7 @@
           "format": "int64",
           "default": 0
         },
-        "text": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
+        "node": true
       },
       "required": [
         "id",
@@ -5164,6 +5612,12 @@
       "title": "UiStatusParams",
       "type": "object",
       "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -5179,7 +5633,32 @@
           "type": "boolean",
           "default": false
         },
-        "text": {
+        "node": true
+      },
+      "required": [
+        "id",
+        "align"
+      ]
+    },
+    "ui.overlay": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "UiOverlayParams",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "node": true,
+        "open": {
+          "type": "boolean"
+        },
+        "context": {
           "type": [
             "string",
             "null"
@@ -5187,9 +5666,121 @@
         }
       },
       "required": [
-        "id",
-        "align"
+        "title",
+        "open"
       ]
+    },
+    "ui.component.update": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "UiComponentUpdateParams",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "component": {
+          "type": "string"
+        },
+        "payload": {
+          "default": null
+        }
+      },
+      "required": [
+        "session_id",
+        "component"
+      ]
+    },
+    "ui.editor_state": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "UiEditorStateParams",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "shellMode": {
+          "type": "boolean",
+          "default": false
+        },
+        "imageMarkers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/notifications/ui.editor_state/$defs/UiEditorAttachment"
+          }
+        },
+        "externalEditorRunning": {
+          "type": "boolean",
+          "default": false
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "text",
+        "cursor",
+        "revision"
+      ],
+      "$defs": {
+        "UiEditorAttachment": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mimeType": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "width": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "height": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      }
     },
     "ui.markdown_changed": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -5856,6 +6447,12 @@
         "title": "UiSelectParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "selectId": {
             "type": [
               "string",
@@ -5866,18 +6463,11 @@
             "type": "string",
             "default": ""
           },
-          "titleRight": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
+          "titleRight": true,
           "body": {
-            "description": "Explanatory lines shown above the options.",
+            "description": "Explanatory lines shown above the options (strings or wire `Node` objects).",
             "type": "array",
-            "items": {
-              "type": "string"
-            }
+            "items": true
           },
           "items": {
             "type": "array",
@@ -5960,12 +6550,7 @@
                 ],
                 "default": null
               },
-              "preview": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
+              "preview": true,
               "header": {
                 "type": [
                   "boolean",
@@ -5981,9 +6566,7 @@
               },
               "lines": {
                 "type": "array",
-                "items": {
-                  "type": "string"
-                }
+                "items": true
               }
             },
             "required": [
@@ -6078,6 +6661,12 @@
         "title": "UiInputParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": "string",
             "default": ""
@@ -6120,6 +6709,12 @@
         "title": "UiConfirmParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "prompt": {
             "type": "string"
           },
@@ -6155,6 +6750,12 @@
         "title": "UiEditorParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": "string",
             "default": ""
@@ -6187,6 +6788,12 @@
         "title": "UiQuestionsParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": [
               "string",
@@ -6231,12 +6838,7 @@
                   "null"
                 ]
               },
-              "preview": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
+              "preview": true
             },
             "required": [
               "id",

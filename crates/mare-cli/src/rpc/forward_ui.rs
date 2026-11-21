@@ -30,7 +30,7 @@ fn parse_cancel(t: &Table) -> mlua::Result<Option<tokio_util::sync::Cancellation
 }
 
 fn ui_unavailable(conn: &Conn, host: &Host) -> bool {
-    conn.closed.get() || !conn.caps.borrow().ui || !conn.is_answerer_on(host)
+    conn.closed.get() || !conn.caps.borrow().ui || !host.answerer.has_saved_ui(conn.id)
 }
 
 async fn cancel_or_pending(cancel: Option<&tokio_util::sync::CancellationToken>) {
@@ -228,37 +228,324 @@ fn make_select_handle(
     Ok(handle)
 }
 
-/// Forward mare.ui.* to the host while connected, keeping per-session `Host::shell` in sync.
+/// Install RPC shell state mirroring and contract shell helpers once per `Host`.
+pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, host: &Arc<Host>) -> mlua::Result<()> {
+    if !host.shell.try_mark_mirror_installed() {
+        return Ok(());
+    }
+    let lua = host.lua();
+    let ui: Table = lua.globals().get::<Table>("mare")?.get("ui")?;
+    let sid_owned = session_id.to_string();
+
+    let wh = Arc::downgrade(host);
+    ui.set(
+        "print",
+        lua.create_function(move |lua, v: Value| {
+            // Validate & encode wire Node and emit projected `ui/print` without stderr fallback in `--rpc`.
+            if let Some(host) = wh.upgrade() {
+                let wire = encode_node_or_string_json(lua, v.clone())?;
+                let text = mare_binding::ui::render_node_text(&host.ui, v, 80)?;
+                host.spawn_ui_print_node(&text, wire);
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    let n_sid = sid_owned.clone();
+    ui.set(
+        "notify",
+        lua.create_function(move |_, (text, level): (String, Option<String>)| {
+            if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                rpc.broadcast_ui(
+                    &host,
+                    methods::UI_NOTIFY,
+                    serde_json::to_value(proto::UiNotifyParams { session_id: Some(n_sid.clone()), text, level })
+                        .unwrap_or(J::Null),
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    let se_sid = sid_owned.clone();
+    ui.set(
+        "set_editor",
+        lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
+            if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                let (keep_draft, prepend) = match &opts {
+                    Some(o) => (
+                        o.get::<Option<bool>>("keep_draft")?.unwrap_or(false),
+                        o.get::<Option<bool>>("prepend")?.unwrap_or(false),
+                    ),
+                    None => (false, false),
+                };
+                let markers: Vec<String> = opts
+                    .as_ref()
+                    .and_then(|o| o.get::<Option<Table>>("image_markers").ok().flatten())
+                    .map(|t| t.sequence_values::<String>().collect::<mlua::Result<_>>())
+                    .transpose()?
+                    .unwrap_or_default();
+                super::ui_bridge::validate_editor_attachments(Some(&markers), None)
+                    .map_err(|e| mlua::Error::runtime(e.message()))?;
+                let (_changed, state) =
+                    host.shell.apply_set_editor(Some(&se_sid), &text, keep_draft, prepend, markers, Vec::new());
+                rpc.broadcast_ui(
+                    &host,
+                    methods::UI_SET_EDITOR,
+                    serde_json::to_value(proto::UiSetEditorParams {
+                        session_id: Some(se_sid.clone()),
+                        text,
+                        keep_draft,
+                        prepend,
+                    })
+                    .unwrap_or(J::Null),
+                );
+                rpc.broadcast_editor_state(&se_sid, &host, &state);
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    let eh_sid = sid_owned.clone();
+    ui.set(
+        "editor_hint",
+        lua.create_function(move |_, text: String| {
+            if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                host.shell.set_editor_hint(&text);
+                rpc.broadcast_ui(
+                    &host,
+                    methods::UI_EDITOR_HINT,
+                    serde_json::to_value(proto::UiEditorHintParams { session_id: Some(eh_sid.clone()), text })
+                        .unwrap_or(J::Null),
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    let ec_sid = sid_owned.clone();
+    ui.set(
+        "editor_config",
+        lua.create_function(move |_, t: Table| {
+            if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                let params = proto::UiEditorConfigParams {
+                    session_id: Some(ec_sid.clone()),
+                    prompt: t.get("prompt")?,
+                    placeholder: t.get("placeholder")?,
+                    busy_placeholder: t.get("busy_placeholder")?,
+                    border: t.get("border")?,
+                };
+                host.shell.set_editor_config(&params);
+                rpc.broadcast_ui(&host, methods::UI_EDITOR_CONFIG, serde_json::to_value(params).unwrap_or(J::Null));
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    let wid_sid = sid_owned.clone();
+    ui.set(
+        "set_widget",
+        lua.create_function(move |lua, (id, slot, v, order): (String, Option<String>, Value, Option<i64>)| {
+            let slot = match slot.as_deref() {
+                Some(name) => mare_shared::layout::validate_widget_slot(name).map_err(mlua::Error::RuntimeError)?,
+                None => "above-editor",
+            };
+            if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                let node = encode_node_or_string_json(lua, v)?;
+                let params = proto::UiWidgetParams {
+                    session_id: Some(wid_sid.clone()),
+                    id: id.clone(),
+                    slot: slot.into(),
+                    order: order.unwrap_or(0),
+                    node,
+                };
+                host.shell.set_widget(&params);
+                let payload = serde_json::to_value(&params).unwrap_or(J::Null);
+                rpc.broadcast_component(&wid_sid, &host, Some(methods::UI_WIDGET), &format!("widget:{id}"), payload);
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    let st_sid = sid_owned.clone();
+    ui.set(
+        "set_status",
+        lua.create_function(
+            move |lua, (id, align, v, order, keep): (String, Option<String>, Value, Option<i64>, Option<bool>)| {
+                let align = match align.as_deref() {
+                    Some(name) => {
+                        mare_shared::layout::validate_status_align(name).map_err(mlua::Error::RuntimeError)?
+                    }
+                    None => "left",
+                };
+                if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                    let node = encode_node_or_string_json(lua, v)?;
+                    let params = proto::UiStatusParams {
+                        session_id: Some(st_sid.clone()),
+                        id,
+                        align: align.into(),
+                        order: order.unwrap_or(0),
+                        keep: keep.unwrap_or(false),
+                        node,
+                    };
+                    host.shell.set_status(&params);
+                    let payload = serde_json::to_value(&params).unwrap_or(J::Null);
+                    rpc.broadcast_component(&st_sid, &host, Some(methods::UI_STATUS), "status", payload);
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    let wk_sid = sid_owned.clone();
+    ui.set(
+        "working",
+        lua.create_function(move |_, (label, detail, opts): (Option<String>, Option<String>, Option<Table>)| {
+            let background = opts.and_then(|o| o.get::<Option<bool>>("background").ok().flatten()).unwrap_or(false);
+            if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                let snap = host.shell.set_working(label, detail, background);
+                let payload = snap
+                    .map(|s| serde_json::to_value(s).unwrap_or(J::Null))
+                    .unwrap_or_else(|| json!({ "label": J::Null, "detail": J::Null, "background": false }));
+                rpc.broadcast_takeover(&wk_sid, &host, "working", payload);
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    let ov_sid = sid_owned.clone();
+    ui.set(
+        "overlay",
+        lua.create_function(move |lua, (title, v, opts): (String, Value, Option<Table>)| {
+            if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                let node = encode_node_or_string_json(lua, v)?;
+                let open = node.is_some();
+                let context = opts.and_then(|o| o.get::<Option<String>>("context").ok().flatten());
+                let params = proto::UiOverlayParams { session_id: Some(ov_sid.clone()), title, node, open, context };
+                host.shell.set_overlay(&params);
+                let payload = serde_json::to_value(&params).unwrap_or(J::Null);
+                rpc.broadcast_component(&ov_sid, &host, Some(methods::UI_OVERLAY), "overlay", payload);
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let wh = Arc::downgrade(host);
+    ui.set(
+        "flag",
+        lua.create_function(move |_, (name, value): (String, bool)| {
+            if let Some(host) = wh.upgrade() {
+                host.shell.set_flag(&name, value);
+            }
+            Ok(())
+        })?,
+    )?;
+
+    // Contract bridge helpers (`_rpc_shell`) for `ui.update_editor`, `send_editor`, `set_external_editor`, `call_keymap`.
+    let rpc_shell = lua.create_table()?;
+    let wh = Arc::downgrade(host);
+    rpc_shell.set(
+        "editor_is_empty",
+        lua.create_function(move |_, ()| Ok(wh.upgrade().is_none_or(|h| h.shell.editor_is_empty())))?,
+    )?;
+    let wh = Arc::downgrade(host);
+    rpc_shell
+        .set("is_working", lua.create_function(move |_, ()| Ok(wh.upgrade().is_some_and(|h| h.shell.is_working())))?)?;
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    let ue_sid = sid_owned.clone();
+    rpc_shell.set(
+        "update_editor",
+        lua.create_function(move |lua, (text, opts): (String, Value)| {
+            let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) else {
+                return Ok(Value::Nil);
+            };
+            let opts_json = mare_shared::lua::strict_lua_to_json(lua, opts)?;
+            let res = super::ui_bridge::rpc_update_editor(&rpc, &host, &ue_sid, text, opts_json);
+            json_to_lua(lua, &res)
+        })?,
+    )?;
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    let se_sid = sid_owned.clone();
+    rpc_shell.set(
+        "send_editor",
+        lua.create_async_function(
+            move |lua, (text, mode, atts, allow_empty): (Option<String>, String, Value, Option<bool>)| {
+                let wr = wr.clone();
+                let wh = wh.clone();
+                let se_sid = se_sid.clone();
+                async move {
+                    let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) else {
+                        return Ok(Value::Nil);
+                    };
+                    let raw_atts = if matches!(atts, Value::Nil) {
+                        None
+                    } else {
+                        Some(mare_shared::lua::strict_lua_to_json(&lua, atts)?)
+                    };
+                    let res = super::ui_bridge::rpc_send_editor(
+                        &rpc,
+                        &host,
+                        &se_sid,
+                        text,
+                        mode,
+                        raw_atts,
+                        allow_empty.unwrap_or(false),
+                    )
+                    .await;
+                    json_to_lua(&lua, &res)
+                }
+            },
+        )?,
+    )?;
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    let ee_sid = sid_owned;
+    rpc_shell.set(
+        "set_external_editor",
+        lua.create_function(move |lua, (action, text): (String, Option<String>)| {
+            let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) else {
+                return Ok(Value::Nil);
+            };
+            let res = super::ui_bridge::rpc_set_external_editor(&rpc, &host, &ee_sid, &action, text);
+            json_to_lua(lua, &res)
+        })?,
+    )?;
+    ui.set("_rpc_shell", rpc_shell)?;
+
+    Ok(())
+}
+
+/// Forward interactive `mare.ui.*` responder callbacks to `conn` while connected.
 pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, _ctx_id: u64) -> mlua::Result<()> {
+    install_shell_mirror_on(&conn.rpc, session_id, host)?;
     if host.answerer.has_saved_ui(conn.id) {
         return Ok(());
     }
     let lua = host.lua();
     let ui: Table = lua.globals().get::<Table>("mare")?.get("ui")?;
-    let mut saved = Vec::with_capacity(17);
-    for k in [
-        "select",
-        "input",
-        "confirm",
-        "notify",
-        "connected",
-        "can_respond",
-        "editor",
-        "questions",
-        "print",
-        "set_editor",
-        "editor_hint",
-        "editor_config",
-        "set_widget",
-        "set_status",
-        "working",
-        "overlay",
-        "flag",
-    ] {
+    let mut saved = Vec::with_capacity(7);
+    for k in ["select", "input", "confirm", "connected", "can_respond", "editor", "questions"] {
         saved.push((k, ui.get::<Value>(k)?));
     }
     host.answerer.set_saved_ui(conn.id, ui.clone(), saved);
-    let sid_owned = session_id.to_string();
 
     let w = Rc::downgrade(conn);
     let wh = Arc::downgrade(host);
@@ -342,6 +629,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                 let _guard = SelectGuard { conn: &conn, host: &host, select_id: select_id.clone(), open: open.clone() };
 
                 let params = proto::UiSelectParams {
+                    session_id: Some(sid_cap.clone()),
                     select_id: select_id.clone(),
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
                     title_right,
@@ -414,6 +702,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
             async move {
                 let cancel = parse_cancel(&t)?;
                 let params = proto::UiInputParams {
+                    session_id: Some(sid_cap.clone()),
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
                     placeholder: t.get::<Option<String>>("placeholder")?.unwrap_or_default(),
                     default: t.get("default")?,
@@ -445,12 +734,15 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
             async move {
                 let cancel = parse_cancel(&t)?;
                 let params = proto::UiEditorParams {
+                    session_id: Some(sid_cap.clone()),
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
                     prefill: t.get::<Option<String>>("prefill")?.unwrap_or_default(),
                 };
                 if let (Some(c), Some(h)) = (w.upgrade(), wh.upgrade()) {
-                    let st = h.shell.set_callback_editor_active(Some(&sid_cap), true);
-                    c.rpc.broadcast_ui(&h, methods::UI_EDITOR_STATE, serde_json::to_value(st).unwrap_or(J::Null));
+                    match h.shell.set_callback_editor_active(Some(&sid_cap), true) {
+                        Ok(st) => c.rpc.broadcast_editor_state(&sid_cap, &h, &st),
+                        Err(msg) => return Ok((None, Some(msg.to_string()))),
+                    }
                 }
                 let res = rpc_text_prompt(
                     w.upgrade(),
@@ -462,9 +754,10 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     |v| serde_json::from_value::<proto::UiEditorResult>(v).ok().and_then(|r| r.text),
                 )
                 .await;
-                if let (Some(c), Some(h)) = (w.upgrade(), wh.upgrade()) {
-                    let st = h.shell.set_callback_editor_active(Some(&sid_cap), false);
-                    c.rpc.broadcast_ui(&h, methods::UI_EDITOR_STATE, serde_json::to_value(st).unwrap_or(J::Null));
+                if let (Some(c), Some(h)) = (w.upgrade(), wh.upgrade())
+                    && let Ok(st) = h.shell.set_callback_editor_active(Some(&sid_cap), false)
+                {
+                    c.rpc.broadcast_editor_state(&sid_cap, &h, &st);
                 }
                 Ok(res)
             }
@@ -514,7 +807,8 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     }
                 }
                 let cancel = parse_cancel(&t)?;
-                let params = proto::UiQuestionsParams { title: t.get("title")?, questions };
+                let params =
+                    proto::UiQuestionsParams { session_id: Some(sid_cap.clone()), title: t.get("title")?, questions };
                 let r = match call_ui(
                     Some(&conn),
                     Some(&host),
@@ -569,7 +863,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     }
                     _ => return Ok((Value::Boolean(false), None)),
                 };
-                let params = proto::UiConfirmParams { prompt, default };
+                let params = proto::UiConfirmParams { session_id: Some(sid_cap.clone()), prompt, default };
                 let v = match call_ui(
                     Some(&conn),
                     Some(&host),
@@ -586,224 +880,6 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                 let r: proto::UiConfirmResult = serde_json::from_value(v).unwrap_or_default();
                 Ok((Value::Boolean(r.confirmed), None))
             }
-        })?,
-    )?;
-
-    let w = Rc::downgrade(conn);
-    let wh = Arc::downgrade(host);
-    ui.set(
-        "print",
-        lua.create_function(move |lua, v: Value| {
-            // Validate & encode wire Node and emit projected `ui/print` without stderr fallback in `--rpc`.
-            if let (Some(_conn), Some(host)) = (w.upgrade(), wh.upgrade()) {
-                let wire = encode_node_or_string_json(lua, v.clone())?;
-                let text = mare_binding::ui::render_node_text(&host.ui, v, 80)?;
-                host.spawn_ui_print_node(&text, wire);
-            }
-            Ok(())
-        })?,
-    )?;
-
-    let w = Rc::downgrade(conn);
-    let wh = Arc::downgrade(host);
-    ui.set(
-        "notify",
-        lua.create_function(move |_, (text, level): (String, Option<String>)| {
-            if let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) {
-                conn.rpc.broadcast_ui(
-                    &host,
-                    methods::UI_NOTIFY,
-                    serde_json::to_value(proto::UiNotifyParams { text, level }).unwrap_or(J::Null),
-                );
-            }
-            Ok(())
-        })?,
-    )?;
-
-    let w = Rc::downgrade(conn);
-    let wh = Arc::downgrade(host);
-    let se_sid = sid_owned.clone();
-    ui.set(
-        "set_editor",
-        lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
-            if let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) {
-                let (keep_draft, prepend) = match &opts {
-                    Some(o) => (
-                        o.get::<Option<bool>>("keep_draft")?.unwrap_or(false),
-                        o.get::<Option<bool>>("prepend")?.unwrap_or(false),
-                    ),
-                    None => (false, false),
-                };
-                let markers: Vec<String> = opts
-                    .as_ref()
-                    .and_then(|o| o.get::<Option<Table>>("image_markers").ok().flatten())
-                    .map(|t| t.sequence_values::<String>().collect::<mlua::Result<_>>())
-                    .transpose()?
-                    .unwrap_or_default();
-                super::ui_bridge::validate_editor_attachments(Some(&markers), None)
-                    .map_err(|e| mlua::Error::runtime(e.message()))?;
-                let (_changed, state) =
-                    host.shell.apply_set_editor(Some(&se_sid), &text, keep_draft, prepend, markers, Vec::new());
-                conn.rpc.broadcast_ui(
-                    &host,
-                    methods::UI_SET_EDITOR,
-                    serde_json::to_value(proto::UiSetEditorParams { text, keep_draft, prepend }).unwrap_or(J::Null),
-                );
-                let state_json = serde_json::to_value(&state).unwrap_or(J::Null);
-                conn.rpc.broadcast_ui(&host, methods::UI_EDITOR_STATE, state_json.clone());
-                conn.rpc.broadcast_takeover(&se_sid, &host, "editor", state_json);
-            }
-            Ok(())
-        })?,
-    )?;
-
-    let w = Rc::downgrade(conn);
-    let wh = Arc::downgrade(host);
-    ui.set(
-        "editor_hint",
-        lua.create_function(move |_, text: String| {
-            if let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) {
-                host.shell.set_editor_hint(&text);
-                conn.rpc.broadcast_ui(
-                    &host,
-                    methods::UI_EDITOR_HINT,
-                    serde_json::to_value(proto::UiEditorHintParams { text }).unwrap_or(J::Null),
-                );
-            }
-            Ok(())
-        })?,
-    )?;
-
-    let w = Rc::downgrade(conn);
-    let wh = Arc::downgrade(host);
-    ui.set(
-        "editor_config",
-        lua.create_function(move |_, t: Table| {
-            if let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) {
-                let params = proto::UiEditorConfigParams {
-                    prompt: t.get("prompt")?,
-                    placeholder: t.get("placeholder")?,
-                    busy_placeholder: t.get("busy_placeholder")?,
-                    border: t.get("border")?,
-                };
-                host.shell.set_editor_config(&params);
-                conn.rpc.broadcast_ui(
-                    &host,
-                    methods::UI_EDITOR_CONFIG,
-                    serde_json::to_value(params).unwrap_or(J::Null),
-                );
-            }
-            Ok(())
-        })?,
-    )?;
-
-    let w = Rc::downgrade(conn);
-    let wh = Arc::downgrade(host);
-    let wid_sid = sid_owned.clone();
-    ui.set(
-        "set_widget",
-        lua.create_function(move |lua, (id, slot, v, order): (String, Option<String>, Value, Option<i64>)| {
-            let slot = match slot.as_deref() {
-                Some(name) => mare_shared::layout::validate_widget_slot(name).map_err(mlua::Error::RuntimeError)?,
-                None => "above-editor",
-            };
-            if let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) {
-                let node = encode_node_or_string_json(lua, v)?;
-                let params = proto::UiWidgetParams {
-                    session_id: Some(wid_sid.clone()),
-                    id: id.clone(),
-                    slot: slot.into(),
-                    order: order.unwrap_or(0),
-                    node,
-                };
-                host.shell.set_widget(&params);
-                let payload = serde_json::to_value(&params).unwrap_or(J::Null);
-                conn.rpc.broadcast_ui(&host, methods::UI_WIDGET, payload.clone());
-                conn.rpc.broadcast_takeover(&wid_sid, &host, &format!("widget:{id}"), payload);
-            }
-            Ok(())
-        })?,
-    )?;
-
-    let w = Rc::downgrade(conn);
-    let wh = Arc::downgrade(host);
-    let st_sid = sid_owned.clone();
-    ui.set(
-        "set_status",
-        lua.create_function(
-            move |lua, (id, align, v, order, keep): (String, Option<String>, Value, Option<i64>, Option<bool>)| {
-                let align = match align.as_deref() {
-                    Some(name) => {
-                        mare_shared::layout::validate_status_align(name).map_err(mlua::Error::RuntimeError)?
-                    }
-                    None => "left",
-                };
-                if let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) {
-                    let node = encode_node_or_string_json(lua, v)?;
-                    let params = proto::UiStatusParams {
-                        session_id: Some(st_sid.clone()),
-                        id,
-                        align: align.into(),
-                        order: order.unwrap_or(0),
-                        keep: keep.unwrap_or(false),
-                        node,
-                    };
-                    host.shell.set_status(&params);
-                    let payload = serde_json::to_value(&params).unwrap_or(J::Null);
-                    conn.rpc.broadcast_ui(&host, methods::UI_STATUS, payload.clone());
-                    conn.rpc.broadcast_takeover(&st_sid, &host, "status", payload);
-                }
-                Ok(())
-            },
-        )?,
-    )?;
-
-    let w = Rc::downgrade(conn);
-    let wh = Arc::downgrade(host);
-    let wk_sid = sid_owned.clone();
-    ui.set(
-        "working",
-        lua.create_function(move |_, (label, detail, opts): (Option<String>, Option<String>, Option<Table>)| {
-            let background = opts.and_then(|o| o.get::<Option<bool>>("background").ok().flatten()).unwrap_or(false);
-            if let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) {
-                let snap = host.shell.set_working(label, detail, background);
-                let payload = snap
-                    .map(|s| serde_json::to_value(s).unwrap_or(J::Null))
-                    .unwrap_or_else(|| json!({ "label": J::Null, "detail": J::Null, "background": false }));
-                conn.rpc.broadcast_takeover(&wk_sid, &host, "working", payload);
-            }
-            Ok(())
-        })?,
-    )?;
-
-    let w = Rc::downgrade(conn);
-    let wh = Arc::downgrade(host);
-    let ov_sid = sid_owned;
-    ui.set(
-        "overlay",
-        lua.create_function(move |lua, (title, v, opts): (String, Value, Option<Table>)| {
-            if let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) {
-                let node = encode_node_or_string_json(lua, v)?;
-                let open = node.is_some();
-                let context = opts.and_then(|o| o.get::<Option<String>>("context").ok().flatten());
-                let params = proto::UiOverlayParams { session_id: Some(ov_sid.clone()), title, node, open, context };
-                host.shell.set_overlay(&params);
-                let payload = serde_json::to_value(&params).unwrap_or(J::Null);
-                conn.rpc.broadcast_ui(&host, methods::UI_OVERLAY, payload.clone());
-                conn.rpc.broadcast_takeover(&ov_sid, &host, "overlay", payload);
-            }
-            Ok(())
-        })?,
-    )?;
-
-    let wh = Arc::downgrade(host);
-    ui.set(
-        "flag",
-        lua.create_function(move |_, (name, value): (String, bool)| {
-            if let Some(host) = wh.upgrade() {
-                host.shell.set_flag(&name, value);
-            }
-            Ok(())
         })?,
     )?;
 
