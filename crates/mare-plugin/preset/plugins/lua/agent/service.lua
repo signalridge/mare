@@ -488,9 +488,9 @@ local function agent_abort(s, _, _, opts)
 		compact
 		and require("mare_lib").callable(compact.busy)
 		and compact:busy()
-		and require("mare_lib").callable(compact.abort)
+		and require("mare_lib").callable(compact.cancel)
 	then
-		pcall(compact.abort, compact)
+		pcall(compact.cancel, compact)
 	end
 	if opts and opts.keep_inbox then
 		return {}

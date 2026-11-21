@@ -129,7 +129,7 @@ return {
 | `agent` | `agent` | エージェントループを実行します: `prompt`、`steer`、`follow_up`、`abort`、`busy`、`messages`。 |
 | `llm` | `llm` | プロバイダーのレジストリ、モデルカタログ、パラメーター: `current`、`set_model`、`resolve`、`recent`、`cycle_param`。 |
 | `session` | `session` | ディスク上のセッションツリー: `info`、`new`、`load`、`fork`、`list`、`entries`、`record`、`records`。 |
-| `context` | `context` | システムプロンプトの組み立て: `section`、`remove`、`variable`、`system_prompt`、`skills`、`templates`。 |
+| `context` | `context` | システムプロンプトの組み立て: `section`、`suppress`、`variable`、`system_prompt`、`skills`、`templates`。 |
 | `compact` | `compact` | 段階的なコンテキストのコンパクション: `run`、`register_stage`、`measure`、`threshold`。 |
 | `tools` | `tools` | ツールのレジストリと、保護された唯一の実行経路: `register`、`shadow`、`command`、`get`、`list`、`execute`、`disable`、`enable`。 |
 | `permissions` | `permissions` | サンドボックスと承認のプリセット: `preset`、`request`、`grants`。 |

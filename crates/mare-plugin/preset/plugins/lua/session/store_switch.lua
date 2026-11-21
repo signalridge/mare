@@ -156,10 +156,10 @@ local function drain_side(st, wait_turn, expected_owner)
 		llm:cancel_side_requests(owner)
 	end
 	if compact and require("mare_lib").callable(compact.busy) and compact:busy() then
-		if not require("mare_lib").callable(compact.abort) then
+		if not require("mare_lib").callable(compact.cancel) then
 			return nil, "Cannot switch sessions: compaction cannot be cancelled"
 		end
-		compact:abort()
+		compact:cancel()
 	end
 	local function pending()
 		return (wait_turn and wait_turn()) or requests_pending(st, owner)

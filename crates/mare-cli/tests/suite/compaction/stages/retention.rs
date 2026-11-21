@@ -29,7 +29,7 @@ async fn failed_cancelled_or_concurrent_compactions_replace_nothing() {
         let (ok, concurrent, n): (bool, String, i64) = eval(
             &h,
             r#"local second
-               local t = mare.task.spawn(function() mare.task.sleep(20) local _, e = pcall(K.run, K) second = e K:abort() end)
+               local t = mare.task.spawn(function() mare.task.sleep(20) local _, e = pcall(K.run, K) second = e K:cancel() end)
                local ok = pcall(K.run, K)
                t:wait()
                return ok == true, tostring(second), #A:messages()"#,

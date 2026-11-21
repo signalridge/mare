@@ -156,9 +156,9 @@ return function(D)
 		end, "context runtime suppression")
 	end
 
-	--- remove(caller, name): hide a section in every layer until the release is called or `caller`
+	--- suppress(caller, name): hide a section in every layer until the release is called or `caller`
 	--- is disposed — sections registered later under that name stay hidden too
-	function R.remove(caller, name)
+	function R.suppress(caller, name)
 		name = LEGACY[name] or name
 		removed[name] = (removed[name] or 0) + 1
 		invalidate()

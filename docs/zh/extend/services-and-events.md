@@ -129,7 +129,7 @@ return {
 | `agent` | `agent` | 运行智能体循环：`prompt`、`steer`、`follow_up`、`abort`、`busy`、`messages`。 |
 | `llm` | `llm` | provider 注册表、模型目录和参数：`current`、`set_model`、`resolve`、`recent`、`cycle_param`。 |
 | `session` | `session` | 磁盘上的会话树：`info`、`new`、`load`、`fork`、`list`、`entries`、`record`、`records`。 |
-| `context` | `context` | 系统提示词组装：`section`、`remove`、`variable`、`system_prompt`、`skills`、`templates`。 |
+| `context` | `context` | 系统提示词组装：`section`、`suppress`、`variable`、`system_prompt`、`skills`、`templates`。 |
 | `compact` | `compact` | 分阶段的上下文压缩：`run`、`register_stage`、`measure`、`threshold`。 |
 | `tools` | `tools` | 工具注册表和唯一受保护的执行路径：`register`、`shadow`、`command`、`get`、`list`、`execute`、`disable`、`enable`。 |
 | `permissions` | `permissions` | 沙箱和审批预设：`preset`、`request`、`grants`。 |

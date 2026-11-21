@@ -2155,7 +2155,7 @@ fn peer_compact_run_requires_grant_and_respects_lua_only_methods() {
     assert!(res.get("error").is_none(), "granted peer compact.run should succeed: {res}");
     assert_eq!(res["result"]["status"], "nothing_to_compact", "{res}");
 
-    for lua_only in ["compact.measure", "compact.threshold", "compact.abort"] {
+    for lua_only in ["compact.measure", "compact.threshold", "compact.cancel"] {
         let resp = peer.call(lua_only, json!({}), |_| json!(null));
         assert_eq!(err_code(&resp), METHOD_NOT_FOUND, "Lua-only {lua_only} must not be RPC-callable: {resp}");
     }

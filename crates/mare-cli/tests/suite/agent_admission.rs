@@ -1091,7 +1091,7 @@ async fn cancel_during_compact_before_hook_skips_pruning_and_stages() {
             STAGES_RAN = 0
             ENDS = {}
             C.cordis:on("compact/before", function()
-                K:abort()
+                K:cancel()
             end)
             C.cordis:on("compact/stage", function()
                 STAGES_RAN = STAGES_RAN + 1

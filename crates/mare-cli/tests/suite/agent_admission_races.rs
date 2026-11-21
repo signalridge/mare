@@ -166,7 +166,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
                    function Compact:constructor(c) Compact.super.constructor(self, c, "compact") end
                    function Compact:busy() return mare.g.fake_busy == true end
                    function Compact:run() return { status = "compacted", tokens_before = 0, tokens_after = 0 } end
-                   function Compact:abort() end
+                   function Compact:cancel() end
                    function Compact:register_stage() end
                    function Compact:measure() return 0 end
                    ctx:plugin(Compact)

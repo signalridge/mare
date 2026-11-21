@@ -221,7 +221,7 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 	ctx:inject({ "ui" }, function(sub)
 		sub.ui:handler("interrupt", "compact", { order = 20 }, function()
 			if S.token and not S.token:is_cancelled() then
-				compact.abort(compact, ctx)
+				compact.cancel(compact, ctx)
 				return true
 			end
 			return false

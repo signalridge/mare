@@ -129,7 +129,7 @@ To change behaviour without replacing a service, prefer an event listener, or ch
 | `agent` | `agent` | Runs the agent loop: `prompt`, `steer`, `follow_up`, `abort`, `busy`, `messages`. |
 | `llm` | `llm` | Provider registry, model catalog and parameters: `current`, `set_model`, `resolve`, `recent`, `cycle_param`. |
 | `session` | `session` | The session tree on disk: `info`, `new`, `load`, `fork`, `list`, `entries`, `record`, `records`. |
-| `context` | `context` | System prompt assembly: `section`, `remove`, `variable`, `system_prompt`, `skills`, `templates`. |
+| `context` | `context` | System prompt assembly: `section`, `suppress`, `variable`, `system_prompt`, `skills`, `templates`. |
 | `compact` | `compact` | Staged context compaction: `run`, `register_stage`, `measure`, `threshold`. |
 | `tools` | `tools` | The tool registry and the one guarded execution path: `register`, `shadow`, `command`, `get`, `list`, `execute`, `disable`, `enable`. |
 | `permissions` | `permissions` | Sandbox and approval presets: `preset`, `request`, `grants`. |

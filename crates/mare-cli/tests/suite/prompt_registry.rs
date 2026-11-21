@@ -125,11 +125,11 @@ async fn complete_sections_are_deterministic() {
         let (ok, err) = try_prompt(&h, r#"CX:section({ name = "whole2", text = "OR THIS", complete = true })"#).await;
         assert!(!ok && err.contains(r#"two complete prompt sections are active: "whole" and "whole2""#), "{err}");
         // reverse: an inactive (`when` false or empty) complete section doesn't count
-        let (ok, text) = try_prompt(&h, r#"CX:remove("whole2")"#).await;
+        let (ok, text) = try_prompt(&h, r#"CX:suppress("whole2")"#).await;
         assert!(ok && text == "ONLY THIS", "{text}");
         let (ok, text) = try_prompt(
             &h,
-            r#"CX:remove("whole")
+            r#"CX:suppress("whole")
                CX:section({ name = "off", text = "OFF", complete = true, when = function() return false end })
                CX:section({ name = "empty", text = "", complete = true })"#,
         )

@@ -169,8 +169,8 @@ function M.create(ctx, cfg, S, metrics)
 		return ok and (st.offloaded or 1) or 0, (not ok) and err or nil
 	end
 
-	--- abort(): cancel a running compaction
-	function compact.abort(_, _)
+	--- cancel(): cancel a running compaction
+	function compact.cancel(_, _)
 		if S.token then
 			S.token:cancel()
 		end

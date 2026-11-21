@@ -1122,6 +1122,22 @@ fn jobs_contract_declares_derived_rpc_and_access_levels() {
 }
 
 #[test]
+fn compact_contract_exposes_cancel_without_abort() {
+    let all = contracts();
+    let methods = &all["compact"].methods;
+    assert!(methods.contains_key("cancel"));
+    assert!(!methods.contains_key("abort"));
+}
+
+#[test]
+fn context_contract_exposes_suppress_without_remove() {
+    let all = contracts();
+    let methods = &all["context"].methods;
+    assert!(methods.contains_key("suppress"));
+    assert!(!methods.contains_key("remove"));
+}
+
+#[test]
 fn status_contract_is_full_and_derived() {
     let all = contracts();
     let status = all.get("status").expect("status contract missing");
@@ -1564,6 +1580,7 @@ fn contract_vocabulary_and_shape_invariants() {
 
     const BANNED_BOOL_RESULT_PROPS: &[&str] = &["ok", "cancelled", "killed", "delivered", "removed", "stopped"];
     const WORK_STATUS_VOCAB: &[&str] = &["running", "completed", "failed", "cancelled", "interrupted"];
+    const COMPACT_RUN_RESULTS: &[&str] = &["compacted", "nothing_to_compact", "unchanged", "summarized"];
     const BANNED_METHOD_NAMES: &[&str] = &[
         "spawn",
         "open",
@@ -1605,6 +1622,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "subscribe",
         "render",
         "reset",
+        "run",
         "status",
         "catalog",
         "background",
@@ -1660,7 +1678,6 @@ fn contract_vocabulary_and_shape_invariants() {
         "agent.abort_turn",
         "agent.halt",
         "agent.queue_remove",
-        "commands.run",
         "session.add_record",
         "session.fork",
         "session.open_transcript",
@@ -1782,13 +1799,14 @@ fn contract_vocabulary_and_shape_invariants() {
             }
             const ACCEPTED_DELIVERY_STATUS: &[&str] = &["appended", "queued", "deferred", "triggered"];
             let mut bad_status = false;
-            for root in [&spec.params, &spec.result] {
+            let result_statuses = if fq == "compact.run" { COMPACT_RUN_RESULTS } else { WORK_STATUS_VOCAB };
+            for (root, allowed) in [(&spec.params, WORK_STATUS_VOCAB), (&spec.result, result_statuses)] {
                 walk_schema_properties(root, &mut |prop, prop_schema| {
                     if prop == "status"
                         && let Some(vals) = prop_schema.get("enum").and_then(Value::as_array)
                         && vals.iter().any(|v| {
                             !v.as_str().is_some_and(|s| {
-                                WORK_STATUS_VOCAB.contains(&s)
+                                allowed.contains(&s)
                                     || (fq == "message.append" && ACCEPTED_DELIVERY_STATUS.contains(&s))
                             })
                         })

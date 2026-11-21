@@ -611,7 +611,7 @@ async fn cancellation_after_summary_persistence_finishes_the_admitted_model_swit
             local append = S.append_compaction
             S.append_compaction = function(...)
                 local result = table.pack(append(...))
-                if result[1] then K:abort() end
+                if result[1] then K:cancel() end
                 return table.unpack(result, 1, result.n)
             end
             L:set_model("faux/echo2")

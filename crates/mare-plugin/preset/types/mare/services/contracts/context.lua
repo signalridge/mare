@@ -22,7 +22,7 @@ return {
 				order = { "..." },
 				registration = true,
 			},
-			remove = {
+			suppress = {
 				doc = "Hide a section by name in every scope until released; sections registered under that name later stay hidden too.",
 				params = object({ name = string }, { "name" }),
 				order = { "name" },
@@ -37,32 +37,26 @@ return {
 			},
 			system_prompt = {
 				doc = "The assembled prompt (cached per model and agent); raises when it can't be built.",
-				access = "peer",
 			},
 			preview = {
 				doc = "Preview the assembled prompt with candidate sections and section diagnostics without modifying the registry.",
-				access = "peer",
 			},
 			replaced = {
 				doc = "Whether SYSTEM.md or the `system` option replaces the whole default prompt, else nil.",
-				access = "peer",
 			},
-			files = { doc = "The context files read into the prompt: {path, content}.", access = "peer" },
-			skills = { doc = "The skills offered to the model: {name, description, path}.", access = "peer" },
+			files = { doc = "The context files read into the prompt: {path, content}." },
+			skills = { doc = "The skills offered to the model: {name, description, path}." },
 			skill_problems = {
 				doc = "What the last skill scan warned about or skipped: {path, message, skipped?}.",
-				access = "peer",
 			},
-			report = { doc = "Per-source /context report table.", access = "peer" },
+			report = { doc = "Per-source /context report table." },
 			templates = {
 				doc = "Prompt templates, each registered as /name unless a command with that name exists.",
-				access = "peer",
 			},
 			expand_template = {
 				doc = "Fill a template body with shell-style split arguments ($1, $@, ${1:-default}...).",
-				access = "peer",
 			},
-			invalidate = { doc = "Drop the cached prompt; the next request assembles it again.", access = "peer" },
+			invalidate = { doc = "Drop the cached prompt; the next request assembles it again." },
 		},
 	},
 }

@@ -123,7 +123,7 @@ Defined in `types/mare/services/compact.gen.lua`, `types/mare/services/session.l
 | `ctx.compact:register_stage(name, fn, opts)` | Add a stage or replace a built-in one (removed when the calling plugin is disposed). The order comes from the `stages` option. `fn(state) -> changed, reason`; `opts.summary`: counts as a summary stage (manual / overflow runs stop after it); set `state.stop = reason` to end the run. |
 | `ctx.compact:measure()` | Current usage: the larger of the local estimate and the provider-reported usage while that still belongs to the current context version. |
 | `ctx.compact:threshold(model)` | Optional extension. Tokens at which auto compaction triggers for `model` (default: the current model); nil when `auto` is off or the model's budgets are invalid. |
-| `ctx.compact:abort()` |  |
+| `ctx.compact:cancel()` |  |
 | `ctx.compact:busy()` | Optional extension: whether compaction or a branch summary is still running. |
 | `ctx.compact:offload_images(opts)` | Optional extension. The offload stage on its own, for a provider's `image_limit` error (SPEC §5.5.1): images older than the most recent `opts.keep` (default `offload_keep_images`; 0 = every image) become attachment files, persisted like the stage. Returns how many were offloaded (0 = none left). |
 
@@ -133,8 +133,8 @@ Defined in `types/mare/services/context.gen.lua`, `types/mare/services/session.l
 
 | | |
 |---|---|
-| `ctx.context:remove(name)` | Hide a section by name in every scope until released; sections registered under that name later stay hidden too. |
 | `ctx.context:section(def)` | Register a prompt section (`name`, `order`, `text`, `when`, `scope`, ...); released with the caller or returned disposer. |
+| `ctx.context:suppress(name)` | Hide a section by name in every scope until released; sections registered under that name later stay hidden too. |
 | `ctx.context:suppress_runtime(opts)` | Hide non-required runtime sections (`runtime = true`, not `required = true`) in the matching layer until released. |
 | `ctx.context:variable(name, fn)` | Register a `{{name}}` for interpolated sections (name: ^[a-z][a-z0-9_]*$) until released. |
 | `ctx.context:preview(model, agent, opts)` | The prompt the live registry would build with the candidate `opts.sections` (without the caller's own sections when `opts.replace`, without the runtime sections when `opts.suppress_runtime`), through the `context/system` post-hook, and each section's place in it. Publishes nothing; a candidate that can't be built (an unknown `{{var}}`, two complete sections) raises here instead of at the next prompt. |

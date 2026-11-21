@@ -198,7 +198,7 @@ function CompactService:measure() end
 ---@param model? mare.Model
 ---@return integer|nil
 function CompactService:threshold(model) end
-function CompactService:abort() end
+function CompactService:cancel() end
 --- Optional extension: whether compaction or a branch summary is still running.
 ---@return boolean
 function CompactService:busy() end

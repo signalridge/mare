@@ -48,18 +48,15 @@ return {
 			measure = {
 				doc = "Current usage: the larger of the local estimate and provider-reported usage "
 					.. "(or a per-source breakdown table when `{ by_source = true }`).",
-				access = "peer",
 			},
-			abort = { doc = "Stop a running compaction.", access = "peer" },
+			cancel = { doc = "Stop a running compaction." },
 			threshold = {
 				doc = "Tokens at which auto compaction triggers for a model (default: current); nil when `auto` is off or budgets are invalid.",
 				optional = true,
-				access = "peer",
 			},
 			busy = {
 				doc = "Whether compaction or a branch summary is currently running.",
 				optional = true,
-				access = "peer",
 			},
 			offload_images = {
 				doc = "The offload stage on its own, for a provider's image_limit error (SPEC §5.5.1).",

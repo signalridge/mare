@@ -610,7 +610,7 @@ async fn cfg_root_lua_skips_rejected_mare_symlink_even_with_sibling_mcp() {
     .await
 }
 
-/// API6 `context` contract: registering methods (`section`, `suppress_runtime`, `remove`,
+/// API6 `context` contract: registering methods (`section`, `suppress_runtime`, `suppress`,
 /// `variable`) return idempotent disposers and the full contract omits no live methods.
 #[tokio::test]
 async fn context_contract_registration_methods_return_idempotent_disposers() {
@@ -627,8 +627,8 @@ async fn context_contract_registration_methods_return_idempotent_disposers() {
             local rel_sec = X:section({ name = "dyn_sec", text = "TAG={{custom_tag}}" })
             assert(require("mare_lib").callable(rel_var), "context.variable must return a disposer")
             assert(X:system_prompt(m):find("TAG=V1", 1, true) ~= nil)
-            local rel_rem = X:remove("dyn_sec")
-            assert(require("mare_lib").callable(rel_rem), "context.remove must return a disposer")
+            local rel_rem = X:suppress("dyn_sec")
+            assert(require("mare_lib").callable(rel_rem), "context.suppress must return a disposer")
             assert(X:system_prompt(m):find("TAG=V1", 1, true) == nil)
             rel_rem()
             rel_rem()

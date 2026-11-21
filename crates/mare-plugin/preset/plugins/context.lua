@@ -173,10 +173,10 @@ return {
 		function context.suppress_runtime(_, caller, opts)
 			return registry.suppress_runtime(caller, opts)
 		end
-		--- remove(name): hide a section in every layer until the caller is disposed — sections
+		--- suppress(name): hide a section in every layer until the caller is disposed — sections
 		--- registered later under that name stay hidden too.
-		function context.remove(_, caller, name)
-			return registry.remove(caller, name)
+		function context.suppress(_, caller, name)
+			return registry.suppress(caller, name)
 		end
 		--- variable(name, fn(info) -> value?): a `{{name}}` for interpolated sections
 		function context.variable(_, caller, name, fn)

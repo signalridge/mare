@@ -882,6 +882,16 @@ mod tests {
     }
 
     #[test]
+    fn compact_contract_has_one_run_entry() {
+        let lua = super::new_lua().unwrap();
+        let contracts: mlua::Table = lua.load(super::service_contracts_lua().as_ref()).eval().unwrap();
+        let compact: mlua::Table = contracts.get("compact").unwrap();
+        let methods: mlua::Table = compact.get("methods").unwrap();
+        assert!(methods.get::<Option<mlua::Table>>("run").unwrap().is_some());
+        assert!(methods.get::<Option<mlua::Table>>("run_internal").unwrap().is_none());
+    }
+
+    #[test]
     fn proc_contract_and_plugin_are_registered() {
         let lua = super::new_lua().unwrap();
         let contracts: mlua::Table = lua.load(super::service_contracts_lua().as_ref()).eval().unwrap();
