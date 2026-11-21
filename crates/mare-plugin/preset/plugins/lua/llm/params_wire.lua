@@ -194,4 +194,75 @@ return function(P, D)
 		end
 		return applied
 	end
+
+	--- Retain declarative removals and lower bounds, which a sparse overlay cannot express.
+	function P.overlay_operations(applied, body)
+		local final = {}
+		local seed_written = false
+		for _, entry in ipairs(applied) do
+			for _, write in ipairs(entry.writes or {}) do
+				if write.path == "max_tokens" then
+					seed_written = not write.removed and write.at_least == nil
+				end
+				if write.removed or write.at_least ~= nil then
+					final[write.path] = write
+				else
+					final[write.path] = nil
+				end
+			end
+		end
+		local paths = {}
+		for path, write in pairs(final) do
+			-- A later function mapping may have restored a declaratively removed field.
+			if not write.removed or get_path(body, path) == nil then
+				paths[#paths + 1] = path
+			end
+		end
+		table.sort(paths)
+		local out = mare.json.array()
+		for _, path in ipairs(paths) do
+			local write = final[path]
+			out[#out + 1] = { path = path, removed = write.removed, at_least = write.at_least }
+		end
+		return out, seed_written
+	end
+
+	local function merge(into, from)
+		for key, value in pairs(from or {}) do
+			if type(value) == "table" and not mare.json.is_array(value) then
+				if type(into[key]) ~= "table" or mare.json.is_array(into[key]) then
+					into[key] = {}
+				end
+				merge(into[key], value)
+			else
+				into[key] = value
+			end
+		end
+	end
+
+	function P.merge_overlay(wire, overlay)
+		wire.body, wire.headers = wire.body or {}, wire.headers or {}
+		local before = {}
+		for _, op in ipairs(overlay.operations or {}) do
+			if op.at_least ~= nil then
+				before[op.path] = get_path(wire.body, op.path)
+			end
+		end
+		merge(wire.body, overlay.body)
+		merge(wire.headers, overlay.headers)
+		for _, op in ipairs(overlay.operations or {}) do
+			if op.removed then
+				set_path(wire.body, op.path, nil)
+			else
+				local previous, current = before[op.path], get_path(wire.body, op.path)
+				local value = type(current) == "number" and math.max(current, op.at_least) or op.at_least
+				if type(previous) == "number" then
+					value = math.max(value, previous)
+				end
+				if value ~= current then
+					set_path(wire.body, op.path, value)
+				end
+			end
+		end
+	end
 end

@@ -20,6 +20,9 @@ function M.create(ctx, cfg, S)
 	--- declarations (Codex history.rs estimate_token_count adds the base instructions). Tool
 	--- declarations can change in place, so count the actual definitions on every measurement.
 	function m.overhead(model)
+		if S.prepared and (not model or model.ref == S.prepared.model.ref) then
+			return S.prepared.overhead
+		end
 		if not model then
 			model = ctx.llm:current()
 		end
@@ -56,14 +59,42 @@ function M.create(ctx, cfg, S)
 	function m.measure(msgs)
 		local ag = ctx.agent --[[@as mare.AgentSpi]]
 		local used = estimate(msgs or (S.transaction and S.transaction.messages) or ag:messages()) + m.overhead()
-		if not S.transaction and S.svc.usage and S.usage_version == S.version then
+		if
+			not S.transaction
+			and S.svc.usage
+			and S.usage_version == S.version
+			and (not S.prepared or S.usage_model == S.prepared.model.ref)
+		then
 			used = math.max(used, S.svc.usage:context_tokens() or 0)
 		end
 		return used
 	end
 
+	--- The exact request-side cost outside the persisted history, including hook additions.
+	function m.request_overhead(req, start, count)
+		assert(type(req.system or "") == "string", "compaction: request system must be text")
+		mare.json.encode_strict(req.messages)
+		mare.json.encode_strict(req.tools or {})
+		if req.output_schema ~= nil then
+			mare.json.encode_strict(req.output_schema)
+		end
+		local total = tokens(req.system or "") + tokens(req.tools or {})
+		if req.output_schema ~= nil then
+			total = total + tokens(req.output_schema)
+		end
+		for i, message in ipairs(req.messages) do
+			if not start or i < start or i >= start + count then
+				total = total + msg_tokens(message)
+			end
+		end
+		return total
+	end
+
 	function m.changed(new, prepared_overhead, notify)
 		S.version = S.version + 1 -- older usage is void until a request reports on this context
+		if S.prepared then
+			S.prepared.history = mare_lib.copy_deep(new)
+		end
 		if S.svc.usage then
 			S.svc.usage:set_context(estimate(new) + (prepared_overhead or m.overhead()), { notify = notify ~= false })
 		end
@@ -85,13 +116,90 @@ function M.create(ctx, cfg, S)
 
 	--- budgets(model) -> {limit, window, reserved, message, pressure} | nil, configuration error
 	--- (dsh compaction-basic config.ts:172-190)
-	function m.budgets(model)
+	local function number(value, label, minimum, maximum, integer)
+		if
+			type(value) ~= "number"
+			or value ~= value
+			or value == math.huge
+			or value == -math.huge
+			or value < minimum
+			or (maximum and value > maximum)
+			or (integer and value % 1 ~= 0)
+		then
+			return nil, "compaction: invalid " .. label
+		end
+		return value
+	end
+
+	local function thresholds(values, label)
+		for _, spec in ipairs({
+			{ "ratio", 0, 1, false },
+			{ "percent", 0, 100, false },
+			{ "tokens", 1, nil, true },
+			{ "headroom_tokens", 0, nil, true },
+		}) do
+			local key = spec[1]
+			local value = values[key]
+			if value ~= nil then
+				local valid, err = number(value, label .. key, spec[2], spec[3], spec[4])
+				if not valid or ((key == "ratio" or key == "percent") and value == 0) then
+					return nil, err or ("compaction: invalid " .. label .. key)
+				end
+			end
+		end
+		return true
+	end
+
+	function m.validate_config()
+		local ok, err = thresholds({
+			ratio = cfg.threshold_ratio,
+			percent = cfg.threshold_percent,
+			tokens = cfg.threshold_tokens,
+			headroom_tokens = cfg.headroom_tokens,
+		}, "compact.")
+		if not ok then
+			return nil, err
+		end
+		for ref, per in pairs(cfg.model_thresholds or {}) do
+			if type(per) ~= "table" then
+				return nil, "compaction: invalid model threshold for " .. tostring(ref)
+			end
+			ok, err = thresholds(per, "compact.model_thresholds." .. tostring(ref) .. ".")
+			if not ok then
+				return nil, err
+			end
+		end
+		return true
+	end
+
+	function m.budgets(model, request_max_tokens)
+		if not model and S.prepared and request_max_tokens == nil then
+			return S.prepared.budget
+		end
+		local valid, config_error = m.validate_config()
+		if not valid then
+			return nil, config_error
+		end
 		model = model or S.target_model or ctx.llm:current()
-		local window = model and model.context_window or 128000
+		local window = model and model.context_window
+		if window == nil then
+			window = 128000
+		end
 		local name = model and (model.ref or model.id) or "the model"
 		local per = model and cfg.model_thresholds and cfg.model_thresholds[model.ref or ""] or {}
 		local headroom = per.headroom_tokens or cfg.headroom_tokens
-		local reserved = model and model.max_output and math.min(model.max_output, 32000) or 0
+		local reserved = request_max_tokens
+		if reserved == nil then
+			reserved = model and model.max_output
+		end
+		if reserved == nil then
+			reserved = 16384
+		end
+		local _, window_error = number(window, tostring(name) .. " context_window", 1, nil, true)
+		local _, reserved_error = number(reserved, tostring(name) .. " max_output/max_tokens", 1, nil, true)
+		if window_error or reserved_error then
+			return nil, window_error or reserved_error
+		end
 		local message = window - reserved
 		if message <= 0 then
 			return nil,
@@ -120,7 +228,7 @@ function M.create(ctx, cfg, S)
 			limit = math.floor(math.min(window * (per.ratio or cfg.threshold_ratio), pressure))
 		end
 		return {
-			limit = limit,
+			limit = math.min(limit, pressure),
 			window = window,
 			reserved = reserved,
 			message = message,
@@ -130,6 +238,9 @@ function M.create(ctx, cfg, S)
 	end
 
 	function m.threshold(model)
+		if S.prepared and (not model or model.ref == S.prepared.model.ref) then
+			return S.prepared.budget.limit
+		end
 		if S.target_model and (not model or model.ref == S.target_model.ref) then
 			return S.target_limit
 		end

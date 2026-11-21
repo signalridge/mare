@@ -221,30 +221,30 @@ return function(D)
 		-- the model's parameters by layer (llm/params): the effort the session / config / model
 		-- default asks for, adjusted to what the model offers (never silently: llm/params-adjusted
 		-- and /profile); an explicit req.effort is sent as it is
-		if req.effort == nil then
-			local sel = params.select(model, { only = { effort = true }, route = wire_route, request = req.params })
-			for _, n in ipairs(sel.notes) do
-				params.note(model, n)
-			end
-			if sel.error then
-				return {
-					role = "assistant",
-					content = mare.json.array(),
-					stop_reason = "error",
-					error = sel.error,
-					error_kind = "invalid",
-					model = model.id,
-					provider = model.provider,
-				}
-			end
-			req.effort = sel.params.effort
+		local overlay = req._params_overlay
+		if overlay and overlay.route ~= wire_route then
+			return {
+				role = "assistant",
+				content = mare.json.array(),
+				stop_reason = "error",
+				error = "the provider route changed after request parameters were prepared",
+				error_kind = "invalid",
+				model = model.id,
+				provider = model.provider,
+			}
 		end
-		local request_params = {}
-		for k, v in pairs(req.params or {}) do
-			request_params[k] = v
+		local selected, selection_error = params.resolve_request(req, wire_route, overlay)
+		if not selected then
+			return {
+				role = "assistant",
+				content = mare.json.array(),
+				stop_reason = "error",
+				error = selection_error,
+				error_kind = "invalid",
+				model = model.id,
+				provider = model.provider,
+			}
 		end
-		request_params.effort = req.effort
-		req.params = request_params
 		-- text streamed so far in the current attempt: an aborted / failed response keeps it,
 		-- marked interrupted (dsh interruptedBlocks). Thinking and partial tool calls are not
 		-- kept (unsigned thinking / cut-off arguments can't be replayed).
@@ -526,6 +526,7 @@ return function(D)
 				then
 					reply_capped = true
 					req.max_tokens = res.reply_left
+					req._reply_cap = res.reply_left
 					attempt = attempt + 1
 					local persist_err = before_retry(attempt, 0, res, "context_overflow", emitted)
 					if persist_err then

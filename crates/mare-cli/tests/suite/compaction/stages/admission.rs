@@ -13,10 +13,16 @@ async fn auto_compaction_summarizes_and_resume_sees_the_same_context() {
         ]);
         let h = env.host().faux(script.clone()).config(cfg.clone()).build().await;
         expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
         exec(
             &h,
             r#"COMPACTED = 0 C.cordis:on("compact/completed", function(ev) if not ev.error then COMPACTED = COMPACTED + 1 end end)
-               C.cordis:on("request/build", function(req, next) LAST = mare.json.encode(req.messages) return next() end)"#,
+               local p = L:provider("faux")
+               local stream = p.stream
+               p.stream = function(req, sink)
+                   if req.purpose == "agent" then LAST = mare.json.encode(req.messages) end
+                   return stream(req, sink)
+               end"#,
         )
         .await;
         h.prompt("hi", json!({})).await.unwrap();
@@ -221,6 +227,7 @@ async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
         let (ok, requests, stalled, unchanged): (bool, i64, bool, bool) = eval(&h, r#"
             REQUESTS, STALLED = 0, false
             L.complete = function() REQUESTS = REQUESTS + 1; return { stop_reason = "stop", content = {
@@ -234,7 +241,7 @@ async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
             local before = mare.json.encode(A:list_messages().data)
             local after = nil
             C.cordis:on("compact/completed", function(ev) after = ev end)
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = L:current() })
+            PREPARE_REQUEST()
             return after and after.status == "completed", REQUESTS, STALLED, before == mare.json.encode(A:list_messages().data)"#).await;
         assert!(!ok && stalled && unchanged, "unreachable budget must fail without changing the history");
         assert_eq!(requests, 0, "even the minimum retained user message cannot fit");
@@ -253,6 +260,7 @@ async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
         let (ok, requests, stalled, attempts, unchanged): (bool, i64, bool, i64, bool) = eval(
             &h,
             r#"
@@ -274,7 +282,7 @@ async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
             local before = mare.json.encode(A:list_messages().data)
             local after = nil
             C.cordis:on("compact/completed", function(ev) after = ev end)
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = L:current() })
+            PREPARE_REQUEST()
             return after and after.status == "completed", REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1,
                 before == mare.json.encode(A:list_messages().data)"#,
         )

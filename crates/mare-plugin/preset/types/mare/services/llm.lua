@@ -269,7 +269,7 @@ function LlmService:resolve_params(model, opts) end
 --- Writes the request's parameters into wire.body / wire.headers (providers, while building a request).
 ---@param req table {model, effort?, params?}
 ---@param wire {body: table, headers?: table}
----@param opts? {only?: table<string, boolean>, ctx?: table}
+---@param opts? {only?: table<string, boolean>, ctx?: table, prepare?: boolean}
 function LlmService:apply_params(req, wire, opts) end
 --- Sets a parameter of the current model for this session (remembered in state.json
 --- `model_params` unless opts.save == false); an option it doesn't offer becomes the nearest.

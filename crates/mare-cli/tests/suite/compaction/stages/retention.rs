@@ -95,19 +95,20 @@ async fn auto_compaction_waits_for_context_growth() {
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
         let (initial, unchanged, grown): (i64, i64, i64) = eval(&h, r#"
             COUNT = 0
             K:register_stage("local", function() COUNT = COUNT + 1 return true end, { summary = true })
             A:set_messages({ { role = "user", content = { { type = "text", text = string.rep("x", 400) } } } })
             local m = L:current()
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = m })
+            PREPARE_REQUEST(m)
             local initial = COUNT
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = m })
+            PREPARE_REQUEST(m)
             local unchanged = COUNT
             local messages = A:list_messages().data
             messages[#messages + 1] = { role = "assistant", content = { { type = "text", text = string.rep("y", 100) } } }
             A:set_messages(messages)
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = m })
+            PREPARE_REQUEST(m)
             return initial, unchanged, COUNT"#).await;
         assert_eq!((initial, unchanged, grown), (1, 1, 2));
         h.shutdown().await;
@@ -124,6 +125,7 @@ async fn provider_failure_does_not_trip_compaction_circuit_breaker() {
         let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
         let (calls, stalled, changed, err, first, second): (i64, bool, bool, String, i64, i64) = eval(
             &h,
             r#"
@@ -143,9 +145,9 @@ async fn provider_failure_does_not_trip_compaction_circuit_breaker() {
             })
             local before = mare.json.encode(A:list_messages().data)
             local model = L:current()
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = model })
+            PREPARE_REQUEST(model)
             local first = CALLS
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = model })
+            PREPARE_REQUEST(model)
             return CALLS, STALLED, before ~= mare.json.encode(A:list_messages().data), tostring(LAST_ERROR), first, CALLS"#,
         )
         .await;
@@ -217,6 +219,7 @@ async fn last_compaction_tier_keeps_the_latest_user_message_truncated() {
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
         let (ok, err, latest, used, requests): (bool, String, String, i64, i64) = eval(&h, r#"
             REQUESTS = 0
             local complete = L.complete
@@ -231,7 +234,7 @@ async fn last_compaction_tier_keeps_the_latest_user_message_truncated() {
             })
             local after = nil
             C.cordis:on("compact/completed", function(ev) after = ev end)
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = L:current() })
+            PREPARE_REQUEST()
             local ok, err = after and after.status == "completed", after and tostring(after.error or "") or "missing compact/completed"
             local kept = ""
             for _, m in ipairs(A:list_messages().data) do

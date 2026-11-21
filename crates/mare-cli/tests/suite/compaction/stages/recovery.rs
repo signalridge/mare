@@ -71,6 +71,7 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
         let (ok, attempts, rescued, stalled, requests, ranges_differ): (bool, i64, bool, bool, i64, bool) = eval(
             &h,
             r#"
@@ -94,7 +95,7 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
             })
             local after = nil
             C.cordis:on("compact/completed", function(ev) after = ev end)
-            C.cordis:get("bus"):waterfall("context/transform", { messages = A:list_messages().data, model = L:current() })
+            PREPARE_REQUEST()
             return after and after.status == "completed", ATTEMPTS, RESCUED, STALLED, #requests,
                 #requests == 2 and requests[1] ~= requests[2]"#,
         )

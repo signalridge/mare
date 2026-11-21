@@ -202,8 +202,6 @@ function M.create(ctx, cfg, S, metrics)
 		return call_run(instructions, opts)
 	end
 
-	-- a mare.Service (SPEC 3.2, CK-3)
-	require("mare_lib").service(ctx, "compact", compact)
 	return compact, call_run
 end
 

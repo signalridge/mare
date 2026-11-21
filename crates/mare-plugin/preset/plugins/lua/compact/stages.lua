@@ -24,6 +24,19 @@ return function(D)
 		return S.transaction and S.transaction.origins[m] or m
 	end
 	local function unchanged()
+		if S.prepared then
+			local current = (ctx.agent --[[@as mare.AgentSpi]]):messages()
+			local expected = S.prepared.history
+			if #current ~= #expected then
+				return false
+			end
+			local equal = require("mare_lib").equal_values
+			for i = 1, #expected do
+				if not equal(current[i], expected[i]) then
+					return false
+				end
+			end
+		end
 		local tx = S.transaction
 		if not tx then
 			return true
@@ -172,7 +185,7 @@ return function(D)
 				dropped = #(dropped or {}),
 			}
 		end
-		local model = S.target_model or ctx.llm:current()
+		local model = (S.prepared and S.prepared.model) or S.target_model or ctx.llm:current()
 		local limit, cerr = threshold(model)
 		if not limit then
 			return nil, cerr

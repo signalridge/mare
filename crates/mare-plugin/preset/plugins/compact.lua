@@ -8,6 +8,8 @@
 --
 -- Threshold (dsh compaction-basic config.ts): min(0.8 × window, window − output reserve −
 -- headroom_tokens); a model whose message or pressure budget is ≤ 0 is a configuration error.
+-- The prepared budget includes the request and its one parameter mapping. A later
+-- provider/request listener can still change the wire cap, outside that budget.
 --
 -- Stages (in `stages` order; re-measured after each, stop once below the threshold — dsh
 -- prune-then-remeasure):
@@ -47,7 +49,7 @@ return {
 		},
 		headroom_tokens = {
 			type = "integer",
-			default = 65536,
+			default = 32768,
 			desc = "Tokens kept free of the window besides the output reserve.",
 		},
 		threshold_percent = { type = "number", desc = "Explicit trigger as a percent of the window." },
@@ -144,6 +146,10 @@ return {
 			end)
 		end
 		local metrics = require("compact.measure").create(ctx, cfg, S)
+		local valid, config_error = metrics.validate_config()
+		if not valid then
+			error(config_error, 0)
+		end
 
 		ctx:on("turn/started", function(ev)
 			S.active_turn_id = type(ev) == "table" and ev.turn_id or nil
@@ -155,6 +161,10 @@ return {
 			local m = ev and ev.item and ev.item.message
 			if m and m.role == "assistant" and m.usage then
 				S.usage_version = S.version
+				S.usage_model = type(m.provider) == "string"
+						and type(m.model) == "string"
+						and (m.provider .. "/" .. m.model)
+					or nil
 			end
 		end)
 		ctx:on("session/loaded", function(ev)
@@ -181,5 +191,6 @@ return {
 
 		local compact, run_compact = require("compact.service").create(ctx, cfg, S, metrics)
 		require("compact.hooks").setup(ctx, cfg, S, metrics, compact, run_compact)
+		require("mare_lib").service(ctx, "compact", compact)
 	end,
 }

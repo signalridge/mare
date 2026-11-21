@@ -22,6 +22,22 @@ return {
 			},
 		},
 		methods = {
+			prepare_request = {
+				doc = "Measure a prepared request and compact its uniquely mapped session history when needed. "
+					.. "The budget uses the protocol-independent request and the output cap from its resolved parameter mappings; "
+					.. "later `provider/request` changes to the output cap are not included.",
+				expose = "lua",
+				params = object({
+					request = { type = "object", additionalProperties = true },
+					history = { type = "array", items = { type = "object", additionalProperties = true } },
+				}, { "history" }),
+				lua = { request = "mare.LlmRequest" },
+				order = { "request", "history" },
+				result = object({
+					messages = { type = "array", items = { type = "object", additionalProperties = true } },
+					compacted = boolean,
+				}, { "messages", "compacted" }),
+			},
 			run = {
 				doc = "Compact the session's context now (`reason`: manual by default); "
 					.. "`instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` "

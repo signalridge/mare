@@ -42,6 +42,309 @@ async fn send(h: &Host, server: &MockServer, model: &str) -> Value {
     server.requests().last().expect("a request").json()
 }
 
+/// An agent request over an actual built-in wire, with a captured compaction budget and wire body.
+async fn agent_cap(env: &mut TestEnv, model: &str, prefix: &str) -> (Value, i64, i64, i64, i64) {
+    let server = MockServer::start().await;
+    server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+    server.route("/openai", vec![Resp::sse(responses_text("ok"))]);
+    server.route("/compat", vec![Resp::sse(compat_events(&[compat_text("ok"), compat_stop()]))]);
+    server.route(
+        "/google",
+        vec![Resp::sse(format!(
+            "data: {}\n\n",
+            json!({
+                "candidates": [{ "content": { "parts": [{ "text": "ok" }] }, "finishReason": "STOP" }]
+            })
+        ))],
+    );
+    let h = provider_host(
+        env,
+        &server,
+        json!({ "models": { (model): { "context_window": 60000, "max_output": 8000 } },
+            "plugins": { "llm": { "retries": 0 }, "compact": { "threshold_ratio": 1, "headroom_tokens": 0 } }
+        }),
+    )
+    .await;
+    expose(&h);
+    global(&h, "MODEL_REF", model);
+    exec(
+        &h,
+        r#"
+        LLM:set_model(MODEL_REF, { save = false })
+        BUILDS, MAPS, WIRES, THRESHOLD = 0, 0, 0, nil
+        local apply = LLM.apply_params
+        LLM.apply_params = function(self, ...) MAPS = MAPS + 1 return apply(self, ...) end
+        C.cordis:on("request/build", function(req, next)
+            BUILDS = BUILDS + 1
+            req.max_tokens, req.effort = 4096, "high"
+            req.system = string.rep("x", 240000)
+            return next()
+        end)
+        C.cordis:on("compact/before", function(ev) THRESHOLD = ev.threshold return true end)
+        C.cordis:on("provider/request", function(wire, next) WIRES = WIRES + 1 return next() end)
+    "#,
+    )
+    .await;
+    let result = h.prompt("hi", json!({})).await.unwrap();
+    assert!(result["error"].is_null(), "{model}: {result}");
+    let (reserved, builds, maps, wires): (i64, i64, i64, i64) =
+        eval(&h, "return 60000 - THRESHOLD, BUILDS, MAPS, WIRES").await;
+    let body = server.requests().iter().find(|r| r.path.starts_with(prefix)).expect("model request").json();
+    h.shutdown().await;
+    (body, reserved, builds, maps, wires)
+}
+
+/// CMP1a reserves the actual output cap after the built-in Anthropic thinking mapping.
+#[tokio::test]
+async fn anthropic_explicit_output_cap_matches_compaction_reserve() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let (body, reserved, builds, maps, wires) =
+            agent_cap(&mut env, "anthropic/claude-sonnet-4-5", "/anthropic").await;
+        assert_eq!((builds, maps, wires), (1, 1, 1));
+        assert_eq!(body["max_tokens"].as_i64(), Some(reserved), "wire cap must agree with the prepared-request budget");
+        assert_eq!(reserved, 32768);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn prepared_output_caps_match_openai_chat_responses_and_google() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        for (model, prefix, key) in [
+            ("deepseek/deepseek-chat", "/compat", "chat"),
+            ("openai/gpt-6.1-terra", "/openai", "responses"),
+            ("google/gemini-2.5-pro", "/google", "google"),
+        ] {
+            let (body, reserved, builds, maps, wires) = agent_cap(&mut env, model, prefix).await;
+            assert_eq!((builds, maps, wires), (1, 1, 1), "{model}");
+            let sent = match key {
+                "chat" => &body["max_tokens"],
+                "responses" => &body["max_output_tokens"],
+                _ => &body["generationConfig"]["maxOutputTokens"],
+            };
+            assert_eq!(sent.as_i64(), Some(reserved), "{model}: {body}");
+            assert_eq!(reserved, 4096, "{model}");
+            if key != "chat" {
+                assert!(body.get("max_tokens").is_none(), "{model} must not receive the overlay seed");
+            }
+        }
+    })
+    .await
+}
+
+/// Declarative parameter removals, lower bounds and nested fields retain their wire semantics
+/// when they are resolved before the encoder has constructed the request body.
+#[tokio::test]
+async fn prepared_overlay_preserves_parameter_removals_and_lower_bounds() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai", vec![Resp::sse(responses_text("ok"))]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "models": {
+            "openai/gpt-6.1-terra": { "context_window": 60000, "max_output": 8000 }
+        }, "plugins": { "compact": { "auto": false, "headroom_tokens": 0 } } }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            mare.config.param_rules = { { match = "openai/gpt-6.1-terra", define = { effort = {
+                only = { "deep" }, options = { { value = "deep", wire = { responses = {
+                    ["parallel_tool_calls"] = false, ["max_output_tokens"] = { at_least = 20000 },
+                    ["text.verbosity"] = "low" } } } } } } } }
+            LLM:set_model("openai/gpt-6.1-terra", { save = false })
+            BUILDS, MAPS, WIRES = 0, 0, 0
+            local apply = LLM.apply_params
+            LLM.apply_params = function(self, ...) MAPS = MAPS + 1 return apply(self, ...) end
+            C.cordis:on("request/build", function(req, next)
+                BUILDS = BUILDS + 1
+                req.effort = "deep"
+                req.max_tokens = 4096
+                req.output_schema = { type = "object", properties = {}, additionalProperties = false }
+                return next()
+            end)
+            C.cordis:on("provider/request", function(wire, next) WIRES = WIRES + 1 return next() end)
+        "#,
+        )
+        .await;
+        let result = h.prompt("hi", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let body = server.requests()[0].json();
+        assert!(body.get("parallel_tool_calls").is_none(), "{body}");
+        assert_eq!(body["max_output_tokens"], 20000);
+        assert_eq!(body["text"]["verbosity"], "low");
+        assert_eq!(body["text"]["format"]["type"], "json_schema");
+        assert!(body.get("max_tokens").is_none());
+        assert_eq!(eval::<(i64, i64, i64)>(&h, "return BUILDS, MAPS, WIRES").await, (1, 1, 1));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn prepared_lower_bound_never_reduces_the_encoded_cap() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai", vec![Resp::sse(responses_text("ok")); 2]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "models": {
+            "openai/gpt-6.1-terra": { "context_window": 60000, "max_output": 8000 }
+        }, "plugins": { "compact": { "auto": false, "headroom_tokens": 0 } } }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            mare.config.param_rules = { { match = "openai/gpt-6.1-terra", define = { effort = {
+                only = { "deep" }, options = { { value = "deep", wire = { responses = {
+                    ["max_output_tokens"] = { at_least = 4000 } } } } } } } } }
+            LLM:set_model("openai/gpt-6.1-terra", { save = false })
+            BUILDS = 0
+            C.cordis:on("request/build", function(req, next)
+                BUILDS = BUILDS + 1
+                req.effort = "deep"
+                if BUILDS == 2 then req.max_tokens = 5000 end
+                return next()
+            end)
+        "#,
+        )
+        .await;
+        let result = h.prompt("hi", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let body = server.requests()[0].json();
+        assert_eq!(body["max_output_tokens"], 8000, "at_least must not lower the encoder's cap");
+        let result = h.prompt("again", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let body = server.requests()[1].json();
+        assert_eq!(body["max_output_tokens"], 5000, "at_least must not lower an explicit cap");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn prepared_lower_bound_is_sent_when_the_encoder_omits_the_cap() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/compat", vec![Resp::sse(compat_events(&[compat_text("ok"), compat_stop()])); 2]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "models": {
+            "deepseek/deepseek-reasoner": { "context_window": 60000, "max_output": 8000 }
+        }, "plugins": { "compact": { "auto": false, "headroom_tokens": 0 } } }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            mare.config.param_rules = { { match = "deepseek/deepseek-reasoner", define = { effort = {
+                only = { "deep" }, options = { { value = "deep", wire = { chat = {
+                    ["max_tokens"] = { at_least = 4000 } } } } } } } } }
+            LLM:set_model("deepseek/deepseek-reasoner", { save = false })
+            C.cordis:on("request/build", function(req, next) req.effort = "deep" return next() end)
+        "#,
+        )
+        .await;
+        let result = h.prompt("hi", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let body = server.requests()[0].json();
+        assert_eq!(body["max_tokens"], 4000, "a real lower-bound mapping is not the removable seed");
+        exec(
+            &h,
+            r#"
+            mare.config.param_rules = { { match = "deepseek/deepseek-reasoner", define = { effort = {
+                only = { "deep" }, options = { { value = "deep", wire = { chat = { ["max_tokens"] = 8000 } } } } } } } }
+        "#,
+        )
+        .await;
+        let result = h.prompt("again", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let body = server.requests()[1].json();
+        assert_eq!(body["max_tokens"], 8000, "an explicit mapping equal to the seed is still a real write");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A provider's reply-room retry reuses the mapping but must still lower the transmitted cap.
+#[tokio::test]
+async fn prepared_overlay_retry_honors_the_server_reply_room() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let message = "This model's maximum context length is 60000 tokens. However, you requested 67000 tokens (57000 in the messages, 10000 in the completion).";
+        server.route("/openai", vec![
+            Resp::status(400, json!({ "error": { "message": message, "code": "invalid_request_error" } }).to_string()),
+            Resp::sse(responses_text("ok")),
+        ]);
+        let h = provider_host(&mut env, &server, json!({ "models": {
+            "openai/gpt-6.1-terra": { "context_window": 60000, "max_output": 8000 }
+        }, "plugins": { "llm": { "retries": 1, "retry_base_ms": 1 },
+                         "compact": { "auto": false, "headroom_tokens": 0 } } })).await;
+        expose(&h);
+        exec(&h, r#"
+            mare.config.param_rules = { { match = "openai/gpt-6.1-terra", define = { effort = {
+                only = { "deep" }, options = { { value = "deep", wire = { responses = {
+                    ["max_output_tokens"] = { at_least = 20000 } } } } } } } } }
+            LLM:set_model("openai/gpt-6.1-terra", { save = false })
+            BUILDS, MAPS = 0, 0
+            local apply = LLM.apply_params
+            LLM.apply_params = function(self, ...) MAPS = MAPS + 1 return apply(self, ...) end
+            C.cordis:on("request/build", function(req, next)
+                BUILDS = BUILDS + 1 req.effort = "deep" req.max_tokens = 4096 return next()
+            end)
+        "#).await;
+        let result = h.prompt("hi", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].json()["max_output_tokens"], 20000);
+        assert_eq!(requests[1].json()["max_output_tokens"], 3000);
+        assert_eq!(eval::<(i64, i64)>(&h, "return BUILDS, MAPS").await, (1, 1));
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn direct_responses_mapping_keeps_its_pre_finalize_view() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({})).await;
+        exec(
+            &h,
+            r#"
+            mare.config.param_rules = { { match = "openai/gpt-6.1-terra", define = { effort = {
+                only = { "deep" }, options = { { value = "deep", wire = { responses = function(wire)
+                    wire.body.pre_finalize_cap = wire.body.max_output_tokens == nil and "absent" or "present"
+                end } } } } } } }
+            local model = assert(LLM:resolve("openai/gpt-6.1-terra"))
+            LLM:stream({ model = model, effort = "deep", max_tokens = 4096,
+                messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
+        "#,
+        )
+        .await;
+        let body = server.requests()[0].json();
+        assert_eq!(body["pre_finalize_cap"], "absent");
+        assert_eq!(body["max_output_tokens"], 4096);
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// A custom option on one model: a function mapping sets the budget and max_tokens together on
 /// the Anthropic route; a field table writes, removes (`false`) and raises (`at_least`) fields on
 /// the Responses route. Both appear among the model's /effort levels.
