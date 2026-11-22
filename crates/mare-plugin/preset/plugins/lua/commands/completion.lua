@@ -37,7 +37,7 @@ local function complete_commands(ctx, commands, ev)
 	return items
 end
 
---- Argument completion (API5 §2): a command's `complete(prefix)` answers Tab on its argument.
+--- Argument completion: a command's `complete(prefix)` answers Tab on its argument.
 --- A failing `complete` offers nothing instead of breaking completion.
 local function complete_arguments(reg, ev)
 	if ev.line_index ~= 0 or (ev.start or 0) <= 0 then
@@ -101,7 +101,7 @@ end
 
 function M.register(ctx, reg)
 	local commands = reg.commands
-	-- route input: a step of ui's ordered submit chain (handoff cke-interface "Ordered chains"),
+	-- route input: a step of ui's ordered submit chain,
 	-- registered while the ui service is up
 	ctx:inject({ "ui" }, function(sub)
 		sub.ui:handler("submit", "commands", { order = 20 }, function(ev)

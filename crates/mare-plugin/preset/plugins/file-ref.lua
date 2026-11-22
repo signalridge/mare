@@ -21,7 +21,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		-- the optional permissions service, read on each call (ck2-interface §14.4)
+		-- the optional permissions service, read on each call
 		local svc = require("mare_lib").followers(ctx, { "permissions" })
 		-- built on the first `@`, then kept current incrementally (mare.fs.index: one stat per
 		-- known directory, changed directories re-listed — SPEC §3.2.1), not rescanned

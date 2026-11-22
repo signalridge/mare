@@ -797,7 +797,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                         if req.is_cancelled() {
                             return Err(error(mare_kernel::ServiceCallError::Cancelled));
                         }
-                        // Committed session switches cannot roll back once started; report the committed outcome (M8-CG #1).
+                        // Committed session switches cannot roll back once started; report the committed outcome.
                         tokio_util::sync::CancellationToken::new()
                     } else {
                         request_cancel()

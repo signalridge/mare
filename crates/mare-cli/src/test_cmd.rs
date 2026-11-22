@@ -94,7 +94,7 @@ pub(crate) async fn run(
         }
     };
 
-    // specs may `require` the kernel libraries (the vendored cordis-lua, batch-10 CK-0)
+    // specs may `require` the kernel libraries (the vendored cordis-lua)
     host.kernel.expose_test_boot();
 
     if let Some(err) = host.config_error() {

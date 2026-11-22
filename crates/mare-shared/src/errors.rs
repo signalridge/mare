@@ -2,7 +2,7 @@
 //! RPC `error.data.code`. Core codes are listed here; a service's own codes are declared by its
 //! contract (`errors`) and written `<service>.<name>`. Every other error becomes `internal`.
 
-/// Exhaustive enum of every core error code in [`CORE`] (SPEC §3.7 M8 / §5.8.1).
+/// Exhaustive enum of every core error code in [`CORE`] (SPEC §3.7 / §5.8.1).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CoreErrorCode {

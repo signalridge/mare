@@ -248,7 +248,7 @@ function ui.icon_set() end
 ---@param opts? {border?: "rounded"|"single"|"double"|"thick"|"hidden", icons?: "nerd"|"unicode"|"ascii", glyphs?: false|string[]|{frames?: string[], still?: string}, markdown?: {glyphs?: table<string, string>, code_line_numbers?: boolean}}
 function ui.set_theme_data(opts) end
 --- The working line (SPEC §6.3): `render(info)` returns a node (usually a Row of Frames) or nil
---- to engage the core's generic U3 text fallback. info = { label, detail?, secs, hints = {…},
+--- to engage the core's generic text fallback. info = { label, detail?, secs, hints = {…},
 --- color = "truecolor"|"256"|"16"|"none", still, stopping? } (`still`: reduce_motion — only the still
 --- frame of each ui.Frames is drawn; `stopping`: interrupted turn waiting for child stop).
 ---@class mare.ui.Working

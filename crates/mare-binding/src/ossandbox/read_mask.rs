@@ -1,5 +1,4 @@
-//! Restricted reads on Linux (SPEC §5.9 `fs_read` for bubblewrap and Landlock; user decision
-//! DENYREAD2).
+//! Restricted reads on Linux (SPEC §5.9 `fs_read` for bubblewrap and Landlock).
 //!
 //! mare's read restriction is an allow-list: with `restrict_read` a process reads only the
 //! system roots, the policy's read roots (readable + writable, or readable alone when pinned by
@@ -37,7 +36,7 @@ pub fn visible(policy: &Policy) -> Option<Vec<PathBuf>> {
     Some(outermost(v.into_iter().filter(|p| p.exists()).collect()))
 }
 
-/// Full effective read set for W4(b): `visible(policy)` unioned with `policy.writable` (temp
+/// Full effective read set for host protection: `visible(policy)` unioned with `policy.writable` (temp
 /// roots, workspace roots, and approved writable grants) and any backend `extra_binds` (such as
 /// the netns proxy bridge). `None` when `policy.restrict_read` is false.
 pub fn effective_read_set(policy: &Policy, extra_binds: &[PathBuf]) -> Option<Vec<PathBuf>> {

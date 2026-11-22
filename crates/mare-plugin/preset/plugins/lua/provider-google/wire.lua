@@ -216,7 +216,7 @@ return function(M)
 				end
 				local text_result = table.concat(texts, "\n")
 				local has_text = text_result:match("%S") ~= nil
-				-- an empty result still needs content the API accepts (W1); images travel as parts (I1)
+				-- an empty result still needs content the API accepts; images travel as parts
 				local response_value = has_text and text_result
 					or (saw_image and "(see attached image)" or "(no tool output)")
 				local response = m.is_error and { error = response_value } or { output = response_value }

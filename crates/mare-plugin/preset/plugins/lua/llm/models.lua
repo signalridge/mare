@@ -578,7 +578,7 @@ return function(D)
 		emit_model_changed(self, caller, m, { checked = checked_restore }, false)
 		-- Public consumers get only the JSON model identity. Local listeners needing the executable
 		-- model data use the process-only `llm/model-changed` event above. A checked emission goes
-		-- through the host's one entry (ctx.bus, ck2-interface §14.12).
+		-- through the host's one entry (ctx.bus).
 		local identity = { ref = m.ref, provider = m.provider, id = m.id }
 		if checked_restore then
 			ctx.bus:emit_checked("model/changed", identity)

@@ -1,4 +1,4 @@
-//! `mare.ui.completion`: extensible completion source registry (`M9-AC1`).
+//! `mare.ui.completion`: extensible completion source registry.
 //!
 //! Sources declare `{ name, triggers, complete, enabled?, min_prefix?, score_offset?, timeout_ms? }`
 //! and return an idempotent `release()` callback. `app/input/completion.rs` reads source metadata

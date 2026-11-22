@@ -1,6 +1,6 @@
 ---@meta _
 --- Pure time arithmetic; no timers, task storage, agent execution or filesystem access.
---- The same implementation in the root runtime, child and headless hosts (RPC exposure: API6 contract).
+--- The same implementation in the root runtime, child and headless hosts, exposed by an RPC contract.
 mare.time = {}
 ---@alias mare.TimePattern {kind: "instant", at_ms: integer}|{kind: "interval", anchor_ms: integer, every_ms: integer}|{kind: "calendar", time: string, timezone: string, weekdays?: integer[]}|{kind: "cron", expression: string, timezone: string}|{kind: "rrule", rrule: string}
 ---@alias mare.TimeQuery {action: "sample", instant_ms?: integer}|{action: "instant", value?: string, date?: string, time?: string, timezone?: string}|{action: "format", instant_ms: integer, timezone?: string, format?: string}|{action: "normalize"|"next", pattern: mare.TimePattern, after_ms: integer}|{action: "resolve", pattern: mare.TimePattern, scheduled_ms: integer, accepted_ms: integer}

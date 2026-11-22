@@ -224,7 +224,7 @@ pub fn lua_serde_check(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// `mare-kernel`-owned persistence artifacts (SPEC §3.6.1, M5 R6).
+/// `mare-kernel`-owned persistence artifacts (SPEC §3.6.1).
 pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[mare_shared::artifact::Artifact {
     id: mare_shared::artifact::ArtifactId::LuacCache,
     root: mare_shared::artifact::Root::Cache,

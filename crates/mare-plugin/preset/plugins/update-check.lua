@@ -71,7 +71,7 @@ return {
 			end
 			return res
 		end
-		-- a mare.Service (SPEC 3.2, CK-3)
+		-- a mare.Service (SPEC 3.2)
 		require("mare_lib").service(ctx, "update-check", svc)
 
 		-- automatically: interactive sessions only, after the UI is up, at most every interval

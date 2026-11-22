@@ -188,7 +188,7 @@ pub(crate) struct Grants {
 pub(crate) type Store = Rc<RefCell<Grants>>;
 
 pub(crate) fn install(lua: &Lua, kernel: &mare_kernel::Kernel) -> mlua::Result<Store> {
-    // listeners of the host's fiber (CK-3 step 4)
+    // listeners of the host's fiber
     let (ctx, owner) = (kernel.host_ctx()?, kernel.host_owner()?);
     let on = |event: &str, f: mlua::Function| kernel.host_on(&ctx, owner, event, f, mare_kernel::HostOn::default());
     let store = Rc::new(RefCell::new(Grants::default()));

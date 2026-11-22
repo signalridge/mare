@@ -109,7 +109,7 @@ function M.create(ctx)
 		return cname ~= nil and string.sub(cname, 1, 4) == "rpc:"
 	end
 
-	-- a mare.Service (SPEC 3.2, CK-3): inside a method `self.ctx` is the caller, so a command
+	-- a mare.Service (SPEC 3.2): inside a method `self.ctx` is the caller, so a command
 	-- registration is an effect of the registering plugin's fiber
 	local Commands = cordis.class("Commands", mare.Service)
 	function Commands:constructor(owner)
@@ -174,7 +174,7 @@ function M.create(ctx)
 		stacks[name] = stacks[name] or {}
 		local st = stacks[name]
 		table.insert(st, def)
-		-- the release is the effect's disposer (ck2-interface §14.x): idempotent, the removal runs once
+		-- the release is the effect's disposer: idempotent, the removal runs once
 		return self.ctx:effect(function()
 			return function()
 				local i = table.find(st, def)

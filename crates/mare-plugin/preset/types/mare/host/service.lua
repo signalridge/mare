@@ -1,5 +1,5 @@
 ---@meta _
--- LuaLS types for `mare.Service` (SPEC 3.2 "服务"; mare_kernel/service.lua, ck2-interface.md §11): the one
+-- LuaLS types for `mare.Service` (SPEC 3.2 "服务"; mare_kernel/service.lua): the one
 -- recognised way to provide a service. A `cordis.Service` subclass: declared methods are wrapped with
 -- their contract guard at construction; the published value is the traceable instance itself.
 -- Providers write `cordis.class("X", mare.Service)` and call `X.super.constructor(self, ctx, "x")`.

@@ -1,4 +1,4 @@
--- Host plugin `task` (batch-10 CK-2): `ctx:after`, `ctx:every` and `ctx:spawn` as fiber effects on
+-- Host plugin `task`: `ctx:after`, `ctx:every` and `ctx:spawn` as fiber effects on
 -- mare.task. They replace the Ctx userdata methods of the same names: a task started through them
 -- belongs to the caller's fiber and is aborted when that fiber unloads.
 local cordis = require("cordis")

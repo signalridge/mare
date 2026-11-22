@@ -1,5 +1,5 @@
 ---@meta _
--- The boot fragment's own capability entries in `config.prims` (SPEC 3.0, CK-1 M11), and the
+-- The boot fragment's own capability entries in `config.prims` (SPEC 3.0), and the
 -- `task` host plugin's service. Public primitives for host plugins only: never a global, never
 -- requirable. `prims.spawn_root`, `prims.run_root` and `prims.capture` stay the boot fragment's
 -- and are not listed. The owner, event, definition and reload tables: types/mare/host/prims.lua;
@@ -21,7 +21,7 @@ function KernelPrims.handler_failed(plugin, what, err) end
 ---@param name string
 function KernelPrims.unload_modules(name) end
 
---- Transitional (CK-2, removed when the plugin-state work lands): mark plugin `name` active with
+--- Transitional: mark plugin `name` active with
 --- its owner id in the kernel's active set, or inactive with `nil`.
 ---@param name string
 ---@param owner integer|nil

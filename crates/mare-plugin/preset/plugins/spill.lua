@@ -221,7 +221,7 @@ return {
 				end
 				captured.dispose()
 			end
-			-- the backend is withdrawn with the registering plugin's fiber (SPEC 3.2, CK-3)
+			-- the backend is withdrawn with the registering plugin's fiber (SPEC 3.2)
 			local release = lib.owned(caller, remove, "spill backend " .. name)
 			changed(name, "registered")
 			return release
@@ -321,7 +321,7 @@ return {
 			return delete_for(owner, spill_id)
 		end
 
-		-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx
+		-- a mare.Service (SPEC 3.2): `caller` in a method is the calling plugin's ctx
 		lib.service(ctx, "spill", service)
 	end,
 }

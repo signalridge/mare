@@ -1,4 +1,4 @@
--- agent.outcome: structured termination reasons for agent runs (C5).
+-- agent.outcome: structured termination reasons for agent runs.
 local M = {}
 
 --- Map structured provider/model error_kind to a stable termination reason.

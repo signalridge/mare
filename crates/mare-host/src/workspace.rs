@@ -1,4 +1,4 @@
-//! Workspace identity and trust/config state (BD-0c / SPEC §5.13.1).
+//! Workspace identity and trust/config state (SPEC §5.13.1).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -14,7 +14,7 @@ use crate::Host;
 
 type SiblingTrustSync = Rc<dyn Fn(bool) -> Pin<Box<dyn Future<Output = Result<()>>>>>;
 
-/// Canonical workspace identity (SPEC §5.13.1, `batch-2/fable-v2.md:514`).
+/// Canonical workspace identity (SPEC §5.13.1).
 /// `env_id` is always `"local"` in single-machine deployments.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WorkspaceId {
@@ -34,7 +34,7 @@ impl WorkspaceId {
 }
 
 /// Per-workspace trust and effective config snapshot held by a [`crate::Host`] (and shared by
-/// `WorkspaceRegistry` in BD12).
+/// `WorkspaceRegistry`).
 pub struct WorkspaceState {
     pub id: WorkspaceId,
     pub root: PathBuf,
@@ -97,7 +97,7 @@ impl WorkspaceState {
     }
 }
 
-/// Snapshot of a loaded workspace tracked by [`WorkspaceRegistry`] (`BD12`).
+/// Snapshot of a loaded workspace tracked by [`WorkspaceRegistry`].
 #[derive(Clone, Debug)]
 pub struct WorkspaceSnapshot {
     pub id: WorkspaceId,
@@ -134,7 +134,7 @@ impl WorkspaceEntry {
     }
 }
 
-/// Multi-session registry indexing active sessions by canonical [`WorkspaceId`] (`BD12`).
+/// Multi-session registry indexing active sessions by canonical [`WorkspaceId`].
 ///
 /// Sessions opened in the same canonical workspace (including via symlinks) share trust updates
 /// without affecting sessions in other workspaces.

@@ -67,9 +67,9 @@ fn builtin_may_require(name: &str, plugin: &str) -> bool {
 }
 
 /// Libraries the kernel embeds from `crates/mare-kernel/lua/` (build.rs): the vendored
-/// cordis-lua (`lua/cordis/VENDOR`, `scripts/vendor-cordis.sh`). Batch-10 CK-0: reachable only
+/// cordis-lua (`lua/cordis/VENDOR`, `scripts/vendor-cordis.sh`). Reachable only
 /// where a test enabled them ([`Kernel::enable_kernel_libs`], e.g. `mare test`); plugins in a
-/// normal run cannot `require` them until the kernel itself is built on them (CK-2).
+/// normal run cannot `require` them until the kernel itself is built on them.
 /// `mare_kernel` is the kernel's own startup fragment on top of it (`lua/mare_kernel/boot.lua`);
 /// requiring it gives only the boot function, the host primitives it needs come from Rust
 /// ([`Kernel::cordis_boot`]).
@@ -249,7 +249,7 @@ impl Kernel {
 
     /// Feed `h` with what a plugin's `require` can load from its module dir (the files under a
     /// directory plugin's `lua/`; a built-in's `<name>.…` and shared modules), so a full reload
-    /// can tell whether the plugin's implementation changed (CK-2, rows.rs `fingerprint`).
+    /// can tell whether the plugin's implementation changed (rows.rs `fingerprint`).
     /// Embedded modules cannot change while the process runs: their address and size suffice.
     pub(crate) fn hash_modules(d: &PluginDef, h: &mut impl std::hash::Hasher) {
         use std::hash::Hash;

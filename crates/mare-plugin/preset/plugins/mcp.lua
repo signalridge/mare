@@ -98,7 +98,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		-- the optional services, read on each call (ck2-interface §14.4)
+		-- the optional services, read on each call
 		local svc = require("mare_lib").followers(ctx, { "agent", "llm", "approvals", "commands" })
 		local servers = {} -- name → entry (see new_entry)
 		local owned = {} -- tool name → server, for every tool this plugin registered
@@ -227,8 +227,8 @@ return {
 		-- tools from the next turn on (a connect that finishes mid-turn is queued by in_turn) and
 		-- /mcp shows it as "connecting" (Claude Code does the same)
 		ctx:inject({ "llm" }, function(sub)
-			-- send-time readiness, one step of llm's ordered chain (handoff cke-interface "Ordered
-			-- chains"): withdrawn with llm, registered again for a new provider. No time cap
+			-- send-time readiness, one step of llm's ordered chain: withdrawn with llm, registered
+			-- again for a new provider. No time cap
 			-- (approvals may need a human; connection I/O has its own timeout)
 			sub.llm:readiness("mcp", {
 				order = require("mare_lib").READY_ORDER.mcp,

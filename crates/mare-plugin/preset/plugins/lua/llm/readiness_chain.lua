@@ -1,6 +1,5 @@
--- llm.readiness_chain: the ordered request-readiness steps (SPEC §3.6 part six; handoff
--- cke-interface.md "Ordered chains"). `llm` owns the list because agent, mcp and context can all
--- reach it; order is a property of the list, not of plugin start order or event priorities.
+-- llm.readiness_chain: the ordered request-readiness steps (SPEC §3.6 part six). `llm` owns
+-- the list because agent, mcp and context can all reach it; order is a property of the list, not of plugin start order or event priorities.
 --   register(caller, name, { order, prepare?, ready?, timeout_ms? }) -> dispose
 --     a step is an effect of the caller's fiber; ascending `order`, equal orders in registration order
 --   prepare(args): every step's `prepare(args)` in order, each awaited (with its timeout); the

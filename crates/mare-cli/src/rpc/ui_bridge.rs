@@ -1,4 +1,4 @@
-//! External UI attachment, component takeover, and editor state sync (`C9-4`..`C9-6b`).
+//! External UI attachment, component takeover, and editor state sync.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

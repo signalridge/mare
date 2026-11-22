@@ -1,5 +1,5 @@
 //! Persistence artifact declarations for `mare-binding` and binding-backed built-in Lua stores
-//! (SPEC §3.6.1, M5 R6).
+//! (SPEC §3.6.1).
 
 use mare_shared::artifact::{
     Artifact, ArtifactId, Bound, ContentClass, CorruptPolicy, Format, LockKind, Root, WriteKind,

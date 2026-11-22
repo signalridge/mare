@@ -95,8 +95,8 @@
 ---@field models? mare.Model[]
 ---@field default_model? string
 ---@field stream fun(req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
----@field wire? string wire name (reserved for S6/S11 validation)
----@field endpoint? fun(req: mare.LlmRequest): table (reserved for S6/S11)
+---@field wire? string wire name (reserved for validation)
+---@field endpoint? fun(req: mare.LlmRequest): table (reserved)
 ---@field aliases? table<string, string|{family: string}>
 ---@field model_defaults? table<string, table<string, any>>
 ---@field hosted_tools? {web_search?: boolean|string|{supported?: boolean, mode?: "disabled"|"cached"|"indexed"|"live", config?: table}}

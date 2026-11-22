@@ -29,7 +29,7 @@ pub(crate) fn wanted_defs(
     }
     // An unreadable file whose definition is running stays as that running definition (a failed
     // read never unloads what runs). A new same-name definition from the same source is then its
-    // twin (cfg-r2 should-fix 2): both are refused below, before the slot is decided, so the new
+    // twin: both are refused below, before the slot is decided, so the new
     // one never keeps a built-in's slot open as a "replacement" that ends up refused.
     let mut kept_twins: Vec<mare_kernel::PluginSource> = vec![];
     for (s, e) in errors {

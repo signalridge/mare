@@ -1,5 +1,5 @@
 //! Top-level aggregation of persistence artifact registries across all owner crates
-//! (SPEC §3.6.1, M5 R6).
+//! (SPEC §3.6.1).
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -67,10 +67,10 @@ pub fn render_spec_table() -> String {
     out
 }
 
-/// C2 directory closure check: verify every file left under `home/state` and `home/cache` matches
+/// Directory closure check: verify every file left under `home/state` and `home/cache` matches
 /// a registered [`Artifact`] pattern and has Unix permissions consistent with its `mode`.
-/// `known_mode_gaps` lists `(root, rel_glob, reason)` exceptions for legacy writers not yet fixed
-/// in M5-R6 (must be shrunk and deleted as gaps close).
+/// `known_mode_gaps` lists `(root, rel_glob, reason)` exceptions for legacy writers.
+/// Remove each exception as its corresponding gap is closed.
 pub fn assert_registered(home: &Path, known_mode_gaps: &[(Root, &str, &str)]) -> Result<(), String> {
     let artifacts = all();
     let mut errors = Vec::new();

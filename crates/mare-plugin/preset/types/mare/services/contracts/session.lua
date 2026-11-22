@@ -597,7 +597,7 @@ return {
 				result = trace_item_result,
 				errors = { "unknown_item" },
 			},
-			-- M5-R3 persistence SPI (internal provider plumbing, expose = "spi")
+			-- Persistence SPI (internal provider plumbing, expose = "spi")
 			persist_message = {
 				doc = "Persist one conversation message synchronously to the session journal.",
 				expose = "spi",

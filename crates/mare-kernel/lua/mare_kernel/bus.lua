@@ -1,4 +1,4 @@
--- The mare event bus on the cordis tree (cke-interface.md "One bus on the tree"): the dispatch
+-- The mare event bus on the cordis tree: the dispatch
 -- semantics of mare's events over the root's one events service, the same bus native plugins
 -- listen on. The Rust emitters (Kernel::emit*, bail*, waterfall*) check a blocked turn, record the event and feed the taps (headless/RPC event stream), then
 -- dispatch here; nothing else dispatches mare events.
@@ -29,8 +29,8 @@ local function message(err)
 	return tostring(err)
 end
 
--- one listener: it runs in the context it was registered in (cordis-lua X1: a listener registered
--- under a restricted grant or a tool's sandbox stays restricted, whoever emits; fidelity B2-1)
+-- one listener: it runs in the context it was registered in (a listener registered
+-- under a restricted grant or a tool's sandbox stays restricted, whoever emits)
 local function invoke(host, hook, args, ...)
 	local all = table.pack(table.unpack(args, 1, args.n))
 	for i = 1, select("#", ...) do

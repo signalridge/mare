@@ -1,4 +1,4 @@
--- mare.Service (batch-10 §1.2, §2.2; SPEC 3.2 "服务", CK-1 M1/M2): the base class of every mare
+-- mare.Service (SPEC 3.2 "服务"): the base class of every mare
 -- service. It is a cordis.Service, so the instance it publishes is traceable: whoever reads it
 -- (`ctx.<name>`, `ctx:get`, an `inject` callback, the RPC bridge) gets Cordis' tracking proxy and
 -- `self.ctx` inside a method is the caller's ctx. The contract is enforced without an outer proxy:
@@ -9,12 +9,12 @@
 --   * guards: every method the contract declares is replaced on the instance by a wrapper that runs
 --     the method's guard (typed argument / result checks, error values) around the implementation;
 --     the wrapper switches the owner (attribution, not rights) to the provider's fiber, so events
---     emitted inside a method are the provider's (M2); the tool context stays the caller's;
+--     emitted inside a method are the provider's; the tool context stays the caller's;
 --   * export: in an effect of the provider's fiber, the admitted value is registered for JSON callers
 --     and the catalog, and withdrawn with the fiber.
 --
--- `prims` is the boot fragment's capability table (types/mare/host/*.lua): `contracts` (mare-api) and
--- `owner` (mare-fix). boot.lua builds the class once: `require("mare_kernel.service")(prims)`.
+-- `prims` is the boot fragment's capability table (types/mare/host/*.lua): `contracts` and
+-- `owner`. boot.lua builds the class once: `require("mare_kernel.service")(prims)`.
 return function(prims)
 	local cordis = require("cordis")
 	local calls = require("mare_kernel.calls")
@@ -28,7 +28,7 @@ return function(prims)
 	-- `live`: this instance's provision ({ alive }); a reference kept past its withdrawal is refused
 	-- (`unavailable`), even once the same class is provided again.
 	-- `registration`: what the method registers is an effect on the caller's fiber, so a caller
-	-- whose context has gone away is refused before the provider runs (`inactive_ctx`, M7-1 A4)
+	-- whose context has gone away is refused before the provider runs (`inactive_ctx`)
 	local function guarded(guard, owner, impl, method, name, live, registration)
 		local function refuse_stale(svc)
 			if registration then

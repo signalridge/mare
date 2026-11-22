@@ -97,7 +97,7 @@ fn set_at(p: &Path, cwd: &Path, trusted: bool) -> Result<()> {
     Ok(())
 }
 
-/// Recorded decision under the CFG-ROOT rule (`start..=bound` deny, else `subject` allow).
+/// Recorded decision under the workspace trust rule (`start..=bound` deny, else `subject` allow).
 pub fn decision(cwd: &Path) -> Option<bool> {
     decision_at(&mare_shared::paths::trust_file(), cwd)
 }
@@ -241,7 +241,7 @@ impl DefaultTrust {
 }
 
 /// Resolve trust for `cwd`: a command-line `--approve` / `--no-approve` first; otherwise the
-/// CFG-ROOT saved decision (`false` anywhere on `start..=bound`, else `true` on `trust_subject`);
+/// saved workspace trust decision (`false` anywhere on `start..=bound`, else `true` on `trust_subject`);
 /// otherwise the global default, which is to ask — when protected resources exist, and in the TUI
 /// also for any git repository (Codex onboarding). Asking never happens here: `interactive` (the TUI) gives
 /// [`Source::Pending`] and the TUI shows the trust overlay after its first frame (after Codex

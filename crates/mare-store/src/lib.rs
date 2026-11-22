@@ -49,7 +49,7 @@ pub use stable::{FileStamp, STABLE_READ_TRIES, stable_read, stamp};
 pub(crate) use validate::parse_line;
 pub use validate::{Checkpoint, OpenStats};
 
-/// `mare-store`-owned persistence artifacts (SPEC §3.6.1, M5 R6).
+/// `mare-store`-owned persistence artifacts (SPEC §3.6.1).
 pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[
     mare_shared::artifact::Artifact {
         id: mare_shared::artifact::ArtifactId::SessionJournal,

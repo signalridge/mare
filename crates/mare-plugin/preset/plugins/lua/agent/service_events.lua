@@ -14,7 +14,7 @@ return function(S)
 		end
 	end, "agent running turn")
 
-	-- a mare.Service (SPEC 3.2, CK-3)
+	-- a mare.Service (SPEC 3.2)
 	require("mare_lib").service(ctx, "agent", agent)
 
 	-- a resumed crashed session or a fork writes its missing tool results at once (SPEC §3.6 part 4)

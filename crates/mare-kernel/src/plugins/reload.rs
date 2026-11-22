@@ -189,8 +189,8 @@ impl Kernel {
                 }
             }
         }
-        // an inject cycle the new definitions close never resolves (flip checklist R8, coordinator's
-        // ruling): a targeted reload of a member aborts with nothing changed; a full reload keeps
+        // An inject cycle the new definitions close never resolves: a targeted reload of a member
+        // aborts with nothing changed; a full reload keeps
         // the running definition of each member whose dependencies changed (its injects or the
         // services it provides: what closed the cycle; a full reload reloads every definition, so
         // an unchanged member is not named)

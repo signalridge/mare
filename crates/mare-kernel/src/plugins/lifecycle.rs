@@ -10,7 +10,7 @@ use crate::{Kernel, PluginDef};
 const CLOSE_TURNS_PAST_DEADLINE: usize = 64;
 
 impl Kernel {
-    /// Start the plugin tree (batch-10 CK-2): boot.lua's `booted.start`, one cordis fiber per
+    /// Start the plugin tree: boot.lua's `booted.start`, one cordis fiber per
     /// enabled row. Failures are recorded, never fatal.
     pub async fn start(&self) -> anyhow::Result<()> {
         self.start_cordis().await
@@ -35,7 +35,7 @@ impl Kernel {
     }
 
     /// The plugin's defaults with the user's options on top, as JSON (`rows.rs` compares it to keep
-    /// an unchanged config the same table and converts it directly on a cache miss, CK-2).
+    /// an unchanged config the same table and converts it directly on a cache miss).
     pub(crate) fn plugin_config_json_with(
         &self,
         d: &PluginDef,
@@ -159,7 +159,7 @@ impl Kernel {
         lifetime_tokens
     }
 
-    /// Close the plugin tree for good (cordis-lua X2 `root:close()`: every fiber unloads, their
+    /// Close the plugin tree for good (`root:close()`: every fiber unloads, their
     /// asynchronous cleanup awaited, later registrations refused), release what the kernel still
     /// holds for JSON callers, and stop the Lua watchdog task.
     pub async fn shutdown(&self) {
@@ -174,7 +174,7 @@ impl Kernel {
         let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         let mut unconfirmed = Vec::new();
         self.release_all_baselines();
-        // close the tree for good (cordis-lua X2 root:close()), every fiber unloading — session
+        // close the tree for good (`root:close()`), every fiber unloading — session
         // writers, jobs and the rest release here — and its asynchronous cleanup awaited until the
         // deadline; past it, the plugins whose fibers have not unloaded are reported
         // (booted.unsettled()) and their cleanup goes on without us waiting

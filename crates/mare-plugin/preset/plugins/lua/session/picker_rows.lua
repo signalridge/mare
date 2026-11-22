@@ -149,7 +149,7 @@ return function(deps)
 	-- segment is `fn(s, info) -> text, hl` or `-> { {text, hl}, … }` (nil: left out; a row with
 	-- nothing left is dropped). info = {current, open = peer name?, crashed, short = short id}.
 	-- `session` config: `picker_style` (the default look), `picker_looks` (add or replace looks),
-	-- `picker_segments` (add or replace segments). Sources (agents-ui lua-batch.md §5):
+	-- `picker_segments` (add or replace segments). Sources:
 	--   comfortable — Codex resume_picker.rs:2558-2613 (name / time ⌁ cwd branch) and Claude
 	--                 Code's list as observed (title / age · branch · …): two rows, the second dim
 	--   dense       — Codex resume_picker.rs:2638-2750 (one row: time, conversation)

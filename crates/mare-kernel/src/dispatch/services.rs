@@ -222,7 +222,7 @@ impl Kernel {
         }
     }
 
-    /// C3 runtime dispatch gate: verify that under any registered contract/protocol root,
+    /// Runtime dispatch gate: verify that under any registered contract/protocol root,
     /// the event is declared, the dispatch verb matches the declared mode, and Lua callers
     /// belong to the declaring owner service/plugin.
     pub(crate) fn validate_event_dispatch(&self, verb: &str, event: &str, bus_owner: Option<u64>) -> mlua::Result<()> {
@@ -425,7 +425,6 @@ impl Kernel {
     /// replacement the admission refuses (a declared contract's required method missing, a bad
     /// schema or `expose`) leaves the old provider serving. `replacing`: the caller's own current
     /// registration goes first, so its runtime contract does not bind the new one.
-    /// (ck2-quick review item 3; coordinator-approved addition to this frozen file.)
     pub fn check_admission(
         &self,
         ctx: u64,
@@ -437,7 +436,7 @@ impl Kernel {
         self.admit_service(ctx, name, value, options, replacing).map(|_| ())
     }
 
-    /// The admission half of a provide (CK-2 `prims.contracts.admit`): the contract is selected
+    /// The admission half of a provide (`prims.contracts.admit`): the contract is selected
     /// (declared, or the runtime one, never replaced by a different one) and the value is checked
     /// against it. Nothing is registered. `replacing`: the current provider is the caller's own,
     /// withdrawn before this one registers (its runtime contract does not bind this one).

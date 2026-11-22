@@ -308,7 +308,7 @@ impl SessionFile {
         if self.len == 0 && !entries.is_empty() {
             crate::format::check_header(&entries[0])?;
         }
-        // a core record is read back through the same types (M5 R2): a malformed one refuses the
+        // a core record is read back through the same types: a malformed one refuses the
         // whole batch before any byte, the torn-tail cut included, is written
         if crate::record::validation_enabled() {
             for (index, entry) in entries.iter().enumerate() {

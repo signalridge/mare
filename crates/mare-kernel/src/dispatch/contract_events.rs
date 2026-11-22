@@ -13,7 +13,7 @@ use serde_json::{Value as Json, json};
 
 use super::contracts::Expose;
 
-/// Core/protocol-owned event roots (SPEC §5.8.3, `fable-v2.md` §1.1): no contract (service or
+/// Core/protocol-owned event roots (SPEC §5.8.3): no contract (service or
 /// event-only) may declare events under these roots. Service-owned protocol roots (`status`, `ui`,
 /// `subagent`, etc.) are reserved against third-party contracts and conflicting event names, while
 /// their owner service may declare non-conflicting events under its own root.
@@ -114,7 +114,7 @@ pub fn is_protocol_reserved_event_root(root: &str, owner: &str, is_third_party: 
     !(owner == root || owner.strip_suffix('s') == Some(root))
 }
 
-/// Validate `<kebab-name>` in `<root>/<kebab-name>` (SPEC §5.8.3 / `fable-v2.md` §1.4).
+/// Validate `<kebab-name>` in `<root>/<kebab-name>` (SPEC §5.8.3).
 pub fn valid_event_kebab_name(short: &str) -> bool {
     let bytes = short.as_bytes();
     if bytes.is_empty()

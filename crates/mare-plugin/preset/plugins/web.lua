@@ -81,7 +81,7 @@ return {
 				"invalid context_size"
 			)
 		end
-		-- the optional llm service, read on each call (ck2-interface §14.4)
+		-- the optional llm service, read on each call
 		local svc = require("mare_lib").followers(ctx, { "llm" })
 		local service, has_selected = require("web.registry")(ctx, cfg, svc)
 		local web = require("mare_lib").service(ctx, "web", service)

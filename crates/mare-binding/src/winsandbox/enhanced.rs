@@ -212,7 +212,7 @@ impl SetupState {
         std::fs::write(setup_file(dir), body).map_err(|e| e.to_string())
     }
 
-    /// The deny-read entries the user configured (SPEC §5.9, user decision DENYREAD2 option B,
+    /// The deny-read entries the user configured (SPEC §5.9,
     /// after Codex: only a policy's explicit deny entries reach the Windows ACLs and make
     /// escalations stay sandboxed — `windows-sandbox-rs/src/identity.rs:154`, `unified_exec/
     /// backends/elevated.rs:125`, `protocol/src/permissions.rs:463`). The built-in `defaults`

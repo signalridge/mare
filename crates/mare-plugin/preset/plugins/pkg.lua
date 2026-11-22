@@ -81,7 +81,7 @@ return {
 		function pkg.choose_extras(_, _)
 			return choose()
 		end
-		-- a mare.Service (SPEC 3.2, CK-3)
+		-- a mare.Service (SPEC 3.2)
 		require("mare_lib").service(ctx, "pkg", pkg)
 
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)

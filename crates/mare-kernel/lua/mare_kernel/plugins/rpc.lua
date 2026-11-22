@@ -1,7 +1,7 @@
--- Host plugin `rpc` (batch-10 CK-E, SPEC 5.8.3 parts four and seven):
+-- Host plugin `rpc` (SPEC 5.8.3 parts four and seven):
 -- every RPC connection is a fiber; closing the connection disposes the fiber, and with it every
 -- owned registration or remote service. Remote hooks now subscribe through `hooks.subscribe`
--- (`mare_kernel.plugins.hooks`) using D11 `callback.call`.
+-- (`mare_kernel.plugins.hooks`) using `callback.call`.
 --
 --   rpc:connect(id)                           the connection's fiber (`id` = the frontend's connection id)
 --   rpc:disconnect(id)                        dispose it

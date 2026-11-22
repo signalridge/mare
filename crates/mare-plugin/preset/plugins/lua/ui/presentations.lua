@@ -409,7 +409,7 @@ return function(D, service)
 		return true
 	end
 
-	-- documents are kept per calling plugin: an old ctx's id or a cordis fiber's uid (CK-3)
+	-- documents are kept per calling plugin: an old ctx's id or a cordis fiber's uid
 	local function owner_id(caller)
 		local id = require("mare_lib").caller_id(caller)
 		assert(id ~= nil, "a Markdown document needs a calling plugin")
@@ -539,7 +539,7 @@ return function(D, service)
 		if not owned then
 			owned = {}
 			owners[owner] = owned
-			-- the caller's documents go with its fiber (SPEC 3.2, CK-3)
+			-- the caller's documents go with its fiber (SPEC 3.2)
 			caller:effect(function()
 				return function()
 					for _, doc in pairs(owned) do

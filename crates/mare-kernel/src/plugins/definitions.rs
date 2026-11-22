@@ -160,7 +160,7 @@ const DEF_FIELDS: &[&str] = &[
     "M",
 ];
 
-/// Fields the CK-3 legacy removal took away (step 9), with what replaces each.
+/// Removed legacy fields and their replacements.
 const REMOVED_FIELDS: &[(&str, &str)] = &[
     (
         "optional",

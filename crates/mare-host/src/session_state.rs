@@ -1,4 +1,4 @@
-//! Per-session runtime state held by `Host` (and `SessionRuntime` in BD11a):
+//! Per-session runtime state held by `Host` and `SessionRuntime`:
 //! - `AnswererSlot`: exclusive UI/approval/elicitation answerer lease (`SPEC §5.13.1 #1`)
 //! - `InboundHeld`: per-session inbound peer message hold quota (replaces process-global `HELD`)
 //! - `SessionPromptReceipts`: per-session prompt idempotency cache & in-flight map
@@ -491,7 +491,7 @@ impl PromptRequestCache {
     }
 }
 
-/// Per-host / per-session prompt idempotency cache and pending-prompt registry (BD-0c),
+/// Per-host / per-session prompt idempotency cache and pending-prompt registry,
 /// replacing process-wide `thread_local!` `PROMPT_REQUESTS` / `PENDING_PROMPTS`.
 pub struct SessionPromptReceipts {
     cache: RefCell<PromptRequestCache>,

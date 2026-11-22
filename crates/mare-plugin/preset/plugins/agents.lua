@@ -1,6 +1,5 @@
--- agents: the /agents screen (SPEC §5.12 part four, agents-ui design.md, user decisions
--- 2026-11-12) — this session's sub-agents and workflow members (run → phase → member, then the
--- background jobs) and, in a Peers tab, the other mare sessions on this machine. Enter on a
+-- agents: the /agents screen (SPEC §5.12 part four) — this session's sub-agents and workflow
+-- members (run → phase → member, then the background jobs) and, in a Peers tab, the other mare sessions on this machine. Enter on a
 -- sub-agent opens its conversation read-only and live; Esc there comes back to the list and
 -- Alt+←/→ step through the sub-agents; Ctrl+G goes to /resume (and /resume's Ctrl+G here).
 -- Approvals stay in arrival order; a member waiting for one is marked `!` with its place.
@@ -50,7 +49,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		-- the optional services, read on each call (ck2-interface §14.4)
+		-- the optional services, read on each call
 		local svc = require("mare_lib").followers(ctx, { "session", "jobs", "commands" })
 		local store = require("agents.store")(ctx, svc)
 		local peers = require("agents.peers")(svc)

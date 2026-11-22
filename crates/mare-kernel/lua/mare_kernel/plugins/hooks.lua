@@ -1,4 +1,4 @@
--- Host plugin `hooks` (API6 B16, fable-content.md §7.4): unified `hooks.subscribe` service
+-- Host plugin `hooks`: unified `hooks.subscribe` service
 -- for Cordis bus events and policy decision/rewrite points, used by both Lua plugins and RPC
 -- clients (through `callback.call` and `registrations.release`).
 local cordis = require("cordis")

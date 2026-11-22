@@ -444,7 +444,7 @@ return {
 			return { data = mare.json.array(list) }
 		end
 
-		-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx
+		-- a mare.Service (SPEC 3.2): `caller` in a method is the calling plugin's ctx
 		lib.service(ctx, "terminal", service)
 	end,
 }

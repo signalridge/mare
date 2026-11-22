@@ -209,7 +209,7 @@ return {
 			EFFORTS = EFFORTS,
 			IDLE_MULT = IDLE_MULT,
 		}
-		-- optional services read on each call (SPEC 3.2, ck2-interface §14.4)
+		-- optional services read on each call (SPEC 3.2)
 		D.follow = { session = require("mare_lib").follow(ctx, "session") }
 		D.errors = require("llm.errors")
 		D.history = require("llm.history")
@@ -363,7 +363,7 @@ return {
 			end)
 			return ready, reason
 		end
-		-- the ordered readiness steps (handoff cke-interface "Ordered chains"): llm owns the list;
+		-- the ordered readiness steps: llm owns the list;
 		-- agent's preflight runs prepare_request, the one request/ready voter below runs the
 		-- ready steps. llm's own step is the first (a token refresh waits up to 30 s for the shared
 		-- auth lock, then 15 s for the server).
@@ -405,7 +405,7 @@ return {
 			end
 		end)
 
-		-- a mare.Service (SPEC 3.2, CK-3)
+		-- a mare.Service (SPEC 3.2)
 		require("mare_lib").service(ctx, "llm", llm)
 	end,
 }

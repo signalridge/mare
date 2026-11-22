@@ -1,5 +1,5 @@
 -- Anthropic Messages wire: encode requests and decode events. Sending and classification live
--- in llm.send; the temporary compatibility callbacks preserve existing wire behavior until S4.
+-- in llm.send; compatibility callbacks preserve existing wire behavior.
 return function(D)
 	local cfg, M = D.cfg, D.M
 

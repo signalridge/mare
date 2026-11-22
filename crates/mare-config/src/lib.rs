@@ -13,7 +13,7 @@ pub mod versioned_json;
 
 pub use options_gen::CORE_OPTIONS;
 
-/// `mare-config`-owned persistence artifacts (SPEC §3.6.1, M5 R6).
+/// `mare-config`-owned persistence artifacts (SPEC §3.6.1).
 pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[mare_shared::artifact::Artifact {
     id: mare_shared::artifact::ArtifactId::Trust,
     root: mare_shared::artifact::Root::State,

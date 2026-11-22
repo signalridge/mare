@@ -93,7 +93,7 @@ pub const DEFAULT_CONCURRENCY: usize = 8;
 /// `extras.json` format version this mare writes (older files are migrated when written back).
 pub const EXTRAS_VERSION: u32 = 1;
 
-/// `mare-pkg`-owned persistence artifacts (SPEC §3.6.1, M5 R6).
+/// `mare-pkg`-owned persistence artifacts (SPEC §3.6.1).
 pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[
     mare_shared::artifact::Artifact {
         id: mare_shared::artifact::ArtifactId::PackageLock,

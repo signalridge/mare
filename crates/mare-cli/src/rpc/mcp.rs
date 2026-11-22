@@ -102,7 +102,7 @@ pub(super) fn set_elicitation_on(
             json_to_lua(&lua, &answer)
         }
     })?;
-    // a listener of the connection's fiber (CK-3 step 4), withdrawn with it or on answerer revoke
+    // a listener of the connection's fiber, withdrawn with it or on answerer revoke
     let ctx = super::tree_hooks::connection_table_on(host, ctx_id)?;
     let release = host.kernel.host_on(&ctx, ctx_id, "mcp/elicit", f, mare_kernel::HostOn::default())?;
     host.answerer.set_elicitation_release(conn.id, release);

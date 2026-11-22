@@ -1,7 +1,7 @@
-//! `mare plugins [--dump] [--json]`: the composed plugin tree (batch-10 §2.8 "visibility", like
-//! dsh's `--dump-config`): every row with its source layer, whether it is disabled or refused, its
+//! `mare plugins [--dump] [--json]`: the composed plugin tree
+//! (like dsh's `--dump-config`): every row with its source layer, whether it is disabled or refused, its
 //! fiber state, and the services a PENDING plugin still waits for. Read from the `loader` host
-//! plugin's `dump()` (CK-2 interface §4).
+//! plugin's `dump()`.
 
 use anyhow::{Result, anyhow};
 use mare_host::{Host, HostOptions};
@@ -11,7 +11,7 @@ use serde_json::Value;
 /// loader's dump as JSON.
 async fn load(opts: HostOptions) -> Result<Value> {
     let host = Host::new(opts).await?;
-    // the loader runs the plugin tree (CK-2); a host whose boot failed has none to ask
+    // the loader runs the plugin tree; a host whose boot failed has none to ask
     let booted = match host.kernel.cordis_boot() {
         Ok(b) => b,
         Err(e) => {

@@ -1,4 +1,4 @@
--- subagent: model-callable subagent delegation/control tools and the `subagent` service (gap#11 / C12).
+-- subagent: model-callable subagent delegation/control tools and the `subagent` service.
 -- Calls the host's shared AgentRegistry via `mare.subagent.*`, returns `subagent_id`,
 -- and delivers completion notices to the parent agent via `ctx.agent:notify`.
 
@@ -24,7 +24,7 @@ return {
 		local types = require("subagent.types")(ctx, lib)
 		require("subagent.discovery")(ctx, cfg, types, lib)
 		local notices, draining = {}, false
-		-- the optional agent service, read on each call (ck2-interface §14.4)
+		-- the optional agent service, read on each call
 		local svc = lib.followers(ctx, { "agent", "session", "llm" })
 		local cli_name = mare.mode ~= "child" and mare.args and mare.args.agent or nil
 		local cli_owner, cli_error

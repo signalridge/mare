@@ -1,4 +1,4 @@
-//! `prims.rpc` (CK-E / API6 B16, SPEC 5.8.3 parts four and seven): what the `rpc` and `hooks`
+//! `prims.rpc` (SPEC 5.8.3 parts four and seven): what the `rpc` and `hooks`
 //! host plugins need from Rust. The kernel does not know the transport: a frontend sets, per
 //! connection, its grant/capability probe channel, and remote hook eligibility comes from
 //! declared contracts + protocol event declarations (`Kernel::declared_remote_hook_mode`).

@@ -132,7 +132,7 @@ pub(super) fn bridge_approvals(
             json_to_lua(&lua, &vote)
         }
     })?;
-    // a voter of the host's fiber (CK-3 step 4) that waits for a person in the parent: no answer time
+    // a voter of the host's fiber that waits for a person in the parent: no answer time
     let (ctx, owner) = (host.kernel.host_ctx()?, host.kernel.host_owner()?);
     let opts = mare_kernel::HostVoter { timeout: Some(std::time::Duration::ZERO), ..Default::default() };
     host.kernel.host_voter(&ctx, owner, "tool/approval-host", f, opts)?;

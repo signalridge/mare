@@ -1,5 +1,5 @@
 ---@meta _
---- C15 output storage: session-owned recovery handles with local age maintenance.
+--- Output storage: session-owned recovery handles with local age maintenance.
 --- All operations are async and throw on failure. Text and bounded raw bytes; files are private/exclusive.
 --- Save/remove bypass writable roots only for this storage, never deny_read; read honors restrict_read.
 --- Reject external paths, symlinks and hardlinks. Resume/unload retain files; remove invalidates the handle.

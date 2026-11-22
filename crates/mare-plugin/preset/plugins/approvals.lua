@@ -39,7 +39,7 @@ return {
 		review_all = { type = "boolean", default = false, desc = "Require review of every request." },
 	},
 	apply = function(ctx, cfg)
-		-- the optional services, read on each call (ck2-interface §14.4)
+		-- the optional services, read on each call
 		local svc = require("mare_lib").followers(ctx, { "session", "agent" })
 		local copy = require("mare_lib").copy_deep
 		local policy, revision, reviewers = nil, 0, {}

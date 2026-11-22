@@ -672,7 +672,7 @@ struct Conn {
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
     /// LOCAL_PEERPID), when the platform reports one
     peer_pid: Option<u32>,
-    /// connection-owned `ui.set_keymap` registration ids grouped by `session_id` (`C9-6a`)
+    /// connection-owned `ui.set_keymap` registration ids grouped by `session_id`
     ui_keymap_regs: RefCell<HashMap<String, Vec<String>>>,
 }
 

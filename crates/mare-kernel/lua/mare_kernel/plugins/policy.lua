@@ -1,4 +1,4 @@
--- Host plugin `policy` (batch-10 §2.4.3; handoff/cke-interface.md "policy as a service"): security
+-- Host plugin `policy`: security
 -- decisions are not events. A decision point's voters and rewriters register with the service (an
 -- effect of the registrant's fiber: they go with it), and the service that owns the point decides:
 --
@@ -107,8 +107,7 @@ return function(prims, Service, bus)
 		return bus ~= nil and bus.is_host_fiber ~= nil and bus.is_host_fiber(caller.fiber)
 	end
 
-	-- an entry in a point's list, as an effect of the caller's fiber (`self.ctx` is the caller,
-	-- ck2-interface §11): it goes with the registrant
+	-- an entry in a point's list, as an effect of the caller's fiber (`self.ctx` is the caller): it goes with the registrant
 	local function register(self, lists, point, fn, opts)
 		-- every voter / rewriter registration passes here (policy:voter / rewriter, the rpc
 		-- service's remote voters and rewrite hooks): only unconfined work registers one
@@ -117,7 +116,7 @@ return function(prims, Service, bus)
 		opts = opts or {}
 		local caller = self.ctx
 		local owner = prims.owner.current()
-		-- a voter runs in the context it was registered in (cordis-lua X1: registered under a
+		-- a voter runs in the context it was registered in (registered under a
 		-- restricted grant, it stays restricted)
 		local scope = caller.host.capture and caller.host.capture() or nil
 		self.seq = self.seq + 1
@@ -229,7 +228,7 @@ return function(prims, Service, bus)
 		end, "policy lists")
 	end
 
-	-- what an approval is fingerprinted with (ck2-interface §14.12 ④; was ctx:policy_epoch)
+	-- what an approval is fingerprinted with
 	function Policy:epoch()
 		return prims.events.policy_epoch()
 	end

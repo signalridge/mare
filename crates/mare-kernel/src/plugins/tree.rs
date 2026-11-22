@@ -1,5 +1,5 @@
-//! The plugin tree's state as the host reads it (batch-10 CK-2): the `loader` host plugin's
-//! `dump()` (one item per row plus the refused definitions; CK-2 interface §4), the same data
+//! The plugin tree's state as the host reads it: the `loader` host plugin's
+//! `dump()` (one item per row plus the refused definitions), the same data
 //! `mare plugins --json` prints. It replaces the kernel's own active set for the host's
 //! introspection (`mare.plugins`, failures, doctor).
 

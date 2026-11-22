@@ -41,7 +41,7 @@ function LlmSpi:select_effort(effort, opts) end
 ---@class mare.SessionSpi : mare.SessionService
 local SessionSpi = {}
 --- Persist one conversation message synchronously to the session journal; returns the committed
---- record id or `{ status = "read_only", id? }` on a read-only view, and raises an M8 error on failure.
+--- record id or `{ status = "read_only", id? }` on a read-only view, and raises a core error on failure.
 ---@async
 ---@param opts {message: table, id?: string, durable?: boolean, session_id?: string, generation?: string}
 ---@return string|{status: "read_only", id?: string}

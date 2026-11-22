@@ -34,7 +34,7 @@ pub mod events;
 pub mod fs_proc;
 /// The headless `--json` event stream (public event whitelist and line types).
 pub mod headless;
-/// Pure time query types shared by `mare.time.query` (RPC exposure is a contract for API6).
+/// Pure time query types shared by `mare.time.query` and its RPC contract.
 mod time;
 pub use time::{TimePattern, TimeQuery, TimeQueryResult};
 /// MCP management RPC types and elicitation callbacks.
@@ -72,7 +72,7 @@ pub use fs_proc::FsChangedNotification;
 
 /// Structured agent run outcomes.
 pub mod outcome;
-/// Message components shared by session records and public payloads (M5 R1).
+/// Message components shared by session records and public payloads.
 pub mod session_records;
 
 pub use outcome::{AgentRunResult, AgentTerminationReason};
@@ -320,7 +320,7 @@ impl Message {
     pub fn response(id: RequestId, result: Value) -> Self {
         Self { jsonrpc: JSONRPC.into(), id: Some(id), method: None, params: None, result: Some(result), error: None }
     }
-    /// Construct a JSON-RPC error response from a vocabulary [`ErrorCode`] (M8).
+    /// Construct a JSON-RPC error response from a vocabulary [`ErrorCode`].
     pub fn error(id: Option<RequestId>, code: ErrorCode, message: impl Into<String>) -> Self {
         Self::rpc_error(id, RpcError::core(code, message))
     }
@@ -337,9 +337,9 @@ pub mod methods {
     pub const SERVICES_REGISTER: &str = "services.register";
     /// Release one registration returned to this connection (`{registration_id}`).
     pub const REGISTRATIONS_RELEASE: &str = "registrations.release";
-    /// server → client: invoke one contract callback the client implements (D11, SPEC 5.8.1 "回调")
+    /// server → client: invoke one contract callback the client implements (SPEC 5.8.1 "回调")
     pub const CALLBACK_CALL: &str = "callback.call";
-    /// client → server notification: partial update for an in-flight `callback.call` (A7-1a, SPEC 5.8.1)
+    /// client → server notification: partial update for an in-flight `callback.call` (SPEC 5.8.1)
     pub const CALLBACK_UPDATE: &str = "callback.update";
     pub const WORKSPACE_GET: &str = "workspace.get";
     pub const WORKSPACE_SET_TRUST: &str = "workspace.set_trust";
@@ -752,7 +752,7 @@ pub struct EventParams {
 // host tools / hooks
 // ---------------------------------------------------------------------------
 
-/// Public web capability kind (C17), shared by direct calls and reverse backend registration.
+/// Public web capability kind, shared by direct calls and reverse backend registration.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum WebKind {
@@ -1051,7 +1051,7 @@ impl UiViewport {
 const NAMED_UI_TAKEOVERS: &[&str] =
     &["select", "confirm", "input", "questions", "editor", "working", "status", "notices", "overlay"];
 
-/// Validate and deduplicate external UI component takeover identifiers (`C9-5`).
+/// Validate and deduplicate external UI component takeover identifiers.
 pub fn validate_takeovers(raw: &[String]) -> std::result::Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();

@@ -1,5 +1,5 @@
 //! Per-session external UI attachment, widget/status/overlay/editor shell snapshot, takeover
-//! tracking, and external-editor lock (`C9-4`, `C9-5`, `C9-6b`, `SPEC §6.9`).
+//! tracking, and external-editor lock (SPEC §6.9).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -224,7 +224,7 @@ impl UiShellState {
     }
 
     /// Apply Lua `mare.ui.set_editor(text, {keep_draft, prepend, image_markers, ...})` onto the
-    /// tracked draft state (`C9-6b`), returning the updated `UiEditorStateParams`.
+    /// tracked draft state, returning the updated `UiEditorStateParams`.
     pub fn apply_set_editor(
         &self,
         session_id: Option<&str>,

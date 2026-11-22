@@ -135,7 +135,7 @@ return {
 		-- structural submodules (plugins/lua/context/), loaded here in dependency order; they
 		-- share the file-level helpers above and the `context` service table
 		local D = { ctx = ctx, cfg = cfg, context = context }
-		-- the optional services, read on each call (ck2-interface §14.4): D.svc.<name> is the
+		-- the optional services, read on each call: D.svc.<name> is the
 		-- service while it is up, nil otherwise
 		D.svc = require("mare_lib").followers(ctx, { "tools", "agent", "compact", "llm" })
 		D.tools = function()
@@ -310,7 +310,7 @@ return {
 				})
 			return ready_state
 		end
-		-- one step of llm's ordered readiness chain (handoff cke-interface "Ordered chains"), from a
+		-- one step of llm's ordered readiness chain, from a
 		-- follower of llm: withdrawn with it, registered again for a new provider
 		ctx:inject({ "llm" }, function(sub)
 			sub.llm:readiness("context", {
@@ -343,7 +343,7 @@ return {
 		-- `/reload context` must not reload them.
 		require("context.slash")(D)
 		require("context.report")(D)
-		-- a mare.Service (SPEC 3.2, CK-3): every method is on `context` by now
+		-- a mare.Service (SPEC 3.2): every method is on `context` by now
 		require("mare_lib").service(ctx, "context", context)
 
 		-- subdirectory instruction files (SPEC §3.3; context.instructions), registered here so

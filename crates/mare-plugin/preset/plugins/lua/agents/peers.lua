@@ -1,4 +1,4 @@
--- agents.peers: the Peers tab of /agents (agents-ui sessions.md §2.4, user decision 2026-11-12):
+-- agents.peers: the Peers tab of /agents:
 -- the other mare sessions on this machine from the peer registry (SPEC §5.11) — name, directory,
 -- busy or idle (the unified status, §5.10), messages held for that user's answer
 -- (`plugins.status.held`) and the session open there (`plugins.session`). Read-only here; Enter

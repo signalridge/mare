@@ -1,5 +1,5 @@
 //! The rule for a plugin definition that shares its name with an earlier (lower-precedence)
-//! one (SPEC §3.5.1, user decision C9): replacing it needs an explicit `override = true` in the
+//! one (SPEC §3.5.1): replacing it needs an explicit `override = true` in the
 //! definition. Without it the definition is refused and the earlier one stays — the same shape
 //! as Kimi Code's `override: true` for built-in agents and dsh's id-targeted patches.
 

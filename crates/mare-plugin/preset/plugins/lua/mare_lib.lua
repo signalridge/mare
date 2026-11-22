@@ -467,7 +467,7 @@ end
 --- — registered now if the `context` service is up and again for each new provider of it;
 --- withdrawn with that provider and when the calling plugin is disposed.
 function M.prompt_section(ctx, def)
-	-- registered while the context service is up, from a follower fiber (ck2-interface §14.4):
+	-- registered while the context service is up, from a follower fiber:
 	-- withdrawn with it and registered again for a new provider
 	ctx:inject({ "context" }, function(sub)
 		sub.context:section(def)
@@ -1393,7 +1393,7 @@ function M.session_usage_stale(session, ev)
 	return M.path_usage_stale(path, entries, false)
 end
 
---- Publish `impl` as the mare.Service `name` (batch-10 CK-3): `impl` is a table of methods
+--- Publish `impl` as the mare.Service `name`: `impl` is a table of methods
 --- written `function(impl, caller, ...)`; the service's methods call them with the caller's ctx
 --- (`self.ctx`, the traced caller) as `caller`, so a registration a method makes with
 --- `caller:effect(...)` is an effect of the caller's fiber. The published value is a traceable
@@ -1410,7 +1410,7 @@ function M.service(ctx, name, impl)
 		Class.super.constructor(self, owner, name)
 	end
 	-- the class's own constructor, taken before the methods are copied on: a service method may be
-	-- called `new` (session.new) and then shadows `Class.new` (cordis deviation D4; cordis itself
+	-- called `new` (session.new) and then shadows `Class.new` (cordis itself
 	-- constructs components through class.construct)
 	local construct = Class.new
 	for k, v in pairs(impl) do
@@ -1484,7 +1484,7 @@ function M.rpc_caller_id(caller)
 	return ok and id or nil
 end
 
---- Follow the optional service `name` (SPEC 3.2, handoff ck2-interface §14.4): set up in `apply`,
+--- Follow the optional service `name` (SPEC 3.2): set up in `apply`,
 --- returns a getter for the service while it is up, nil otherwise. The getter reads the active
 --- provider on each call (`ctx:get(name)`: strict, only while the provider's fiber is ACTIVE), as
 --- cordis reads an optional service at the point of use (upstream reflect.ts `get`, the loader's
@@ -1534,7 +1534,7 @@ function M.followers(ctx, names)
 end
 
 --- Whether `v` can be called: a function, or a callable table. A service's method read through
---- the tracking proxy of a cordis Service (batch-10 CK-3) is a callable table, not a function, so
+--- the tracking proxy of a cordis Service is a callable table, not a function, so
 --- an optional-method check on a service uses this instead of `type(v) == "function"`.
 ---@param v any
 ---@return boolean
@@ -1568,7 +1568,7 @@ function M.caller_id(caller)
 	return ok and type(id) == "number" and id or nil
 end
 
---- Tie `cleanup` to the caller's fiber (batch-10 CK-3): a mare.Service method passes the caller's
+--- Tie `cleanup` to the caller's fiber: a mare.Service method passes the caller's
 --- cordis ctx (`self.ctx`). Returns the disposer to call for an early withdrawal (it ends the effect
 --- too). Without a caller (a JSON caller through the bridge) `cleanup` is returned as it is.
 ---@param caller table|nil

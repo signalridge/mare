@@ -1,4 +1,4 @@
-//! `prims.contracts` (CK-2 interface §7 and §10, mare-api): what mare.Service (mare_kernel/service.lua)
+//! `prims.contracts`: what mare.Service (mare_kernel/service.lua)
 //! needs from Rust. Admission and the registry half of a provide are separate so the service can run
 //! them inside one cordis effect; `permitted` / `validate` back the public `mare.contracts.*`.
 //!

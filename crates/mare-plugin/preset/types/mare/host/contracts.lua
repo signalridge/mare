@@ -1,5 +1,5 @@
 ---@meta _
--- LuaLS types for the contracts primitives (SPEC 3.2.2 part three; ck2-interface.md §10). Host
+-- LuaLS types for the contracts primitives (SPEC 3.2.2 part three). Host
 -- plugins get them as `config.prims.contracts`; they are never a global or a module, so plugins
 -- reach contracts only through `mare.Service` and `mare.contracts`.
 
@@ -29,7 +29,7 @@ function Contracts.admit(name, value, options) end
 ---@return string[]
 function Contracts.methods(handle) end
 
---- One method's guard, for `mare.Service`'s per-method wrappers (ck2-interface.md §11); nil for a
+--- One method's guard, for `mare.Service`'s per-method wrappers; nil for a
 --- name-only contract or an undeclared method. `enter(...)` checks the caller's grant and the
 --- arguments, `leave(packed)` settles and checks the result (typed methods), `fail(err)` turns a
 --- raised value into the structured error. A registration's disposer is returned as it is.

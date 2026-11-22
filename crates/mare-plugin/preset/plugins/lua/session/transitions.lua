@@ -435,7 +435,7 @@ return function(D)
 			end
 		end
 		-- what remains runs on agent/settled, once every end listener returned (no numeric
-		-- priority on the bus to run last here, A9)
+		-- priority on the bus to run last here)
 	end)
 
 	ctx:on("agent/settled", function(ev)

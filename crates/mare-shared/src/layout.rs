@@ -1,4 +1,4 @@
-//! Core UI region registry, layout configuration validation, and slot/align checks (M9 §1.1 / U10).
+//! Core UI region registry, layout configuration validation, and slot/align checks.
 
 use std::collections::{BTreeMap, BTreeSet};
 

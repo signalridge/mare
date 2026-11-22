@@ -1,5 +1,5 @@
--- The `loader` host plugin (batch-10 §2.8; CK-2 interface §4): the plugin tree is cordis-lua's
--- loader. boot.lua uses it with `{ component, prims }` as config (interface §6):
+-- The `loader` host plugin: the plugin tree is cordis-lua's
+-- loader. boot.lua uses it with `{ component, prims }` as config:
 --   component(name)   the cordis component for a definition (registers its lua/ dir first)
 --   prims.refused()   the definitions refused by the static provide check, for dump()
 --   prims.profile_record(label, ms)   one startup-profile entry; each apply is recorded
@@ -60,9 +60,9 @@ end
 function MareLoader:constructor(ctx, config)
 	L.Loader.constructor(self, ctx)
 	local component = assert(config and config.component, "loader: config.component is required")
-	-- the definitions refused before the tree (static provide check), for dump (review A5)
+	-- the definitions refused before the tree (static provide check), for dump
 	self._refused = config.prims and config.prims.refused
-	-- the current rows, for replace() (R2: a reload by name runs with the committed config)
+	-- the current rows, for replace() (a reload by name uses the committed config)
 	self._rowsNow = config.prims and config.prims.rows
 	-- the only way the tree gets a component (cordis-lua LD-3); an unknown name raises
 	-- "module '<name>' not found:", which the loader reports for that row only
@@ -217,7 +217,7 @@ local function additiveAdded(self, rows)
 	return added
 end
 
--- The whole tree follows `rows`. Review A6 (dsh V25): the tree's own `await` only sees entries
+-- The whole tree follows `rows`. The tree's own `await` only sees entries
 -- still in the store, so the cleanup of a removed entry may still run when it returns; a FAILED
 -- fiber is not retried by an update whose config did not change (upstream: a failed fiber
 -- recovers only through update(), not restart()). apply_rows waits for the cleanups and updates
@@ -316,7 +316,7 @@ function MareLoader:replace(name, component)
 			error(cordis.Error.new("loader: plugin " .. tostring(name) .. " is not running"), 0)
 		end
 		local old = fiber.runtime.callback
-		-- R2: the restart runs with the plugin's current config (a runtime option write that
+		-- the restart runs with the plugin's current config (a runtime option write that
 		-- reloads the plugin, a config change), not the one the fiber started with; one restart
 		if self._rowsNow then
 			for _, row in ipairs(self._rowsNow()) do
@@ -361,8 +361,8 @@ function MareLoader:replace(name, component)
 	end)
 end
 
--- the names of `fiber.inject` without an admitted impl: a read of `_store`, which cordis-lua's
--- api-core.md lists under "Diagnostics" (CK-1 review S2: allowed for diagnostics only)
+-- the names of `fiber.inject` without an admitted impl: a read of `_store`, which cordis-lua
+-- exposes for diagnostics only.
 local function missing(fiber)
 	local out = {}
 	for _, name in ipairs(proto.ownKeys(fiber.inject or proto.create(nil))) do
@@ -449,7 +449,7 @@ function MareLoader:dump()
 		end
 		out[#out + 1] = item
 	end
-	-- refused definitions are not rows (review A5): listed after them, never run
+	-- refused definitions are not rows: listed after them, never run
 	for _, r in ipairs(self._refused and self._refused() or {}) do
 		out[#out + 1] = { id = r.id, origin = r.origin, path = r.path, refused = r.refused, disabled = true }
 	end

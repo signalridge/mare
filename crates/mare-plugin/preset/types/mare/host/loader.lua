@@ -1,6 +1,6 @@
 ---@meta _
 -- LuaLS definitions for the `loader` host plugin and the row primitives it is given (SPEC 3.0
--- "host plugins use only typed, documented primitives"; CK-2 interface §4, §7). These tables are
+-- "host plugins use only typed, documented primitives"). These tables are
 -- not globals and not modules: the boot fragment (boot.lua) passes them to the host plugin as its
 -- config. Doc: docs/en/extend/host-loader.md.
 

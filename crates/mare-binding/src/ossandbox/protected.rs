@@ -1,4 +1,4 @@
-//! Single registry of host runtime secret paths protected from confined processes (R0-1).
+//! Single registry of host runtime secret paths protected from confined processes.
 
 use std::path::PathBuf;
 
@@ -39,7 +39,7 @@ pub fn host_protected() -> Vec<HostPath> {
     vec![HostPath { path: host_token_dir(), shape: HostShape::Dir, on_gap: GapAction::Refuse }]
 }
 
-/// Tri-state status of a registered host secret (W3).
+/// Tri-state status of a registered host secret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretStatus {
     /// Confirmed absent (directory is readable and empty, or confirmed `NotFound`).
@@ -74,7 +74,7 @@ pub fn ensure_host_protected_dirs() -> Result<(), String> {
     Ok(())
 }
 
-/// Tri-state status of `entry` without using `.exists()` (W3).
+/// Tri-state status of `entry` without using `.exists()`.
 /// Any permission, I/O, non-directory, or symlink condition returns `SecretStatus::Unknown`.
 pub fn secret_status(entry: &HostPath) -> SecretStatus {
     let meta = match std::fs::symlink_metadata(&entry.path) {
@@ -135,7 +135,7 @@ pub fn host_protect_available() -> bool {
     true
 }
 
-/// Producer-side gate (W6): refuse creating or enabling the host runtime token when the active
+/// Producer-side gate: refuse creating or enabling the host runtime token when the active
 /// backend cannot hide it from sandboxed commands, unless `accepted_partial` is true.
 pub fn producer_gate(accepted_partial: bool) -> Result<(), String> {
     if host_protect_available() || accepted_partial {

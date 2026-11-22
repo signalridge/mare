@@ -94,15 +94,15 @@ pub struct Host {
     pub ui: Arc<UiShared>,
     pub mode: Mode,
     pub cwd: PathBuf,
-    /// Workspace identity, trust state, and effective config snapshot (BD-0c).
+    /// Workspace identity, trust state, and effective config snapshot.
     pub workspace: WorkspaceState,
-    /// Exclusive UI / approval / elicitation answerer lease for this host (BD-0b).
+    /// Exclusive UI / approval / elicitation answerer lease for this host.
     pub answerer: AnswererSlot,
-    /// Per-host bounded inbound peer confirmation hold quota (BD-0b).
+    /// Per-host bounded inbound peer confirmation hold quota.
     pub inbound_held: InboundHeld,
-    /// Per-host prompt idempotency receipt cache & in-flight map (BD-0c).
+    /// Per-host prompt idempotency receipt cache & in-flight map.
     pub prompt_receipts: SessionPromptReceipts,
-    /// Per-host UI shell cache, attachments, takeover registry, and editor buffer (`C9-4..6b`).
+    /// Per-host UI shell cache, attachments, takeover registry, and editor buffer.
     pub shell: UiShellState,
     /// Monotonic host instance id used for scoping host-level web registrations.
     pub instance_id: u64,

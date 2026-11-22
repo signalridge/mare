@@ -135,7 +135,7 @@ return function(D)
 	-- speaks a wire format registers it; a provider routing a model over that format looks it up
 	-- per request, so a disabled or failed wire plugin only affects the models on its route.
 	--- register_wire(spec) or register_wire(name, spec). The spec's route, path and auth
-	--- describe gateway routing; encode and decoder are required (SPEC §4 S9).
+	--- describe gateway routing; encode and decoder are required (SPEC §4).
 	function llm.register_wire(_, caller, name, spec)
 		if type(name) == "table" then
 			spec, name = name, name.name

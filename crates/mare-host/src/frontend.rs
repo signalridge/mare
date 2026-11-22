@@ -24,7 +24,6 @@ struct ContinueStatusReply {
 impl Host {
     fn resolve_service_call(&self, service: &str, method: &str, args: MultiValue) -> Result<(Function, MultiValue)> {
         // a mare.Service, called on the service itself: its caller is the traced ctx
-        // (ck2-interface §14.4)
         let Some(Value::Table(t)) = self.kernel.service(service) else {
             anyhow::bail!("service `{service}` is not available");
         };

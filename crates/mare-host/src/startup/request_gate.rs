@@ -61,7 +61,7 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
     })?;
     // the host's place in the readiness contract (SPEC §3.6 part six): a voter of the host's fiber
     // votes in the policy service's front segment, before llm's readiness voter and every other
-    // plugin's (CK-3 step 4)
+    // plugin's
     let (ctx, owner) = (host.kernel.host_ctx()?, host.kernel.host_owner()?);
     for point in ["request/ready", "tool/before"] {
         host.kernel.host_voter(&ctx, owner, point, vote.clone(), mare_kernel::HostVoter::default())?;

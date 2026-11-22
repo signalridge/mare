@@ -1,9 +1,9 @@
 ---@meta _
 -- The kernel capability tables a host plugin receives as `config.prims` from the boot fragment
--- (SPEC 3.0, CK-2 interface §7). Public primitives for host plugins only: never a global, never
+-- (SPEC 3.0). Public primitives for host plugins only: never a global, never
 -- requirable. `prims.spawn_root` and `prims.capture` are the boot fragment's and the library's and
--- are not listed here. This file: the owner, event, definition and reload tables (mare-fix);
--- `prims.contracts` (mare-api) and `prims.rows` / `prims.refused` (cordis-ext) are typed by
+-- are not listed here. This file: the owner, event, definition and reload tables;
+-- `prims.contracts` and `prims.rows` / `prims.refused` are typed by
 -- their owners.
 
 --- Attribution only (no lifecycle): the fiber that opened an owner closes it.
@@ -51,7 +51,7 @@ function Reload.barrier() end
 ---@return integer
 function Reload.generation() end
 
---- `config.prims` as a host plugin receives it (the mare-fix part).
+--- `config.prims` as a host plugin receives it.
 ---@class mare.host.Prims
 ---@field owner mare.host.Owners
 ---@field events mare.host.Events

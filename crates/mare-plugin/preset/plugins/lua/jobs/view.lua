@@ -17,7 +17,7 @@ return function(D)
 	end
 
 	local view_job -- (job) live output view (/jobs)
-	-- the widget lives while the ui service is up (a child fiber on the cordis tree, CK-3)
+	-- the widget lives while the ui service is up (a child fiber on the cordis tree)
 	if cfg.widget then
 		ctx:inject({ "ui" }, function(c)
 			local ui_svc = c.ui

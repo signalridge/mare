@@ -88,7 +88,7 @@ pub(super) fn install(
 ) -> anyhow::Result<()> {
     let lua = host.lua();
     let projector = mare_shared::wire_projection::hook(lua);
-    // voters of the host's fiber (CK-3 steps 3, 4)
+    // voters of the host's fiber
     let (ctx, owner) = (host.kernel.host_ctx()?, host.kernel.host_owner()?);
     for (event, kind) in [("tool/approval-host", "tool"), ("net/approval-host", "network")] {
         let conn = conn.clone();

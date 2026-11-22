@@ -547,7 +547,7 @@ return function(opts)
 		st.turns_in_flight = st.turns_in_flight + 1
 	end, { prepend = true })
 	-- a run is over once every agent/end listener returned: the agent's agent/settled (listener
-	-- order is registration order on the bus, no numeric priority, A9)
+	-- order is registration order on the bus, no numeric priority)
 	st.ctx:on("agent/settled", function()
 		st.turns_in_flight = math.max(0, st.turns_in_flight - 1)
 	end)

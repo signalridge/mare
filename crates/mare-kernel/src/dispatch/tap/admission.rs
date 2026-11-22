@@ -167,7 +167,7 @@ impl EventLog {
         let mut st = self.lock();
         let limit_cap = st.limits.capacity;
         let limit_bytes = st.limits.max_bytes;
-        // S4: yield ring capacity to waiting Required events rather than stealing slots on wake.
+        // Yield ring capacity to waiting Required events rather than stealing slots on wake.
         if st.pending_required_waiters == 0 && encoded_bytes <= limit_bytes {
             evict_unpinned(&mut st, encoded_bytes, limit_cap, limit_bytes);
             if has_room(&st, encoded_bytes, limit_cap, limit_bytes) {

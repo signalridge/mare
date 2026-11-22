@@ -1,4 +1,4 @@
-//! Components shared by session records and public message payloads (M5 R1): a message, its
+//! Components shared by session records and public message payloads: a message, its
 //! content blocks and its usage. Only the fields the host reads are typed; every other field,
 //! and every block kind other than `text` and `tool_call`, is kept as it is.
 
