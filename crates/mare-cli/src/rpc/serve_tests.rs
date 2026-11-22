@@ -1313,7 +1313,7 @@ async fn setup_gated_host(block_pre: bool, block_publication: bool) -> GatedHost
         mode: mare_plugin::Mode::Print,
         config: json!({
             "model": "faux/echo",
-            "plugins": { "permissions": { "enabled": false } },
+            "plugins": { "permissions": { "enabled": false }, "subagent": { "enabled": false } },
             "peer": { "allow": ["agent.steer", "agent.prompt"] }
         }),
         load_init: false,

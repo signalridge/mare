@@ -4,7 +4,12 @@ use super::*;
 async fn replacing_a_parent_session_drains_and_hides_its_subagents() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "a long running child response", "delay_ms": 1500 }])).build().await;
+        let h = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .faux(json!([{ "text": "a long running child response", "delay_ms": 1500 }]))
+            .build()
+            .await;
         expose(&h);
         let (leaked, visible, got, waited, steered, cancelled, status, notified): (
             usize,
@@ -81,7 +86,7 @@ async fn failed_session_load_does_not_cancel_a_running_child() {
 async fn background_model_subagent_notice_does_not_cross_a_session_switch() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([
             {"tool_calls":[{"name":"subagent", "arguments":{"prompt":"S1-PRIVATE-CHILD", "name":"S1-worker", "wait":false}}]},
             {"text":"S1 complete"}, {"text":"S2 complete"}
         ])).config(json!({"agents":{"max_depth":1}})).build().await;
@@ -140,6 +145,7 @@ async fn parent_cancel_and_user_interrupt_keep_distinct_transcript_sources() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(SUBAGENT_BUILTINS)
             .faux(json!([{ "text": "a deliberately long response for cancellation", "delay_ms": 1500 }]))
             .build()
             .await;
@@ -456,6 +462,7 @@ async fn child_runtime_failure_is_not_reported_as_a_cancellation() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(SUBAGENT_BUILTINS)
             .faux(json!([{"error":"fixture failure", "retryable":false, "kind":"invalid_request"}]))
             .build()
             .await;

@@ -1,5 +1,6 @@
 //! Guard the built-in subagent contract against drift from its provider and verify contract behavior.
 
+use super::SUBAGENT_BUILTINS;
 use crate::common::*;
 use serde_json::{Value, json};
 
@@ -7,7 +8,7 @@ use serde_json::{Value, json};
 async fn subagent_type_registry_has_one_owned_and_isolated_view() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([])).no_session().build().await;
         expose(&h);
         let ok: bool = eval(
             &h,
@@ -63,7 +64,7 @@ async fn subagent_type_registry_has_one_owned_and_isolated_view() {
 async fn type_registrations_do_not_cross_same_host_session_replacement() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([])).build().await;
         expose(&h);
         let (leaked, registered, retained): (bool, bool, bool) = eval(
             &h,
@@ -107,8 +108,14 @@ async fn startup_type_registrations_follow_an_explicit_session_id() {
         "#,
         )
         .unwrap();
-        let h =
-            env.host().user_plugins().faux(json!([])).args(json!({"session_id":"explicit-session-id"})).build().await;
+        let h = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .faux(json!([]))
+            .args(json!({"session_id":"explicit-session-id"}))
+            .build()
+            .await;
         expose(&h);
         let (session, found, next_session, still_found): (String, bool, String, bool) = eval(
             &h,
@@ -140,7 +147,7 @@ async fn startup_type_registrations_follow_an_explicit_session_id() {
 async fn dynamic_type_after_reload_stays_scoped_to_the_current_session() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text":"done" }])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([{ "text":"done" }])).build().await;
         expose(&h);
         h.prompt("persist before reload", json!({})).await.unwrap();
         exec(&h, "mare.reload(); C.cordis:get('kernel'):reload_barrier()").await;
@@ -172,7 +179,7 @@ async fn dynamic_type_after_reload_stays_scoped_to_the_current_session() {
 async fn late_plugin_apply_types_follow_their_owner_but_dynamic_types_follow_the_session() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([])).build().await;
         expose(&h);
         let (before, after, dynamic_gone, disposed, override_restored): (bool, bool, bool, bool, bool) = eval(&h, r#"
           local tx, rx = mare.task.channel()
@@ -214,7 +221,7 @@ async fn absent_project_agents_directory_does_not_report_an_escape() {
     local(async {
         let env = TestEnv::new().await;
         assert!(!env.cwd.join(".mare/agents").exists());
-        let h = env.host().project_trusted(true).faux(json!([])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).project_trusted(true).faux(json!([])).build().await;
         expose(&h);
         let warnings: String = eval(
             &h,
@@ -246,7 +253,7 @@ async fn discovered_types_follow_trust_and_preserve_owned_overrides() {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(user.join("shared.md"), "---\ndescription: user layer\n---\nuser body").unwrap();
         std::fs::write(project.join("shared.md"), "---\ndescription: project layer\n---\nproject body").unwrap();
-        let h = env.host().project_trusted(true).faux(json!([])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).project_trusted(true).faux(json!([])).build().await;
         expose(&h);
         let (initial, revoked, restored, overridden, disposed, generations): (String, String, String, String, String, bool) = eval(&h, r#"
           local svc, bus = C.cordis:get("subagent"), C.cordis:get("bus")
@@ -282,7 +289,7 @@ async fn discovered_types_follow_trust_and_preserve_owned_overrides() {
 async fn subagent_tool_schema_tracks_the_live_type_registry() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([])).no_session().build().await;
         expose(&h);
         let ok: bool = eval(
             &h,
@@ -318,7 +325,7 @@ async fn subagent_tool_schema_tracks_the_live_type_registry() {
 async fn subagent_model_catalog_changes_disclose_once_without_changing_tool_schema() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([{ "text": "done" }])).build().await;
         expose(&h);
         let (first, unchanged, changed, texts, schemas, generations): (usize, usize, usize, String, bool, bool) = eval(
             &h,
@@ -377,7 +384,13 @@ async fn model_catalog_is_not_disclosed_when_the_subagent_tool_is_excluded() {
         local(async {
             let env = TestEnv::new().await;
             let args = if cli { json!({"agent":"explore"}) } else { json!({}) };
-            let h = env.host().faux(json!([{ "text":"prime" }, { "text":"done" }])).args(args).build().await;
+            let h = env
+                .host()
+                .builtins(SUBAGENT_BUILTINS)
+                .faux(json!([{ "text":"prime" }, { "text":"done" }]))
+                .args(args)
+                .build()
+                .await;
             expose(&h);
             exec(
                 &h,
@@ -435,6 +448,7 @@ async fn agent_files_obey_layer_precedence_trust_and_frontmatter_validation() {
         for trusted in [false, true] {
             let h = env
                 .host()
+                .builtins(SUBAGENT_BUILTINS)
                 .user_plugins()
                 .project_trusted(trusted)
                 .faux(json!([]))
@@ -478,6 +492,7 @@ async fn main_agent_uses_the_same_discovered_type_as_subagents() {
         .unwrap();
         let h = env
             .host()
+            .builtins(SUBAGENT_BUILTINS)
             .user_plugins()
             .faux(json!([{ "text": "done" }]))
             .args(json!({ "agent": "research", "no_session": true }))
@@ -518,6 +533,7 @@ async fn cli_agent_type_remains_active_after_reloading_the_same_session() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(SUBAGENT_BUILTINS)
             .faux(json!([{ "text":"before" }, { "text":"after" }]))
             .args(json!({"agent":"explore"}))
             .build()
@@ -561,6 +577,7 @@ async fn unknown_cli_agent_refuses_before_consuming_first_input() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(SUBAGENT_BUILTINS)
             .faux(json!([{ "text": "unexpected" }]))
             .args(json!({ "agent": "does-not-exist", "no_session": true }))
             .build()
@@ -602,13 +619,18 @@ async fn cli_agent_requires_the_type_registry_service() {
 async fn cli_agent_does_not_replace_a_resumed_session_type() {
     local(async {
         let env = TestEnv::new().await;
-        let first = env.host().faux(json!([{ "text": "saved reply" }])).build().await;
+        let first = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([{ "text": "saved reply" }])).build().await;
         expose(&first);
         first.prompt("saved input", json!({})).await.unwrap();
         let id: String = eval(&first, "return S:info().id").await;
         first.shutdown().await;
-        let resumed =
-            env.host().faux(json!([{ "text": "unexpected" }])).args(json!({"agent":"plan", "resume":id})).build().await;
+        let resumed = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .faux(json!([{ "text": "unexpected" }]))
+            .args(json!({"agent":"plan", "resume":id}))
+            .build()
+            .await;
         expose(&resumed);
         let (loaded_id, before): (String, usize) = eval(&resumed, "return S:info().id, #A:messages()").await;
         assert_eq!(loaded_id, id);
@@ -629,6 +651,7 @@ async fn direct_subagent_start_inherits_cli_agent_tool_ceiling() {
         std::fs::write(agents.join("limited.md"), "---\ndescription: Limited\ntools: [read]\n---\nRead only").unwrap();
         let h = env
             .host()
+            .builtins(SUBAGENT_BUILTINS)
             .user_plugins()
             .faux(json!([{ "text": "done" }]))
             .args(json!({ "agent": "limited", "no_session": true }))
@@ -659,7 +682,7 @@ async fn subagent_identity_is_the_same_in_service_and_lifecycle_events() {
     local(async {
         let env = TestEnv::new().await;
         for ephemeral in [false, true] {
-            let mut builder = env.host().faux(json!([{ "text": "done" }]));
+            let mut builder = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([{ "text": "done" }]));
             if ephemeral {
                 builder = builder.no_session();
             }
@@ -728,7 +751,7 @@ async fn child_type_and_explicit_tools_cannot_widen_parent_tool_constraints() {
             end
           end }
         "#).unwrap();
-        let h = env.host().user_plugins().faux(json!([{ "text": "done" }])).no_session().build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).user_plugins().faux(json!([{ "text": "done" }])).no_session().build().await;
         expose(&h);
         let (parent_limited, type_denied, first_refused, second_refused): (String, String, bool, bool) = eval(&h, r#"
           local svc, llm = C.cordis:get("subagent"), C.cordis:get("llm")
@@ -782,7 +805,7 @@ async fn running_child_keeps_the_type_snapshot_after_registration_is_released() 
             end
           end}
         "#).unwrap();
-        let h = env.host().user_plugins().faux(json!([{ "text":"done" }])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).user_plugins().faux(json!([{ "text":"done" }])).build().await;
         expose(&h);
         let (missing, captured, status): (bool, String, String) = eval(&h, r#"
           local svc, spawn, handle = C.cordis:get("subagent"), mare.subagent.spawn
@@ -819,6 +842,7 @@ async fn fork_one_keeps_the_start_of_a_turn_that_received_steer() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(SUBAGENT_BUILTINS)
             .faux(json!([
                 {"tool_calls":[{"name":"hold_for_steer", "arguments":{}}]},
                 {"text":"STEERED-ANSWER"}
@@ -867,6 +891,7 @@ async fn fork_one_does_not_join_an_aborted_turn_to_the_next_turn() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(SUBAGENT_BUILTINS)
             .faux(json!([
                 {"text":"slow first", "delay_ms":60000}, {"text":"new completed answer"}
             ]))
@@ -919,7 +944,7 @@ async fn fork_one_inherits_only_the_latest_completed_parent_turn() {
             end }"#,
         )
         .unwrap();
-        let h = env.host().user_plugins().faux(json!([{ "text": "done" }])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).user_plugins().faux(json!([{ "text": "done" }])).build().await;
         expose(&h);
         for prompt in ["FIRST-PARENT-TURN", "SECOND-PARENT-TURN"] {
             let result = h.prompt(prompt, json!({})).await.unwrap();
@@ -1019,7 +1044,7 @@ async fn nested_fork_from_a_recorded_child_uses_its_own_completed_history() {
         "#,
         )
         .unwrap();
-        let h = env.host().user_plugins().faux(json!([{ "text":"done" }])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).user_plugins().faux(json!([{ "text":"done" }])).build().await;
         expose(&h);
         exec(&h, "C.cordis:get('llm'):set_effort('high', {target='session', save=false})").await;
         h.prompt("NESTED-OLDER-PARENT", json!({})).await.unwrap();
@@ -1089,8 +1114,8 @@ async fn concurrent_parent_forks_keep_their_own_requested_turns() {
         "#,
         )
         .unwrap();
-        let h1 = env.host().user_plugins().faux(json!([{ "text": "done" }])).build().await;
-        let h2 = env.host().user_plugins().faux(json!([{ "text": "done" }])).build().await;
+        let h1 = env.host().builtins(SUBAGENT_BUILTINS).user_plugins().faux(json!([{ "text": "done" }])).build().await;
+        let h2 = env.host().builtins(SUBAGENT_BUILTINS).user_plugins().faux(json!([{ "text": "done" }])).build().await;
         expose(&h1);
         expose(&h2);
         for text in ["PARENT-ONE-FIRST", "PARENT-ONE-SECOND", "PARENT-ONE-THIRD"] {
@@ -1164,7 +1189,7 @@ async fn fork_uses_snapshot_model_and_effort_when_parent_changes_after_snapshot(
         "#,
         )
         .unwrap();
-        let h = env.host().user_plugins().faux(json!([{ "text": "done" }])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).user_plugins().faux(json!([{ "text": "done" }])).build().await;
         expose(&h);
         exec(&h, "C.cordis:get('llm'):set_effort('high', {target='session', save=false})").await;
         let result = h.prompt("source history", json!({})).await.unwrap();
@@ -1226,7 +1251,7 @@ async fn fork_uses_snapshot_model_and_effort_when_parent_changes_after_snapshot(
 async fn fork_rejects_ephemeral_history_and_explicit_messages() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([])).no_session().build().await;
         expose(&h);
         let (code, message, conflict, count): (String, String, String, usize) = eval(
             &h,
@@ -1253,7 +1278,13 @@ async fn fork_rejects_ephemeral_history_and_explicit_messages() {
 async fn snapshot_preparation_failure_reports_undeleted_temporary_id() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "done" }])).config(json!({"agents":{"max_active":1}})).build().await;
+        let h = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .faux(json!([{ "text": "done" }]))
+            .config(json!({"agents":{"max_active":1}}))
+            .build()
+            .await;
         expose(&h);
         h.prompt("parent", json!({})).await.unwrap();
         let (code, message, snapshot, child_count, retry): (String, String, String, usize, String) = eval(
@@ -1297,7 +1328,7 @@ async fn snapshot_preparation_failure_reports_undeleted_temporary_id() {
 async fn temporary_snapshot_deletion_failure_keeps_the_started_child_and_warns() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([{ "text": "done" }])).build().await;
         expose(&h);
         h.prompt("parent", json!({})).await.unwrap();
         let (child, snapshot, visible, warned, status): (String, String, bool, bool, String) = eval(
@@ -1449,7 +1480,7 @@ async fn model_subagent_tool_fork_closes_only_its_own_pending_call() {
             end
           end}
         "#).unwrap();
-        let h = env.host().user_plugins().faux(json!([
+        let h = env.host().builtins(SUBAGENT_BUILTINS).user_plugins().faux(json!([
             {"text":"old reply"}, {"text":"recent reply"},
             {"tool_calls":[{"name":"subagent", "arguments":{"prompt":"child task", "type":"explore", "fork":1, "wait":true}}]},
             {"text":"parent finished"}
@@ -1489,7 +1520,7 @@ async fn forked_child_keeps_its_image_after_source_file_is_removed() {
     local(async {
         let env = TestEnv::new().await;
         let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
-        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([{ "text": "done" }])).build().await;
         expose(&h);
         let result = h
             .prompt("IMAGE-SOURCE", json!({"images":[{"type":"image", "mime":"image/png", "data":image}]}))
@@ -1534,6 +1565,7 @@ async fn cancelling_model_fork_during_snapshot_cleans_the_temporary_session() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(SUBAGENT_BUILTINS)
             .faux(json!([
                 {"tool_calls":[{"name":"subagent", "arguments":{"prompt":"child", "name":"cancel-retry", "fork":1, "wait":true}}]},
                 {"text":"should not be needed"}
@@ -1635,7 +1667,7 @@ async fn snapshot_preserves_120001_entry_history_in_order_without_recursive_stac
             "data":{"session_id":"s1", "run_id":"long", "leaf":format!("m{}", count - 1)}}));
         let path = env.write_durable_session("long-history.jsonl", &entries);
         drop(entries);
-        let h = env.host().faux(json!([])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([])).build().await;
         expose(&h);
         global(&h, "LONG_HISTORY", path.to_string_lossy().to_string());
         let (length, ordered): (usize, bool) = eval(
@@ -1694,7 +1726,7 @@ async fn fork_delivers_history_larger_than_the_rpc_budget_to_child() {
         entries.push(json!({"type":"custom", "kind":"agent/run-end",
             "data":{"session_id":"s1", "run_id":"large", "leaf":format!("m{}",count - 1)}}));
         let path = env.write_durable_session("large-child-history.jsonl", &entries);
-        let h = env.host().user_plugins().faux(json!([{ "text": "done" }])).build().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).user_plugins().faux(json!([{ "text": "done" }])).build().await;
         expose(&h);
         global(&h, "LARGE_HISTORY", path.to_string_lossy().to_string());
         let (status, error, observed, first, last): (String, String, usize, String, String) = eval(

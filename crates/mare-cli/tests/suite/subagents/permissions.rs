@@ -18,7 +18,7 @@ async fn read_only_parent_caps_type_config_and_nested_child_writes() {
             end)
           end}
         "#).unwrap();
-        let mut builder = env.host().user_plugins().faux(write_script("nested-ceiling-escape"))
+        let mut builder = env.host().builtins(SUBAGENT_BUILTINS).user_plugins().faux(write_script("nested-ceiling-escape"))
             .config(json!({"plugins":{"permissions":{"enabled":true}}}))
             .args(json!({"permission":"read-only", "no_session":true}));
         builder.opts.project_trusted = true;

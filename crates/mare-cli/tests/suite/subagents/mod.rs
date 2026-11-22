@@ -6,6 +6,8 @@
 use crate::common::*;
 use serde_json::{Value, json};
 
+pub(super) const SUBAGENT_BUILTINS: &[&str] = &["subagent", "agents"];
+
 /// the child writes `file`, then finishes
 fn write_script(file: &str) -> Value {
     json!([
@@ -27,7 +29,7 @@ async fn parent_with(env: &TestEnv, preset: &str, script: Value, disabled: Value
     }
     let mut b = env
         .host()
-        .builtins(&["subagent", "agents"])
+        .builtins(SUBAGENT_BUILTINS)
         .faux(script)
         .config(json!({ "plugins": plugins }))
         .args(json!({ "no_session": true, "permission": preset }));
