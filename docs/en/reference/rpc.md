@@ -2556,7 +2556,7 @@ An event stream is incomplete and this connection will close.
 ### `callback.update`
 
 `callback.update`: client → server notification streaming a partial update for an in-flight
-`callback.call` request identified by `id` (A7-1a, SPEC §5.8.1).
+`callback.call` request identified by `id` (SPEC §5.8.1).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -2593,7 +2593,7 @@ Result: `ApprovalRequestResult`
 ### `callback.call`
 
 `callback.call`: server → client request invoking one contract callback on a registration the
-client holds (D11, SPEC §5.8.1 "回调"). Arguments match the callback's params schema; result is
+client holds (SPEC §5.8.1 "回调"). Arguments match the callback's params schema; result is
 checked against its result schema.
 
 | Field | Type | Required | Description |
