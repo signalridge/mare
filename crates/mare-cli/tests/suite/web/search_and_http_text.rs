@@ -252,7 +252,11 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
-    let init_no_cb = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": false } }), |_| json!(null));
+    let init_no_cb = rpc.call_raw(
+        "initialize",
+        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": false } }),
+        |_| json!(null),
+    );
     let methods = init_no_cb["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in ["web.list_providers", "web.search", "web.fetch", "web.register_search", "web.register_fetch"] {
         assert!(methods.iter().any(|v| v == m), "missing {m}: {methods:?}");
@@ -268,8 +272,12 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
         });
     assert_eq!(no_cb_err["error"]["data"]["code"], json!("unsupported"), "{no_cb_err}");
 
-    let init = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
-    assert_eq!(init["result"]["capabilities"]["callbacks"]["callbacks"], true);
+    let init = rpc.call_raw(
+        "connection.set_capabilities",
+        json!({ "capabilities": { "callbacks": true, "ui": false, "approvals": false, "elicitation": false } }),
+        |_| json!(null),
+    );
+    assert_eq!(init["result"]["capabilities"]["callbacks"], true);
 
     assert_eq!(
         rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"],
@@ -496,7 +504,7 @@ async fn web_rpc_builtin_http_text_works_by_default() {
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
-    let _init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let _init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let providers = rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
     assert_eq!(
         providers,
@@ -525,7 +533,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
     let mut cmd = mare_cmd();
     cmd.args(["--yolo", "--no-session", "--rpc"]).env("MARE_HOME", &home).stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in ["web.list_providers", "web.search", "web.fetch"] {
         assert!(methods.iter().any(|v| v == m), "missing {m}: {methods:?}");
@@ -578,12 +586,12 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
             &env,
             root.path(),
         );
-        let init_host = host.call("initialize", json!({}));
+        let init_host = host.call("initialize", json!({"protocol_version": "3.0"}));
         let mut peer = crate::common::rpc::PeerClient::connect(&peer_home, host.pid());
         let pinit = peer.call(
             "initialize",
             json!({
-                "protocolVersion": init_host["protocolVersion"],
+                "protocol_version": init_host["protocol_version"],
                 "capabilities": { "callbacks": true },
             }),
         );
@@ -662,7 +670,8 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
             &env,
             root.path(),
         );
-        let init_host = host.call("initialize", json!({ "capabilities": { "approvals": true } }));
+        let init_host =
+            host.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "approvals": true } }));
 
         let inv_res = host.call_err("web.search", json!({ "queries": ["bad-result"] }));
         assert_eq!(
@@ -679,7 +688,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
         let pinit = peer.call(
             "initialize",
             json!({
-                "protocolVersion": init_host["protocolVersion"],
+                "protocol_version": init_host["protocol_version"],
                 "capabilities": { "callbacks": true },
             }),
         );
@@ -753,8 +762,11 @@ mare.setup { model = "faux/echo", peer = { allow = { "web.register_fetch", "web.
         &env,
         root.path(),
     );
-    let init = host.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 120 }));
-    let proto_ver = init["protocolVersion"].clone();
+    let init = host.call(
+        "initialize",
+        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 120 }),
+    );
+    let proto_ver = init["protocol_version"].clone();
 
     // 1. Invalid provider id (`/` and >64 bytes) and duplicate provider id -> invalid_arguments.
     let bad_slash = host.call_err("web.register_fetch", json!({ "provider_id": "bad/id", "callbacks": ["fetch"] }));
@@ -790,7 +802,7 @@ mare.setup { model = "faux/echo", peer = { allow = { "web.register_fetch", "web.
     let mut peer_to = crate::common::rpc::PeerClient::connect(&home, host.pid());
     let pinit = peer_to.call(
         "initialize",
-        json!({ "protocolVersion": proto_ver, "capabilities": { "callbacks": true }, "callbackTimeoutMs": 120 }),
+        json!({ "protocol_version": proto_ver, "capabilities": { "callbacks": true }, "callback_timeout_ms": 120 }),
     );
     assert!(pinit.get("result").is_some(), "{pinit}");
     let reg_to = peer_to.call("web.register_fetch", json!({ "provider_id": "peer-timeout", "callbacks": ["fetch"] }));
@@ -807,7 +819,7 @@ mare.setup { model = "faux/echo", peer = { allow = { "web.register_fetch", "web.
     let mut peer_dc = crate::common::rpc::PeerClient::connect(&home, host.pid());
     let pdc_init = peer_dc.call(
         "initialize",
-        json!({ "protocolVersion": proto_ver, "capabilities": { "callbacks": true }, "callbackTimeoutMs": 10000 }),
+        json!({ "protocol_version": proto_ver, "capabilities": { "callbacks": true }, "callback_timeout_ms": 10000 }),
     );
     assert!(pdc_init.get("result").is_some(), "{pdc_init}");
     let reg_dc = peer_dc.call("web.register_fetch", json!({ "provider_id": "peer-dc", "callbacks": ["fetch"] }));

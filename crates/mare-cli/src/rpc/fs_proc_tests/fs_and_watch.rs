@@ -15,7 +15,7 @@ async fn rpc_initialize_advertises_watch_and_process_capabilities() {
             .await;
 
             let (mut cw, mut cr, server_task, init) = open_rpc_session(&host, true, json!({})).await;
-            assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
+            assert_eq!(init["result"]["protocol_version"], proto::PROTOCOL_VERSION);
             let methods: Vec<&str> =
                 init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(J::as_str).collect();
             for m in ["fs.read", "fs.write", "fs.list", "fs.stat", "fs.watch"] {
@@ -92,7 +92,8 @@ async fn rpc_fs_write_preserves_snapshot_journal() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"protocol_version": "3.0", "capabilities": {}}))
+                .await;
             let wr = call_rpc(
                 &mut cw,
                 &mut cr,
@@ -178,7 +179,8 @@ async fn rpc_fs_watch_emits_filtered_changes_and_unwatch_stops_them() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"protocol_version": "3.0", "capabilities": {}}))
+                .await;
             let watch = call_rpc(&mut cw, &mut cr, 2, "fs.watch", json!({"path": "."})).await;
             let watch_id = watch["result"]["registration_id"].as_str().unwrap().to_string();
 
@@ -197,8 +199,8 @@ async fn rpc_fs_watch_emits_filtered_changes_and_unwatch_stops_them() {
             assert!(wr.get("error").is_none(), "{wr}");
 
             let changed = next_notification_with_buf(&mut cr, "fs/changed", &mut buf).await;
-            assert_eq!(changed["watchId"], watch_id);
-            let paths: Vec<&str> = changed["changedPaths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
+            assert_eq!(changed["watch_id"], watch_id);
+            let paths: Vec<&str> = changed["changed_paths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
             assert!(paths.iter().any(|p| p.ends_with("visible.txt")), "{paths:?}");
             assert!(!paths.iter().any(|p| p.ends_with("secret.txt")), "deny_read leaked in fs/changed: {paths:?}");
 
@@ -245,7 +247,7 @@ async fn rpc_fs_watch_tracks_git_and_dynamic_policy_changes() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"protocol_version": "3.0", "capabilities": {}})).await;
             let watch = call_rpc(&mut cw, &mut cr, 2, "fs.watch", json!({"path": "."})).await;
             let watch_id = watch["result"]["registration_id"].as_str().unwrap().to_string();
 
@@ -253,21 +255,21 @@ async fn rpc_fs_watch_tracks_git_and_dynamic_policy_changes() {
             std::fs::write(ws.path().join(".git/secret"), "changed-token").unwrap();
             std::fs::write(ws.path().join(".git/HEAD"), "ref: refs/heads/dev\n").unwrap();
             let changed = next_notification(&mut cr, "fs/changed").await;
-            assert_eq!(changed["watchId"], watch_id);
-            let paths: Vec<&str> = changed["changedPaths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
+            assert_eq!(changed["watch_id"], watch_id);
+            let paths: Vec<&str> = changed["changed_paths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
             assert!(paths.iter().any(|p| p.ends_with(".git/HEAD")), "{paths:?}");
             assert!(!paths.iter().any(|p| p.ends_with(".git/secret")), "{paths:?}");
 
             // 2. Relaxing policy reveals guarded.txt on next poll.
             set_lua_sandbox(&host, r#"{ level = "workspace-write", deny_read = { ".git/secret" }, accept_partial = { "fs_deny_read" } }"#);
             let revealed = next_notification(&mut cr, "fs/changed").await;
-            let paths: Vec<&str> = revealed["changedPaths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
+            let paths: Vec<&str> = revealed["changed_paths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
             assert!(paths.iter().any(|p| p.ends_with("guarded.txt")), "{paths:?}");
 
             // 3. Tightening policy suppresses subsequent edits to trigger.txt.
             set_lua_sandbox(&host, r#"{ level = "workspace-write", deny_read = { ".git/secret", "trigger.txt" }, accept_partial = { "fs_deny_read" } }"#);
             let removed = next_notification(&mut cr, "fs/changed").await;
-            let paths: Vec<&str> = removed["changedPaths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
+            let paths: Vec<&str> = removed["changed_paths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
             assert!(paths.iter().any(|p| p.ends_with("trigger.txt")), "{paths:?}");
 
             std::fs::write(ws.path().join("trigger.txt"), "edited-while-denied").unwrap();
@@ -284,7 +286,7 @@ async fn rpc_fs_watch_tracks_git_and_dynamic_policy_changes() {
             assert!(wr.get("error").is_none(), "{wr}");
             let after_deny = next_notification_with_buf(&mut cr, "fs/changed", &mut buf).await;
             let paths: Vec<&str> =
-                after_deny["changedPaths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
+                after_deny["changed_paths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
             assert!(paths.iter().any(|p| p.ends_with("guarded.txt")), "{paths:?}");
             assert!(!paths.iter().any(|p| p.ends_with("trigger.txt")), "denied edit leaked: {paths:?}");
 
@@ -332,14 +334,15 @@ async fn rpc_fs_watch_signals_truncation_over_max_entries() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"protocol_version": "3.0", "capabilities": {}}))
+                .await;
 
             // 1. Initial snapshot >8192 entries reports truncated: true via fs/changed.
             let watch_big = call_rpc(&mut cw, &mut cr, 2, "fs.watch", json!({"path": "big"})).await;
             let big_id = watch_big["result"]["registration_id"].as_str().unwrap().to_string();
             loop {
                 let note = next_notification(&mut cr, "fs/changed").await;
-                if note["watchId"] == big_id && note.get("truncated").and_then(J::as_bool) == Some(true) {
+                if note["watch_id"] == big_id && note.get("truncated").and_then(J::as_bool) == Some(true) {
                     break;
                 }
             }
@@ -353,7 +356,7 @@ async fn rpc_fs_watch_signals_truncation_over_max_entries() {
             }
             loop {
                 let note = next_notification(&mut cr, "fs/changed").await;
-                if note["watchId"] == grow_id && note.get("truncated").and_then(J::as_bool) == Some(true) {
+                if note["watch_id"] == grow_id && note.get("truncated").and_then(J::as_bool) == Some(true) {
                     break;
                 }
             }
@@ -393,14 +396,15 @@ async fn rpc_fs_watch_cleans_up_on_disconnect() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"protocol_version": "3.0", "capabilities": {}}))
+                .await;
             let watch = call_rpc(&mut cw, &mut cr, 2, "fs.watch", json!({"path": "."})).await;
             assert!(watch.get("error").is_none(), "{watch}");
             assert_eq!(mare_binding::fs::active_watch_count(), 1);
 
             std::fs::write(ws.path().join("a.txt"), "2").unwrap();
             let changed = next_notification(&mut cr, "fs/changed").await;
-            assert_eq!(changed["watchId"], watch["result"]["registration_id"]);
+            assert_eq!(changed["watch_id"], watch["result"]["registration_id"]);
 
             // Disconnect without calling registrations.release; watch task must be aborted and reaped.
             drop(cr);
@@ -449,7 +453,8 @@ async fn rpc_fs_watch_reports_unreadable_dir_and_does_not_claim_untruncated() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"protocol_version": "3.0", "capabilities": {}}))
+                .await;
 
             // 1. Direct fs.watch on an unreadable 0111 directory must fail with an error.
             let direct = call_rpc(&mut cw, &mut cr, 2, "fs.watch", json!({"path": "unreadable"})).await;
@@ -461,7 +466,7 @@ async fn rpc_fs_watch_reports_unreadable_dir_and_does_not_claim_untruncated() {
             let root_id = root_watch["result"]["registration_id"].as_str().unwrap().to_string();
             loop {
                 let note = next_notification(&mut cr, "fs/changed").await;
-                if note["watchId"] == root_id && note.get("truncated").and_then(J::as_bool) == Some(true) {
+                if note["watch_id"] == root_id && note.get("truncated").and_then(J::as_bool) == Some(true) {
                     break;
                 }
             }
@@ -474,7 +479,7 @@ async fn rpc_fs_watch_reports_unreadable_dir_and_does_not_claim_untruncated() {
             std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o111)).unwrap();
             loop {
                 let note = next_notification(&mut cr, "fs/changed").await;
-                if note["watchId"] == parent_id && note.get("truncated").and_then(J::as_bool) == Some(true) {
+                if note["watch_id"] == parent_id && note.get("truncated").and_then(J::as_bool) == Some(true) {
                     break;
                 }
             }

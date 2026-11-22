@@ -469,7 +469,7 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
         ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
     ]);
     let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, &work);
-    let init = client.call("initialize", json!({ "protocolVersion": "3.0" }));
+    let init = client.call("initialize", json!({ "protocol_version": "3.0" }));
     let sid = init["session_id"].as_str().expect("session_id").to_string();
     let started = client.call("agent.prompt", json!({ "session_id": sid, "input": "create persistent session" }));
     client.call("agent.wait", json!({ "session_id": sid, "turn_id": started["turn_id"] }));
@@ -687,7 +687,7 @@ fn spawn_spill_rpc(
     let mut args = vec!["--rpc", "--yolo", "--model", "faux/echo"];
     args.extend_from_slice(extra_args);
     let mut client = crate::common::rpc::RpcClient::spawn(&args, &env, &work);
-    let init = client.call("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }));
+    let init = client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
     let sid = init["session_id"].as_str().expect("session_id").to_string();
     let started = client.call("agent.prompt", json!({ "session_id": sid, "input": "create persistent session" }));
     client.call("agent.wait", json!({ "session_id": sid, "turn_id": started["turn_id"] }));
@@ -923,7 +923,7 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
 
     // access = "primary": peer clients are denied on every spill.* RPC method.
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
-    peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    peer.call("initialize", json!({ "protocol_version": init["protocol_version"] }));
     for (method, params) in [
         ("spill.list_backends", json!({})),
         ("spill.save", json!({ "session_id": sid, "content": "from peer" })),

@@ -377,8 +377,8 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
 
-    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    assert!(init["result"]["protocolVersion"].is_string(), "{init}");
+    let init = c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
+    assert!(init["result"]["protocol_version"].is_string(), "{init}");
 
     // 1. Title-only search + snake_case filters.
     let titled = c.call_raw(
@@ -627,7 +627,7 @@ return {
         .stderr(Stdio::inherit());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
 
-    c.call_raw("initialize", json!({}), |_| json!(null));
+    c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
 
     let providers = c.call_raw("query.providers", json!({}), |_| json!(null));
     let names: Vec<&str> =
@@ -732,7 +732,7 @@ return {
         .env("MARE_FAUX_SCRIPT", &script)
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
 
     let providers = c.call_raw("query.providers", json!({}), |_| json!(null));
     assert!(providers["result"]["data"].is_array(), "query.providers must return {{data}}: {providers}");
@@ -857,7 +857,7 @@ fn spawn_query_probe_rpc(dir: &std::path::Path, plugin_source: &str) -> RpcClien
         .env("MARE_FAUX_SCRIPT", &script)
         .stderr(Stdio::inherit());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     c
 }
 
@@ -1088,7 +1088,7 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
 
-    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let advertised: Vec<&str> =
         init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     for m in ["session.search", "session.search_items", "session.get_item", "session.trace", "session.trace_item"] {

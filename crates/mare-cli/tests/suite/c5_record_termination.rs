@@ -142,7 +142,7 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call("initialize", json!({ "protocolVersion": "3.0" }));
+    let init = rpc.call("initialize", json!({ "protocol_version": "3.0" }));
     let methods = init["capabilities"]["methods"].as_array().unwrap();
     assert!(methods.contains(&json!("session.add_record")), "{init}");
     assert!(methods.contains(&json!("session.list_records")), "{init}");
@@ -310,7 +310,7 @@ fn b18c_session_items_records_and_agent_list_messages() {
         .spawn()
         .unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let caps = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for present in ["session.list_items", "session.add_record", "session.list_records", "agent.list_messages"] {
         assert!(caps.iter().any(|m| m == present), "missing {present} in capabilities: {caps:?}");

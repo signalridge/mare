@@ -385,11 +385,11 @@ fn peer_requires_successful_initialize_before_business_methods() {
         assert_eq!(err_code(&c.call_raw(method, params, |_| json!(null))), -32600, "{method}");
     }
     for bad in ["1.7", "2", "2.invalid"] {
-        let refused = c.call_raw("initialize", json!({"protocolVersion": bad}), |_| json!(null));
+        let refused = c.call_raw("initialize", json!({"protocol_version": bad}), |_| json!(null));
         assert_eq!(refused["error"]["data"]["code"], "unsupported_version", "{bad}: {refused}");
         assert_eq!(err_code(&c.call_raw("peer.info", json!({}), |_| json!(null))), -32600, "after {bad}");
     }
-    let ok = c.call_raw("initialize", json!({"protocolVersion": "3.0"}), |_| json!(null));
+    let ok = c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     assert!(ok.get("result").is_some(), "{ok}");
     let info = c.call_raw("peer.info", json!({}), |_| json!(null));
     assert_eq!(info["result"]["pid"], s.pid(), "{info}");

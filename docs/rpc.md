@@ -9,14 +9,13 @@ read/write lines gets what an SDK would offer — custom tools, hooks, UI callba
   `crates/mare-protocol`, snapshot-tested), not a schema for one whole wire message. For example,
   `#/notifications/event` describes event notification parameters and `#/headless/line` describes
   a headless line. Resolve each entry's `$ref` against the complete catalog, including when an
-  entry is extracted. Top-level wire envelope and handshake fields use camelCase; `session_id`,
-  `registration_id`, events, and contract service methods follow their documented snake_case schemas.
+  entry is extracted. Protocol field names use `snake_case` consistently across the wire.
 - **Versioning**: `major.minor` (two non-negative integers separated by `.`). New optional fields,
-  methods and events bump the minor; removals or renames bump the major. `initialize` rejects a
-  malformed version or a different explicit major with `unsupported_version`; omitting `protocolVersion` selects
-  the server's current 3.0 contract (no `2.x` compatibility layer). Requests other than `initialize`
+  methods and events bump the minor; removals or renames bump the major. `initialize` requires
+  `protocol_version` (exactly once per connection) and rejects missing, non-string, malformed, or
+  different explicit major versions (`unsupported_version`); there is no `2.x` compatibility layer. Requests other than `initialize`
   and `shutdown` are rejected (`-32600`) until an `initialize` handshake succeeds on that
-  connection (including after a rejected `initialize`).
+  connection (including after a rejected `initialize`). Subsequent capability updates use `connection.set_capabilities`.
 - **RPC guides & references**: [English](en/integrate/rpc.md), [中文](zh/integrate/rpc.md), [日本語](ja/integrate/rpc.md).
 
 Built-in events have discriminated Rust payload types and schemas; known names are checked before delivery even when selected as extensions. Public payloads must be losslessly JSON-encodable; an unencodable selected event fails that subscription. Unknown names and additional JSON fields remain open.
@@ -35,7 +34,7 @@ Headless JSON uses a separate queue bounded by 4096 records, without a per-recor
 
 Outbound peer clients are constructed in Lua through `mare.peers` (owned by the `peers` plugin
 contract; core RPC no longer exposes `peer.client_*` methods). External RPC callers observe idle
-transitions via `status/changed` under `events.subscribe`. Each message's `from.sessionId` is the
+transitions via `status/changed` under `events.subscribe`. Each message's `from.session_id` is the
 session current when it is sent.
 
 Interactive sessions (and `--rpc`/headless runs started with `--peer`) also listen on
@@ -81,7 +80,7 @@ Interactive sessions (and `--rpc`/headless runs started with `--peer`) also list
 |---|---|---|
 | `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
 | `status.get` | `{}` | the unified status (§5.10) |
-| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, policy?}` | `{id, status}` — the only entry point for messages from other sessions; see below. |
+| `peer.message` | `{from: {name?, pid?, cwd?, session_id?}, text, queue_only?, policy?}` | `{id, status}` — the only entry point for messages from other sessions; see below. |
 
 **Inbound messages.** What the sender says about itself — `from.name`, `from.pid`, `policy` — is
 **shown only, never grounds for allowing anything**; the name is marked when the session registry
@@ -91,7 +90,7 @@ refused (`-32602`): a `from.pid` other than the connecting process's, or the `fr
 registered session that isn't the connecting process. The pid shown is the credential's.
 
 1. The `peer/inbound` kernel event (bail) runs first with `{id, from: {name, pid?, cwd?,
-   sessionId?}, text, policy, policy_verified: false}`; a plugin (e.g. `peers`)
+   session_id?}, text, policy, policy_verified: false}`; a plugin (e.g. `peers`)
    that returns a value takes it over → `status: "handled"`.
 2. Otherwise the message is **held** (`peer/held`): the receiving user sees "Message from @X" with
    a preview and the claimed policy marked unverified, and chooses deliver or reject →
@@ -119,18 +118,19 @@ names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-     "protocolVersion":"3.0","client":{"name":"my-host"},
-     "capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":true},"callbackTimeoutMs":30000}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"3.0",
+     "protocol_version":"3.0","client":{"name":"my-host"},
+     "capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":true},"callback_timeout_ms":30000}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocol_version":"3.0",
      "server":{"name":"mare","version":"…"},
      "capabilities":{"methods":[…],"callbacks":{…}},
-     "session":{…}}}
+     "session_id":"…","session_epoch":"…","session":{…}}}
 ```
 
 Capabilities declare which callbacks the host answers, and the server reports which methods and
-callbacks are active. Undeclared callbacks are never sent. `session` describes the session opened
-at startup, if any (pass its `id` as `session_id` on session-scoped calls).
-`callbackTimeoutMs` applies to ordinary callbacks; `approvalTimeoutMs` is an optional separate
+callbacks are active. Undeclared callbacks are never sent. `initialize` runs at most once per
+connection (subsequent changes use `connection.set_capabilities`). `session` describes the session opened
+at startup, if any (pass its `session_id` on session-scoped calls and optional `expected_epoch` when guarding against close/reload).
+`callback_timeout_ms` applies to ordinary callbacks; `approval_timeout_ms` is an optional separate
 human approval deadline in milliseconds. When omitted, approvals have no deadline.
 
 ## Host → mare
@@ -162,14 +162,14 @@ Host → mare notifications (no `id`, no response; also accepted from an allowed
 - `status/changed` notification: the unified agent state (SPEC §5.10) `{state: "idle"|"working"|"blocked",
   message, session: {id, path, resume}, cwd, model, pid, seq}`; sent to every connection regardless of
   `events.subscribe` and also delivered on the `event` stream. `seq` is strictly increasing — ignore updates older than the last one seen.
-- `fs/changed` notification: `{watchId, changedPaths, truncated?}` for active `fs.watch` subscriptions (entries including `.git` are filtered against `can_read`; `truncated: true` when the snapshot exceeds 8192 readable entries).
+- `fs/changed` notification: `{watch_id, changed_paths, truncated?}` for active `fs.watch` subscriptions (entries including `.git` are filtered against `can_read`; `truncated: true` when the snapshot exceeds 8192 readable entries).
 - Requests (callbacks), answered by the host:
 
 | callback | params | result |
 |---|---|---|
-| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | Invokes one contract callback on a registration this connection holds. Host tools (`callback: "execute"`, `arguments: {name, callId, arguments, idempotencyKey?, cwd?}`) return `{content, isError?, terminate?}` (missing/invalid `content` becomes a tool error; when every result of a tool batch sets `terminate: true`, the run stops unless `agent/turn-stopping` continues; while in-flight, stream progress via `callback.update`). Hooks (`callback: "handle"`) return `null` for `emit`, or `{"next":true}` / `{"next":true,"value":...}` / `{"value":...}` for `waterfall`/`policy` (`{}` is `invalid_result`). Registered services, providers, web search/fetch, and renderers return their declared JSON result |
-| `approval.request` | `{kind: "tool"\|"network", approvalId?, callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?, requestedPermissions?, scope?}` | `{decision: "allow"\|"allow_session"\|"allow_amend"\|"deny"\|"abort", permissions?, scope?, amendment?, reason?}` — sent when the host declared `capabilities.approvals` (primary connection only) |
-| `mcp.elicitation` | `{server, requestId?, mode?, message, requestedSchema?, url?, elicitationId?, _meta?}` | `{action: "accept"\|"decline"\|"cancel", content?}` — sent when the host declared `capabilities.elicitation` (primary connection only) |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | Invokes one contract callback on a registration this connection holds. Host tools (`callback: "execute"`, `arguments: {name, call_id, arguments, idempotency_key?, cwd?}`) return `{content, is_error?, terminate?}` (missing/invalid `content` becomes a tool error; when every result of a tool batch sets `terminate: true`, the run stops unless `agent/turn-stopping` continues; while in-flight, stream progress via `callback.update`). Hooks (`callback: "handle"`) return `null` for `emit`, or `{"next":true}` / `{"next":true,"value":...}` / `{"value":...}` for `waterfall`/`policy` (`{}` is `invalid_result`). Registered services, providers, web search/fetch, and renderers return their declared JSON result |
+| `approval.request` | `{kind: "tool"\|"network", approval_id?, call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision: "allow"\|"allow_session"\|"allow_amend"\|"deny"\|"abort", permissions?, scope?, amendment?, reason?}` — sent when the host declared `capabilities.approvals` (primary connection only) |
+| `mcp.elicitation` | `{server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action: "accept"\|"decline"\|"cancel", content?}` — sent when the host declared `capabilities.elicitation` (primary connection only) |
 | `ui.select` | `{title, body?: [string], items: [{label, detail?}], selected?}` | `{index}` (null = cancelled) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (null = cancelled) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
@@ -198,8 +198,8 @@ value the server doesn't know is rejected and treated as `deny` (fail-closed). E
 answer are ignored; `amendment` is opaque to core and passed to the permissions plugin as-is.
 
 Each request runs in its own task, so a long `prompt` never blocks callbacks. Ordinary callbacks
-time out after `callbackTimeoutMs` (default 30 s, clamped to `1..=3600000` ms); human `approval.request` waits indefinitely
-unless `approvalTimeoutMs` is explicitly set. Turn cancellation, shutdown, or connection loss ends
+time out after `callback_timeout_ms` (default 30 s, clamped to `1..=3600000` ms); human `approval.request` waits indefinitely
+unless `approval_timeout_ms` is explicitly set. Turn cancellation, shutdown, or connection loss ends
 an approval wait immediately and counts as denial. A timeout, a disconnect or an invalid answer is
 handled by the hook's class (SPEC §3.6 part three): host tools return an error; **policy-class hooks**
 (`mode: "policy"` — `tool/before`, `tool/approval`, `net/approval` — and `approval.request`)

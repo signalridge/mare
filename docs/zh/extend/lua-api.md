@@ -438,7 +438,7 @@
 |---|---|
 | `ctx.session:add_record(kind, data, opts)` | Append a custom plugin record outside the model message tree. |
 | `ctx.session:archive(session_id)` | Archive a saved inactive session (and its child agent sessions) by id, unique prefix, or path. |
-| `ctx.session:close(session_id)` | Unload the active session runtime and release its lock without exiting the host. |
+| `ctx.session:close(session_id, opts)` | Unload the active session runtime and release its lock without exiting the host. |
 | `ctx.session:create(opts)` | Create a new idle session runtime (optionally named, in cwd, or idempotent by request_id). |
 | `ctx.session:delete(session_id)` | Permanently delete a saved inactive session (and its child agent sessions) by id, unique prefix, or path. |
 | `ctx.session:fork(opts)` | Create a new session forked from an active or saved session (optionally before an item). |
@@ -976,7 +976,7 @@
 | `mare.peers.list()` | Registered sessions on this machine (this one included); dead ones are pruned. |
 | `mare.peers.self()` | This session's entry, or nil when it isn't registered (headless/--rpc without --peer, or `peer = false`). |
 | `mare.peers.dir()` | The registry directory. |
-| `mare.peers.connect(target, opts)` | Open a registered peer. The caller owns the client; close it, e.g. from a ctx:effect cleanup. Clients survive session switches; each message names the session current when it is sent (`from.sessionId`, self-reported; none for a message sent while the host is still starting). Default peer privileges never allow arbitrary control. No arbitrary socket path is accepted. |
+| `mare.peers.connect(target, opts)` | Open a registered peer. The caller owns the client; close it, e.g. from a ctx:effect cleanup. Clients survive session switches; each message names the session current when it is sent (`from.session_id`, self-reported; none for a message sent while the host is still starting). Default peer privileges never allow arbitrary control. No arbitrary socket path is accepted. |
 
 ## mare.pkg
 

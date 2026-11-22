@@ -69,7 +69,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-            "params":{"capabilities":{"callbacks":false},"callbackTimeoutMs":25}}),
+            "params":{"protocol_version":"3.0","capabilities":{"callbacks":false},"callback_timeout_ms":25}}),
             )
             .await;
             loop {
@@ -96,8 +96,8 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
             // Enable capabilities.callbacks to subscribe, then test toggling enabled = [false, true, false].
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":20,"method":"initialize",
-                    "params":{"capabilities":{"callbacks":true},"callbackTimeoutMs":25}}),
+                json!({"jsonrpc":"2.0","id":20,"method":"connection.set_capabilities",
+                    "params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 20 {}
@@ -135,8 +135,8 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
             for enabled in [false, true, false] {
                 rpc_send(
                     &mut cw,
-                    json!({"jsonrpc":"2.0","id":3,"method":"initialize",
-                "params":{"capabilities":{"callbacks":enabled},"callbackTimeoutMs":25}}),
+                    json!({"jsonrpc":"2.0","id":3,"method":"connection.set_capabilities",
+                "params":{"capabilities":{"callbacks":enabled,"ui":false,"approvals":false,"elicitation":false}}}),
                 )
                 .await;
                 loop {
@@ -194,8 +194,8 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
             // Prove the guarded body is reachable when the host really authorizes it.
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":4,"method":"initialize",
-            "params":{"capabilities":{"callbacks":true}}}),
+                json!({"jsonrpc":"2.0","id":4,"method":"connection.set_capabilities",
+            "params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}}),
             )
             .await;
             loop {
@@ -239,8 +239,8 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
             assert_eq!(std::fs::read_to_string(dir.path().join("side-effect")).unwrap(), "executed");
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":5,"method":"initialize",
-            "params":{"capabilities":{"callbacks":false}}}),
+                json!({"jsonrpc":"2.0","id":5,"method":"connection.set_capabilities",
+            "params":{"capabilities":{"callbacks":false,"ui":false,"approvals":false,"elicitation":false}}}),
             )
             .await;
             loop {
@@ -251,7 +251,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
             // a point the policy service does not list has no remote voters (A3)
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":6,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
+                json!({"jsonrpc":"2.0","id":6,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 6 {}
@@ -287,7 +287,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
@@ -456,7 +456,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true},"callbackTimeoutMs":100}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true},"callback_timeout_ms":100}}),
             )
             .await;
             loop {
@@ -640,7 +640,7 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true},"callbackTimeoutMs":100}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true},"callback_timeout_ms":100}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}

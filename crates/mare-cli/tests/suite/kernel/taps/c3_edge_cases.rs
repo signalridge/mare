@@ -16,7 +16,12 @@ fn c3_filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filte
 
     let (_home, mut rpc, session_id, sock) = spawn_peer_rpc_fixture(&["one", "two", "three"]);
     let (mut live_r, mut live_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut live_r, &mut live_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut live_r, &mut live_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     assert!(
         peer_raw_call(&mut live_r, &mut live_w, 2, "events.subscribe", json!({ "session_id": session_id }))
             .0
@@ -44,7 +49,9 @@ fn c3_filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filte
 
     // Reconnect and replay Turn 2 with `include: ["turn/started", "turn/completed"]`.
     let (mut p_r, mut p_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut p_r, &mut p_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p_r, &mut p_w, 1, "initialize", json!({"protocol_version": "3.0"})).0.get("error").is_none()
+    );
     let (sub_reply, pre) = peer_raw_call(
         &mut p_r,
         &mut p_w,
@@ -156,7 +163,7 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
     env.insert("MARE_HOME".into(), home.path().display().to_string());
     env.insert("MARE_FAUX_SCRIPT".into(), script.display().to_string());
     let mut rpc = crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--model", "faux/echo"], &env, home.path());
-    let init = rpc.call("initialize", json!({}));
+    let init = rpc.call("initialize", json!({"protocol_version": "3.0"}));
     let session_id = init["session_id"].as_str().unwrap().to_string();
     // Prevent the 4200-entry kernel burst from overflowing the primary RPC stdout queue (`OUT_QUEUE = 4096`).
     assert!(rpc.call("events.subscribe", json!({ "exclude": ["notice"] })).get("error").is_none());
@@ -164,7 +171,12 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
 
     // Peer 1 observes initial turn and records `seq_t1` + `epoch`, then disconnects.
     let (mut p1_r, mut p1_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut p1_r, &mut p1_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p1_r, &mut p1_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     assert!(
         peer_raw_call(&mut p1_r, &mut p1_w, 2, "events.subscribe", json!({ "session_id": session_id }))
             .0
@@ -180,7 +192,12 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
 
     // Reconnecting with the evicted `last_seq = seq_t1` must fall back to `mode = "baseline"` and emit `lagged`.
     let (mut p2_r, mut p2_w) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({"protocol_version": "3.0"}))
+            .0
+            .get("error")
+            .is_none()
+    );
     let (sub_evicted, pre) = peer_raw_call(
         &mut p2_r,
         &mut p2_w,
@@ -277,7 +294,7 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
 
     // Process 1: run one turn in the initial persistent session, record (sid, epoch_1, tail_seq_1).
     let mut rpc1 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env, home.path());
-    let init1 = rpc1.call("initialize", json!({}));
+    let init1 = rpc1.call("initialize", json!({"protocol_version": "3.0"}));
     let sid = init1["session_id"].as_str().unwrap().to_string();
     rpc1.events.clear();
     assert!(rpc1.call("agent.prompt", json!({ "session_id": sid, "input": "proc1" })).get("error").is_none());
@@ -294,7 +311,7 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
     // Process 2: resume the saved session from disk -> new `session_epoch`, `seq` restarts at 1.
     let mut rpc2 =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--model", "faux/echo"], &env, home.path());
-    let _ = rpc2.call("initialize", json!({}));
+    let _ = rpc2.call("initialize", json!({"protocol_version": "3.0"}));
     let res = rpc2.call("session.load", json!({ "session_id": sid }));
     assert_eq!(res["session_id"].as_str(), Some(sid.as_str()), "{res}");
     rpc2.events.clear();
@@ -311,7 +328,9 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
     // Subscribe on peer with stale `epoch_1` and `last_seq = 1`: must degrade to `baseline` + `lagged`.
     let sock2 = home.path().join("state/peers").join(format!("{}.sock", rpc2.pid()));
     let (mut pr, mut pw) = wait_for_peer_raw(&sock2);
-    assert!(peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({"protocol_version": "3.0"})).0.get("error").is_none()
+    );
     let (sub_stale, pre) = peer_raw_call(
         &mut pr,
         &mut pw,
@@ -352,7 +371,7 @@ fn c3_cross_process_restart_equal_call_sequence_epoch_collision_bug() {
     env.insert("MARE_FAUX_SCRIPT".into(), script.display().to_string());
 
     let mut rpc1 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env, home.path());
-    let _ = rpc1.call("initialize", json!({}));
+    let _ = rpc1.call("initialize", json!({"protocol_version": "3.0"}));
     let s1 = rpc1.call("session.create", json!({}));
     let sid = s1["session_id"].as_str().unwrap().to_string();
     rpc1.events.clear();
@@ -366,7 +385,7 @@ fn c3_cross_process_restart_equal_call_sequence_epoch_collision_bug() {
     rpc1.wait_exit();
 
     let mut rpc2 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env, home.path());
-    let _ = rpc2.call("initialize", json!({}));
+    let _ = rpc2.call("initialize", json!({"protocol_version": "3.0"}));
     let _ = rpc2.call("session.load", json!({ "session_id": sid }));
     rpc2.events.clear();
     assert!(rpc_prompt_wait(&mut rpc2, &sid, "proc2").get("error").is_none());
@@ -392,7 +411,9 @@ fn c3_out_of_process_boundary_rejects_cross_session_and_forged_envelope_fields()
 
     let (_home, mut rpc, s1_id, sock) = spawn_peer_rpc_fixture(&["one", "two", "three"]);
     let (mut pr, mut pw) = wait_for_peer_raw(&sock);
-    assert!(peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({"protocol_version": "3.0"})).0.get("error").is_none()
+    );
 
     // Persist `s1_id` to disk before switching away and deleting it.
     assert!(rpc_prompt_wait(&mut rpc, &s1_id, "one").get("error").is_none());

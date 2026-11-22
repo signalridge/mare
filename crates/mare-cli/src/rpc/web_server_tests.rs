@@ -180,7 +180,7 @@ async fn web2_route_register_dispatch_conflict_and_session_cleanup() {
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "initialize",
-                    "params": { "protocolVersion": mare_protocol::PROTOCOL_VERSION, "capabilities": { "callbacks": true } }
+                    "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": { "callbacks": true } }
                 }),
             )
             .await;
@@ -510,7 +510,7 @@ async fn web2_remote_admin_false_and_stage_b_tls_and_ws_keepalive_rotation() {
             let tls3 = connector.connect(ServerName::try_from("localhost").unwrap(), tcp3).await.unwrap();
             let (mut wss, _) = tokio_tungstenite::client_async(ws_req, tls3).await.unwrap();
             wss.send(Message::Text(
-                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
                     .to_string()
                     .into(),
             ))
@@ -763,7 +763,7 @@ async fn web4_ws_close_4001_on_token_rotation_and_1013_on_overload() {
             let ws_url1 = format!("ws://{addr}/rpc?token={initial_tok}");
             let (mut ws1, _) = tokio_tungstenite::connect_async(ws_url1).await.unwrap();
             ws1.send(Message::Text(
-                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
                     .to_string()
                     .into(),
             ))
@@ -792,7 +792,7 @@ async fn web4_ws_close_4001_on_token_rotation_and_1013_on_overload() {
             let ws_url2 = format!("ws://{addr}/rpc?token={rotated_tok}");
             let (mut ws2, _) = tokio_tungstenite::connect_async(ws_url2).await.unwrap();
             ws2.send(Message::Text(
-                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
                     .to_string()
                     .into(),
             ))
@@ -894,7 +894,7 @@ async fn tdd_token_rotation_rejects_inbound_rpc_immediately_under_default_ping_i
             let ws_url = format!("ws://{}/rpc?token={initial_tok}", srv.addr);
             let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
             ws.send(Message::Text(
-                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
                     .to_string()
                     .into(),
             ))
@@ -1149,7 +1149,7 @@ async fn tdd_ws_slow_send_shutdown_and_max_connections_and_oversized_1009() {
             let ws_url = format!("ws://{addr}/rpc?token=test-conn-token-0123456789abcdef");
             let (mut ws1, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
             ws1.send(Message::Text(
-                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
                     .to_string()
                     .into(),
             ))
@@ -1191,7 +1191,7 @@ async fn tdd_ws_slow_send_shutdown_and_max_connections_and_oversized_1009() {
             // 3. Stalled outbound sink.send + server shutdown terminates promptly without hanging.
             let (mut ws_stall, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
             ws_stall.send(Message::Text(
-                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
                     .to_string()
                     .into(),
             ))
@@ -1362,7 +1362,7 @@ async fn tdd_plaintext_listener_behind_https_reverse_proxy_allows_same_authority
             ws_req.headers_mut().insert("origin", http::HeaderValue::from_static("https://mare.example.test"));
             let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await.expect("HTTPS proxy WS upgrade must succeed");
             ws.send(Message::Text(
-                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
                     .to_string()
                     .into(),
             ))

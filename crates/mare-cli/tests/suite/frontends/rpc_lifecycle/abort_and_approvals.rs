@@ -49,7 +49,7 @@ fn rpc_refuses_turn_start_if_the_agent_cannot_cancel_by_id() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({}), |_| json!(null));
+    c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let prompt_denied = c.call_raw("agent.prompt", json!({"session_id": "none", "input": "go"}), |_| json!(null));
     assert_eq!(prompt_denied["error"]["data"]["code"], "method_not_found", "{prompt_denied}");
     let cont = c.call_raw("commands.run", json!({"line":"/continue"}), |_| json!(null));
@@ -80,7 +80,8 @@ fn rpc_output_failure_cancels_a_waiting_approval() {
         .stderr(Stdio::null());
     let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let mut c = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
-    let init = c.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
+    let init = c
+        .call_raw("initialize", json!({"protocol_version": "3.0", "capabilities":{"approvals":true}}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.request("agent.prompt", json!({"session_id":sid,"input":"go"}));
     loop {
@@ -120,7 +121,8 @@ fn rpc_shutdown_cancels_the_outstanding_approval() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
+    let init = c
+        .call_raw("initialize", json!({"protocol_version": "3.0", "capabilities":{"approvals":true}}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.request("agent.prompt", json!({"session_id":sid,"input":"go"}));
     let ask = loop {
@@ -157,10 +159,11 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
         .stderr(Stdio::null());
     let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
-    let init2 =
-        rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| {
-            json!(null)
-        });
+    let init2 = rpc.call_raw(
+        "initialize",
+        json!({"protocol_version": "3.0", "capabilities":{"callbacks":true},"callback_timeout_ms":60000}),
+        |_| json!(null),
+    );
     let sid = init2["result"]["session_id"].as_str().expect("session_id").to_string();
     rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     rpc.call_holding("agent.prompt", json!({"session_id":sid,"input":"held"}));
@@ -204,7 +207,7 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd2);
-    let init2 = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init2 = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid2 = init2["result"]["session_id"].as_str().expect("session_id").to_string();
     let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["session_id"], sid2, "{state}");
@@ -247,8 +250,11 @@ fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc
-        .call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init = rpc.call_raw(
+        "initialize",
+        json!({"protocol_version": "3.0", "capabilities":{"callbacks":true},"callback_timeout_ms":60000}),
+        |_| json!(null),
+    );
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     // holding: a callback.call that arrives before the prompt's reply is kept for the loop below, not

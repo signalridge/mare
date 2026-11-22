@@ -280,7 +280,7 @@ pub async fn send_cli(to: Option<&str>, text: &[String]) -> Result<i32> {
         send(
             1,
             mare_protocol::methods::INITIALIZE,
-            json!({ "protocolVersion": mare_protocol::PROTOCOL_VERSION, "client": { "name": "mare peer send" } }),
+            json!({ "protocol_version": mare_protocol::PROTOCOL_VERSION, "client": { "name": "mare peer send" } }),
         )
         .as_bytes(),
     )
@@ -291,7 +291,7 @@ pub async fn send_cli(to: Option<&str>, text: &[String]) -> Result<i32> {
         "cwd": std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()),
         // the session this process was started from (the receiver labels it "a child process of
         // this session" when it matches its own)
-        "sessionId": std::env::var("MARE_SESSION_ID").ok().filter(|s| !s.is_empty()),
+        "session_id": std::env::var("MARE_SESSION_ID").ok().filter(|s| !s.is_empty()),
     });
     w.write_all(send(2, mare_protocol::methods::PEER_MESSAGE, json!({ "text": body, "from": from })).as_bytes())
         .await?;

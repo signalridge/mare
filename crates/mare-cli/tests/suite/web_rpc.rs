@@ -209,7 +209,7 @@ return {
     let ws_url = format!("ws://{host_port}/rpc?token={token}");
     let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.expect("WS connect failed");
     ws.send(Message::Text(
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} } })
             .to_string()
             .into(),
     ))

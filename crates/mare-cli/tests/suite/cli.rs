@@ -185,7 +185,7 @@ fn rpc_rejects_malformed_oversized_and_unknown_requests_and_keeps_going() {
     w.write_all(
         format!(
             "{}\n",
-            json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": "3.0" } })
+            json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocol_version": "3.0" } })
         )
         .as_bytes(),
     )
@@ -643,7 +643,7 @@ return {
         .current_dir(home.path())
         .stderr(Stdio::piped());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0" }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0" }), |_| json!(null));
     assert!(init.get("result").is_some(), "{init}");
     let res = rpc.call_raw("flags.get", json!({ "name": "plugin-bool" }), |_| json!(null));
     assert_eq!(res["result"]["registered"], true, "{res}");

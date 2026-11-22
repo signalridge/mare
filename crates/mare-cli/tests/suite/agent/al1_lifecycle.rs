@@ -773,7 +773,7 @@ fn al1_rpc_queued_prompt_during_cancel_and_turn_stopping_steer() {
     ]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env_map, &env.cwd);
-    let init = client.call("initialize", json!({}));
+    let init = client.call("initialize", json!({"protocol_version": "3.0"}));
     let session = init["session_id"].as_str().expect("session_id").to_string();
     client.call("events.subscribe", json!({ "include": ["turn/*", "notice"] }));
 

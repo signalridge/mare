@@ -32,7 +32,7 @@ fn primary_rpc_prompt_resets_jobs_max_wakeups() {
         .stderr(Stdio::piped());
     let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let mut c = RpcClient::timed(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
-    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.call_raw("events.subscribe", json!({ "include": ["turn/completed", "notice", "turn/started"] }), |_| json!(null));
 

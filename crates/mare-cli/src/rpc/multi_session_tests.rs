@@ -127,6 +127,7 @@ async fn setup_manager_rpc() -> (
             "id": 1,
             "method": "initialize",
             "params": {
+                "protocol_version": "3.0",
                 "capabilities": {
                     "callbacks": true,
                     "approvals": true,
@@ -350,7 +351,7 @@ async fn rpc_scope_all_injects_into_future_sessions_and_isolates_session_scope()
                     assert_eq!(msg["params"]["arguments"]["cwd"], expected_cwd, "{msg}");
                     rpc_send(
                         &mut cw,
-                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"isError":false}}),
+                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"is_error":false}}),
                     )
                     .await;
                     got_tool_call = true;
@@ -374,7 +375,7 @@ async fn rpc_scope_all_injects_into_future_sessions_and_isolates_session_scope()
                     assert_eq!(msg["params"]["arguments"]["cwd"], expected_cwd, "{msg}");
                     rpc_send(
                         &mut cw,
-                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"isError":false}}),
+                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"is_error":false}}),
                     )
                     .await;
                     got_tool_call = true;
@@ -537,7 +538,7 @@ async fn setup_manager_rpc_with(
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": { "capabilities": { "approvals": true, "callbacks": true, "elicitation": true } }
+            "params": { "protocol_version": "3.0", "capabilities": { "approvals": true, "callbacks": true, "elicitation": true } }
         }),
     )
     .await;
@@ -1005,7 +1006,7 @@ async fn tdd_peer_omitted_scope_after_default_session_close_refuses_instead_of_a
             let mut pcr = BufReader::new(pcr);
             rpc_send(
                 &mut pcw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{"callbacks":true}}}),
             )
             .await;
             assert!(read_reply(&mut pcr, 1).await.get("error").is_none());
@@ -1684,7 +1685,7 @@ async fn tdd_options_set_model_with_load_init_does_not_override_loaded_session_m
             let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{}}})).await;
             assert!(read_reply(&mut cr, 1).await.get("error").is_none());
 
             // Create and persist historical session s_hist with faux/echo, then close it.
@@ -1768,7 +1769,7 @@ async fn tdd_peer_session_create_and_load_enforce_project_boundary() {
             let peer_task = tokio::task::spawn_local(super::serve::serve_peer_manager(rpc.clone(), psr, psw, None));
             let (pcr, mut pcw) = tokio::io::split(p_client);
             let mut pcr = BufReader::new(pcr);
-            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{}}})).await;
             assert!(read_reply(&mut pcr, 1).await.get("error").is_none());
 
             // Cross-project session.create MUST be denied for restricted peer.
@@ -1820,35 +1821,38 @@ async fn tdd_peer_session_create_and_load_enforce_project_boundary() {
 }
 
 #[tokio::test]
-async fn tdd_session_fork_switch_false_uses_snapshot_with_model_effort_overrides_and_switch_true_refuses() {
+async fn tdd_session_snapshot_carries_model_effort_and_fork_rejects_switch() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
 
             assert!(prompt_and_wait(&mut cr, &mut cw, 2, &s1, json!("turn 1")).await.get("error").is_none());
 
-            // switch = false delegates to snapshot, carries model/effort overrides, returns loaded=false,
+            // session.snapshot carries model/effort overrides, returns loaded=false (no session_epoch),
             // and MUST NOT spawn an active SessionRuntime.
             rpc_send(
                 &mut cw,
                 json!({
                     "jsonrpc": "2.0",
                     "id": 3,
-                    "method": "session.fork",
-                    "params": { "session_id": s1, "switch": false, "model": "faux/echo", "effort": "high" }
+                    "method": "session.snapshot",
+                    "params": { "session_id": s1, "model": "faux/echo", "effort": "high" }
                 }),
             )
             .await;
             let snap_rep = read_reply(&mut cr, 3).await;
-            assert!(snap_rep.get("error").is_none(), "fork switch=false failed: {snap_rep}");
+            assert!(snap_rep.get("error").is_none(), "snapshot failed: {snap_rep}");
             assert_eq!(snap_rep["result"]["loaded"], false, "{snap_rep}");
+            assert!(snap_rep["result"].get("session_epoch").is_none(), "unloaded snapshot must omit session_epoch: {snap_rep}");
             let snap_sid = snap_rep["result"]["session_id"].as_str().unwrap().to_string();
-            assert!(rpc.manager.session(&snap_sid).is_err(), "switch=false must not leak an active runtime");
+            assert!(rpc.manager.session(&snap_sid).is_err(), "snapshot must not leak an active runtime");
 
-            // Loading that snapshot confirms effort override was persisted.
+            // Loading that snapshot confirms effort override was persisted and returns live session_epoch.
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"session.load","params":{"session_id":snap_sid}}))
                 .await;
-            assert!(read_reply(&mut cr, 4).await.get("error").is_none());
+            let loaded_snap = read_reply(&mut cr, 4).await;
+            assert!(loaded_snap.get("error").is_none(), "{loaded_snap}");
+            assert!(!loaded_snap["result"]["session_epoch"].as_str().unwrap_or("").is_empty(), "{loaded_snap}");
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":5,"method":"options.get","params":{"session_id":snap_sid,"keys":["model","effort"]}}),
@@ -1858,20 +1862,21 @@ async fn tdd_session_fork_switch_false_uses_snapshot_with_model_effort_overrides
             assert_eq!(opts["result"]["model"], "faux/echo", "{opts}");
             assert_eq!(opts["result"]["effort"], "high", "{opts}");
 
-            // Also verify model override with switch=false -> faux/echo2.
+            // Also verify model override with session.snapshot -> faux/echo2.
             rpc_send(
                 &mut cw,
                 json!({
                     "jsonrpc": "2.0",
                     "id": 51,
-                    "method": "session.fork",
-                    "params": { "session_id": s1, "switch": false, "model": "faux/echo2" }
+                    "method": "session.snapshot",
+                    "params": { "session_id": s1, "model": "faux/echo2" }
                 }),
             )
             .await;
             let snap2_rep = read_reply(&mut cr, 51).await;
-            assert!(snap2_rep.get("error").is_none(), "fork switch=false model=echo2 failed: {snap2_rep}");
+            assert!(snap2_rep.get("error").is_none(), "snapshot model=echo2 failed: {snap2_rep}");
             assert_eq!(snap2_rep["result"]["loaded"], false, "{snap2_rep}");
+            assert!(snap2_rep["result"].get("session_epoch").is_none(), "{snap2_rep}");
             let snap2_sid = snap2_rep["result"]["session_id"].as_str().unwrap().to_string();
             assert!(rpc.manager.session(&snap2_sid).is_err());
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":52,"method":"session.load","params":{"session_id":snap2_sid}}))
@@ -1884,19 +1889,33 @@ async fn tdd_session_fork_switch_false_uses_snapshot_with_model_effort_overrides
             .await;
             assert_eq!(read_reply(&mut cr, 53).await["result"]["model"], "faux/echo2");
 
-            // switch = true (or default) with model/effort MUST fail with invalid_arguments.
-            rpc_send(
-                &mut cw,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 6,
-                    "method": "session.fork",
-                    "params": { "session_id": s1, "switch": true, "model": "faux/echo2" }
-                }),
-            )
-            .await;
-            let bad = read_reply(&mut cr, 6).await;
-            assert_eq!(bad["error"]["data"]["code"], "invalid_arguments", "switch=true+model must refuse: {bad}");
+            // Protocol 3.0 removes switch/model/effort on session.fork (both switch=false and switch=true).
+            for (rid, params) in [
+                (6, json!({ "session_id": s1, "switch": false })),
+                (7, json!({ "session_id": s1, "switch": true, "model": "faux/echo2" })),
+            ] {
+                rpc_send(
+                    &mut cw,
+                    json!({ "jsonrpc": "2.0", "id": rid, "method": "session.fork", "params": params }),
+                )
+                .await;
+                let bad = read_reply(&mut cr, rid).await;
+                assert_eq!(bad["error"]["data"]["code"], "invalid_arguments", "fork with {params} must refuse: {bad}");
+            }
+
+            // Standard session.fork creates a live runtime with session_epoch and cleans up on session.close.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":8,"method":"session.fork","params":{"session_id":s1,"name":"live-fork"}})).await;
+            let live_fork = read_reply(&mut cr, 8).await;
+            assert!(live_fork.get("error").is_none(), "{live_fork}");
+            assert_eq!(live_fork["result"]["loaded"], true, "{live_fork}");
+            let fork_sid = live_fork["result"]["session_id"].as_str().unwrap().to_string();
+            let fork_epoch = live_fork["result"]["session_epoch"].as_str().unwrap_or("").to_string();
+            assert!(!fork_epoch.is_empty(), "{live_fork}");
+            assert!(rpc.manager.session(&fork_sid).is_ok());
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":9,"method":"session.close","params":{"session_id":fork_sid,"expected_epoch":fork_epoch}})).await;
+            assert!(read_reply(&mut cr, 9).await.get("error").is_none());
+            assert!(rpc.manager.session(&fork_sid).is_err(), "session.close must unload fork runtime");
 
             drop(cw);
             drop(cr);
@@ -1958,6 +1977,282 @@ async fn tdd_terminal_routes_to_target_session_isolates_handles_and_cleans_up_on
             let l2_after = read_reply(&mut cr, 8).await;
             assert_eq!(l2_after["result"]["data"].as_array().unwrap().len(), 1, "{l2_after}");
             assert_eq!(l2_after["result"]["data"][0]["terminal_id"], t2, "{l2_after}");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn capability_update_across_sessions_is_atomic_fail_closed() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2 = read_reply(&mut cr, 2).await["result"]["session_id"].as_str().unwrap().to_string();
+
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let rt2 = rpc.manager.session(&s2).unwrap();
+            let baseline1 = rt1.host.kernel.voter_count("tool/approval-host");
+            let baseline2 = rt2.host.kernel.voter_count("tool/approval-host");
+
+            // Attach responder across both sessions and enable all capabilities.
+            for (id, sid) in [(3, &s1), (4, &s2)] {
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":id,"method":"ui.attach","params":{"session_id":sid,"responder":true}})).await;
+                assert!(read_reply(&mut cr, id).await.get("error").is_none());
+            }
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":5,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":true}}}),
+            )
+            .await;
+            let on_rep = read_reply(&mut cr, 5).await;
+            assert!(on_rep.get("error").is_none(), "{on_rep}");
+            assert!(rt1.host.answerer.holder().is_some());
+            assert!(rt2.host.answerer.holder().is_some());
+            assert!(rt1.host.kernel.voter_count("tool/approval-host") >= baseline1);
+            assert!(rt2.host.kernel.voter_count("tool/approval-host") >= baseline2);
+
+            let vb1 = rt1.host.kernel.voter_count("tool/before");
+            let vb2 = rt2.host.kernel.voter_count("tool/before");
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"hooks.subscribe","params":{"event":"tool/before","scope":"session","session_id":s1,"callbacks":["handle"]}})).await;
+            assert!(read_reply(&mut cr, 6).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":61,"method":"hooks.subscribe","params":{"event":"tool/before","scope":"session","session_id":s2,"callbacks":["handle"]}})).await;
+            assert!(read_reply(&mut cr, 61).await.get("error").is_none());
+            assert_eq!(rt1.host.kernel.voter_count("tool/before"), vb1 + 1);
+            assert_eq!(rt2.host.kernel.voter_count("tool/before"), vb2 + 1);
+
+            // Revoke all capabilities atomically: both sessions lose UI responder, approval voters, and callbacks fail closed.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":7,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":false,"ui":false,"approvals":false,"elicitation":false}}}),
+            )
+            .await;
+            let off_rep = read_reply(&mut cr, 7).await;
+            assert!(off_rep.get("error").is_none(), "{off_rep}");
+            assert_eq!(off_rep["result"]["capabilities"], json!({"callbacks":false,"ui":false,"approvals":false,"elicitation":false}));
+            assert!(rt1.host.answerer.holder().is_none(), "s1 answerer must be released on withdrawal");
+            assert!(rt2.host.answerer.holder().is_none(), "s2 answerer must be released on withdrawal");
+            assert_eq!(rt1.host.kernel.voter_count("tool/approval-host"), baseline1.saturating_sub(1));
+            assert_eq!(rt2.host.kernel.voter_count("tool/approval-host"), baseline2.saturating_sub(1));
+
+            for (label, rt) in [("s1", &rt1), ("s2", &rt2)] {
+                let lua = rt.host.lua();
+                let ctx = rt.host.kernel.host_ctx().unwrap();
+                lua.globals().set("cap_ctx", ctx).unwrap();
+                let vote: mlua::Table =
+                    lua.load("return cap_ctx:get('policy'):decide('tool/before', { {} })").eval_async().await.unwrap();
+                assert_eq!(vote.get::<String>("decision").unwrap(), "deny", "{label} must fail closed after callback revocation: reason={:?}", vote.get::<Option<String>>("reason"));
+            }
+
+            // Re-enable does not duplicate approval voters across either session.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":8,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":true}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 8).await.get("error").is_none());
+            assert_eq!(rt1.host.kernel.voter_count("tool/approval-host"), baseline1);
+            assert_eq!(rt2.host.kernel.voter_count("tool/approval-host"), baseline2);
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn capability_update_disconnect_rollback_does_not_reopen_ctx_or_reacquire_answerer() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2 = read_reply(&mut cr, 2).await["result"]["session_id"].as_str().unwrap().to_string();
+
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let rt2 = rpc.manager.session(&s2).unwrap();
+            let baseline1 = rt1.host.kernel.voter_count("tool/approval-host");
+
+            for (id, sid) in [(3, &s1), (4, &s2)] {
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":id,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+                )
+                .await;
+                assert!(read_reply(&mut cr, id).await.get("error").is_none());
+            }
+
+            let conn = rpc
+                .connections
+                .borrow()
+                .values()
+                .find_map(|w| w.upgrade())
+                .expect("active owner connection");
+            // Drop s2's cached ctx so `apply_connection_capabilities` enters `ensure_session_ctx` for s2,
+            // and simulate connection close + drain while it awaits `tree_hooks::connect_host`.
+            let removed_s2 = conn.session_ctxs.borrow_mut().remove(&s2);
+            if let Some((w, cid)) = removed_s2
+                && let Some(h) = w.upgrade()
+            {
+                let _ = h.kernel.dispose_ctx(cid).await;
+            }
+            let conn_closer = conn.clone();
+            let rt1_c = rt1.clone();
+            let rt2_c = rt2.clone();
+            let closer = tokio::task::spawn_local(async move {
+                conn_closer.closed.set(true);
+                for (wh, cid) in conn_closer.drain_all_ctxs() {
+                    if let Some(h) = wh.upgrade() {
+                        super::tree_hooks::disconnect_host(&h, cid).await;
+                        let _ = h.kernel.dispose_ctx(cid).await;
+                    }
+                }
+                rt1_c.host.answerer.release(rt1_c.host.lua(), conn_closer.id, "disconnected");
+                rt2_c.host.answerer.release(rt2_c.host.lua(), conn_closer.id, "disconnected");
+            });
+
+            let cap_fut = super::apply_connection_capabilities(
+                &conn,
+                proto::ClientCapabilities { callbacks: true, ui: true, approvals: true, elicitation: true },
+            );
+            let (cap_res, _) = tokio::join!(cap_fut, closer);
+            assert!(cap_res.is_err(), "closed connection capability update must fail: {cap_res:?}");
+
+            assert!(
+                conn.session_ctxs.borrow().is_empty() && conn.anchor_ctx.borrow().is_none(),
+                "disconnect rollback must not reopen disposed kernel ctxs"
+            );
+            assert!(
+                rt1.host.answerer.holder().is_none() && rt2.host.answerer.holder().is_none(),
+                "disconnect rollback must not reacquire AnswererSlot"
+            );
+            assert_eq!(
+                rt1.host.kernel.voter_count("tool/approval-host"),
+                baseline1.saturating_sub(1),
+                "disconnect rollback must not leave approval voters attached"
+            );
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn ui_attach_after_close_does_not_mutate_caps_or_acquire_answerer() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir1, _g, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let conn = rpc.connections.borrow().values().find_map(|w| w.upgrade()).expect("active owner connection");
+            conn.caps.borrow_mut().ui = false;
+            rt1.host.answerer.release(rt1.host.lua(), conn.id, "reset");
+
+            let permit = conn.cap_gate.acquire().await.unwrap();
+            let conn_attach = conn.clone();
+            let sid = s1.clone();
+            let attach_fut = tokio::task::spawn_local(async move {
+                let params = Some(json!({ "session_id": sid, "responder": true }));
+                super::ui_bridge::handle_ui_attach(&conn_attach, &params).await
+            });
+            tokio::task::yield_now().await;
+            conn.closed.set(true);
+            drop(permit);
+
+            let res = attach_fut.await.unwrap();
+            assert!(res.is_err(), "ui.attach on closed connection must fail: {res:?}");
+            assert!(!conn.caps.borrow().ui, "closed ui.attach must not set caps.ui = true");
+            assert!(rt1.host.answerer.holder().is_none(), "closed ui.attach must not acquire AnswererSlot");
+
+            drop(conn);
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn scope_host_snapshot_rechecks_epoch_across_await() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let p1 = prompt_and_wait(&mut cr, &mut cw, 2, &s1, json!("seed s1")).await;
+            assert!(p1.get("error").is_none(), "{p1}");
+            let e1 = rpc.manager.session(&s1).unwrap().host.kernel.event_log().session_identity().1;
+
+            let dir2 = tempfile::tempdir().unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2_rep = read_reply(&mut cr, 3).await;
+            assert!(s2_rep.get("error").is_none(), "{s2_rep}");
+
+            // Calling session.snapshot on s1 while s2 is default/anchor targets s1.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":4,
+                    "method":"session.snapshot",
+                    "params":{"session_id":s1,"expected_epoch":e1,"name":"targeted-snap"}
+                }),
+            )
+            .await;
+            let snap_rep = read_reply(&mut cr, 4).await;
+            assert!(snap_rep.get("error").is_none(), "{snap_rep}");
+            assert_eq!(snap_rep["result"]["parent_session_id"], s1, "{snap_rep}");
+
+            // Close + reload s1 while session.snapshot is awaiting `ensure_session_ctx` -> must fail with stale_session.
+            let conn = rpc
+                .connections
+                .borrow()
+                .values()
+                .find_map(|w| w.upgrade())
+                .expect("active owner connection");
+            let removed_s1 = conn.session_ctxs.borrow_mut().remove(&s1);
+            if let Some((w, cid)) = removed_s1
+                && let Some(h) = w.upgrade()
+            {
+                let _ = h.kernel.dispose_ctx(cid).await;
+            }
+            let rpc_reload = rpc.clone();
+            let s1_reload = s1.clone();
+            let snap_fut = super::services::call(
+                &conn,
+                "session",
+                "snapshot",
+                json!({"session_id": s1, "expected_epoch": e1, "name": "race-snap"}),
+            );
+            let reload_fut = async move {
+                let _ = rpc_reload.manager.close_session(&s1_reload).await;
+                rpc_reload.on_session_closed(&s1_reload);
+                let opts = rpc_reload.clone_clean_session_opts(None, Some(false)).unwrap();
+                let _ = rpc_reload.manager.load_session(Some(&s1_reload), opts).await;
+            };
+            let (race_res, _) = tokio::join!(snap_fut, reload_fut);
+            let err = race_res.expect_err("snapshot across close+reload await must fail with stale_session");
+            assert_eq!(err.error_code(), Some("stale_session"), "{err:?}");
 
             drop(cw);
             drop(cr);

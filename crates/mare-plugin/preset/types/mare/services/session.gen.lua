@@ -19,12 +19,13 @@ function M:archive(session_id) end
 
 --- Unload the active session runtime and release its lock without exiting the host.
 ---@param session_id string
+---@param opts? {expected_epoch?: string}
 ---@return table
-function M:close(session_id) end
+function M:close(session_id, opts) end
 
 --- Create a new idle session runtime (optionally named, in cwd, or idempotent by request_id).
 ---@param opts? {cwd?: string, name?: string, request_id?: string, subscribe?: boolean}
----@return mare.Session
+---@return mare.LiveSession
 function M:create(opts) end
 
 --- Permanently delete a saved inactive session (and its child agent sessions) by id, unique prefix, or path.
@@ -33,8 +34,8 @@ function M:create(opts) end
 function M:delete(session_id) end
 
 --- Create a new session forked from an active or saved session (optionally before an item).
----@param opts {before_item_id?: string, effort?: string, model?: string, name?: string, request_id?: string, session_id: string, subscribe?: boolean, switch?: boolean}
----@return mare.Session
+---@param opts {before_item_id?: string, expected_epoch?: string, name?: string, request_id?: string, session_id: string, subscribe?: boolean}
+---@return mare.LiveSession
 function M:fork(opts) end
 
 --- Fetch one session snapshot by id, unique prefix, or path.
@@ -71,12 +72,12 @@ function M:list_records(kind, opts) end
 
 --- Load an existing session by session_id, unique prefix, name, or (for primary) path.
 ---@param opts? {path?: string, session_id?: string, subscribe?: boolean}
----@return mare.Session
+---@return mare.LiveSession
 function M:load(opts) end
 
 --- Move the active session leaf back before an item (optionally summarizing or restoring files).
----@param opts? {before_item_id?: string, restore_files?: boolean, session_id?: string, summarize?: boolean}
----@return mare.Session
+---@param opts? {before_item_id?: string, expected_epoch?: string, restore_files?: boolean, session_id?: string, summarize?: boolean}
+---@return mare.LiveSession
 function M:rewind(opts) end
 
 --- Full-text and metadata search across persisted and live sessions in the active workspace.
@@ -90,7 +91,7 @@ function M:search(opts) end
 function M:search_items(opts) end
 
 --- Create a persisted fork snapshot of an active or saved session without changing the active session target or cancelling running turns.
----@param opts {before_item_id?: string, effort?: string, model?: string, name?: string, request_id?: string, session_id: string}
+---@param opts {before_item_id?: string, effort?: string, expected_epoch?: string, model?: string, name?: string, request_id?: string, session_id: string}
 ---@return mare.Session
 function M:snapshot(opts) end
 
@@ -112,5 +113,5 @@ function M:unarchive(session_id) end
 --- Rename the open session (optionally guarded by expected_revision) and return its Session snapshot.
 ---@param name string
 ---@param opts? {expected_revision?: integer}
----@return mare.Session
+---@return mare.LiveSession
 function M:update(name, opts) end

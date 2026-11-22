@@ -46,7 +46,7 @@ end }"#,
         .current_dir(home.path())
         .stderr(std::process::Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({}), |_| json!(null));
+    c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     for line in ["/secret", "/lua mare.g.x = 1", "/secret-alias", "/secret-hop1", "/lua\t1"] {
         let r = c.call_raw("commands.run", json!({ "line": line }), |_| json!(null));
         assert_eq!(r["error"]["data"]["code"], "commands.local_only", "{line}: {r}");

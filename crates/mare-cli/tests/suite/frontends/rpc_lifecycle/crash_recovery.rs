@@ -14,8 +14,11 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     };
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut rpc = spawn(None);
-    let init = rpc
-        .call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init = rpc.call_raw(
+        "initialize",
+        json!({"protocol_version": "3.0", "capabilities":{"callbacks":true},"callback_timeout_ms":60000}),
+        |_| json!(null),
+    );
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     rpc.call_raw("hooks.subscribe", json!({"event":"session/commit-ready","callbacks":["handle"]}), |_| json!(null));
@@ -54,7 +57,7 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     rpc.kill_and_wait(); // Unix SIGKILL at the actual production consume/commit boundary
     for expected in [1, 0] {
         let mut rpc = spawn(Some(&path));
-        let init_r = rpc.call_raw("initialize", json!({}), |_| json!(null));
+        let init_r = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
         let sid_r = init_r["result"]["session_id"].as_str().expect("session_id").to_string();
         let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
         assert_eq!(state["result"]["queued"], expected, "{state}");
@@ -177,8 +180,11 @@ return {{
     };
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut rpc = spawn(None);
-    let init = rpc
-        .call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init = rpc.call_raw(
+        "initialize",
+        json!({"protocol_version": "3.0", "capabilities":{"callbacks":true},"callback_timeout_ms":60000}),
+        |_| json!(null),
+    );
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let sub1 =
         rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
@@ -222,10 +228,11 @@ return {{
     std::fs::remove_file(home.path().join("arm")).unwrap();
 
     let mut rpc = spawn(Some(&path));
-    let init2 =
-        rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| {
-            json!(null)
-        });
+    let init2 = rpc.call_raw(
+        "initialize",
+        json!({"protocol_version": "3.0", "capabilities":{"callbacks":true},"callback_timeout_ms":60000}),
+        |_| json!(null),
+    );
     let sid2 = init2["result"]["session_id"].as_str().expect("session_id").to_string();
     rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     let held_new = hold_turn_at_request_ready(&mut rpc, &sid2, "newer turn", allow);
@@ -289,8 +296,11 @@ return {{
     };
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut rpc = spawn(None, true);
-    let init = rpc
-        .call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init = rpc.call_raw(
+        "initialize",
+        json!({"protocol_version": "3.0", "capabilities":{"callbacks":true},"callback_timeout_ms":60000}),
+        |_| json!(null),
+    );
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let seed = rpc.call_raw("agent.prompt", json!({"session_id":sid,"input":"seed session"}), allow);
     assert!(seed["error"].is_null(), "{seed}");
@@ -307,7 +317,7 @@ return {{
     rpc.kill_and_wait();
 
     let mut rpc = spawn(Some(&path), false);
-    let init_r = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init_r = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid_r = init_r["result"]["session_id"].as_str().expect("session_id").to_string();
     let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 0, "{state}");
@@ -369,8 +379,11 @@ return {{
     };
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut rpc = spawn(None);
-    let init = rpc
-        .call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init = rpc.call_raw(
+        "initialize",
+        json!({"protocol_version": "3.0", "capabilities":{"callbacks":true},"callback_timeout_ms":60000}),
+        |_| json!(null),
+    );
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let sub = rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     assert!(sub["error"].is_null(), "{sub}");
@@ -393,7 +406,7 @@ return {{
     std::fs::remove_file(home.path().join("arm")).unwrap();
 
     let mut rpc = spawn(Some(&path));
-    let init_r = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init_r = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid_r = init_r["result"]["session_id"].as_str().expect("session_id").to_string();
     let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 1, "{state}");
@@ -451,8 +464,11 @@ return {{
     };
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut rpc = spawn(None, true);
-    let init = rpc
-        .call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init = rpc.call_raw(
+        "initialize",
+        json!({"protocol_version": "3.0", "capabilities":{"callbacks":true},"callback_timeout_ms":60000}),
+        |_| json!(null),
+    );
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let sub1 =
         rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
@@ -494,7 +510,7 @@ return {{
     rpc.kill_and_wait();
 
     let mut rpc = spawn(Some(&path), false);
-    let init_r = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init_r = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid_r = init_r["result"]["session_id"].as_str().expect("session_id").to_string();
     let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 1, "rolled-back abort must keep queued input: {state}");

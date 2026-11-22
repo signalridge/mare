@@ -45,7 +45,7 @@ async fn next(cr: &mut Reader, stage: &str) -> J {
 async fn initialize(cr: &mut Reader, cw: &mut Writer, id: u64, approvals: bool) {
     rpc_send(
         cw,
-        json!({"jsonrpc":"2.0","id":id,"method":"initialize","params":{"capabilities":{"approvals":approvals}}}),
+        json!({"jsonrpc":"2.0","id":id,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"approvals":approvals}}}),
     )
     .await;
     let answer = loop {
@@ -55,6 +55,29 @@ async fn initialize(cr: &mut Reader, cw: &mut Writer, id: u64, approvals: bool) 
         }
     };
     assert!(answer["error"].is_null() && !answer["result"].is_null(), "initialize was refused: {answer}");
+}
+
+async fn set_capabilities(cr: &mut Reader, cw: &mut Writer, id: u64, approvals: bool) {
+    rpc_send(
+        cw,
+        json!({
+            "jsonrpc":"2.0",
+            "id":id,
+            "method":"connection.set_capabilities",
+            "params":{"capabilities":{"callbacks":false,"ui":false,"approvals":approvals,"elicitation":false}}
+        }),
+    )
+    .await;
+    let answer = loop {
+        let m = next(cr, "the connection.set_capabilities response").await;
+        if m["id"] == id {
+            break m;
+        }
+    };
+    assert!(
+        answer["error"].is_null() && !answer["result"].is_null(),
+        "connection.set_capabilities was refused: {answer}"
+    );
 }
 
 /// The host-side voters the approvals capability registers, per point.
@@ -73,12 +96,18 @@ async fn approvals_turned_on_twice_ask_the_host_once() {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
             let (host, server_task, mut cr, mut cw) = start(dir.path(), json!([turn("ran"), {"text": "done"}])).await;
+            let before = approval_voters(&host);
             let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
                 .as_str()
                 .unwrap()
                 .to_string();
             initialize(&mut cr, &mut cw, 1, true).await;
-            initialize(&mut cr, &mut cw, 2, true).await;
+            set_capabilities(&mut cr, &mut cw, 2, true).await;
+            assert_eq!(
+                approval_voters(&host),
+                [before[0] + 1, before[1] + 1],
+                "connection.set_capabilities approvals=true must keep one voter per point"
+            );
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":3,"method":"agent.prompt","params":{"session_id":sid,"input":"go"}}),
@@ -141,7 +170,12 @@ async fn approvals_turned_off_end_the_pending_request_and_ask_no_more() {
             // initialize answer) and the turn ends
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{"approvals":false}}}),
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":3,
+                    "method":"connection.set_capabilities",
+                    "params":{"capabilities":{"callbacks":false,"ui":false,"approvals":false,"elicitation":false}}
+                }),
             )
             .await;
             let mut cancelled = false;
@@ -495,7 +529,7 @@ async fn peer_initialize_cannot_preempt_or_interfere_with_owner_answerer() {
                     "jsonrpc": "2.0",
                     "id": 99,
                     "method": "initialize",
-                    "params": {"capabilities": {"ui": true, "approvals": true, "elicitation": true}}
+                    "params": {"protocol_version": "3.0", "capabilities": {"ui": true, "approvals": true, "elicitation": true}}
                 }),
             )
             .await;
@@ -543,6 +577,152 @@ async fn peer_initialize_cannot_preempt_or_interfere_with_owner_answerer() {
                 }
             }
             assert!(dir.path().join("first").exists());
+
+            drop(cw_peer);
+            drop(cw_owner);
+            task_peer.abort();
+            task_owner.abort();
+            let _ = task_peer.await;
+            let _ = task_owner.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_set_capabilities_withdraws_then_reenables_safely() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let script = json!([turn("first"), {"text": "done"}, turn("second"), {"text": "done"}]);
+            let (host, server_task, mut cr, mut cw) = start(dir.path(), script).await;
+            let before = approval_voters(&host);
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            initialize(&mut cr, &mut cw, 1, true).await;
+
+            // Partial capabilities object is strictly rejected (-32602).
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":10,"method":"connection.set_capabilities","params":{"capabilities":{"approvals":false}}}),
+            )
+            .await;
+            let partial_err = loop {
+                let m = next(&mut cr, "partial set_capabilities error").await;
+                if m["id"] == 10 {
+                    break m;
+                }
+            };
+            assert_eq!(partial_err["error"]["code"], -32602, "{partial_err}");
+
+            // Trigger an in-flight approval, withdraw approvals via connection.set_capabilities.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"go"}}),
+            )
+            .await;
+            let ask = loop {
+                let m = next(&mut cr, "approval.request").await;
+                if m["method"] == "approval.request" {
+                    break m;
+                }
+            };
+            set_capabilities(&mut cr, &mut cw, 3, false).await;
+            loop {
+                let m = next(&mut cr, "turn completion after approvals revocation").await;
+                assert_ne!(m["method"], "approval.request", "unexpected second ask for {ask:?}: {m}");
+                if is_turn_end(&m) {
+                    break;
+                }
+            }
+            assert!(!dir.path().join("first").exists(), "revoked approvals must deny first command");
+
+            // A late allow reply to the withdrawn ask must never revive or run the command, even after re-enabling.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":ask["id"],"result":{"decision":"allow"}})).await;
+            tokio::task::yield_now().await;
+
+            // Re-enable approvals safely via connection.set_capabilities without duplicate voters.
+            set_capabilities(&mut cr, &mut cw, 4, true).await;
+            assert_eq!(approval_voters(&host), [before[0] + 1, before[1] + 1]);
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":5,"method":"agent.prompt","params":{"session_id":sid,"input":"go2"}}),
+            )
+            .await;
+            loop {
+                let m = next(&mut cr, "second approved turn").await;
+                if m["method"] == "approval.request" {
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":m["id"],"result":{"decision":"allow"}})).await;
+                }
+                if is_turn_end(&m) {
+                    break;
+                }
+            }
+            assert!(!dir.path().join("first").exists(), "late allow after revocation must never execute first command");
+            assert!(dir.path().join("second").exists(), "re-enabled approvals must execute approved command");
+
+            drop(cw);
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn peer_capabilities_cannot_steal_answerer() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let (host, task_owner, mut cr_owner, mut cw_owner) = start(dir.path(), json!([])).await;
+            initialize(&mut cr_owner, &mut cw_owner, 1, true).await;
+            let holder_before = host.answerer.holder().expect("owner holds AnswererSlot");
+
+            let (client_peer, server_peer) = tokio::io::duplex(1 << 20);
+            let (sr_peer, sw_peer) = tokio::io::split(server_peer);
+            let task_peer = tokio::task::spawn_local(serve_peer(host.clone(), sr_peer, sw_peer, None));
+            let (cr_peer, mut cw_peer) = tokio::io::split(client_peer);
+            let mut cr_peer = BufReader::new(cr_peer);
+
+            rpc_send(
+                &mut cw_peer,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}}),
+            )
+            .await;
+            loop {
+                if next(&mut cr_peer, "peer init").await["id"] == 1 {
+                    break;
+                }
+            }
+            rpc_send(
+                &mut cw_peer,
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":2,
+                    "method":"connection.set_capabilities",
+                    "params":{"capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":true}}
+                }),
+            )
+            .await;
+            let set_res = loop {
+                let m = next(&mut cr_peer, "peer set_capabilities").await;
+                if m["id"] == 2 {
+                    break m;
+                }
+            };
+            let caps = &set_res["result"]["capabilities"];
+            assert_eq!(caps["ui"], false, "{set_res}");
+            assert_eq!(caps["approvals"], false, "{set_res}");
+            assert_eq!(caps["elicitation"], false, "{set_res}");
+            assert_eq!(
+                host.answerer.holder(),
+                Some(holder_before),
+                "peer set_capabilities must not steal AnswererSlot"
+            );
 
             drop(cw_peer);
             drop(cw_owner);

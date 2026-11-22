@@ -19,7 +19,7 @@ use tokio::sync::watch;
 static SELF: Mutex<Option<Value>> = Mutex::new(None);
 
 /// The session this VM's host is on, stamped onto its peer clients' messages at send time
-/// (`from.sessionId`, self-reported). Per Lua VM, not per process: ACP runs one Host per
+/// (`from.session_id`, self-reported). Per Lua VM, not per process: ACP runs one Host per
 /// `session/new` in one process and a sub-agent's host has its own VM, so each host's clients
 /// name that host's session. The host keeps it current (mare-host `startup/lifecycle.rs`).
 #[derive(Clone, Default)]

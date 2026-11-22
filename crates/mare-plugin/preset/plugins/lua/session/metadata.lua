@@ -293,6 +293,7 @@ return function(D)
 				lib.fail("unknown_session", ("session `%s` is not open in this process"):format(opts.session_id))
 			end
 		end
+		D.check_expected_epoch(opts.expected_epoch)
 		local before_item_id = opts.before_item_id
 		if before_item_id ~= nil and (type(before_item_id) ~= "string" or before_item_id == "") then
 			lib.fail("invalid_arguments", "before_item_id must be a non-empty string")

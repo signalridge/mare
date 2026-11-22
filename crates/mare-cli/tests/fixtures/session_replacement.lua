@@ -18,7 +18,7 @@ return {
       append_prune = function() return true end,
       records = function() return {} end,
       set_sandbox_mode = function(_, spec) return mare.proc.sandbox.set_current(spec) end,
-      info = function() return { id = cur.id, path = cur.path, count = 0 } end,
+      info = function() return { id = cur.id, session_epoch = cur.id .. "#0:0", path = cur.path, count = 0 } end,
       available = function() return true end,
       switching = function() return false end,
       child = function() return nil end,
@@ -27,17 +27,18 @@ return {
       load_transcript = function() end,
       create = function()
         open("stub-")
-        return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+        return { session_id = cur.id, session_epoch = cur.id .. "#0:0", cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
       end,
       close = function() return {} end,
       get = function()
-        return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+        return { session_id = cur.id, session_epoch = cur.id .. "#0:0", cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
       end,
       list = function()
         local out = {}
         for i, s in ipairs(all) do
           out[i] = {
             session_id = s.id,
+            session_epoch = (s.id == cur.id) and (s.id .. "#0:0") or nil,
             cwd = mare.cwd,
             path = s.path,
             loaded = (s.id == cur.id),
@@ -51,11 +52,11 @@ return {
         for _, s in ipairs(all) do
           if s.id == (opts and opts.session_id) or s.path == (opts and opts.path) then cur = s end
         end
-        return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+        return { session_id = cur.id, session_epoch = cur.id .. "#0:0", cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
       end,
       fork = function()
         open("fork-")
-        return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+        return { session_id = cur.id, session_epoch = cur.id .. "#0:0", cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
       end,
       entries = function() return { { id = "e1", type = "message", from = cur.id } } end,
       list_items = function() return { data = { { item_id = "e1", entry_id = "e1", type = "assistant_message", session_id = cur.id } }, leaf_id = "e1" } end,
@@ -72,13 +73,13 @@ return {
       set_name = function() return true end,
       update = function(_, name)
         cur.name = name
-        return { session_id = cur.id, name = cur.name, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+        return { session_id = cur.id, session_epoch = cur.id .. "#0:0", name = cur.name, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
       end,
       label_item = function() return { item_id = "e1" } end,
       archive = function() return {} end,
       unarchive = function() return {} end,
       delete = function() return {} end,
-      rewind = function() return { id = cur.id, path = cur.path, leaf = "e1" } end,
+      rewind = function() return { session_id = cur.id, session_epoch = cur.id .. "#0:0", cwd = mare.cwd, path = cur.path, loaded = true, leaf_id = "e1", created_at = 0, updated_at = 0 } end,
       rewind_conversation = function() return true end,
       transition = function() return { status = "rejected", error = "unsupported" } end,
       persist_message = function() return "mock-msg" end,

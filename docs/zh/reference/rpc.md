@@ -1,6 +1,6 @@
 # RPC 参考
 
-`mare --rpc` 的全部方法、通知和回调，取自 `mare rpc schema`。字段名以各条目 schema 为准（信封与握手字段使用 camelCase；`session_id`、`registration_id` 与契约服务方法使用 snake_case）。会话如何经 RPC 运行以及示例见 [JSON-RPC](../integrate/rpc.md)。
+`mare --rpc` 的全部方法、通知和回调，取自 `mare rpc schema`。协议字段统一使用 `snake_case`。会话如何经 RPC 运行以及示例见 [JSON-RPC](../integrate/rpc.md)。
 
 > 本页由 `scripts/gen_docs.py` 从代码生成，请勿手工修改。说明文字来自代码，保持英文。
 
@@ -20,6 +20,7 @@
 | `request_id` | `string` |  |  |
 | `turn_id` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -34,12 +35,12 @@
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `effort` | `string` |  |  |
-| `expected_session` | `{ session_epoch: string, session_id: string }` |  |  |
+| `tools` | `string \| object[]` |  |  |
 | `output_schema` | `object` |  |  |
 | `source` | `string` |  |  |
 | `system` | `string` |  |  |
-| `tools` | `string \| object[]` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -53,6 +54,7 @@
 |---|---|---|---|
 | `input_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -61,6 +63,7 @@
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -84,6 +87,7 @@
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -97,6 +101,7 @@
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -109,15 +114,15 @@
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `effort` | `string` |  |  |
-| `expected_session` | `{ session_epoch: string, session_id: string }` |  |  |
+| `when_busy` | `"queue" \| "reject"` |  |  |
 | `input` | `string \| object[]` | 是 |  |
 | `output_schema` | `object` |  |  |
 | `request_id` | `string` |  |  |
 | `source` | `string` |  |  |
 | `system` | `string` |  |  |
 | `tools` | `string \| object[]` |  |  |
-| `when_busy` | `"queue" \| "reject"` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -137,6 +142,7 @@
 | `request_id` | `string` |  |  |
 | `source` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -153,6 +159,7 @@
 | `input_id` | `string` | 是 |  |
 | `lane` | `"steer" \| "follow_up"` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -171,6 +178,7 @@
 | `timeout_ms` | `integer` |  |  |
 | `turn_id` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -211,6 +219,7 @@
 |---|---|---|---|
 | `cell_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -221,6 +230,7 @@
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -236,6 +246,7 @@
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -249,6 +260,7 @@
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -264,6 +276,7 @@
 | `timeout_ms` | `integer \| false` |  |  |
 | `yield_time_ms` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `mare.CellResult`
 
@@ -272,6 +285,7 @@
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -291,6 +305,7 @@
 | `terminate` | `boolean` |  |  |
 | `yield_time_ms` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `mare.CellResult`
 
@@ -358,6 +373,7 @@
 | `reason` | `"manual"` |  |  |
 | `summarize_only` | `boolean` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -380,6 +396,16 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
 
 结果: `ConfigDescribeResult`
+
+### connection
+
+#### `connection.set_capabilities`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `capabilities` | `StrictClientCapabilities` | 是 |  |
+
+结果: `SetCapabilitiesResult`
 
 ### events
 
@@ -513,11 +539,11 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
+| `protocol_version` | `string` | 是 | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
 | `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"callbacks": false, "ui": false, "approvals": false, "elicitation": false}`) |
-| `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
-| `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
+| `callback_timeout_ms` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
+| `approval_timeout_ms` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
 结果: `InitializeResult`
 
@@ -529,6 +555,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `job_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -540,6 +567,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `reason` | `string` |  |  |
 | `silent` | `boolean` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -551,6 +579,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `limit` | `integer` |  |  |
 | `owner` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -567,6 +596,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `max_bytes` | `integer` |  |  |
 | `offset` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -585,6 +615,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `ref` | `string` |  | describe this model instead (hidden or unlisted ones too); the selection is unchanged |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -666,6 +697,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `scope_name` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -677,6 +709,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `save` | `boolean` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -815,6 +848,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `timestamp` | `number` |  |  |
 | `type` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -898,9 +932,9 @@ take it over via the `peer/inbound` event. Never an approval.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "sessionId": null}`) |
+| `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "session_id": null}`) |
 | `text` | `string` | 是 |  |
-| `queueOnly` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
+| `queue_only` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
 | `policy` | `any` |  | the sender's policy as it reports it (display only until identities can be verified) |
 
 结果: `PeerMessageResult`
@@ -969,7 +1003,7 @@ take it over via the `peer/inbound` event. Never an approval.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `name` | `string` | 是 |  |
-| `defaultModel` | `string \| null` |  |  |
+| `default_model` | `string \| null` |  |  |
 | `models` | `ProviderModelSpec[]` | 是 |  |
 | `replace` | `boolean` |  | (default `false`) |
 | `scope` | `RegistrationScopeKind \| null` |  |  |
@@ -1047,6 +1081,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `persist` | `boolean` |  |  |
 | `sync` | `boolean` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1067,6 +1102,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `expected_epoch` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
 
 结果: `object`
@@ -1080,7 +1116,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `request_id` | `string` |  |  |
 | `subscribe` | `boolean` |  |  |
 
-结果: `mare.Session`
+结果: `mare.LiveSession`
 
 #### `session.delete`
 
@@ -1095,15 +1131,13 @@ Release one registration this connection holds; answered once it is withdrawn.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
-| `effort` | `string` |  |  |
-| `model` | `string` |  |  |
+| `expected_epoch` | `string` |  |  |
 | `name` | `string` |  |  |
 | `request_id` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
 | `subscribe` | `boolean` |  |  |
-| `switch` | `boolean` |  |  |
 
-结果: `mare.Session`
+结果: `mare.LiveSession`
 
 #### `session.get`
 
@@ -1146,6 +1180,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `item_id` | `string` |  |  |
 | `label` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1183,6 +1218,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `limit` | `integer` |  |  |
 | `types` | `string[]` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1201,6 +1237,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `kind` | `string` | 是 |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1217,18 +1254,19 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `session_id` | `string` |  |  |
 | `subscribe` | `boolean` |  |  |
 
-结果: `mare.Session`
+结果: `mare.LiveSession`
 
 #### `session.rewind`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
+| `expected_epoch` | `string` |  |  |
 | `restore_files` | `boolean` |  |  |
 | `session_id` | `string` |  |  |
 | `summarize` | `boolean` |  |  |
 
-结果: `mare.Session`
+结果: `mare.LiveSession`
 
 #### `session.search`
 
@@ -1283,6 +1321,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
 | `effort` | `string` |  |  |
+| `expected_epoch` | `string` |  |  |
 | `model` | `string` |  |  |
 | `name` | `string` |  |  |
 | `request_id` | `string` |  |  |
@@ -1354,8 +1393,9 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `expected_revision` | `integer` |  |  |
 | `name` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
-结果: `mare.Session`
+结果: `mare.LiveSession`
 
 ### `shutdown`
 
@@ -1371,6 +1411,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `spill_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -1393,6 +1434,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `offset` | `integer` |  |  |
 | `spill_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1411,6 +1453,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `content` | `string` |  |  |
 | `data_base64` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1472,6 +1515,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `subagent_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -1481,6 +1525,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `subagent_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1505,6 +1550,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1536,6 +1582,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `task` | `string` |  |  |
 | `tools` | `string[]` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1560,6 +1607,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `subagent_id` | `string` | 是 |  |
 | `text` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -1570,6 +1618,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `subagent_id` | `string` | 是 |  |
 | `timeout_ms` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1592,6 +1641,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). |
 | `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.create`. |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `mare.TerminalSessionSnapshot`
 
@@ -1610,6 +1660,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `rows` | `integer` |  | Terminal rows (1..200, default 24). |
 | `scrollback_lines` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `mare.TerminalSessionSnapshot`
 
@@ -1618,6 +1669,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1637,6 +1689,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.create`. |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1671,6 +1724,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `rows` | `integer` | 是 | Terminal rows (1..200, default 24). |
 | `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.create`. |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -1685,6 +1739,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `text` | `string` |  |  |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1716,6 +1771,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | 是 |  |
 | `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.create`. |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -1820,6 +1876,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `context` | `string` |  |  |
 | `key` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1838,6 +1895,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `document_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -1848,6 +1906,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `context` | `string` | 是 |  |
 | `key` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1862,6 +1921,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `document_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -1879,6 +1939,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `context` | `string` |  | Optional context name to filter by. |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1895,6 +1956,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `document_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `mare.MarkdownSnapshot`
 
@@ -1905,6 +1967,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `component` | `string` |  | Widget (`widget:<id>` or widget id) or status segment id to redraw. |
 | `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `object`
 
@@ -1954,6 +2017,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `source` | `string` | 是 |  |
 | `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果: `mare.MarkdownSnapshot`
 
@@ -1962,7 +2026,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `session_id` | `string \| null` |  |  |
-| `selectId` | `string` | 是 |  |
+| `select_id` | `string` | 是 |  |
 | `index` | `integer ≥ 0` | 是 | 0-based item index |
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
 
@@ -1976,6 +2040,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `mode` | `"prompt" \| "steer" \| "follow_up"` |  |  |
 | `text` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -1992,6 +2057,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `action` | `"start" \| "commit" \| "cancel"` | 是 |  |
 | `text` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -2013,6 +2079,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `unique` | `boolean` |  |  |
 | `when` | `string[]` |  |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -2047,6 +2114,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `shell_mode` | `boolean` |  |  |
 | `text` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -2067,6 +2135,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
 
 结果:
 
@@ -2256,7 +2325,7 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 | `session_id` | `string \| null` |  | session the event belongs to |
 | `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
 | `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |
-| `turn_id` | `string \| null` |  | run (prompt) the event belongs to — matches `PromptResult.turnId` |
+| `turn_id` | `string \| null` |  | run (prompt) the event belongs to — matches `agent.prompt` `turn_id` |
 | `ignorable` | `boolean \| null` |  | whether a client that does not recognize this event type may skip it |
 | `data` | `any` |  |  |
 
@@ -2264,8 +2333,8 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `watchId` | `string` | 是 |  |
-| `changedPaths` | `string[]` | 是 |  |
+| `watch_id` | `string` | 是 |  |
+| `changed_paths` | `string[]` | 是 |  |
 | `truncated` | `boolean` |  |  |
 
 ### `lagged`
@@ -2326,7 +2395,7 @@ An event stream is incomplete and this connection will close.
 | `session_id` | `string \| null` |  |  |
 | `prompt` | `string \| null` |  |  |
 | `placeholder` | `string \| null` |  |  |
-| `busyPlaceholder` | `string \| null` |  |  |
+| `busy_placeholder` | `string \| null` |  |  |
 | `border` | `string \| null` |  |  |
 
 ### `ui.editor_hint`
@@ -2343,28 +2412,28 @@ An event stream is incomplete and this connection will close.
 | `session_id` | `string \| null` |  |  |
 | `text` | `string` | 是 |  |
 | `cursor` | `integer ≥ 0` | 是 |  |
-| `shellMode` | `boolean` |  | (default `false`) |
-| `imageMarkers` | `string[]` |  |  |
+| `shell_mode` | `boolean` |  | (default `false`) |
+| `image_markers` | `string[]` |  |  |
 | `attachments` | `UiEditorAttachment[]` |  |  |
-| `externalEditorRunning` | `boolean` |  | (default `false`) |
+| `external_editor_running` | `boolean` |  | (default `false`) |
 | `revision` | `integer ≥ 0` | 是 |  |
 
 ### `ui.markdown_changed`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `documentId` | `string` | 是 |  |
+| `document_id` | `string` | 是 |  |
 | `source` | `string` | 是 |  |
 | `revision` | `integer ≥ 0` | 是 |  |
 | `generation` | `integer ≥ 0` | 是 |  |
-| `sessionId` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 | `session_epoch` | `string \| null` |  |  |
 | `pending` | `integer ≥ 0` | 是 |  |
 | `enhanced` | `boolean` | 是 |  |
-| `supportsArtifactImages` | `boolean` | 是 |  |
+| `supports_artifact_images` | `boolean` | 是 |  |
 | `diagnostic` | `string \| null` |  |  |
 | `node` | `any` | 是 | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
-| `expandedNode` | `any` | 是 | Same Markdown document with each enhanced fence followed by its complete source. |
+| `expanded_node` | `any` | 是 | Same Markdown document with each enhanced fence followed by its complete source. |
 
 ### `ui.notify`
 
@@ -2388,13 +2457,13 @@ An event stream is incomplete and this connection will close.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `selectId` | `string` | 是 |  |
+| `select_id` | `string` | 是 |  |
 
 ### `ui.select.update`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `selectId` | `string` | 是 |  |
+| `select_id` | `string` | 是 |  |
 | `items` | `UiSelectItem[]` |  |  |
 | `tabs` | `UiSelectTab[]` |  |  |
 
@@ -2404,7 +2473,7 @@ An event stream is incomplete and this connection will close.
 |---|---|---|---|
 | `session_id` | `string \| null` |  |  |
 | `text` | `string` | 是 |  |
-| `keepDraft` | `boolean` |  | (default `false`) |
+| `keep_draft` | `boolean` |  | (default `false`) |
 | `prepend` | `boolean` |  | (default `false`) |
 
 ### `ui.status`
@@ -2450,8 +2519,8 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `kind` | `string` | 是 | "tool" or "network" |
-| `approvalId` | `string \| null` |  | unique approval lifecycle id (pairs with `approval/requested` and `approval/resolved`) |
-| `callId` | `string \| null` |  | tool call id (kind = tool) |
+| `approval_id` | `string \| null` |  | unique approval lifecycle id (pairs with `approval/requested` and `approval/resolved`) |
+| `call_id` | `string \| null` |  | tool call id (kind = tool) |
 | `tool` | `string \| null` |  | tool name (kind = tool) |
 | `arguments` | `any` |  | the call's arguments (kind = tool) |
 | `command` | `string \| null` |  | shell command, when the tool runs one |
@@ -2459,10 +2528,10 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `host` | `string \| null` |  | host:port (kind = network) |
 | `cwd` | `string` | 是 |  |
 | `reason` | `string \| null` |  | why approval is needed (from the policy vote) |
-| `sideEffect` | `string \| null` |  | "read" \| "write" \| "external" |
+| `side_effect` | `string \| null` |  | "read" \| "write" \| "external" |
 | `unconfined` | `boolean` |  | runs outside the local sandbox (MCP / RPC-host tools) (default `false`) |
-| `proposedAmendment` | `any` |  | a rule the policy proposes for `allowAmend` (opaque to core) |
-| `requestedPermissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
+| `proposed_amendment` | `any` |  | a rule the policy proposes for `allow_amend` (opaque to core) |
+| `requested_permissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
 | `scope` | `PermissionGrantScope \| null` |  | Requested maximum lifetime, when this is a structured permission request. |
 
 结果: `ApprovalRequestResult`
@@ -2492,12 +2561,12 @@ checked against its result schema.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `server` | `string` | 是 |  |
-| `requestId` | `any` |  |  |
+| `request_id` | `any` |  |  |
 | `mode` | `string \| null` |  |  |
 | `message` | `string` |  | (default `""`) |
-| `requestedSchema` | `any` |  |  |
+| `requested_schema` | `any` |  |  |
 | `url` | `string \| null` |  |  |
-| `elicitationId` | `string \| null` |  |  |
+| `elicitation_id` | `string \| null` |  |  |
 | `_meta` | `any` |  |  |
 
 结果: `McpElicitationResult`
@@ -2549,9 +2618,9 @@ checked against its result schema.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `session_id` | `string \| null` |  |  |
-| `selectId` | `string \| null` |  |  |
+| `select_id` | `string \| null` |  |  |
 | `title` | `string` |  | (default `""`) |
-| `titleRight` | `any` |  |  |
+| `title_right` | `any` |  |  |
 | `body` | `any[]` |  | Explanatory lines shown above the options (strings or wire `Node` objects). |
 | `items` | `UiSelectItem[]` | 是 |  |
 | `selected` | `integer ≥ 0` |  | 0-based preselected index (default `0`) |
@@ -2561,7 +2630,7 @@ checked against its result schema.
 | `kind` | `string \| null` |  | "list" \| "confirm" |
 | `keys` | `UiSelectKey[]` |  |  |
 | `vim` | `boolean \| null` |  |  |
-| `hasHighlight` | `boolean \| null` |  |  |
+| `has_highlight` | `boolean \| null` |  |  |
 
 结果: `UiSelectResult`
 

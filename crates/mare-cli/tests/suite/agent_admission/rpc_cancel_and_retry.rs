@@ -52,7 +52,7 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    rpc.call_raw("initialize", json!({}), |_| json!(null));
+    rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     rpc.call_raw("events.subscribe", json!({ "include": ["item/delta", "turn/completed"] }), |_| json!(null));
     let s = rpc.call_raw("session.create", json!({}), |_| json!(null));
     let sid = s["result"]["session_id"].as_str().unwrap().to_string();
@@ -169,7 +169,7 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    rpc.call_raw("initialize", json!({}), |_| json!(null));
+    rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     rpc.call_raw("events.subscribe", json!({ "include": ["item/delta", "turn/completed"] }), |_| json!(null));
     let s = rpc.call_raw("session.create", json!({}), |_| json!(null));
     let sid = s["result"]["session_id"].as_str().unwrap().to_string();
@@ -275,7 +275,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    rpc.call_raw("initialize", json!({}), |_| json!(null));
+    rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     rpc.call_raw("events.subscribe", json!({ "include": ["turn/completed"] }), |_| json!(null));
     let s = rpc.call_raw("session.create", json!({}), |_| json!(null));
     let sid = s["result"]["session_id"].as_str().unwrap().to_string();
@@ -383,7 +383,7 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    rpc.call_raw("initialize", json!({}), |_| json!(null));
+    rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     rpc.call_raw("events.subscribe", json!({ "include": ["item/delta", "turn/completed"] }), |_| json!(null));
     let s = rpc.call_raw("session.create", json!({}), |_| json!(null));
     let sid = s["result"]["session_id"].as_str().unwrap().to_string();

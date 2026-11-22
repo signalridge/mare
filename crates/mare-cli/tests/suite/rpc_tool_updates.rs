@@ -59,7 +59,7 @@ fn host_tool_update_streams_live_and_rejects_late_unknown_or_invalid_updates() {
     ]));
     let init = p.rpc.call_raw(
         "initialize",
-        json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true }, "callbackTimeoutMs": 10_000 }),
+        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 10_000 }),
         |_| json!(null),
     );
     assert!(init.get("error").is_none(), "{init}");
@@ -147,7 +147,7 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
     ]));
     let init = p.rpc.call_raw(
         "initialize",
-        json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true }, "callbackTimeoutMs": 10_000 }),
+        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 10_000 }),
         |_| json!(null),
     );
     let sid = init["result"]["session_id"].as_str().unwrap().to_owned();
@@ -202,12 +202,15 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
         read_until_event(&mut p.rpc, "turn/completed", &mut events);
     }
 
-    // Part B: withdrawing `capabilities.callbacks` via re-initialize drops updates for in-flight calls.
+    // Part B: withdrawing `capabilities.callbacks` via connection.set_capabilities drops updates for in-flight calls.
     p.rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "second" }), |_| json!(null));
     let call2 = read_until_method(&mut p.rpc, "callback.call", &mut events);
     assert_eq!(call2["params"]["callback"], "execute", "{call2}");
     let cb2_req_id = call2["id"].clone();
-    let reinit_id = p.rpc.request("initialize", json!({ "capabilities": { "callbacks": false } }));
+    let reinit_id = p.rpc.request(
+        "connection.set_capabilities",
+        json!({ "capabilities": { "callbacks": false, "ui": false, "approvals": false, "elicitation": false } }),
+    );
     loop {
         let msg = p.rpc.read();
         if msg["method"] == "event" {

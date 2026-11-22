@@ -1,5 +1,5 @@
 //! FR11/LZ226 (terra b24-1600, b30-1710): a forwarded human approval is bound by
-//! `approvalTimeoutMs` (none by default), never by the ordinary `callbackTimeoutMs`. Driven over
+//! `approval_timeout_ms` (none by default), never by the ordinary `callback_timeout_ms`. Driven over
 //! the real RPC server with a paused clock: once approval.request arrives, the clock jumps far
 //! past the 30 ms callback timeout; the test then wakes the approval's own wait and waits until
 //! it was polled at the new time (`wait_probe`) — a wait bound by the callback timeout is over
@@ -41,7 +41,7 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
                 .as_str()
                 .unwrap()
                 .to_string();
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"approvals":true},"callbackTimeoutMs":30}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{"approvals":true},"callback_timeout_ms":30}})).await;
             while rpc_read(&mut cr).await["id"] != 1 {}
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"go"}})).await;
             let ask = loop {
@@ -57,7 +57,7 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
                 assert_eq!(i.len(), 1, "one approval wait");
                 i[0]
             });
-            // far past callbackTimeoutMs; then drive that wait at the new time ourselves
+            // far past callback_timeout_ms; then drive that wait at the new time ourselves
             tokio::time::advance(Duration::from_secs(60)).await;
             let jump = tokio::time::Instant::now();
             WAITS.with_borrow(|w| w[approval].waker.clone()).expect("the approval wait was never polled").wake();
@@ -68,11 +68,11 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
                 tokio::task::yield_now().await;
             }
             let finished = WAITS.with_borrow(|w| w[approval].polls.iter().any(|(_, ready)| *ready));
-            assert!(!finished, "the approval wait ended at callbackTimeoutMs (polled after the clock jump)");
+            assert!(!finished, "the approval wait ended at callback_timeout_ms (polled after the clock jump)");
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":99,"method":"state.get","params":{}})).await;
             let state = loop {
                 let m = rpc_read(&mut cr).await;
-                assert_ne!(m["method"], "$/cancelRequest", "the approval was cancelled at callbackTimeoutMs: {m}");
+                assert_ne!(m["method"], "$/cancelRequest", "the approval was cancelled at callback_timeout_ms: {m}");
                 assert!(!(m["method"] == "event" && m["params"]["type"] == "turn/completed"), "the turn ended: {m}");
                 if m["id"] == 99 {
                     break m;

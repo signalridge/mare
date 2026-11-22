@@ -29,7 +29,7 @@ fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({}), |_| json!(null));
+    let init = c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.call_raw("events.subscribe", json!({"include":["*"]}), |_| json!(null));
     let prompt = c.request("agent.prompt", json!({"session_id": sid, "input":"go"}));
@@ -73,7 +73,7 @@ fn rpc_prompt_response_follows_its_selected_terminal_event() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({}), |_| json!(null));
+    let init = c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.call_raw("events.subscribe", json!({"include":["turn/completed"]}), |_| json!(null));
     let prompt = c.call_raw("agent.prompt", json!({"session_id": sid, "input":"go"}), |_| json!(null));
@@ -114,7 +114,7 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({}), |_| json!(null));
+    let init = c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.call_raw("events.subscribe", json!({"include":["turn/started"]}), |_| json!(null));
     let started = c.call_raw("agent.prompt", json!({"session_id": sid, "input":"go"}), |_| json!(null));
@@ -141,7 +141,7 @@ fn rpc_options_set_validates_the_whole_batch_before_committing() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| panic!("unexpected callback"));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
     let get = |rpc: &mut RpcClient| {
         let got = rpc.call_raw(
@@ -190,7 +190,7 @@ fn events_list_returns_the_registry() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| panic!("unexpected callback"));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
     let listed = rpc.call_raw("events.list", json!({}), |_| panic!("unexpected callback"));
     assert!(listed.get("error").is_none(), "{listed}");
@@ -233,9 +233,11 @@ fn rpc_m4_r5_initialize_exposes_session_and_status_changed_flows_only_through_ev
     ]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, home.path());
-    let init = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let init = client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
     let sid = init["session_id"].as_str().expect("initialize must include session_id");
-    assert!(init.get("session").is_none(), "legacy initialize session must be omitted: {init}");
+    let init_epoch = init["session_epoch"].as_str().expect("initialize must include session_epoch");
+    assert_eq!(init["session"]["session_id"].as_str(), Some(sid), "{init}");
+    assert_eq!(init["session"]["session_epoch"].as_str(), Some(init_epoch), "{init}");
     let sess = client.call("session.get", json!({ "session_id": sid }));
     assert_eq!(sess["session_id"].as_str(), Some(sid), "{sess}");
 
@@ -276,7 +278,7 @@ fn rpc_m4_r5_initialize_exposes_session_and_status_changed_flows_only_through_ev
         &env,
         home.path(),
     );
-    let init_no = nosess.call("initialize", json!({}));
+    let init_no = nosess.call("initialize", json!({"protocol_version": "3.0"}));
     let no_sid = init_no["session_id"].as_str().expect("initialize must include session_id");
     let no_sess = nosess.call("session.get", json!({ "session_id": no_sid }));
     assert_eq!(no_sess["session_id"].as_str(), Some(no_sid), "{no_sess}");
@@ -317,7 +319,7 @@ fn rpc_agent_get_includes_projected_activity_without_separate_activity_method() 
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| panic!("unexpected callback"));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
 

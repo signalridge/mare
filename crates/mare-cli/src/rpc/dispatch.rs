@@ -264,7 +264,7 @@ async fn handle(
                 .is_some()
         }
     {
-        if !conn.initialized.get() {
+        if !conn.is_ready() {
             return Err(rpc_err(
                 proto::ErrorCode::InvalidRequest,
                 "connection not initialized; call `initialize` first",
@@ -308,7 +308,7 @@ async fn handle(
     if !has_method(method) {
         return Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{method}`")));
     }
-    if !conn.initialized.get() && !matches!(method, methods::INITIALIZE | methods::SHUTDOWN) {
+    if !conn.is_ready() && !matches!(method, methods::INITIALIZE | methods::SHUTDOWN) {
         return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection not initialized; call `initialize` first"));
     }
     match method {
@@ -319,96 +319,92 @@ async fn handle(
             .await
             .map_err(|(code, message)| proto::RpcError::coded(code, message)),
         methods::INITIALIZE => {
-            let ip: proto::InitializeParams = params(p).map_err(invalid)?;
-            if let Some(v) = &ip.protocol_version
-                && !proto::compatible(v)
-            {
+            if conn.handshake.get() != HandshakeState::Uninitialized {
+                return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection already initialized"));
+            }
+            let ip: proto::InitializeParams = params_req(p).map_err(invalid)?;
+            if !proto::compatible(&ip.protocol_version) {
                 return Err(proto::RpcError::coded(
                     "unsupported_version",
-                    format!("protocol {v} is not supported (server speaks {})", proto::PROTOCOL_VERSION),
+                    format!(
+                        "protocol {} is not supported (server speaks {})",
+                        ip.protocol_version,
+                        proto::PROTOCOL_VERSION
+                    ),
                 ));
             }
+            let permit = conn
+                .cap_gate
+                .acquire()
+                .await
+                .map_err(|_| rpc_err(proto::ErrorCode::InvalidRequest, "connection closed"))?;
+            if conn.closed.get() {
+                return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection closed"));
+            }
+            if conn.handshake.get() != HandshakeState::Uninitialized {
+                return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection already initialized"));
+            }
+            struct InitGuard<'a> {
+                conn: &'a Conn,
+                armed: bool,
+            }
+            impl Drop for InitGuard<'_> {
+                fn drop(&mut self) {
+                    if self.armed {
+                        self.conn.handshake.set(HandshakeState::Uninitialized);
+                    }
+                }
+            }
+            conn.handshake.set(HandshakeState::Initializing);
+            let mut guard = InitGuard { conn, armed: true };
+            let prev_timeout = conn.timeout.get();
+            let prev_approval_timeout = conn.approval_timeout.get();
             conn.timeout.set(Duration::from_millis(
                 ip.callback_timeout_ms
                     .unwrap_or(proto::DEFAULT_CALLBACK_TIMEOUT_MS)
                     .clamp(1, proto::MAX_CALLBACK_TIMEOUT_MS),
             ));
             conn.approval_timeout.set(ip.approval_timeout_ms.map(Duration::from_millis));
-            // a peer connection never takes over the session's UI / approvals / elicitation
-            let is_owner = conn.is_owner();
-            let mut caps = ip.capabilities.clone();
-            caps.ui &= is_owner;
-            caps.approvals &= is_owner;
-            caps.elicitation &= is_owner;
-            let old_caps = conn.caps.borrow().clone();
-            let withdraw_ui = old_caps.ui && !caps.ui;
-            let withdraw_callbacks = old_caps.callbacks && !caps.callbacks;
-            let callbacks_enabled = caps.callbacks;
-            *conn.caps.borrow_mut() = caps;
-            if is_owner {
-                let sessions = conn.rpc.active_sessions();
-                if sessions.is_empty() {
-                    let _ = apply_initialize_on_session(conn, "", &anchor).await;
-                } else {
-                    for rt in sessions {
-                        apply_initialize_on_session(conn, &rt.session_id, &rt.host).await?;
-                    }
+            let effective_caps = match apply_connection_capabilities(conn, ip.capabilities).await {
+                Ok(c) => c,
+                Err(e) => {
+                    conn.timeout.set(prev_timeout);
+                    conn.approval_timeout.set(prev_approval_timeout);
+                    return Err(e);
                 }
+            };
+            if conn.closed.get() {
+                conn.timeout.set(prev_timeout);
+                conn.approval_timeout.set(prev_approval_timeout);
+                return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection closed"));
+            }
+            guard.armed = false;
+            conn.handshake.set(HandshakeState::Ready);
+            drop(permit);
+
+            let (session_id, session_epoch, session) = if let Ok(rt) = conn.rpc.default_session() {
+                let (_, ev_epoch) = rt.host.kernel.event_log().session_identity();
+                let snap = mare_shared::authority::act_for(
+                    None,
+                    call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())]),
+                )
+                .await
+                .ok();
+                let sid = snap
+                    .as_ref()
+                    .and_then(|s| s.get("session_id").and_then(J::as_str))
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| rt.session_id.clone());
+                let epoch = snap
+                    .as_ref()
+                    .and_then(|s| s.get("session_epoch").and_then(J::as_str))
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or(ev_epoch);
+                (Some(sid), Some(epoch), snap)
             } else {
-                let mut ctxs: Vec<(String, Arc<Host>, u64)> = conn
-                    .session_ctxs
-                    .borrow()
-                    .iter()
-                    .filter_map(|(sid, (w, c))| w.upgrade().map(|h| (sid.clone(), h, *c)))
-                    .collect();
-                if let Some((w, c)) = conn.anchor_ctx.borrow().as_ref()
-                    && let Some(h) = w.upgrade()
-                {
-                    ctxs.push((String::new(), h, *c));
-                }
-                for (sid, h, cid) in ctxs {
-                    h.kernel
-                        .set_callback_channel(cid, callbacks_enabled.then(|| services::callback_channel(conn, &sid)));
-                }
-            }
-            if withdraw_ui {
-                for m in [
-                    methods::UI_SELECT,
-                    methods::UI_INPUT,
-                    methods::UI_CONFIRM,
-                    methods::UI_EDITOR,
-                    methods::UI_QUESTIONS,
-                ] {
-                    conn.cancel_pending(Some(m), "ui capability withdrawn");
-                }
-            }
-            if withdraw_callbacks {
-                conn.cancel_pending_with(
-                    Some(methods::CALLBACK_CALL),
-                    proto::RpcError::coded("unsupported", "this connection no longer answers callback.call"),
-                );
-                conn.global_registrations.borrow_mut().services.clear();
-                for (h, cid) in conn.all_host_ctxs() {
-                    for id in h.kernel.owner_registrations_matching(cid, "service:") {
-                        let _ = h.kernel.release_registration(cid, &id).await;
-                    }
-                }
-            }
-            // Admit subsequent pipelined requests before the best-effort session lookup awaits.
-            conn.initialized.set(true);
-            let session_id = if let Ok(rt) = conn.rpc.default_session() {
-                match call_service(&rt.host, "session", "info", vec![]).await {
-                    Ok(info) => info
-                        .get("session_id")
-                        .or_else(|| info.get("id"))
-                        .and_then(J::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .or_else(|| Some(rt.session_id.clone())),
-                    Err(_) => Some(rt.session_id.clone()),
-                }
-            } else {
-                None
+                (None, None, None)
             };
             let mut methods: Vec<String> =
                 protocol_methods().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
@@ -416,10 +412,25 @@ async fn handle(
             let r = proto::InitializeResult {
                 protocol_version: proto::PROTOCOL_VERSION.into(),
                 server: proto::ServerInfo { name: "mare".into(), version: env!("CARGO_PKG_VERSION").into() },
-                capabilities: proto::ServerCapabilities { methods, callbacks: conn.caps.borrow().clone() },
+                capabilities: proto::ServerCapabilities { methods, callbacks: effective_caps },
                 session_id,
+                session_epoch,
+                session,
             };
             Ok(serde_json::to_value(r).unwrap_or(J::Null))
+        }
+        methods::CONNECTION_SET_CAPABILITIES => {
+            let sp: proto::SetCapabilitiesParams = params_req(p).map_err(invalid)?;
+            let _permit = conn
+                .cap_gate
+                .acquire()
+                .await
+                .map_err(|_| rpc_err(proto::ErrorCode::InvalidRequest, "connection closed"))?;
+            if conn.closed.get() {
+                return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection closed"));
+            }
+            let capabilities = apply_connection_capabilities(conn, sp.capabilities.into()).await?;
+            Ok(serde_json::to_value(proto::SetCapabilitiesResult { capabilities }).unwrap_or(J::Null))
         }
         methods::WORKSPACE_GET => {
             let wp: proto::WorkspaceGetParams = params_req(p).map_err(invalid)?;

@@ -45,7 +45,7 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
 
         let init = rpc.call_raw(
             "initialize",
-            json!({ "protocolVersion": "3.0", "client": { "name": "c10-rpc-test" } }),
+            json!({ "protocol_version": "3.0", "client": { "name": "c10-rpc-test" } }),
             |_| json!(null),
         );
         assert!(init["error"].is_null(), "{init}");
@@ -264,7 +264,7 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         let init_no_cb = rpc.call_raw(
             "initialize",
             json!({
-                "protocolVersion": "3.0",
+                "protocol_version": "3.0",
                 "client": { "name": "c10-client-parity" },
                 "capabilities": {}
             }),
@@ -277,21 +277,20 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
             });
         assert_eq!(unsupported["error"]["data"]["code"], "unsupported", "{unsupported}");
 
+        let advertised = init_no_cb["result"]["capabilities"]["methods"].as_array().unwrap();
+        for name in ["message.register_type", "ui.register_entry_renderer", "ui.register_markdown_transform"] {
+            assert!(advertised.iter().any(|m| m == name), "missing capability {name}: {advertised:?}");
+        }
+
         let init = rpc.call_raw(
-            "initialize",
+            "connection.set_capabilities",
             json!({
-                "protocolVersion": "3.0",
-                "client": { "name": "c10-client-parity" },
-                "capabilities": { "callbacks": true }
+                "capabilities": { "callbacks": true, "ui": false, "approvals": false, "elicitation": false }
             }),
             |_| json!(null),
         );
         assert!(init["error"].is_null(), "{init}");
-        let advertised = init["result"]["capabilities"]["methods"].as_array().unwrap();
-        for name in ["message.register_type", "ui.register_entry_renderer", "ui.register_markdown_transform"] {
-            assert!(advertised.iter().any(|m| m == name), "missing capability {name}: {advertised:?}");
-        }
-        assert_eq!(init["result"]["capabilities"]["callbacks"]["callbacks"], true, "{init}");
+        assert_eq!(init["result"]["capabilities"]["callbacks"], true, "{init}");
 
         let sess = rpc.call_raw("session.create", json!({}), |_| json!(null));
         let sid = sess["result"]["session_id"].as_str().unwrap().to_string();
@@ -426,7 +425,8 @@ async fn rpc_custom_message_capabilities_and_invalid_inputs_fail_closed() {
         let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
         // Initialize WITHOUT capabilities.callbacks.
-        let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "capabilities": {} }), |_| json!(null));
+        let init =
+            rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
         assert!(init["error"].is_null(), "{init}");
         let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
 
@@ -538,7 +538,7 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
                 &mut cw,
                 1,
                 "initialize",
-                json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": false } }),
+                json!({ "protocol_version": "3.0", "capabilities": { "callbacks": false } }),
                 &mut |_| json!(null),
             )
             .await;
@@ -598,7 +598,7 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             &mut cw,
             10,
             "initialize",
-            json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }),
+            json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }),
             &mut |_| json!(null),
         )
         .await;

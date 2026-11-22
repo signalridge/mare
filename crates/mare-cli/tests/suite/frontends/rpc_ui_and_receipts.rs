@@ -73,7 +73,7 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    c.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |_| json!(null));
 
     let cmd_id = c.request("commands.run", json!({"line": "/c9-select"}));
     let mut select_req_id = None;
@@ -87,8 +87,8 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
         if m.get("method").and_then(Value::as_str) == Some("ui.select") {
             select_req_id = m.get("id").cloned();
             select_params = m["params"].clone();
-            let sid = select_params["selectId"].as_str().unwrap().to_string();
-            highlight_id = Some(c.request("ui.select.highlight", json!({"selectId": sid, "index": 0, "tab": 0})));
+            let sid = select_params["select_id"].as_str().unwrap().to_string();
+            highlight_id = Some(c.request("ui.select.highlight", json!({"select_id": sid, "index": 0, "tab": 0})));
             continue;
         }
         if m.get("method").and_then(Value::as_str) == Some("ui.select.update") {
@@ -124,12 +124,12 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
         select_notes.iter().any(|p| p["text"] == "c9-select:ok" && p["level"] == "info"),
         "c9-select did not complete post-assert notify: {select_notes:?}"
     );
-    assert_eq!(select_params["titleRight"]["type"], "line", "{select_params}");
-    assert_eq!(select_params["titleRight"]["spans"][0]["text"], "Sort", "{select_params}");
+    assert_eq!(select_params["title_right"]["type"], "line", "{select_params}");
+    assert_eq!(select_params["title_right"]["spans"][0]["text"], "Sort", "{select_params}");
     assert_eq!(select_params["filter"], "al");
     assert_eq!(select_params["kind"], "list");
     assert_eq!(select_params["vim"], true);
-    assert_eq!(select_params["hasHighlight"], true);
+    assert_eq!(select_params["has_highlight"], true);
     assert_eq!(select_params["tabs"][0]["name"], "One");
     assert_eq!(select_params["tabs"][0]["items"][0]["preview"], json!({"type": "markdown", "text": "prev **a**"}));
     assert_eq!(select_params["tabs"][0]["items"][0]["lines"], json!(["r1", "r2"]));
@@ -183,11 +183,12 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
     assert_eq!(editor_params["prefill"], "abc", "{editor_params}");
     assert!(editor_params["session_id"].as_str().is_some_and(|s| !s.is_empty()), "{editor_params}");
     assert_eq!(questions_params["title"], "Qs");
-    assert_eq!(questions_params["questions"][0]["multiSelect"], true);
+    assert_eq!(questions_params["questions"][0]["multi_select"], true);
     assert!(
-        seen_notes
-            .iter()
-            .any(|(m, p)| m == "ui.set_editor" && p["text"] == "new" && p["keepDraft"] == true && p["prepend"] == true)
+        seen_notes.iter().any(|(m, p)| m == "ui.set_editor"
+            && p["text"] == "new"
+            && p["keep_draft"] == true
+            && p["prepend"] == true)
     );
     assert!(seen_notes.iter().any(|(m, p)| m == "ui.editor_hint" && p["text"] == "hint"));
     assert!(seen_notes.iter().any(|(m, p)| m == "ui.editor_config" && p["prompt"] == ">"));
@@ -254,7 +255,9 @@ fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init =
-        rpc.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected approval"));
+        rpc.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities":{"approvals":true}}), |_| {
+            panic!("unexpected approval")
+        });
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     for (path, should_exist) in [("root-plain.txt", true), ("root-human.txt", true), ("child-human.txt", true)] {
         let mut approvals = 0;
@@ -331,7 +334,7 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut nocap = RpcClient::spawn_cmd(&mut cmd_nocap);
-    nocap.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    nocap.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let nocap_res = nocap.call_raw("commands.run", json!({ "line": "/c9-nocap" }), |cb| {
         panic!("unexpected UI callback without capabilities.ui: {cb}")
     });
@@ -345,7 +348,7 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": { "ui": true } }), |_| json!(null));
+    c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": { "ui": true } }), |_| json!(null));
 
     let close_id = c.request("commands.run", json!({ "line": "/c9-close" }));
     let mut saw_close_note = false;
@@ -358,7 +361,7 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
             continue;
         }
         if m.get("method").and_then(Value::as_str) == Some("ui.select.close") {
-            saw_close_note = m["params"]["selectId"].as_str().is_some();
+            saw_close_note = m["params"]["select_id"].as_str().is_some();
             if let Some(id) = select_req_id.take() {
                 c.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "index": null } }));
             }
@@ -503,7 +506,7 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    c.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |_| json!(null));
 
     let drive = |c: &mut RpcClient,
                  cmd: &str,
@@ -530,12 +533,12 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
                     let req_id = msg["id"].clone();
                     select_req_id = Some(req_id.clone());
                     if trigger_highlight {
-                        let select_id = msg["params"]["selectId"].clone();
-                        c.request("ui.select.highlight", json!({"selectId": select_id, "index": 0, "tab": 0}));
+                        let select_id = msg["params"]["select_id"].clone();
+                        c.request("ui.select.highlight", json!({"select_id": select_id, "index": 0, "tab": 0}));
                     }
                 }
                 Some("ui.select.close") => {
-                    assert!(msg["params"]["selectId"].is_string(), "missing selectId: {msg}");
+                    assert!(msg["params"]["select_id"].is_string(), "missing selectId: {msg}");
                     saw_close_note = true;
                 }
                 Some("$/cancelRequest") => {
@@ -653,7 +656,7 @@ end }}"#
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({"capabilities": {}}), |_| json!(null));
+    c.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {}}), |_| json!(null));
     let res = c.call_raw("commands.run", json!({"line": "/c9-probe-all"}), |req| {
         panic!("unexpected UI RPC request when capabilities.ui is false: {req}")
     });
@@ -661,7 +664,7 @@ end }}"#
     assert_eq!(std::fs::read_to_string(&headless_marker).unwrap(), "ok");
     std::fs::remove_file(&headless_marker).unwrap();
 
-    // 2. Mid-call re-`initialize` withdrawing `capabilities.ui` resolves pending calls to "unavailable".
+    // 2. Mid-call `connection.set_capabilities` withdrawing `capabilities.ui` resolves pending calls to "unavailable".
     for (kind, rpc_method) in [
         ("select", "ui.select"),
         ("input", "ui.input"),
@@ -669,7 +672,11 @@ end }}"#
         ("confirm", "ui.confirm"),
         ("questions", "ui.questions"),
     ] {
-        c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+        c.call_raw(
+            "connection.set_capabilities",
+            json!({"capabilities": {"callbacks": false, "ui": true, "approvals": false, "elicitation": false}}),
+            |_| json!(null),
+        );
         let cmd_id = c.request("commands.run", json!({"line": format!("/c9-withdraw {kind}")}));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         // Wait for the server -> host UI request and withhold any reply; withdraw ui capability instead.
@@ -679,10 +686,13 @@ end }}"#
             if msg.get("method").and_then(Value::as_str) == Some(rpc_method) && msg.get("id").is_some() {
                 ui_req_id = Some(msg["id"].clone());
             } else if msg.get("id") == Some(&json!(cmd_id)) {
-                panic!("{kind} finished before re-initialize withdrawal: {msg}");
+                panic!("{kind} finished before capability withdrawal: {msg}");
             }
         }
-        let init_id = c.request("initialize", json!({"capabilities": {"ui": false}}));
+        let init_id = c.request(
+            "connection.set_capabilities",
+            json!({"capabilities": {"callbacks": false, "ui": false, "approvals": false, "elicitation": false}}),
+        );
         let mut saw_init = false;
         let mut saw_cmd = false;
         let mut saw_cancel = false;
@@ -776,7 +786,7 @@ end }}"#
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    c.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |_| json!(null));
 
     // 1. Host RPC error on confirm/questions must yield (nil, "unavailable").
     let err_cmd = c.request("commands.run", json!({"line": "/c9-error-prompts"}));
@@ -889,7 +899,7 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    c.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |_| json!(null));
     c.call_raw("events.subscribe", json!({"include": ["interaction/*"]}), |_| json!(null));
 
     #[cfg(unix)]
@@ -898,7 +908,7 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
         let stream = std::os::unix::net::UnixStream::connect(&sock).unwrap();
         let mut p = RpcClient::timed(BufReader::new(stream.try_clone().unwrap()), stream);
         // Even if peer requests `ui = true`, a peer connection never takes over UI or replies.
-        p.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+        p.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |_| json!(null));
         p.call_raw("events.subscribe", json!({"include": ["interaction/*"]}), |_| json!(null));
         p
     };
@@ -914,8 +924,8 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
                 if msg["params"]["title"] == "IntPick" {
                     c.send(json!({"jsonrpc":"2.0","id":msg["id"],"result":{"index":1}}));
                 } else if msg["params"]["title"] == "IntCancel" {
-                    let sid = msg["params"]["selectId"].clone();
-                    c.request("ui.select.highlight", json!({"selectId": sid, "index": 0, "tab": 0}));
+                    let sid = msg["params"]["select_id"].clone();
+                    c.request("ui.select.highlight", json!({"select_id": sid, "index": 0, "tab": 0}));
                 }
             }
             Some("ui.confirm") if msg.get("id").is_some() => {
@@ -982,7 +992,11 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
     assert!(check.get("error").is_none(), "lua observer log check failed: {check}");
 
     // Withdrawing `capabilities.ui` triggers the real `unavailable` path with a paired event.
-    c.call_raw("initialize", json!({"capabilities": {"ui": false}}), |_| json!(null));
+    c.call_raw(
+        "connection.set_capabilities",
+        json!({"capabilities": {"callbacks": false, "ui": false, "approvals": false, "elicitation": false}}),
+        |_| json!(null),
+    );
     let nocap = c.call_raw("commands.run", json!({"line": "/c9-int-nocap"}), |_| json!(null));
     assert!(nocap.get("error").is_none(), "nocap unavailable check failed: {nocap}");
 
@@ -1021,7 +1035,7 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    c.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |_| json!(null));
 
     let listed = c.call_raw("events.list", json!({}), |_| json!(null));
     let event_defs = listed["result"]["data"].as_array().expect("events.list data");
@@ -1233,7 +1247,7 @@ fn rpc_c9_ui_remote_reason_propagates(reason: &str) {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    c.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |_| json!(null));
     c.call_raw("events.subscribe", json!({"include": ["interaction/*"]}), |_| json!(null));
 
     let cmd_id = c.request("commands.run", json!({"line": "/c9-interrupted"}));

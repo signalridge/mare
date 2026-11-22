@@ -38,7 +38,7 @@ end }"#,
     let env = BTreeMap::from([("MARE_HOME".to_string(), home.display().to_string())]);
     let mut c =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &work);
-    let init = c.call("initialize", serde_json::json!({}));
+    let init = c.call("initialize", serde_json::json!({ "protocol_version": "3.0" }));
     let sid = init["session_id"].as_str().unwrap().to_string();
     let p = c.call("agent.prompt", serde_json::json!({ "session_id": sid, "input": "go" }));
     c.call("agent.wait", serde_json::json!({ "session_id": sid, "turn_id": p["turn_id"] }));

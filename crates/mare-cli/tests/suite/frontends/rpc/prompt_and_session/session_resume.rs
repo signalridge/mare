@@ -15,7 +15,7 @@ fn rpc_session_resume_resolves_by_id_prefix_and_name_without_path_substring() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
 
     let s1 = c.call_raw("session.create", json!({}), |_| json!(null));
     let id1 = s1["result"]["session_id"].as_str().unwrap().to_string();
@@ -105,7 +105,7 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
       append_prune = function() return true end,
       records = function() return {} end,
       set_sandbox_mode = function(_, spec) return mare.proc.sandbox.set_current(spec) end,
-      info = function() return { id = cur.id, path = cur.path, count = 0 } end,
+      info = function() return { id = cur.id, session_epoch = cur.id .. "-epoch-0", path = cur.path, count = 0 } end,
       available = function() return true end,
       switching = function() return false end,
       child = function() return nil end,
@@ -113,13 +113,13 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
       short_id = function(_, id) return id end,
       load_transcript = function() end,
       create = function()
-        return { session_id = cur.id, name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+        return { session_id = cur.id, session_epoch = cur.id .. "-epoch-0", name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
       end,
       close = function() return {} end,
       get = function(_, sid)
         for _, s in ipairs(all) do
           if s.id == sid then
-            return { session_id = s.id, name = s.title, cwd = mare.cwd, path = s.path, loaded = (s.id == cur.id), created_at = 0, updated_at = 0 }
+            return { session_id = s.id, session_epoch = (s.id == cur.id) and (s.id .. "-epoch-0") or nil, name = s.title, cwd = mare.cwd, path = s.path, loaded = (s.id == cur.id), created_at = 0, updated_at = 0 }
           end
         end
         require("mare_lib").fail("unknown_session", "no session matches " .. tostring(sid))
@@ -129,6 +129,7 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
         for i, s in ipairs(all) do
           out[i] = {
             session_id = s.id,
+            session_epoch = (s.id == cur.id) and (s.id .. "-epoch-0") or nil,
             name = s.title,
             cwd = mare.cwd,
             path = s.path,
@@ -146,7 +147,7 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
         for _, s in ipairs(all) do
           if s.id == sel then
             cur = s
-            return { session_id = cur.id, name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+            return { session_id = cur.id, session_epoch = cur.id .. "-epoch-0", name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
           end
           if s.id:sub(1, #sel) == sel or (s.title and s.title:lower() == sel:lower()) then
             hits[#hits + 1] = s
@@ -154,14 +155,14 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
         end
         if #hits == 1 then
           cur = hits[1]
-          return { session_id = cur.id, name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+          return { session_id = cur.id, session_epoch = cur.id .. "-epoch-0", name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
         elseif #hits > 1 then
           lib.fail("invalid_arguments", ("matches %d sessions"):format(#hits))
         end
         lib.fail("invalid_arguments", "no session matches " .. tostring(sel))
       end,
       fork = function()
-        return { session_id = cur.id, name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+        return { session_id = cur.id, session_epoch = cur.id .. "-epoch-0", name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
       end,
       entries = function() return {} end,
       list_items = function() return { data = {} } end,
@@ -176,7 +177,7 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
       set_name = function() return true end,
       update = function(_, name)
         cur.title = name
-        return { session_id = cur.id, name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+        return { session_id = cur.id, session_epoch = cur.id .. "-epoch-0", name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
       end,
       label_item = function() return { item_id = "e1" } end,
       archive = function() return {} end,
@@ -219,7 +220,7 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
 
     // Exact id match wins even though entry #1 has title == entry #2's id.
     let exact =
@@ -256,7 +257,7 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
 
     // Two sessions whose names differ only by whitespace ("release  plan" vs "release plan").
     let s1 = c.call_raw("session.create", json!({}), |_| json!(null));
@@ -347,7 +348,7 @@ fn rpc_session_resume_ignores_incomplete_trailing_line_and_truncated_utf8() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
 
     let s1 = c.call_raw("session.create", json!({}), |_| json!(null));
     let id1 = s1["result"]["session_id"].as_str().unwrap().to_string();
@@ -436,7 +437,11 @@ fn rpc_session_resume_does_not_block_concurrent_requests_on_large_session_file()
     });
 
     // Initialize first.
-    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"capabilities":{{}}}}}}"#).unwrap();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocol_version":"3.0","capabilities":{{}}}}}}"#
+    )
+    .unwrap();
     stdin.flush().unwrap();
     let init = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("timeout waiting for initialize");
     assert_eq!(init["id"], 1, "{init}");
@@ -516,7 +521,7 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    primary.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    primary.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
 
     // Create two sessions so both peer name/id load and primary path load can be verified.
     let s1 = primary.call_raw("session.create", json!({}), |_| json!(null));
@@ -538,7 +543,7 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
     let stream = UnixStream::connect(&sock).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     let mut peer = RpcClient::timed(BufReader::new(stream.try_clone().unwrap()), stream);
-    let init = peer.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = peer.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
 
     // Existing non-session files and nonexistent paths must be rejected uniformly with -32602

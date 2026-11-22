@@ -112,7 +112,7 @@ async fn status_changed_notification_satisfies_wait_idle_and_close_wakes_waiters
                 let sub = read(&mut r).await;
                 assert_eq!(sub["method"], "events.subscribe");
                 assert_eq!(sub["params"]["include"], json!(["status/changed"]));
-                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{"mode":"live","sessionEpoch":"e1","seq":1}})).await;
+                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{"mode":"live","session_epoch":"e1","seq":1}})).await;
                 let status = read(&mut r).await;
                 assert_eq!(status["method"], "status.get");
                 write(&mut w, json!({"jsonrpc":"2.0","id":status["id"],"result":{"state":"working","seq":1}})).await;
@@ -286,7 +286,7 @@ async fn idle_cancel_and_stale_seq_cannot_satisfy_next_wait() {
             let server = async {
                 let sub = read(&mut r).await;
                 assert_eq!(sub["method"], "events.subscribe");
-                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{"mode":"live","sessionEpoch":"e1","seq":1}})).await;
+                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{"mode":"live","session_epoch":"e1","seq":1}})).await;
                 let status = read(&mut r).await;
                 assert_eq!(status["method"], "status.get");
                 write(&mut w, json!({"jsonrpc":"2.0","id":status["id"],"result":{"state":"working","seq":1}})).await;
@@ -334,7 +334,7 @@ async fn dropped_idle_future_and_remote_disconnect_wake_and_close_client() {
                 let sub = read(&mut r).await;
                 write(
                     &mut w,
-                    json!({"jsonrpc":"2.0","id":sub["id"],"result":{"mode":"live","sessionEpoch":"e1","seq":1}}),
+                    json!({"jsonrpc":"2.0","id":sub["id"],"result":{"mode":"live","session_epoch":"e1","seq":1}}),
                 )
                 .await;
                 let status = read(&mut r).await;
@@ -365,12 +365,12 @@ async fn queue_only_requires_advertised_delivery_capability() {
             let (mut client, mut r, mut w) = pair().await;
             let err = client.send("queued".into(), true, WaitOptions::default()).await.unwrap_err();
             assert_eq!(err.code, "unsupported");
-            client.info["deliveryModes"] = json!(["trigger_turn", "queue_only"]);
+            client.info["delivery_modes"] = json!(["trigger_turn", "queue_only"]);
             let send = client.send("queued".into(), true, WaitOptions::default());
             let server = async {
                 let call = read(&mut r).await;
                 assert!(call["params"].get("notifyWhenIdle").is_none(), "notifyWhenIdle must not be sent: {call}");
-                assert_eq!(call["params"]["queueOnly"], true);
+                assert_eq!(call["params"]["queue_only"], true);
                 write(&mut w, json!({"jsonrpc":"2.0","id":call["id"],"result":{"id":"q1","status":"held"}})).await;
             };
             let (result, ()) = tokio::join!(send, server);

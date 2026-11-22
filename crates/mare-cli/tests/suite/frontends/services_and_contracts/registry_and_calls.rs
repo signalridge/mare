@@ -109,8 +109,10 @@ end}
         c.call(&format!("rpc-demo.{method}"), arguments)
     };
 
-    let initialized =
-        client.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 1500 }));
+    let initialized = client.call(
+        "initialize",
+        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 1500 }),
+    );
     let advertised = initialized["capabilities"]["methods"].as_array().unwrap();
     for method in ["services.list", "services.register", "registrations.release"] {
         assert!(advertised.iter().any(|m| m == method), "{initialized}");
@@ -291,7 +293,7 @@ end}
         let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
         peer.call(
             "initialize",
-            json!({ "protocolVersion": initialized["protocolVersion"], "capabilities": { "callbacks": true } }),
+            json!({ "protocol_version": initialized["protocol_version"], "capabilities": { "callbacks": true } }),
         );
         let listed = peer.call("services.list", json!({}))["result"].clone();
         let rows: Vec<(&str, Vec<&str>)> = listed
@@ -338,7 +340,10 @@ end}
         }
         client.dispatch(msg);
     };
-    let withdrawn = client.request("initialize", json!({ "capabilities": { "callbacks": false } }));
+    let withdrawn = client.request(
+        "connection.set_capabilities",
+        json!({ "capabilities": { "callbacks": false, "ui": false, "approvals": false, "elicitation": false } }),
+    );
     let mut pending = std::collections::HashSet::from([inflight, withdrawn]);
     while !pending.is_empty() {
         let reply = client.read();
@@ -348,7 +353,7 @@ end}
             if id == inflight {
                 assert!(reply.get("error").is_some(), "{reply}");
             } else {
-                assert_eq!(reply["result"]["capabilities"]["callbacks"]["callbacks"], json!(false), "{reply}");
+                assert_eq!(reply["result"]["capabilities"]["callbacks"], json!(false), "{reply}");
             }
         } else {
             client.dispatch(reply);
@@ -357,7 +362,10 @@ end}
     client.send(json!({ "id": callback["id"], "result": "late after withdrawal" }));
     assert!(client.call("services.list", json!({})).as_array().unwrap().iter().all(|row| row["name"] != "rpc-demo"));
     refused(&mut client, "services.register", definition.clone(), Some("capability"));
-    client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    client.call(
+        "connection.set_capabilities",
+        json!({ "capabilities": { "callbacks": true, "ui": false, "approvals": false, "elicitation": false } }),
+    );
     client.call("services.register", definition);
     assert_eq!(client.call("registrations.release", json!({ "registration_id": first_id })), json!({}));
     client.shutdown_and_wait();
@@ -458,7 +466,10 @@ end}
         }
         false
     }));
-    client.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 1500 }));
+    client.call(
+        "initialize",
+        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 1500 }),
+    );
     let items = json!({
         "parameters": {
             "type": "object",
@@ -591,7 +602,7 @@ end}
     ]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--yolo", "--model", "faux/echo"], &env, root.path());
-    let initialized = client.call("initialize", json!({ "capabilities": { "ui": true } }));
+    let initialized = client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "ui": true } }));
     let session = initialized["session_id"].as_str().expect("non-empty session_id").to_string();
     assert!(!session.is_empty(), "{initialized}");
 
@@ -618,7 +629,7 @@ end}
     assert!(openai_logged_in(&mut client));
 
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
-    peer.call("initialize", json!({ "protocolVersion": initialized["protocolVersion"] }));
+    peer.call("initialize", json!({ "protocol_version": initialized["protocol_version"] }));
     assert!(peer.call("llm.list_models", json!({})).get("result").is_some());
 
     let denied = peer.call("llm.logout", json!({ "provider": "openai" }));
@@ -694,14 +705,15 @@ end}
         &env,
         root.path(),
     );
-    let initialized = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let initialized =
+        client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
     let hook = json!({ "event": "status/changed", "callbacks": ["handle"] });
     let primary_hook = client.call("hooks.subscribe", hook.clone());
     assert!(primary_hook["registration_id"].is_string(), "{primary_hook}");
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
     let peer_init = peer.call(
         "initialize",
-        json!({ "protocolVersion": initialized["protocolVersion"],
+        json!({ "protocol_version": initialized["protocol_version"],
         "capabilities": { "callbacks": true } }),
     );
     assert!(peer_init["error"].is_null(), "{peer_init}");
@@ -782,7 +794,7 @@ fn workspace_scoped_service_contract_requires_and_validates_cwd() {
     ]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &ws);
-    let _ = client.call("initialize", json!({ "capabilities": {} }));
+    let _ = client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
 
     // Wire schema injects required `cwd` for `Scope::Workspace`.
     let listed = client.call("services.list", json!({}));

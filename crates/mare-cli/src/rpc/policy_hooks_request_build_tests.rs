@@ -55,7 +55,7 @@ pub(super) async fn rig_with_peer_hooks(events: Option<serde_json::Value>, peer_
             }
         }
     };
-    call(1, "initialize", json!({"capabilities":{"callbacks":true}}), &mut cr).await;
+    call(1, "initialize", json!({"protocol_version": "3.0", "capabilities":{"callbacks":true}}), &mut cr).await;
     call(2, "hooks.subscribe", json!({"event":"request/build","prepend":true,"callbacks":["handle"]}), &mut cr).await;
     if let Some(filter) = events {
         call(3, "events.subscribe", filter, &mut cr).await;
@@ -343,7 +343,11 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
                 .as_str()
                 .unwrap()
                 .to_string();
-            rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(
+                &mut pw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0"}}),
+            )
+            .await;
             while rpc_read(&mut pr).await["id"] != 1 {}
             rpc_send(
                 &mut pw,

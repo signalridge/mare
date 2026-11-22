@@ -44,7 +44,7 @@ fn rpc_sandbox_run_host_callback_and_capabilities() {
     let home = tempfile::tempdir().unwrap();
     let mut rpc = spawn_rpc_with_probe(home.path());
 
-    let init = rpc.call("initialize", json!({ "capabilities": {} }));
+    let init = rpc.call("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
     let sid = init["session_id"].as_str().unwrap().to_owned();
 
     let catalog = rpc.call("cells.catalog", json!({ "session_id": sid }));
@@ -90,7 +90,7 @@ fn rpc_sandbox_start_wait_list_cancel_and_reset() {
     let home = tempfile::tempdir().unwrap();
     let mut rpc = spawn_rpc_with_probe(home.path());
 
-    let init = rpc.call("initialize", json!({ "capabilities": {} }));
+    let init = rpc.call("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
     let sid = init["session_id"].as_str().unwrap().to_owned();
 
     let started = rpc.call(
@@ -139,7 +139,7 @@ fn rpc_sandbox_run_denies_nested_write_without_yolo_or_approvals() {
     let home = tempfile::tempdir().unwrap();
     let mut rpc = spawn_rpc_with_args(home.path(), &[]);
 
-    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |req| {
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |req| {
         panic!("unexpected server request without approvals capability: {req}");
     });
     assert!(init.get("error").is_none(), "{init}");
@@ -169,9 +169,13 @@ fn rpc_sandbox_run_nested_write_requests_approval_under_default_permissions() {
     let home = tempfile::tempdir().unwrap();
     let mut rpc = spawn_rpc_with_args(home.path(), &[]);
 
-    let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |req| {
-        panic!("unexpected server request during initialize: {req}");
-    });
+    let init = rpc.call_raw(
+        "initialize",
+        json!({ "protocol_version": "3.0", "capabilities": { "approvals": true } }),
+        |req| {
+            panic!("unexpected server request during initialize: {req}");
+        },
+    );
     assert!(init.get("error").is_none(), "{init}");
     let sid = init["result"]["session_id"].as_str().unwrap().to_owned();
 
@@ -225,9 +229,13 @@ fn rpc_sandbox_run_nested_write_obeys_rpc_approval_flow() {
     let home = tempfile::tempdir().unwrap();
     let mut rpc = spawn_rpc_with_args(home.path(), &["--permission", "auto", "--approval-policy", "untrusted"]);
 
-    let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |req| {
-        panic!("unexpected server request during initialize: {req}");
-    });
+    let init = rpc.call_raw(
+        "initialize",
+        json!({ "protocol_version": "3.0", "capabilities": { "approvals": true } }),
+        |req| {
+            panic!("unexpected server request during initialize: {req}");
+        },
+    );
     assert!(init.get("error").is_none(), "{init}");
     let sid = init["result"]["session_id"].as_str().unwrap().to_owned();
 
@@ -332,9 +340,13 @@ mare.plugin("mcp", {{
 
     let mut rpc = spawn_rpc_with_args(home.path(), &["--permission", "auto", "--approval-policy", "untrusted"]);
 
-    let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |req| {
-        panic!("unexpected server request during initialize: {req}");
-    });
+    let init = rpc.call_raw(
+        "initialize",
+        json!({ "protocol_version": "3.0", "capabilities": { "approvals": true } }),
+        |req| {
+            panic!("unexpected server request during initialize: {req}");
+        },
+    );
     assert!(init.get("error").is_none(), "{init}");
 
     let sid = init["result"]["session_id"].as_str().unwrap().to_owned();
@@ -446,7 +458,7 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
     let mut rpc = spawn_rpc_with_args(home.path(), &["--yolo"]);
     let mare_pid = rpc.pid();
 
-    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
 
     let sid = init["result"]["session_id"].as_str().unwrap().to_owned();
@@ -522,7 +534,8 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
     .unwrap();
     let mut t_rpc = spawn_rpc_with_args(timeout_home.path(), &["--yolo"]);
     let t_mare_pid = t_rpc.pid();
-    let t_init = t_rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let t_init =
+        t_rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     assert!(t_init.get("error").is_none(), "{t_init}");
     let t_sid = t_init["result"]["session_id"].as_str().unwrap().to_owned();
     let t_seed = t_rpc.call_raw(
@@ -742,7 +755,7 @@ fn cells_contract_methods_paginate_isolate_callers_and_raise_coded_errors() {
     .unwrap();
 
     let mut rpc = spawn_rpc_with_probe(home.path());
-    let _init = rpc.call("initialize", json!({ "capabilities": {} }));
+    let _init = rpc.call("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
     let t0 = std::time::Instant::now();
     let result = loop {
         if let Ok(text) = std::fs::read_to_string(&marker)
@@ -785,7 +798,7 @@ fn rpc_cells_enforce_os_sandbox_and_protected_path_boundaries() {
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
-    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
     let sid = init["result"]["session_id"].as_str().unwrap().to_owned();
 
@@ -852,7 +865,7 @@ fn rpc_reload_reaps_active_cells_and_allows_non_blocking_cancel() {
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
-    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
     let sid = init["result"]["session_id"].as_str().unwrap().to_owned();
 

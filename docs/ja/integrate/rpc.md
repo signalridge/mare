@@ -18,7 +18,7 @@ stdin を閉じる (または読み取りエラーが起きる) と、セッシ�
 mare rpc schema > mare-rpc.schema.json
 ```
 
-出力はカタログであり、メッセージ全体の単一のスキーマではありません。最上位のキーは `envelope`、`methods`、`callbacks`、`notifications`、`clientNotifications`、`errors`、`headless` と、`protocolVersion` です。エントリ同士は `$ref` で参照し合うため、完全なカタログに対して解決してください。フィールド名は各スキーマに従います（JSON-RPC エンベロープやハンドシェイク・`prompt` のフィールド `protocolVersion`・`callbackTimeoutMs`・`turnId` は camelCase、`session_id`・`registration_id`・イベント・コントラクトサービスメソッドは snake_case です）。
+出力はカタログであり、メッセージ全体の単一のスキーマではありません。最上位のキーは `envelope`、`methods`、`callbacks`、`notifications`、`clientNotifications`、`errors`、`headless` と、`protocolVersion` です。エントリ同士は `$ref` で参照し合うため、完全なカタログに対して解決してください。プロトコル全体のワイヤーフィールド名は `snake_case` に統一されています（`protocol_version`、`callback_timeout_ms`、`turn_id`、`session_id`、`registration_id`、イベント、コントラクトサービスメソッド）。
 
 ## 最小のクライアント
 
@@ -69,7 +69,7 @@ def call(method, params=None):
 
 
 call("initialize", {
-    "protocolVersion": "3.0",
+    "protocol_version": "3.0",
     "client": {"name": "demo", "version": "0.1"},
     "capabilities": {"approvals": True},
 })
@@ -83,26 +83,26 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ## ハンドシェイク
 
-`initialize` は最初のリクエストでなければなりません。接続で `initialize` が成功するまで、`shutdown` を除く他のリクエストは `-32600` で失敗します。
+`initialize` は最初のリクエストであり、接続につき 1 回だけ実行できます。接続で `initialize` が成功するまで、`shutdown` を除く他のリクエストは `-32600` で失敗します。後続の能力変更には `connection.set_capabilities` を使ってください。
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-  "protocolVersion":"3.0",
+  "protocol_version":"3.0",
   "client":{"name":"my-host","version":"1.0"},
   "capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":false},
-  "callbackTimeoutMs":30000,
-  "approvalTimeoutMs":120000}}
+  "callback_timeout_ms":30000,
+  "approval_timeout_ms":120000}}
 ```
 
 | パラメーター | 意味 |
 |---|---|
-| `protocolVersion` | `major.minor`。不正な値や異なるメジャーバージョンは `unsupported_version` で失敗します。省略すると、サーバーの現在のバージョンが選ばれます（[RPC リファレンス](../reference/rpc.md) を参照）。 |
+| `protocol_version` | 必須の `major.minor`。欠落、null、文字列以外、不正な値、異なるメジャーバージョンは `invalid_arguments` / `unsupported_version` で失敗します（修正して再試行できます）。 |
 | `client` | `{name, version?}`。情報提供用。 |
 | `capabilities` | 応答できるコールバック: `callbacks`（ツール、フック、サービス、プロバイダー、Web、レンダラー向けの統一 `callback.call`）、`ui`、`approvals`、`elicitation`。すべて既定は `false` です。mare は、宣言していないコールバックを送りません。 |
-| `callbackTimeoutMs` | 通常のコールバックの期限（ミリ秒）。既定は 30000、`1..=3600000` にクランプ。 |
-| `approvalTimeoutMs` | 人による承認の期限。指定しない場合、承認は期限なしで待ちます。 |
+| `callback_timeout_ms` | 通常のコールバックの期限（ミリ秒）。既定は 30000、`1..=3600000` にクランプ。 |
+| `approval_timeout_ms` | 人による承認の期限。指定しない場合、承認は期限なしで待ちます。 |
 
-結果には、`protocolVersion`、`server` (`{name, version}`)、`capabilities`、および起動時にセッションが開かれた場合は `session_id` が含まれます。
+結果には、`protocol_version`、`server` (`{name, version}`)、`capabilities`、および起動時にセッションが開かれた場合は `session_id`、`session_epoch`、`session` が含まれます。
 
 | フィールド | 意味 |
 |---|---|
@@ -116,7 +116,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 | グループ | メソッド |
 |---|---|
-| セッション | `session.create`、`session.load` `{session_id}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_entry?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
+| セッション | `session.create`、`session.load` `{session_id}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_item_id?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
 | プロンプト | `agent.prompt` `{session_id, input}`、`agent.wait` `{session_id, turn_id?}`、`agent.steer` `{session_id, input}`、`agent.cancel` `{session_id}`、`agent.continue` `{session_id}`、`agent.get` `{session_id}`、`agent.list_messages` `{session_id}`、`agent.list_queue` / `agent.update_queued` / `agent.delete_queued`、`compact.run` `{session_id, instructions?}` |
 | 状態 | `state.get`、`state.snapshot`、`state.compare_exchange`、`status.get`、`models.list`、`flags.list`、`flags.get`、`workspace.get` `{cwd}`、`workspace.set_trust` `{cwd, trusted, save?}`、`commands.run` `{line}` |
 | オプション | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
@@ -149,7 +149,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
    "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}]}}
 ```
 
-登録したツールは組み込みのツールと並び、`{ids}` を返します。`capabilities.callbacks: true` が必要で、mare は `callback.call`（`callback: "execute"`、`arguments: {name, callId, arguments, idempotencyKey?, cwd?}`）を呼び出して `{content, isError?, terminate?}` を期待します。実行中の途中経過は、保留中 `callback.call` の JSON-RPC リクエスト `id` を使って `callback.update {id, partial}` 通知で送ります。解除には `registrations.release {registration_id}`（戻り値 `{}`）を使い、接続が切断された際も登録は削除されます。
+登録したツールは組み込みのツールと並び、`{ids}` を返します。`capabilities.callbacks: true` が必要で、mare は `callback.call`（`callback: "execute"`、`arguments: {name, call_id, arguments, idempotency_key?, cwd?}`）を呼び出して `{content, is_error?, terminate?}` を期待します。実行中の途中経過は、保留中 `callback.call` の JSON-RPC リクエスト `id` を使って `callback.update {id, partial}` 通知で送ります。解除には `registrations.release {registration_id}`（戻り値 `{}`）を使い、接続が切断された際も登録は削除されます。
 
 ### フック
 
@@ -161,9 +161,9 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 
 | コールバック | パラメーター | 結果 |
 |---|---|---|
-| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | 登録時に宣言された戻り値（ツールは `{content, isError?, terminate?}` — バッチのすべてが `terminate: true` なら `agent/turn-stopping` が続行しない限り停止、フックは `null`・`{"next":true}`・`{"value":...}`、サービス/プロバイダー/Web/レンダラーは宣言済み JSON 結果） |
-| `approval.request` | `{kind: "tool"\|"network", approvalId?, callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?, requestedPermissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
-| `mcp.elicitation` | `{server, requestId?, mode?, message, requestedSchema?, url?, elicitationId?, _meta?}` | `{action, content?}` |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` | 登録時に宣言された戻り値（ツールは `{content, is_error?, terminate?}` — バッチのすべてが `terminate: true` なら `agent/turn-stopping` が続行しない限り停止、フックは `null`・`{"next":true}`・`{"value":...}`、サービス/プロバイダー/Web/レンダラーは宣言済み JSON 結果） |
+| `approval.request` | `{kind: "tool"\|"network", approval_id?, call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
+| `mcp.elicitation` | `{server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = 取り消し) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (`null` = 取り消し) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
@@ -192,7 +192,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 
 ### 取り消しとタイムアウト
 
-mare はコールバックがもうアクティブでなくなると、 `$/cancelRequest {id}` を送ります。その UI を閉じ、以降の応答は無視してください。通常のコールバックは `callbackTimeoutMs` 後にタイムアウトします。タイムアウトまたは切断時の結果は次のとおりです。
+mare はコールバックがもうアクティブでなくなると、 `$/cancelRequest {id}` を送ります。その UI を閉じ、以降の応答は無視してください。通常のコールバックは `callback_timeout_ms` 後にタイムアウトします。タイムアウトまたは切断時の結果は次のとおりです。
 
 | コールバックの種類 | 結果 |
 |---|---|
@@ -240,7 +240,7 @@ mare はコールバックがもうアクティブでなくなると、 `$/cance
 | `overloaded` | `-32000` | 実行中のリクエストが 256 を超えた。 |
 | `busy` | `-32000` | 接続ごとの上限、または peer の受信キューが満杯。 |
 | `unsupported_version` | `-32000` | 非対応のプロトコルバージョン。 |
-| `request_id_conflict` | `-32000` | `prompt` の `requestId` が異なる内容で再利用された。 |
+| `request_id_conflict` | `-32000` | `prompt` の `request_id` が異なる内容で再利用された。 |
 | `unsupported` | `-32000` | 非対応の機能またはメディア入力。`data.data.capability` が対象を示します。 |
 | `timed_out`、`disconnected`、`denied` | `-32000` | サービス呼び出しのタイムアウト、コールバックの切断、この接続には許可されない。構造化コードのないリモート実装のエラーは `internal` です。 |
 
@@ -255,7 +255,7 @@ mare はコールバックがもうアクティブでなくなると、 `$/cance
 
 ## ピアソケット
 
-送信用のピアクライアントは Lua の `mare.peers` から作成します（`peers` プラグイン契約が所有し、アイドル待機には `status/changed` を使用します）。各メッセージの `from.sessionId` には送信時のセッション ID が入ります。
+送信用のピアクライアントは Lua の `mare.peers` から作成します（`peers` プラグイン契約が所有し、アイドル待機には `status/changed` を使用します）。各メッセージの `from.session_id` には送信時のセッション ID が入ります。
 
 対話型セッションは `<state>/peers/<pid>.sock` でもリッスンします。`--rpc` またはヘッドレスの実行も、`--peer` を付けて起動するとリッスンします。同じユーザーの他のプログラムが、これを通じて通信できます。ソケットは、このプロトコルの最小権限のサブセットを扱います。
 
@@ -277,7 +277,7 @@ mare.setup {
 |---|---|---|
 | `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
 | `status.get` | `{}` | 統合された状態。`status/changed` と同じ形。 |
-| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, policy?}` | `{id, status}` |
+| `peer.message` | `{from: {name?, pid?, cwd?, session_id?}, text, queue_only?, policy?}` | `{id, status}` |
 
 送信者が `from` と `policy` で自分について述べた内容は、受信側のユーザーに表示されるだけで、何の権限も与えません。`text` が空の場合は `-32602` で失敗します。メッセージは、受信側のユーザーが受け入れるか拒否するまで保留され、その結果は `delivered` または `rejected` を持つ `peer.message_status {id, status}` 通知として届きます。配信されたメッセージは、他のセッションからのものであることを示すデータ境界の中で、フォローアップとしてエージェントに届きます。
 
@@ -296,7 +296,7 @@ printf 'see the diff in /tmp/x.patch' | mare peer send --to main
 
 | 項目 | 3.0 で廃止 | 3.0 の新しい形 |
 |---|---|---|
-| ハンドシェイク | `"protocolVersion": "2.x"`、`capabilities.{tools, hooks, services}` | `"protocolVersion": "3.0"`、`capabilities.callbacks: true`（登録コールバックを一括有効化）。`initialize` は起動時セッションを `session` に返します。 |
+| ハンドシェイク | `"protocolVersion": "2.x"`、`capabilities.{tools, hooks, services}` | `"protocol_version": "3.0"`、`capabilities.callbacks: true`（登録コールバックを一括有効化）、`connection.set_capabilities`。`initialize` は起動時セッションを `session` と `session_epoch` に返します。 |
 | 逆方向コールバック | `tool.call`、`hook.call`、`hook.notify`、`hooks.next`、`service.call`、`provider.stream`、`web.call`、`message.validate`、`message.render`、`entry.render`、`markdown.transform_call` | `callback.call {registration_id, callback, session_id?, turn_id?, call_id?, caller_id?, arguments}` に統一 |
 | ストリーム途中経過 | `tool.update`、`provider.stream_delta` | 実行中 `callback.call` の `id` を指定するクライアント通知 `callback.update {id, partial}` |
 | 登録解除 | `tools.unregister`、`hooks.unregister`、`services.unregister`、`events.unsubscribe`、`fs.unwatch` 等と `{removed}` 戻り値 | `registrations.release {registration_id}` に統一（戻り値 `{}`、`EmptyResult`） |

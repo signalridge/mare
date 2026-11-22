@@ -14,7 +14,7 @@ fn prompt_request_ids_are_idempotent() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let first =
         c.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hi", "request_id": "r1" }), |_| json!(null));
@@ -54,7 +54,7 @@ fn prompt_request_id_survives_session_switch_a_b_a() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
 
     let info_a = c.call_raw("session.create", json!({}), |_| json!(null));
     let sid_a = info_a["result"]["session_id"].as_str().unwrap().to_string();
@@ -118,7 +118,7 @@ fn oversized_prompt_request_id_is_rejected_before_execution() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let huge = "r".repeat(64 * 1024);
     for attempt in 0..2 {
@@ -155,7 +155,7 @@ fn empty_prompt_request_id_is_rejected_before_execution() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     for attempt in 0..2 {
         let refused =
@@ -189,7 +189,7 @@ fn failed_session_delete_keeps_prompt_request_receipts() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let info = c.call_raw("session.create", json!({}), |_| json!(null));
     let sid = info["result"]["session_id"].as_str().unwrap_or_else(|| panic!("{info}")).to_string();
     let first =
@@ -237,7 +237,7 @@ fn session_delete_by_path_resolves_header_id_when_unindexed() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let s1 = c.call_raw("session.create", json!({}), |_| json!(null));
     let s1_id = s1["result"]["session_id"].as_str().unwrap().to_string();
     let s1_start =

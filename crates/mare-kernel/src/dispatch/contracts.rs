@@ -172,7 +172,17 @@ impl MethodSpec {
             );
         }
         if self.scope == Scope::Session {
+            // `expected_session` is an internal Lua fencing option; RPC uses `session_id` + `expected_epoch`.
+            if let Some(object) = params.as_object_mut() {
+                if let Some(properties) = object.get_mut("properties").and_then(Json::as_object_mut) {
+                    properties.remove("expected_session");
+                }
+                if let Some(required) = object.get_mut("required").and_then(Json::as_array_mut) {
+                    required.retain(|v| v.as_str() != Some("expected_session"));
+                }
+            }
             add_field(&mut params, "session_id", json!({"type":"string"}), true);
+            add_field(&mut params, "expected_epoch", json!({"type":"string"}), false);
         }
         if self.scope == Scope::Workspace {
             add_field(&mut params, "cwd", json!({"type":"string"}), true);
@@ -222,6 +232,7 @@ pub const PROTOCOL_ROOTS: &[&str] = &[
     "approval",
     "callback",
     "config",
+    "connection",
     "event",
     "events",
     "flags",

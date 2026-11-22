@@ -347,7 +347,7 @@ async fn queue_only_enqueues_without_waking_idle_receiver() {
             r#"
             local client = assert(mare.peers.connect("queue-receiver"))
             local has_mode = false
-            for _, m in ipairs(client:info().deliveryModes or {}) do
+            for _, m in ipairs(client:info().delivery_modes or {}) do
                 if m == "queue_only" then has_mode = true end
             end
             local sent = assert(client:send({ text = "stay queued until next turn", queue_only = true }))

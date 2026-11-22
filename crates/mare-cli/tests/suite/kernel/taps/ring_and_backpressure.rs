@@ -288,7 +288,7 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
     env.insert("MARE_HOME".into(), home.path().display().to_string());
     env.insert("MARE_FAUX_SCRIPT".into(), script.display().to_string());
     let mut rpc = RpcClient::spawn(&["--rpc", "--peer", "--model", "faux/echo", "--no-session"], &env, home.path());
-    let init = rpc.call("initialize", json!({}));
+    let init = rpc.call("initialize", json!({"protocol_version": "3.0"}));
     assert!(init.get("error").is_none(), "{init}");
     let init_sid = init["session_id"].as_str().unwrap().to_owned();
     let _ = rpc.call("events.subscribe", json!({ "include": ["*"] }));
@@ -300,7 +300,7 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let mut peer = PeerClient::connect(home.path(), rpc.pid());
-    let init_reply = peer.call("initialize", json!({}));
+    let init_reply = peer.call("initialize", json!({"protocol_version": "3.0"}));
     assert!(init_reply.get("error").is_none(), "peer initialize failed: {init_reply}");
     let sub_reply = peer.call("events.subscribe", json!({ "include": ["turn/started", "turn/completed"] }));
     assert!(sub_reply.get("error").is_none(), "peer subscribe failed: {sub_reply}");

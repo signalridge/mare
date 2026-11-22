@@ -759,7 +759,7 @@ fn contract_events_luals_components_and_live_events_list() {
     ]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
-    client.call("initialize", serde_json::json!({}));
+    client.call("initialize", serde_json::json!({ "protocol_version": "3.0" }));
     let listed = client.call("events.list", serde_json::json!({}));
     let decoded: mare_protocol::EventsListResult = serde_json::from_value(listed).unwrap();
     let pulse = decoded.data.iter().find(|e| e.name == "ev-demo/pulsed").expect("events.list missing ev-demo/pulsed");

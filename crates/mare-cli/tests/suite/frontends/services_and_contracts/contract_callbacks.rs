@@ -123,14 +123,14 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
             }
         }
     };
-    let init0 = client.call("initialize", json!({}));
+    let init0 = client.call("initialize", json!({"protocol_version": "3.0"}));
     assert_eq!(init0["capabilities"]["callbacks"]["callbacks"], json!(false), "{init0}");
 
     // Without capabilities.callbacks, registering a callback is refused with `unsupported`.
     let no_cap = client.call_err("cb-demo.watch", json!({ "prefix": "hi", "callbacks": ["greet"] }));
     assert_eq!(no_cap["data"]["code"], json!("unsupported"), "{no_cap}");
 
-    let init = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let init = client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
     assert_eq!(init["capabilities"]["callbacks"]["callbacks"], json!(true), "{init}");
     let session = init["session_id"].as_str().expect("session_id").to_string();
 
@@ -224,7 +224,7 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
         let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
         let peer_init = peer.call(
             "initialize",
-            json!({ "protocolVersion": init["protocolVersion"], "capabilities": { "callbacks": true } }),
+            json!({ "protocol_version": init["protocol_version"], "capabilities": { "callbacks": true } }),
         );
         assert_eq!(peer_init["result"]["capabilities"]["callbacks"]["callbacks"], json!(true), "{peer_init}");
         let peer_reg = peer.call("cb-demo.watch", json!({ "prefix": "peer", "callbacks": ["greet"] }));
@@ -268,7 +268,10 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
         }
         client.dispatch(msg);
     };
-    let withdraw_init = client.request("initialize", json!({ "capabilities": { "callbacks": false } }));
+    let withdraw_init = client.request(
+        "connection.set_capabilities",
+        json!({ "capabilities": { "callbacks": false, "ui": false, "approvals": false, "elicitation": false } }),
+    );
     let mut withdraw_res = None;
     let w2_res = wait_until(&mut client, w2_req, &mut |_, msg| {
         if msg.get("id").and_then(Value::as_u64) == Some(withdraw_init) {
@@ -278,7 +281,7 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
         false
     });
     let withdraw_res = withdraw_res.unwrap_or_else(|| wait_until(&mut client, withdraw_init, &mut |_, _| false));
-    assert_eq!(withdraw_res["result"]["capabilities"]["callbacks"]["callbacks"], json!(false));
+    assert_eq!(withdraw_res["result"]["capabilities"]["callbacks"], json!(false));
     assert_eq!(w2_res["result"], json!({ "ok": false, "code": "unsupported" }));
     assert_eq!(client.call("registrations.release", json!({ "registration_id": reg2 })), json!({}));
     let refused_after = client.call_err("cb-demo.watch", json!({ "prefix": "hi", "callbacks": ["greet"] }));
@@ -466,7 +469,10 @@ fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers()
     ]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--peer", "--model", "faux/echo"], &env, root.path());
-    client.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 5000 }));
+    client.call(
+        "initialize",
+        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 5000 }),
+    );
 
     // Undeclared callback name is rejected with invalid_arguments.
     let bad_sub = client.call_err("cb-sec.watch", json!({ "callbacks": ["greet", "no_such_cb"] }));
@@ -572,7 +578,10 @@ fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers()
     }
 
     // 5. Timeout (`timed_out`) + `$/cancelRequest` when client stays silent.
-    client.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 50 }));
+    client.call(
+        "initialize",
+        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 50 }),
+    );
     *mode.lock().unwrap() = "hang";
     seen_calls.lock().unwrap().clear();
     cancelled_ids.lock().unwrap().clear();
@@ -580,11 +589,15 @@ fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers()
     assert_eq!(to_res["code"], json!("timed_out"), "{to_res}");
     let timed_id = seen_calls.lock().unwrap().last().unwrap()["id"].clone();
     assert!(cancelled_ids.lock().unwrap().contains(&timed_id), "timeout must send $/cancelRequest");
-    client.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 5000 }));
+    client.call(
+        "initialize",
+        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 5000 }),
+    );
 
     // 6. Cross-connection isolation: primary cannot see, spoof-reply, or release peer's registration.
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
-    let peer_init = peer.call("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }));
+    let peer_init =
+        peer.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
     assert!(peer_init["error"].is_null(), "{peer_init}");
     let peer_reg = peer.call("cb-sec.watch", json!({ "callbacks": ["greet"] }))["result"]["registration_id"]
         .as_str()
@@ -730,7 +743,7 @@ async fn contract_confined_flag_wraps_non_web_service_exports_in_run_host_query(
             }
         };
 
-        let init = rpc_call(1, "initialize", json!({ "capabilities": {} })).await;
+        let init = rpc_call(1, "initialize", json!({ "protocol_version": "3.0", "capabilities": {} })).await;
         assert!(init.get("result").is_some(), "{init}");
 
         let direct = rpc_call(2, "confined_probe.confined_state", json!({})).await;
@@ -811,7 +824,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--peer", "--model", "faux/echo"], &env, root.path());
 
-    let init0 = client.call("initialize", json!({ "capabilities": { "callbacks": false } }));
+    let init0 = client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": false } }));
     let caps_methods = init0["capabilities"]["methods"].as_array().unwrap();
     assert!(caps_methods.iter().any(|m| m == "hooks.subscribe"), "{caps_methods:?}");
     assert!(!caps_methods.iter().any(|m| m == "hooks.unsubscribe" || m == "hooks.next"), "{caps_methods:?}");
@@ -821,9 +834,12 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     let no_cb = client.call_err("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] }));
     assert_eq!(no_cb["data"]["code"], json!("unsupported"), "{no_cb}");
 
-    // Re-initialize with capabilities.callbacks = true.
-    let init1 = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
-    let sid = init1["session_id"].as_str().expect("session_id").to_string();
+    // Enable capabilities.callbacks via connection.set_capabilities.
+    let _cap_res = client.call(
+        "connection.set_capabilities",
+        json!({ "capabilities": { "callbacks": true, "ui": false, "approvals": false, "elicitation": false } }),
+    );
+    let sid = init0["session_id"].as_str().expect("session_id").to_string();
 
     // Old mode/batch methods and hook.call reverse method are gone from schema.
     let schema_out = mare_cmd().args(["rpc", "schema"]).run_output();
@@ -905,7 +921,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
         let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
         let p_init = peer.call(
             "initialize",
-            json!({ "protocolVersion": init1["protocolVersion"], "capabilities": { "callbacks": true } }),
+            json!({ "protocol_version": init0["protocol_version"], "capabilities": { "callbacks": true } }),
         );
         assert!(p_init["error"].is_null(), "{p_init}");
         let p_sub = peer.call("hooks.subscribe", json!({ "event": "gate/check", "callbacks": ["handle"] }));
@@ -934,7 +950,10 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
         }
         client.dispatch(msg);
     }
-    let _ = client.call("initialize", json!({ "capabilities": { "callbacks": false } }));
+    let _ = client.call(
+        "connection.set_capabilities",
+        json!({ "capabilities": { "callbacks": false, "ui": false, "approvals": false, "elicitation": false } }),
+    );
     let res = client.wait(denied_req).expect("revoked voter should fail closed cleanly, not hang");
     assert!(
         disconnect_started.elapsed() < std::time::Duration::from_secs(5),
@@ -988,7 +1007,7 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
     let init = client
-        .call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 999_999_999u64 }));
+        .call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 999_999_999u64 }));
     let sid = init["session_id"].as_str().expect("session_id").to_string();
 
     // `timeout_ms <= 0` is rejected (`invalid_arguments`, schema minimum = 1).
@@ -1217,7 +1236,7 @@ fn contract_callbacks_stream_partial_updates_via_callback_update() {
     ]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
-    client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
 
     // `services.list` includes the callback's `update` schema.
     let listed = client.call("services.list", json!({}));

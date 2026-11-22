@@ -189,7 +189,11 @@ fn registered_mcp_tool_keeps_rpc_ui_callback_outside_outer_timeout() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({"capabilities":{"ui":true,"approvals":true}}), |_| json!(null));
+    let init = rpc.call_raw(
+        "initialize",
+        json!({"protocol_version": "3.0", "capabilities":{"ui":true,"approvals":true}}),
+        |_| json!(null),
+    );
     assert!(init.get("error").is_none(), "{init}");
     let sid = init["result"]["session_id"].as_str().unwrap().to_string();
     let mut inputs = 0;
@@ -343,7 +347,7 @@ fn rpc_abort_retracts_mcp_input_and_restores_next_call_idle_budget() {
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw(
         "initialize",
-        json!({"callbackTimeoutMs":2000,"capabilities":{"ui":true,"approvals":true}}),
+        json!({"protocol_version": "3.0", "callback_timeout_ms":2000,"capabilities":{"ui":true,"approvals":true}}),
         |_| json!(null),
     );
     assert!(init.get("error").is_none(), "{init}");

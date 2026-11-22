@@ -51,7 +51,7 @@ fn peer_info_via_mare_client(sock: &Path) -> Value {
         let (r, mut w) = tokio::io::split(conn);
         let mut r = tokio::io::BufReader::new(r);
         let calls = [
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocol_version": "3.0", "capabilities": {} } }),
             json!({ "jsonrpc": "2.0", "id": 2, "method": "peer.info", "params": {} }),
         ];
         for c in calls {
@@ -114,7 +114,11 @@ fn a_squatted_pipe_name_does_not_keep_the_session_from_listening() {
 fn a_peer_never_takes_over_the_sessions_ui() {
     let s = session(json!([]), "");
     let mut c = s.client();
-    let r = c.call_raw("initialize", json!({ "capabilities": { "ui": true, "approvals": true } }), |_| json!(null));
+    let r = c.call_raw(
+        "initialize",
+        json!({ "protocol_version": "3.0", "capabilities": { "ui": true, "approvals": true } }),
+        |_| json!(null),
+    );
     assert_eq!(r["result"]["capabilities"]["callbacks"]["ui"], false, "{r}");
     assert_eq!(r["result"]["capabilities"]["callbacks"]["approvals"], false, "{r}");
     s.shutdown();
@@ -217,10 +221,14 @@ fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
 fn peer_tool_update_is_isolated_to_owning_connection() {
     let call = json!({ "tool_calls": [{ "name": "primary_tool", "arguments": {} }] });
     let mut s = session(json!([call, { "text": "done" }]), "");
-    // Re-initialize primary with callbacks capability enabled.
-    let init = s.primary.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
-    assert!(init.get("error").is_none(), "{init}");
-    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
+    let caps = s.primary.call_raw(
+        "connection.set_capabilities",
+        json!({ "capabilities": { "callbacks": true, "ui": true, "approvals": false, "elicitation": false } }),
+        |_| json!(null),
+    );
+    assert!(caps.get("error").is_none(), "{caps}");
+    let status = s.primary.call_raw("status.get", json!({}), |_| json!(null));
+    let sid = status["result"]["session"]["session_id"].as_str().unwrap().to_string();
     let reg = s.primary.call_raw(
         "tools.register",
         json!({ "tools": [{ "name": "primary_tool", "description": "primary", "parameters": { "type": "object" } }] }),

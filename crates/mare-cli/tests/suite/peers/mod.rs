@@ -150,7 +150,11 @@ fn session_env_args(
         // sleep-ok: poll interval waiting for peer registry and socket files (bounded by 60s)
         std::thread::sleep(Duration::from_millis(50));
     }
-    primary.call_raw("initialize", json!({ "capabilities": { "ui": ui, "callbacks": true } }), |_| json!(null));
+    primary.call_raw(
+        "initialize",
+        json!({ "protocol_version": "3.0", "capabilities": { "ui": ui, "callbacks": true } }),
+        |_| json!(null),
+    );
     Session { primary, json_path, sock, _home: home }
 }
 
@@ -199,7 +203,7 @@ impl Session {
     /// A connected peer declaring `caps` (e.g. `{"tools": true}`).
     fn peer_with(&self, caps: Value) -> Sock {
         let mut c = self.client();
-        let r = c.call_raw("initialize", json!({ "capabilities": caps }), |_| json!(null));
+        let r = c.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": caps }), |_| json!(null));
         assert!(r.get("error").is_none(), "{r}");
         c
     }

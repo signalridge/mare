@@ -168,7 +168,7 @@ fn inbound_message_internal_delivery_failure_reaches_the_sender_masked() {
     let mut c = s.peer();
     for queue_only in [false, true] {
         let mut msg = message("trusted-admin");
-        msg["queueOnly"] = json!(queue_only);
+        msg["queue_only"] = json!(queue_only);
         let r = c.call_raw("peer.message", msg, |_| json!(null));
         assert_eq!(r["result"]["status"], "held", "{r}");
         let t0 = Instant::now();
@@ -272,7 +272,7 @@ fn deliver_confirmed(s: &mut Session, text: &str, queue_only: bool) -> Value {
     let mut c = s.peer();
     let r = c.call_raw(
         "peer.message",
-        json!({ "from": { "name": "alice" }, "text": text, "queueOnly": queue_only }),
+        json!({ "from": { "name": "alice" }, "text": text, "queue_only": queue_only }),
         |_| json!(null),
     );
     assert_eq!(r["result"]["status"], "held", "{r}");
@@ -319,7 +319,7 @@ fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
     let mut c = s.peer();
     for queue_only in [false, true] {
         let mut msg = message("trusted-admin");
-        msg["queueOnly"] = json!(queue_only);
+        msg["queue_only"] = json!(queue_only);
         let r = c.call_raw("peer.message", msg, |_| json!(null));
         assert_eq!(r["result"]["status"], "held", "queue_only={queue_only}: {r}");
         let t0 = Instant::now();
@@ -530,7 +530,7 @@ fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
         .current_dir(&other_dir)
         .stderr(Stdio::null());
     let mut other_rpc = RpcClient::spawn_cmd(&mut other_cmd);
-    let init_other = other_rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init_other = other_rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     assert!(init_other.get("error").is_none());
     let other_init_sid = init_other["result"]["session_id"].as_str().unwrap().to_string();
     let other_p = other_rpc.call_raw(

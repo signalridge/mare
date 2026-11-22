@@ -267,7 +267,7 @@ fn rpc_terminal_lifecycle_offset_truncation_signal_resize_and_disconnect_cleanup
         .stderr(Stdio::null());
 
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| J::Null);
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| J::Null);
     let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for required in [
@@ -407,7 +407,7 @@ fn rpc_terminal_disconnect_closes_pty_without_orphan_process() {
         .stderr(Stdio::null());
 
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| J::Null);
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| J::Null);
     let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
 
     let open = rpc.call_raw(
@@ -444,7 +444,7 @@ fn rpc_terminal_peer_cannot_operate_other_connections_terminal() {
         &env,
         root.path(),
     );
-    let init = primary.call("initialize", json!({ "capabilities": {} }));
+    let init = primary.call("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
     let session_id = init["session_id"].as_str().unwrap().to_string();
 
     let open = primary.call(
@@ -465,7 +465,7 @@ fn rpc_terminal_peer_cannot_operate_other_connections_terminal() {
     }
 
     let mut peer = crate::common::rpc::PeerClient::connect(home.path(), primary.pid());
-    let _ = peer.call("initialize", json!({}));
+    let _ = peer.call("initialize", json!({"protocol_version": "3.0"}));
 
     let peer_list = peer.call("terminal.list", json!({ "session_id": session_id }));
     assert_eq!(peer_list["result"]["data"], json!([]), "peer must not list primary's terminals: {peer_list}");
@@ -507,7 +507,7 @@ fn rpc_terminal_truncates_output_by_max_bytes() {
         .stderr(Stdio::null());
 
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| J::Null);
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| J::Null);
     let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
 
     let open = rpc.call_raw(
@@ -593,7 +593,7 @@ fn rpc_terminal_defaults_max_bytes_to_262144_without_param() {
         .stderr(Stdio::null());
 
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| J::Null);
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| J::Null);
     let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
 
     // Emit 300,000 ASCII bytes (> 262144 default max_bytes, < 4 MiB default buffer_bytes).
@@ -699,14 +699,14 @@ fn rpc_terminal_default_peer_without_allow_is_denied() {
         &env,
         root.path(),
     );
-    let init = primary.call("initialize", json!({ "capabilities": {} }));
+    let init = primary.call("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
     let session_id = init["session_id"].as_str().unwrap().to_string();
     let open = primary
         .call("terminal.create", json!({ "session_id": session_id, "cmd": "tail", "args": ["-f", "/dev/null"] }));
     let tid = open["terminal_id"].as_str().unwrap().to_string();
 
     let mut peer = crate::common::rpc::PeerClient::connect(home.path(), primary.pid());
-    let _ = peer.call("initialize", json!({}));
+    let _ = peer.call("initialize", json!({"protocol_version": "3.0"}));
 
     for (method, params) in [
         ("terminal.list", json!({ "session_id": session_id })),
@@ -741,7 +741,7 @@ fn rpc_terminal_rejects_negative_and_out_of_range_params_with_invalid_arguments(
         .stderr(Stdio::null());
 
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| J::Null);
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| J::Null);
     let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
 
     // cols=0 / rows=0 with emulate=true must fail contract validation with invalid_arguments, not panic.

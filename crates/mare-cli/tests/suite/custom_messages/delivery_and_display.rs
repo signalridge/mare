@@ -396,7 +396,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
             .current_dir(&env.cwd)
             .stderr(Stdio::null());
         let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-        let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }), |_| {
+        let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }), |_| {
             json!(null)
         });
         assert!(init["error"].is_null(), "{init}");

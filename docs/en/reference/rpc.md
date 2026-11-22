@@ -1,6 +1,6 @@
 # RPC reference
 
-Every method, notification and callback of `mare --rpc`, taken from `mare rpc schema`. Field names follow each schema (envelope/handshake fields use camelCase; `session_id`, `registration_id`, and contract service methods use snake_case). How a session runs over RPC, with examples, is in [JSON-RPC](../integrate/rpc.md).
+Every method, notification and callback of `mare --rpc`, taken from `mare rpc schema`. Field names use `snake_case` across the protocol. How a session runs over RPC, with examples, is in [JSON-RPC](../integrate/rpc.md).
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
@@ -20,6 +20,7 @@ Protocol version: **3.0**
 | `request_id` | `string` |  |  |
 | `turn_id` | `string` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -34,12 +35,12 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `effort` | `string` |  |  |
-| `expected_session` | `{ session_epoch: string, session_id: string }` |  |  |
+| `tools` | `string \| object[]` |  |  |
 | `output_schema` | `object` |  |  |
 | `source` | `string` |  |  |
 | `system` | `string` |  |  |
-| `tools` | `string \| object[]` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -53,6 +54,7 @@ Result:
 |---|---|---|---|
 | `input_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -61,6 +63,7 @@ Result: `object`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -84,6 +87,7 @@ Result:
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -97,6 +101,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -109,15 +114,15 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `effort` | `string` |  |  |
-| `expected_session` | `{ session_epoch: string, session_id: string }` |  |  |
+| `when_busy` | `"queue" \| "reject"` |  |  |
 | `input` | `string \| object[]` | yes |  |
 | `output_schema` | `object` |  |  |
 | `request_id` | `string` |  |  |
 | `source` | `string` |  |  |
 | `system` | `string` |  |  |
 | `tools` | `string \| object[]` |  |  |
-| `when_busy` | `"queue" \| "reject"` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -137,6 +142,7 @@ Result:
 | `request_id` | `string` |  |  |
 | `source` | `string` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -153,6 +159,7 @@ Result:
 | `input_id` | `string` | yes |  |
 | `lane` | `"steer" \| "follow_up"` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -171,6 +178,7 @@ Result:
 | `timeout_ms` | `integer` |  |  |
 | `turn_id` | `string` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -211,6 +219,7 @@ Result: `{ data: any[], next_cursor?: string } \| { status: "stale" }`
 |---|---|---|---|
 | `cell_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -221,6 +230,7 @@ Result: `object`
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -236,6 +246,7 @@ Result:
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -249,6 +260,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -264,6 +276,7 @@ Result: `object`
 | `timeout_ms` | `integer \| false` |  |  |
 | `yield_time_ms` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `mare.CellResult`
 
@@ -272,6 +285,7 @@ Result: `mare.CellResult`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -291,6 +305,7 @@ Result:
 | `terminate` | `boolean` |  |  |
 | `yield_time_ms` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `mare.CellResult`
 
@@ -358,6 +373,7 @@ Result:
 | `reason` | `"manual"` |  |  |
 | `summarize_only` | `boolean` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -380,6 +396,16 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
 
 Result: `ConfigDescribeResult`
+
+### connection
+
+#### `connection.set_capabilities`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `capabilities` | `StrictClientCapabilities` | yes |  |
+
+Result: `SetCapabilitiesResult`
 
 ### events
 
@@ -513,11 +539,11 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
+| `protocol_version` | `string` | yes | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
 | `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"callbacks": false, "ui": false, "approvals": false, "elicitation": false}`) |
-| `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
-| `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
+| `callback_timeout_ms` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
+| `approval_timeout_ms` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
 Result: `InitializeResult`
 
@@ -529,6 +555,7 @@ Result: `InitializeResult`
 |---|---|---|---|
 | `job_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -540,6 +567,7 @@ Result: `object`
 | `reason` | `string` |  |  |
 | `silent` | `boolean` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -551,6 +579,7 @@ Result: `object`
 | `limit` | `integer` |  |  |
 | `owner` | `string` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -567,6 +596,7 @@ Result:
 | `max_bytes` | `integer` |  |  |
 | `offset` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -585,6 +615,7 @@ Result:
 |---|---|---|---|
 | `ref` | `string` |  | describe this model instead (hidden or unlisted ones too); the selection is unchanged |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -666,6 +697,7 @@ Result:
 | `scope_name` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -677,6 +709,7 @@ Result: `object`
 | `save` | `boolean` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -815,6 +848,7 @@ Result: `mare.McpServerStatus`
 | `timestamp` | `number` |  |  |
 | `type` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -898,9 +932,9 @@ take it over via the `peer/inbound` event. Never an approval.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "sessionId": null}`) |
+| `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "session_id": null}`) |
 | `text` | `string` | yes |  |
-| `queueOnly` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
+| `queue_only` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
 | `policy` | `any` |  | the sender's policy as it reports it (display only until identities can be verified) |
 
 Result: `PeerMessageResult`
@@ -969,7 +1003,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `name` | `string` | yes |  |
-| `defaultModel` | `string \| null` |  |  |
+| `default_model` | `string \| null` |  |  |
 | `models` | `ProviderModelSpec[]` | yes |  |
 | `replace` | `boolean` |  | (default `false`) |
 | `scope` | `RegistrationScopeKind \| null` |  |  |
@@ -1047,6 +1081,7 @@ Result: `Registration`
 | `persist` | `boolean` |  |  |
 | `sync` | `boolean` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1067,6 +1102,7 @@ Result: `object`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `expected_epoch` | `string` |  |  |
 | `session_id` | `string` | yes |  |
 
 Result: `object`
@@ -1080,7 +1116,7 @@ Result: `object`
 | `request_id` | `string` |  |  |
 | `subscribe` | `boolean` |  |  |
 
-Result: `mare.Session`
+Result: `mare.LiveSession`
 
 #### `session.delete`
 
@@ -1095,15 +1131,13 @@ Result: `object`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
-| `effort` | `string` |  |  |
-| `model` | `string` |  |  |
+| `expected_epoch` | `string` |  |  |
 | `name` | `string` |  |  |
 | `request_id` | `string` |  |  |
 | `session_id` | `string` | yes |  |
 | `subscribe` | `boolean` |  |  |
-| `switch` | `boolean` |  |  |
 
-Result: `mare.Session`
+Result: `mare.LiveSession`
 
 #### `session.get`
 
@@ -1146,6 +1180,7 @@ Result:
 | `item_id` | `string` |  |  |
 | `label` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1183,6 +1218,7 @@ Result:
 | `limit` | `integer` |  |  |
 | `types` | `string[]` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1201,6 +1237,7 @@ Result:
 | `kind` | `string` | yes |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1217,18 +1254,19 @@ Result:
 | `session_id` | `string` |  |  |
 | `subscribe` | `boolean` |  |  |
 
-Result: `mare.Session`
+Result: `mare.LiveSession`
 
 #### `session.rewind`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
+| `expected_epoch` | `string` |  |  |
 | `restore_files` | `boolean` |  |  |
 | `session_id` | `string` |  |  |
 | `summarize` | `boolean` |  |  |
 
-Result: `mare.Session`
+Result: `mare.LiveSession`
 
 #### `session.search`
 
@@ -1283,6 +1321,7 @@ Result:
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
 | `effort` | `string` |  |  |
+| `expected_epoch` | `string` |  |  |
 | `model` | `string` |  |  |
 | `name` | `string` |  |  |
 | `request_id` | `string` |  |  |
@@ -1354,8 +1393,9 @@ Result: `object`
 | `expected_revision` | `integer` |  |  |
 | `name` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
-Result: `mare.Session`
+Result: `mare.LiveSession`
 
 ### `shutdown`
 
@@ -1371,6 +1411,7 @@ Result: `EmptyResult`
 |---|---|---|---|
 | `spill_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -1393,6 +1434,7 @@ Result:
 | `offset` | `integer` |  |  |
 | `spill_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1411,6 +1453,7 @@ Result:
 | `content` | `string` |  |  |
 | `data_base64` | `string` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1472,6 +1515,7 @@ Result: `mare.Status`
 |---|---|---|---|
 | `subagent_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -1481,6 +1525,7 @@ Result: `object`
 |---|---|---|---|
 | `subagent_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1505,6 +1550,7 @@ Result:
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1536,6 +1582,7 @@ Result:
 | `task` | `string` |  |  |
 | `tools` | `string[]` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1560,6 +1607,7 @@ Result:
 | `subagent_id` | `string` | yes |  |
 | `text` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -1570,6 +1618,7 @@ Result: `object`
 | `subagent_id` | `string` | yes |  |
 | `timeout_ms` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1592,6 +1641,7 @@ Result:
 | `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). |
 | `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.create`. |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `mare.TerminalSessionSnapshot`
 
@@ -1610,6 +1660,7 @@ Result: `mare.TerminalSessionSnapshot`
 | `rows` | `integer` |  | Terminal rows (1..200, default 24). |
 | `scrollback_lines` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `mare.TerminalSessionSnapshot`
 
@@ -1618,6 +1669,7 @@ Result: `mare.TerminalSessionSnapshot`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1637,6 +1689,7 @@ Result:
 | `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.create`. |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1671,6 +1724,7 @@ Result:
 | `rows` | `integer` | yes | Terminal rows (1..200, default 24). |
 | `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.create`. |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -1685,6 +1739,7 @@ Result: `object`
 | `text` | `string` |  |  |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1716,6 +1771,7 @@ Result:
 | `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | yes |  |
 | `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.create`. |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -1820,6 +1876,7 @@ Result: `UiAttachResult`
 | `context` | `string` |  |  |
 | `key` | `string` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1838,6 +1895,7 @@ Result:
 |---|---|---|---|
 | `document_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -1848,6 +1906,7 @@ Result: `object`
 | `context` | `string` | yes |  |
 | `key` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1862,6 +1921,7 @@ Result:
 |---|---|---|---|
 | `document_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -1879,6 +1939,7 @@ Result: `UiDetachResult`
 |---|---|---|---|
 | `context` | `string` |  | Optional context name to filter by. |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1895,6 +1956,7 @@ Result:
 |---|---|---|---|
 | `document_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `mare.MarkdownSnapshot`
 
@@ -1905,6 +1967,7 @@ Result: `mare.MarkdownSnapshot`
 | `component` | `string` |  | Widget (`widget:<id>` or widget id) or status segment id to redraw. |
 | `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `object`
 
@@ -1954,6 +2017,7 @@ Result:
 | `source` | `string` | yes |  |
 | `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result: `mare.MarkdownSnapshot`
 
@@ -1962,7 +2026,7 @@ Result: `mare.MarkdownSnapshot`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `session_id` | `string \| null` |  |  |
-| `selectId` | `string` | yes |  |
+| `select_id` | `string` | yes |  |
 | `index` | `integer ≥ 0` | yes | 0-based item index |
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
 
@@ -1976,6 +2040,7 @@ Result: `UiSelectHighlightResult`
 | `mode` | `"prompt" \| "steer" \| "follow_up"` |  |  |
 | `text` | `string` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -1992,6 +2057,7 @@ Result:
 | `action` | `"start" \| "commit" \| "cancel"` | yes |  |
 | `text` | `string` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -2013,6 +2079,7 @@ Result:
 | `unique` | `boolean` |  |  |
 | `when` | `string[]` |  |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -2047,6 +2114,7 @@ Result:
 | `shell_mode` | `boolean` |  |  |
 | `text` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -2067,6 +2135,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
 
 Result:
 
@@ -2256,7 +2325,7 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 | `session_id` | `string \| null` |  | session the event belongs to |
 | `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
 | `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |
-| `turn_id` | `string \| null` |  | run (prompt) the event belongs to — matches `PromptResult.turnId` |
+| `turn_id` | `string \| null` |  | run (prompt) the event belongs to — matches `agent.prompt` `turn_id` |
 | `ignorable` | `boolean \| null` |  | whether a client that does not recognize this event type may skip it |
 | `data` | `any` |  |  |
 
@@ -2264,8 +2333,8 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `watchId` | `string` | yes |  |
-| `changedPaths` | `string[]` | yes |  |
+| `watch_id` | `string` | yes |  |
+| `changed_paths` | `string[]` | yes |  |
 | `truncated` | `boolean` |  |  |
 
 ### `lagged`
@@ -2326,7 +2395,7 @@ An event stream is incomplete and this connection will close.
 | `session_id` | `string \| null` |  |  |
 | `prompt` | `string \| null` |  |  |
 | `placeholder` | `string \| null` |  |  |
-| `busyPlaceholder` | `string \| null` |  |  |
+| `busy_placeholder` | `string \| null` |  |  |
 | `border` | `string \| null` |  |  |
 
 ### `ui.editor_hint`
@@ -2343,28 +2412,28 @@ An event stream is incomplete and this connection will close.
 | `session_id` | `string \| null` |  |  |
 | `text` | `string` | yes |  |
 | `cursor` | `integer ≥ 0` | yes |  |
-| `shellMode` | `boolean` |  | (default `false`) |
-| `imageMarkers` | `string[]` |  |  |
+| `shell_mode` | `boolean` |  | (default `false`) |
+| `image_markers` | `string[]` |  |  |
 | `attachments` | `UiEditorAttachment[]` |  |  |
-| `externalEditorRunning` | `boolean` |  | (default `false`) |
+| `external_editor_running` | `boolean` |  | (default `false`) |
 | `revision` | `integer ≥ 0` | yes |  |
 
 ### `ui.markdown_changed`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `documentId` | `string` | yes |  |
+| `document_id` | `string` | yes |  |
 | `source` | `string` | yes |  |
 | `revision` | `integer ≥ 0` | yes |  |
 | `generation` | `integer ≥ 0` | yes |  |
-| `sessionId` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 | `session_epoch` | `string \| null` |  |  |
 | `pending` | `integer ≥ 0` | yes |  |
 | `enhanced` | `boolean` | yes |  |
-| `supportsArtifactImages` | `boolean` | yes |  |
+| `supports_artifact_images` | `boolean` | yes |  |
 | `diagnostic` | `string \| null` |  |  |
 | `node` | `any` | yes | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
-| `expandedNode` | `any` | yes | Same Markdown document with each enhanced fence followed by its complete source. |
+| `expanded_node` | `any` | yes | Same Markdown document with each enhanced fence followed by its complete source. |
 
 ### `ui.notify`
 
@@ -2388,13 +2457,13 @@ An event stream is incomplete and this connection will close.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `selectId` | `string` | yes |  |
+| `select_id` | `string` | yes |  |
 
 ### `ui.select.update`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `selectId` | `string` | yes |  |
+| `select_id` | `string` | yes |  |
 | `items` | `UiSelectItem[]` |  |  |
 | `tabs` | `UiSelectTab[]` |  |  |
 
@@ -2404,7 +2473,7 @@ An event stream is incomplete and this connection will close.
 |---|---|---|---|
 | `session_id` | `string \| null` |  |  |
 | `text` | `string` | yes |  |
-| `keepDraft` | `boolean` |  | (default `false`) |
+| `keep_draft` | `boolean` |  | (default `false`) |
 | `prepend` | `boolean` |  | (default `false`) |
 
 ### `ui.status`
@@ -2450,8 +2519,8 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `kind` | `string` | yes | "tool" or "network" |
-| `approvalId` | `string \| null` |  | unique approval lifecycle id (pairs with `approval/requested` and `approval/resolved`) |
-| `callId` | `string \| null` |  | tool call id (kind = tool) |
+| `approval_id` | `string \| null` |  | unique approval lifecycle id (pairs with `approval/requested` and `approval/resolved`) |
+| `call_id` | `string \| null` |  | tool call id (kind = tool) |
 | `tool` | `string \| null` |  | tool name (kind = tool) |
 | `arguments` | `any` |  | the call's arguments (kind = tool) |
 | `command` | `string \| null` |  | shell command, when the tool runs one |
@@ -2459,10 +2528,10 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `host` | `string \| null` |  | host:port (kind = network) |
 | `cwd` | `string` | yes |  |
 | `reason` | `string \| null` |  | why approval is needed (from the policy vote) |
-| `sideEffect` | `string \| null` |  | "read" \| "write" \| "external" |
+| `side_effect` | `string \| null` |  | "read" \| "write" \| "external" |
 | `unconfined` | `boolean` |  | runs outside the local sandbox (MCP / RPC-host tools) (default `false`) |
-| `proposedAmendment` | `any` |  | a rule the policy proposes for `allowAmend` (opaque to core) |
-| `requestedPermissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
+| `proposed_amendment` | `any` |  | a rule the policy proposes for `allow_amend` (opaque to core) |
+| `requested_permissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
 | `scope` | `PermissionGrantScope \| null` |  | Requested maximum lifetime, when this is a structured permission request. |
 
 Result: `ApprovalRequestResult`
@@ -2492,12 +2561,12 @@ Result: `any`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `server` | `string` | yes |  |
-| `requestId` | `any` |  |  |
+| `request_id` | `any` |  |  |
 | `mode` | `string \| null` |  |  |
 | `message` | `string` |  | (default `""`) |
-| `requestedSchema` | `any` |  |  |
+| `requested_schema` | `any` |  |  |
 | `url` | `string \| null` |  |  |
-| `elicitationId` | `string \| null` |  |  |
+| `elicitation_id` | `string \| null` |  |  |
 | `_meta` | `any` |  |  |
 
 Result: `McpElicitationResult`
@@ -2549,9 +2618,9 @@ Result: `UiQuestionsResult`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `session_id` | `string \| null` |  |  |
-| `selectId` | `string \| null` |  |  |
+| `select_id` | `string \| null` |  |  |
 | `title` | `string` |  | (default `""`) |
-| `titleRight` | `any` |  |  |
+| `title_right` | `any` |  |  |
 | `body` | `any[]` |  | Explanatory lines shown above the options (strings or wire `Node` objects). |
 | `items` | `UiSelectItem[]` | yes |  |
 | `selected` | `integer ≥ 0` |  | 0-based preselected index (default `0`) |
@@ -2561,7 +2630,7 @@ Result: `UiQuestionsResult`
 | `kind` | `string \| null` |  | "list" \| "confirm" |
 | `keys` | `UiSelectKey[]` |  |  |
 | `vim` | `boolean \| null` |  |  |
-| `hasHighlight` | `boolean \| null` |  |  |
+| `has_highlight` | `boolean \| null` |  |  |
 
 Result: `UiSelectResult`
 

@@ -315,7 +315,7 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
             .current_dir(home.path())
             .stderr(Stdio::null());
         let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-        let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+        let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
         let sid = init["result"]["session_id"].as_str().unwrap().to_string();
         let seed_start =
             rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "HISTORY ".repeat(35000) }), |_| {
@@ -982,7 +982,7 @@ fn rpc_model_switch_hides_a_compaction_stage_exception() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().unwrap().to_string();
     let seed_start =
         rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "HISTORY ".repeat(35000) }), |_| json!(null));

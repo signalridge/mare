@@ -751,9 +751,6 @@ return function(D)
 				if prev.fp ~= req_fp then
 					lib.fail("request_id_conflict", "request_id was reused with different parameters")
 				end
-				if S.id == prev.snapshot.session_id then
-					return D.current_session_snapshot()
-				end
 				return prev.snapshot
 			end
 		end
@@ -770,11 +767,16 @@ return function(D)
 		end
 		return snap
 	end
-	function session.close(_, _, session_id)
+	function session.close(_, _, session_id, opts)
 		local lib = require("mare_lib")
 		if type(session_id) ~= "string" or session_id == "" then
 			lib.fail("invalid_arguments", "session_id must be a non-empty string")
 		end
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "session.close options must be a table")
+		end
+		local expected_epoch = type(opts) == "table" and opts.expected_epoch or nil
+		D.check_expected_epoch(expected_epoch, session_id)
 		local exact_active = session_id == S.id
 			or (S.path and (session_id == S.path or D.normalize_cwd(session_id) == D.normalize_cwd(S.path)))
 		if exact_active then

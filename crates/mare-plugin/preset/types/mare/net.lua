@@ -192,7 +192,7 @@ function PeerClient:wait_idle(opts) end
 function PeerClient:close() end
 --- Open a registered peer. The caller owns the client; close it, e.g. from a ctx:effect cleanup.
 --- Clients survive session switches; each message names the session current when it is sent
---- (`from.sessionId`, self-reported; none for a message sent while the host is still starting).
+--- (`from.session_id`, self-reported; none for a message sent while the host is still starting).
 --- Default peer privileges never allow arbitrary control. No arbitrary socket path is accepted.
 ---@async
 ---@param target string|{pid: integer, started: integer} Exact name or stable process instance.

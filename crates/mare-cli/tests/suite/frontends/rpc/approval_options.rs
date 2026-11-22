@@ -93,7 +93,7 @@ fn spawn(home: &std::path::Path, init: &str, session: bool) -> RpcClient {
     let mut cmd = mare_cmd();
     cmd.args(args).env("MARE_HOME", home).current_dir(home).stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
     rpc
 }
