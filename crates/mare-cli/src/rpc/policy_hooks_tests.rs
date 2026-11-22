@@ -10,25 +10,27 @@ async fn rpc_tool_access_path_arg_is_validated_and_bound_to_the_call() {
         let host = test_host(dir.path()).await;
         let TestRpc { server, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
         rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-            "params":{"capabilities":{"callbacks":true}}})).await;
+            "params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}})).await;
         while rpc_read(&mut cr).await["id"] != 1 {}
         for (id, spec) in [
             (2, json!({"kind":"file","op":"read","path_arg":"path","recursive":true})),
             (3, json!({"kind":"file","op":"read","path_arg":"missing","recursive":false})),
             (4, json!({"kind":"file","op":"read","pathArg":"path","recursive":false})),
         ] {
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":id,"method":"tools.register","params":{"tools":[{
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":id,"method":"tools.register","params":{
                 "name":"remote-path", "description":"remote read", "parameters":{"type":"object",
-                    "properties":{"path":{"type":"string"}},"required":["path"]}, "access":[spec]
-            }]}})).await;
+                    "properties":{"path":{"type":"string"}},"required":["path"]},
+                "callbacks":["execute"], "access":[spec]
+            }})).await;
             let reply = loop { let msg = rpc_read(&mut cr).await; if msg["id"] == id { break msg; } };
             assert_eq!(reply["error"]["code"], codes::INVALID_PARAMS, "{reply}");
         }
-        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"tools.register","params":{"tools":[{
+        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"tools.register","params":{
             "name":"remote-path", "description":"remote read", "parameters":{"type":"object",
                 "properties":{"path":{"type":"string"}},"required":["path"]},
+            "callbacks":["execute"],
             "access":[{"kind":"file","op":"read","path_arg":"path","recursive":false}]
-        }]}})).await;
+        }})).await;
         let reply = loop { let msg = rpc_read(&mut cr).await; if msg["id"] == 5 { break msg; } };
         assert!(reply.get("error").is_none(), "{reply}");
         let lua = host.lua();

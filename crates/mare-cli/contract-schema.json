@@ -8309,6 +8309,43 @@
     "params": {
       "additionalProperties": false,
       "properties": {
+        "access": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "file"
+                ],
+                "type": "string"
+              },
+              "op": {
+                "enum": [
+                  "read",
+                  "write",
+                  "create",
+                  "delete"
+                ],
+                "type": "string"
+              },
+              "path_arg": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "recursive": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "op",
+              "path_arg",
+              "recursive"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "concurrency_safe": {
           "type": "boolean"
         },

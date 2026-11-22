@@ -56,6 +56,15 @@ return {
 					timeout_ms = { type = "integer", minimum = 1 },
 					guidelines = { type = "array", items = string },
 					exposure = { type = "string", enum = { "direct", "deferred", "nested" } },
+					access = {
+						type = "array",
+						items = object({
+							kind = { type = "string", enum = { "file" } },
+							op = { type = "string", enum = { "read", "write", "create", "delete" } },
+							path_arg = { type = "string", minLength = 1 },
+							recursive = boolean,
+						}, { "kind", "op", "path_arg", "recursive" }),
+					},
 				}, { "name", "description", "parameters" }),
 				order = { "name", "..." },
 				callbacks = {
@@ -102,6 +111,7 @@ return {
 					defer = "boolean",
 					search = "table",
 					is_current = "fun(): boolean",
+					access = "fun(args: table, ctx?: table): table[]",
 				},
 			},
 			snippets = { poisoned = "allow" },

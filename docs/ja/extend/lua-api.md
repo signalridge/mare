@@ -571,7 +571,6 @@
 | `ctx.tools:command(def)` |  |
 | `ctx.tools:get(name)` |  |
 | `ctx.tools:list()` |  |
-| `ctx.tools:generation()` |  |
 | `ctx.tools:snippets(model)` | Prompt snippets for tools enabled for the given model, in registration order. |
 | `ctx.tools:definitions(model, names)` |  |
 | `ctx.tools:bind_declarations(declarations)` | Bind the declarations returned for this request. The tokens are opaque. |

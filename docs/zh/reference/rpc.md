@@ -1872,6 +1872,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `access` | `{ kind: "file", op: "read" \| "write" \| "create" \| "delete", path_arg: string, recursive: boolean }[]` |  |  |
 | `concurrency_safe` | `boolean` |  |  |
 | `description` | `string` | 是 |  |
 | `exposure` | `"direct" \| "deferred" \| "nested"` |  |  |

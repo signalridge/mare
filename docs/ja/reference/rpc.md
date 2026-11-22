@@ -1872,6 +1872,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `access` | `{ kind: "file", op: "read" \| "write" \| "create" \| "delete", path_arg: string, recursive: boolean }[]` |  |  |
 | `concurrency_safe` | `boolean` |  |  |
 | `description` | `string` | はい |  |
 | `exposure` | `"direct" \| "deferred" \| "nested"` |  |  |

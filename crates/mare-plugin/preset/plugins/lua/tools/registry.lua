@@ -186,6 +186,47 @@ return function(D)
 			if type(def.execute) ~= "function" then
 				fail("invalid_arguments", "tool execute callback is required")
 			end
+			if def.access ~= nil then
+				if type(def.access) ~= "table" then
+					fail("invalid_arguments", "tool access must be an array of declarations")
+				end
+				local decls = {}
+				local props = type(def.parameters.properties) == "table" and def.parameters.properties or nil
+				local req_set = {}
+				if type(def.parameters.required) == "table" then
+					for _, req_name in ipairs(def.parameters.required) do
+						if type(req_name) == "string" then
+							req_set[req_name] = true
+						end
+					end
+				end
+				for i, item in ipairs(def.access) do
+					if
+						type(item) ~= "table"
+						or item.kind ~= "file"
+						or (item.op ~= "read" and item.op ~= "write" and item.op ~= "create" and item.op ~= "delete")
+						or item.recursive ~= false
+						or type(item.path_arg) ~= "string"
+						or item.path_arg == ""
+						or not req_set[item.path_arg]
+						or type(props) ~= "table"
+						or type(props[item.path_arg]) ~= "table"
+						or props[item.path_arg].type ~= "string"
+					then
+						fail("invalid_arguments", "tool access requires a non-recursive required string path_arg")
+					end
+					decls[i] = { kind = item.kind, op = item.op, path_arg = item.path_arg, recursive = false }
+				end
+				def.access = function(args, _ctx)
+					local result = {}
+					for i, item in ipairs(decls) do
+						local path = args and args[item.path_arg]
+						assert(type(path) == "string", "missing declared access path argument: " .. item.path_arg)
+						result[i] = { kind = item.kind, op = item.op, path = path, recursive = false }
+					end
+					return result
+				end
+			end
 			def.unconfined = true
 			---@type fun(args: table, ctx?: table, update?: function, cancel?: any): any
 			local raw_execute = def.execute

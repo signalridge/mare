@@ -1872,6 +1872,7 @@ Result: `mare.ThemeSnapshot`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `access` | `{ kind: "file", op: "read" \| "write" \| "create" \| "delete", path_arg: string, recursive: boolean }[]` |  |  |
 | `concurrency_safe` | `boolean` |  |  |
 | `description` | `string` | yes |  |
 | `exposure` | `"direct" \| "deferred" \| "nested"` |  |  |
