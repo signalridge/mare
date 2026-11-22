@@ -262,8 +262,7 @@ async fn call_session_lifecycle(
             )
             .await
             .map_err(super::failure)?;
-            let target = mare_kernel::SessionTarget::Exact(rt.session_id.clone());
-            if rt.host.kernel.event_log().session_tail(&target).1 == 0 {
+            if rt.host.kernel.event_log().session_tail().1 == 0 {
                 let mut payload = json!({ "id": rt.session_id, "reason": "new" });
                 if let Some(path) = snap_pre.get("path").and_then(J::as_str)
                     && let Some(obj) = payload.as_object_mut()
@@ -518,7 +517,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     }
     if service == "session"
         && matches!(method, "create" | "load" | "fork" | "close")
-        && !conn.rpc.single_host
+        && conn.rpc.attached_host.is_none()
         && anchor.kernel.service_provider("session").is_some_and(|(_, origin)| origin == mare_kernel::Origin::Builtin)
     {
         return call_session_lifecycle(conn, &anchor, method, &arguments).await;
@@ -570,7 +569,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 .or_else(|| conn.rpc.default_session_id.borrow().clone())
                 .or_else(|| conn.rpc.active_sessions().into_iter().next().map(|rt| rt.session_id.clone()))
                 .unwrap_or_default();
-            let loaded_filter = if service == "session" && method == "list" && !conn.rpc.single_host {
+            let loaded_filter = if service == "session" && method == "list" && conn.rpc.attached_host.is_none() {
                 match object.get("loaded").and_then(J::as_bool) {
                     Some(b) => {
                         object.remove("loaded");
@@ -594,7 +593,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 .map_err(error)?;
             if service == "session"
                 && method == "list"
-                && !conn.rpc.single_host
+                && conn.rpc.attached_host.is_none()
                 && let Some(rows) = out.get_mut("data").and_then(J::as_array_mut)
             {
                 for row in rows.iter_mut() {
@@ -608,7 +607,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                     rows.retain(|r| r.get("loaded").and_then(J::as_bool) == Some(want));
                 }
             }
-            if conn.rpc.single_host
+            if conn.rpc.attached_host.is_some()
                 && service == "session"
                 && matches!(method, "create" | "load" | "fork")
                 && let (Some(new_sid), _) = target_host.kernel.event_log().session_identity()

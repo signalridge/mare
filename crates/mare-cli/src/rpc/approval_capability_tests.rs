@@ -321,7 +321,7 @@ async fn approval_request_aborts_without_sending_when_taken_over_during_flush_ev
             let (client2, server2) = tokio::io::duplex(1 << 20);
             let (sr2, sw2) = tokio::io::split(server2);
             let task2 = tokio::task::spawn_local(super::serve::serve_inner(
-                RpcRuntime::from_single_host(&host).await,
+                RpcRuntime::from_host(&host).await,
                 sr2,
                 sw2,
                 Principal::Owner { remote_admin: true },
@@ -409,7 +409,7 @@ async fn answerer_disconnect_fails_pending_approval_closed_without_transferring_
             let (client_ans, server_ans) = tokio::io::duplex(1 << 20);
             let (sr_ans, sw_ans) = tokio::io::split(server_ans);
             let task_ans = tokio::task::spawn_local(super::serve::serve_inner(
-                RpcRuntime::from_single_host(&host).await,
+                RpcRuntime::from_host(&host).await,
                 sr_ans,
                 sw_ans,
                 Principal::Owner { remote_admin: true },

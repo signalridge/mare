@@ -452,17 +452,8 @@ mod tests {
                 assert!(epoch.ends_with(":1"), "startup must retain its initial epoch: {epoch}");
                 assert_eq!(mare_binding::peers::session_cell(child.lua()).get().as_deref(), Some("child-startup-id"));
 
-                let mut replay = child
-                    .kernel
-                    .subscribe_cursor(
-                        mare_kernel::SessionTarget::Exact("child-startup-id".into()),
-                        Some(&epoch),
-                        Some(0),
-                        false,
-                        Arc::new(|_| Some(true)),
-                        None,
-                    )
-                    .cursor;
+                let mut replay =
+                    child.kernel.subscribe_cursor(Some(&epoch), Some(0), false, Arc::new(|_| Some(true)), None).cursor;
                 let mut found_approval = false;
                 while let Ok(Some(record)) = replay.try_recv() {
                     if let mare_kernel::CursorRecord::Event { event, .. } = record

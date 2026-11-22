@@ -5,7 +5,7 @@ use super::dispatch::handle_with_activations;
 use super::*;
 
 pub async fn run(host: Arc<Host>) -> Result<i32> {
-    let rpc = RpcRuntime::from_single_host(&host).await;
+    let rpc = RpcRuntime::from_host(&host).await;
     run_manager(rpc).await
 }
 
@@ -36,7 +36,7 @@ pub async fn serve<R, W>(
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let rpc = RpcRuntime::from_single_host(&host).await;
+    let rpc = RpcRuntime::from_host(&host).await;
     serve_manager(rpc, reader, writer, primary, None, stop).await
 }
 
@@ -63,7 +63,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let rpc = RpcRuntime::from_single_host(&host).await;
+    let rpc = RpcRuntime::from_host(&host).await;
     serve_peer_manager(rpc, reader, writer, peer_pid).await
 }
 

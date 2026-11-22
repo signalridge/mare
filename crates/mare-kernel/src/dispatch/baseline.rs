@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::Kernel;
-use crate::dispatch::tap::{BaselineAnchor, ReliableFilter, SessionTarget, SubscribeCursorOutcome};
+use crate::dispatch::tap::{BaselineAnchor, ReliableFilter, SubscribeCursorOutcome};
 
 /// Idle expiry for an unread baseline (`SPEC §5.8.3`, fv2:176).
 pub const BASELINE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -32,7 +32,6 @@ struct BaselinePart {
 pub(crate) struct BaselineEntry {
     baseline_id: String,
     owner_ctx: u64,
-    target: SessionTarget,
     session_epoch: String,
     parts: BTreeMap<String, BaselinePart>,
     last_touched: Instant,
@@ -57,7 +56,7 @@ impl BaselineEntry {
 pub(crate) struct BaselineRegistry {
     next_id: u64,
     by_id: HashMap<String, BaselineEntry>,
-    active_by_conn_session: HashMap<(u64, SessionTarget), String>,
+    active_by_conn: HashMap<u64, String>,
 }
 
 impl BaselineRegistry {
@@ -68,26 +67,20 @@ impl BaselineRegistry {
 
     fn remove_by_id(&mut self, baseline_id: &str) -> Option<BaselineEntry> {
         let entry = self.by_id.remove(baseline_id)?;
-        let key = (entry.owner_ctx, entry.target.clone());
-        if self.active_by_conn_session.get(&key).is_some_and(|id| id == baseline_id) {
-            self.active_by_conn_session.remove(&key);
+        if self.active_by_conn.get(&entry.owner_ctx).is_some_and(|id| id == baseline_id) {
+            self.active_by_conn.remove(&entry.owner_ctx);
         }
         Some(entry)
     }
 
-    fn install(
-        &mut self,
-        entry: BaselineEntry,
-        now: Instant,
-        current_epoch_for: impl Fn(&SessionTarget) -> Option<String>,
-    ) -> Vec<BaselineEntry> {
+    fn install(&mut self, entry: BaselineEntry, now: Instant, current_epoch: &str) -> Vec<BaselineEntry> {
         let mut stale = Vec::new();
         let stale_ids: Vec<String> = self
             .by_id
             .iter()
             .filter(|(_, existing)| {
                 now.saturating_duration_since(existing.last_touched) >= BASELINE_IDLE_TIMEOUT
-                    || current_epoch_for(&existing.target).as_deref() != Some(existing.session_epoch.as_str())
+                    || existing.session_epoch != current_epoch
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -96,8 +89,7 @@ impl BaselineRegistry {
                 stale.push(removed);
             }
         }
-        let key = (entry.owner_ctx, entry.target.clone());
-        if let Some(old_id) = self.active_by_conn_session.insert(key, entry.baseline_id.clone())
+        if let Some(old_id) = self.active_by_conn.insert(entry.owner_ctx, entry.baseline_id.clone())
             && let Some(old) = self.by_id.remove(&old_id)
         {
             stale.push(old);
@@ -119,7 +111,7 @@ impl BaselineRegistry {
     }
 
     fn drain_all(&mut self) -> Vec<BaselineEntry> {
-        self.active_by_conn_session.clear();
+        self.active_by_conn.clear();
         self.by_id.drain().map(|(_, e)| e).collect()
     }
 }
@@ -212,7 +204,6 @@ impl Kernel {
     fn build_snapshot(
         &self,
         owner_ctx: u64,
-        target: SessionTarget,
         anchor: BaselineAnchor,
         cut: CutParts,
         extra_retained: BTreeMap<String, Json>,
@@ -230,18 +221,18 @@ impl Kernel {
         let mut part_names = cut.part_names;
         let baseline_id = if let Some(access) = page_access.filter(|access| access(&self.config())) {
             let now = Instant::now();
+            let (_, current_epoch) = self.0.event_log.session_identity();
             let mut reg = self.0.baselines.lock().unwrap_or_else(|e| e.into_inner());
             let baseline_id = reg.next_baseline_id(&anchor.session_epoch);
             let entry = BaselineEntry {
                 baseline_id: baseline_id.clone(),
                 owner_ctx,
-                target,
                 session_epoch: anchor.session_epoch.clone(),
                 parts: cut.parts,
                 last_touched: now,
                 access,
             };
-            let released = reg.install(entry, now, |t| self.0.event_log.current_epoch_for_target(t));
+            let released = reg.install(entry, now, &current_epoch);
             drop(reg);
             for old in released {
                 old.release_hooks();
@@ -250,7 +241,7 @@ impl Kernel {
         } else {
             let old = {
                 let mut reg = self.0.baselines.lock().unwrap_or_else(|e| e.into_inner());
-                let id = reg.active_by_conn_session.get(&(owner_ctx, target)).cloned();
+                let id = reg.active_by_conn.get(&owner_ctx).cloned();
                 id.and_then(|id| reg.remove_by_id(&id))
             };
             if let Some(old) = old {
@@ -277,7 +268,6 @@ impl Kernel {
     pub fn subscribe_with_baseline(
         &self,
         owner_ctx: u64,
-        target: SessionTarget,
         requested_epoch: Option<&str>,
         last_seq: Option<u64>,
         live_only: bool,
@@ -288,16 +278,15 @@ impl Kernel {
         include_state: bool,
         page_access: Option<BaselineAccess>,
     ) -> mlua::Result<(SubscribeCursorOutcome, Option<BaselineSnapshotParams>)> {
-        let needs_baseline = self.0.event_log.will_need_baseline(&target, requested_epoch, last_seq, live_only);
+        let needs_baseline = self.0.event_log.will_need_baseline(requested_epoch, last_seq, live_only);
         if !needs_baseline {
-            let outcome = self.0.event_log.subscribe_cursor(target, requested_epoch, last_seq, live_only, wants, wake);
+            let outcome = self.0.event_log.subscribe_cursor(requested_epoch, last_seq, live_only, wants, wake);
             self.taps_changed();
             return Ok((outcome, None));
         }
 
         let cut = if include_state { self.run_baseline_spi_cuts()? } else { CutParts::default() };
         let (outcome, session_id, events_retained) = self.0.event_log.subscribe_cursor_with_retained(
-            target.clone(),
             requested_epoch,
             last_seq,
             live_only,
@@ -316,7 +305,7 @@ impl Kernel {
             seq: outcome.seq.saturating_sub(1),
             retained: events_retained,
         };
-        let snapshot = self.build_snapshot(owner_ctx, target, anchor, cut, extra_retained, page_access);
+        let snapshot = self.build_snapshot(owner_ctx, anchor, cut, extra_retained, page_access);
         Ok((outcome, Some(snapshot)))
     }
 
@@ -325,23 +314,18 @@ impl Kernel {
     pub fn reanchor_with_baseline(
         &self,
         owner_ctx: u64,
-        target: SessionTarget,
         cursor_id: u64,
         retain_filter: &dyn Fn(&str) -> bool,
         extra_retained: BTreeMap<String, Json>,
         include_state: bool,
         page_access: Option<BaselineAccess>,
     ) -> mlua::Result<Option<BaselineSnapshotParams>> {
-        if self.0.event_log.current_epoch_for_target(&target).is_none() {
-            self.0.event_log.advance_cursor_to_tail(cursor_id);
-            return Ok(None);
-        }
         let cut = if include_state { self.run_baseline_spi_cuts()? } else { CutParts::default() };
         let Some(anchor) = self.0.event_log.reanchor_cursor_at_tail(cursor_id, retain_filter) else {
             release_parts(cut.parts.into_values());
             return Ok(None);
         };
-        Ok(Some(self.build_snapshot(owner_ctx, target, anchor, cut, extra_retained, page_access)))
+        Ok(Some(self.build_snapshot(owner_ctx, anchor, cut, extra_retained, page_access)))
     }
 
     /// Core read path shared by JSON and Lua exports: returns `Ok(None)` when stale, or
@@ -371,8 +355,8 @@ impl Kernel {
                 return Ok(None);
             }
             let expired = now.saturating_duration_since(entry.last_touched) >= BASELINE_IDLE_TIMEOUT;
-            let current_epoch = self.0.event_log.current_epoch_for_target(&entry.target);
-            let epoch_changed = current_epoch.as_deref() != Some(entry.session_epoch.as_str());
+            let (_, current_epoch) = self.0.event_log.session_identity();
+            let epoch_changed = current_epoch != entry.session_epoch;
             let unauthorized = !(entry.access)(&config);
             if expired || epoch_changed || unauthorized {
                 let removed = reg.remove_by_id(baseline_id);

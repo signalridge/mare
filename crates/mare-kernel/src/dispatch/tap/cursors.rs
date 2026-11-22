@@ -5,19 +5,15 @@ use std::sync::Arc;
 
 use tokio::sync::{Notify, watch};
 
-use super::log::{
-    EventLogState, collect_retained_locked, flush_retained_locked, latest_session_epoch_and_tail,
-    prune_stale_evicted_epochs, target_session_id,
-};
+use super::log::{EventLogState, collect_retained_locked, current_epoch_and_tail, flush_retained_locked};
 use super::{
     BaselineAnchor, ConsumerFilter, CursorRecord, EventLog, HeadlessEvent, HeadlessFilter, ReliableFilter,
-    SessionTarget, SubscribeCursorOutcome,
+    SubscribeCursorOutcome,
 };
 
 pub(super) struct ConsumerSlot {
     pub(super) id: u64,
     pub(super) fixed: bool,
-    pub(super) target: SessionTarget,
     pub(super) next_offset: u64,
     pub(super) last_epoch: String,
     pub(super) last_seq: u64,
@@ -66,40 +62,32 @@ impl ConsumerSlot {
 impl EventLog {
     /// Open an ordinary (`fixed = false`) cursor starting at the current log tail.
     pub fn open_cursor(&self, wants: ReliableFilter) -> EventCursor {
-        let (cursor, _) = self.register_cursor(false, SessionTarget::Any, ConsumerFilter::Reliable(wants), None);
+        let (cursor, _) = self.register_cursor(false, ConsumerFilter::Reliable(wants), None);
         cursor
     }
 
-    /// Open a cursor with a caller-supplied [`Notify`] (shared across a connection's cursors)
-    /// and explicit [`SessionTarget`].
-    pub fn open_scoped_cursor(
-        &self,
-        target: SessionTarget,
-        wants: ReliableFilter,
-        wake: Option<Arc<Notify>>,
-    ) -> EventCursor {
-        let (cursor, _) = self.register_cursor(false, target, ConsumerFilter::Reliable(wants), wake);
+    /// Open a cursor with a caller-supplied [`Notify`] (shared across a connection's cursors).
+    pub fn open_scoped_cursor(&self, wants: ReliableFilter, wake: Option<Arc<Notify>>) -> EventCursor {
+        let (cursor, _) = self.register_cursor(false, ConsumerFilter::Reliable(wants), wake);
         cursor
     }
 
-    /// Subscribe to `target` from `requested_epoch` / `last_seq` per `SPEC §5.8.3`.
+    /// Subscribe from `requested_epoch` / `last_seq` per `SPEC §5.8.3`.
     /// When `live_only` is true, starts at the current tail in `Live` mode without `lagged`.
     pub fn subscribe_cursor(
         &self,
-        target: SessionTarget,
         requested_epoch: Option<&str>,
         last_seq: Option<u64>,
         live_only: bool,
         wants: ReliableFilter,
         wake: Option<Arc<Notify>>,
     ) -> SubscribeCursorOutcome {
-        self.subscribe_cursor_with_retained(target, requested_epoch, last_seq, live_only, wants, wake, &|_| false).0
+        self.subscribe_cursor_with_retained(requested_epoch, last_seq, live_only, wants, wake, &|_| false).0
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn subscribe_cursor_with_retained(
         &self,
-        target: SessionTarget,
         requested_epoch: Option<&str>,
         last_seq: Option<u64>,
         live_only: bool,
@@ -108,7 +96,7 @@ impl EventLog {
         retain_filter: &dyn Fn(&str) -> bool,
     ) -> (SubscribeCursorOutcome, Option<String>, std::collections::BTreeMap<String, serde_json::Value>) {
         let mut st = self.lock();
-        let (session_epoch, tail_seq) = latest_session_epoch_and_tail(&st, &target);
+        let (session_epoch, tail_seq) = current_epoch_and_tail(&st);
         let (mode, seq, next_offset, start_last_seq) = if live_only {
             (mare_protocol::SubscribeMode::Live, tail_seq + 1, st.tail_offset, tail_seq)
         } else if requested_epoch == Some(session_epoch.as_str()) && last_seq == Some(tail_seq) {
@@ -117,13 +105,11 @@ impl EventLog {
             && let Some(ls) = last_seq
             && ls < tail_seq
         {
-            let first_for_epoch =
-                st.entries.iter().find(|e| target.matches(e.session_id.as_deref()) && e.session_epoch == session_epoch);
+            let first_for_epoch = st.entries.iter().find(|e| e.session_epoch == session_epoch);
             if let Some(first) = first_for_epoch
                 && first.seq <= ls + 1
-                && let Some(replay_entry) = st.entries.iter().find(|e| {
-                    target.matches(e.session_id.as_deref()) && e.session_epoch == session_epoch && e.seq == ls + 1
-                })
+                && let Some(replay_entry) =
+                    st.entries.iter().find(|e| e.session_epoch == session_epoch && e.seq == ls + 1)
             {
                 (mare_protocol::SubscribeMode::Replay, ls + 1, replay_entry.offset, ls)
             } else {
@@ -134,13 +120,12 @@ impl EventLog {
             (mare_protocol::SubscribeMode::Baseline, tail_seq + 1, st.tail_offset, tail_seq)
         };
 
-        let snapshot_session_id = target_session_id(&st, &target);
-        let retained = collect_retained_locked(&mut st, snapshot_session_id.as_ref(), &session_epoch, retain_filter);
+        let snapshot_session_id = st.session_id.clone();
+        let retained = collect_retained_locked(&mut st, retain_filter);
 
         let (cursor, _) = self.push_consumer_locked(
             &mut st,
             false,
-            target,
             next_offset,
             session_epoch.clone(),
             start_last_seq,
@@ -159,24 +144,11 @@ impl EventLog {
     ) -> Option<BaselineAnchor> {
         let mut st = self.lock();
         let tail_offset = st.tail_offset;
-        let active_sid = st.session_id.clone();
-        let active_epoch = st.session_epoch.clone();
+        let session_id = st.session_id.clone();
+        let session_epoch = st.session_epoch.clone();
+        let tail_seq = st.next_seq().saturating_sub(1);
         let idx = st.consumers.iter().position(|c| c.id == cursor_id && c.alive)?;
-        let target = st.consumers[idx].target.clone();
-        let is_active_target = match &target {
-            SessionTarget::Exact(sid) => active_sid.as_deref() == Some(sid.as_str()),
-            SessionTarget::NoSession => active_sid.is_none(),
-            SessionTarget::Any => true,
-        };
-        if !is_active_target {
-            let c = &mut st.consumers[idx];
-            c.next_offset = tail_offset;
-            c.decisions.clear();
-            return None;
-        }
-        let (session_epoch, tail_seq) = (active_epoch, st.next_seq().saturating_sub(1));
-        let session_id = target_session_id(&st, &target);
-        let retained = collect_retained_locked(&mut st, session_id.as_ref(), &session_epoch, retain_filter);
+        let retained = collect_retained_locked(&mut st, retain_filter);
         let c = &mut st.consumers[idx];
         c.next_offset = tail_offset;
         c.last_epoch = session_epoch.clone();
@@ -185,18 +157,9 @@ impl EventLog {
         Some(BaselineAnchor { session_id, session_epoch, seq: tail_seq, retained })
     }
 
-    pub(crate) fn advance_cursor_to_tail(&self, cursor_id: u64) {
-        let mut st = self.lock();
-        let tail_offset = st.tail_offset;
-        if let Some(c) = st.consumers.iter_mut().find(|c| c.id == cursor_id && c.alive) {
-            c.next_offset = tail_offset;
-            c.decisions.clear();
-        }
-    }
-
     /// Open a fixed-cursor (`fixed = true`) headless stream starting at the current log tail.
     pub fn open_headless_cursor(&self, wants: HeadlessFilter) -> (HeadlessTapHandle, HeadlessCursor) {
-        let (cursor, failure) = self.register_cursor(true, SessionTarget::Any, ConsumerFilter::Headless(wants), None);
+        let (cursor, failure) = self.register_cursor(true, ConsumerFilter::Headless(wants), None);
         let id = cursor.id;
         let handle = HeadlessTapHandle { failure, log: self.clone(), consumer_id: id };
         let hcursor = HeadlessCursor { inner: cursor };
@@ -208,7 +171,6 @@ impl EventLog {
         &self,
         st: &mut EventLogState,
         fixed: bool,
-        target: SessionTarget,
         next_offset: u64,
         last_epoch: String,
         last_seq: u64,
@@ -223,7 +185,6 @@ impl EventLog {
         st.consumers.push(ConsumerSlot {
             id,
             fixed,
-            target,
             next_offset,
             last_epoch,
             last_seq,
@@ -244,14 +205,13 @@ impl EventLog {
     fn register_cursor(
         &self,
         fixed: bool,
-        target: SessionTarget,
         filter: ConsumerFilter,
         wake: Option<Arc<Notify>>,
     ) -> (EventCursor, watch::Receiver<Option<String>>) {
         let mut st = self.lock();
         let next_offset = st.tail_offset;
-        let (last_epoch, last_seq) = latest_session_epoch_and_tail(&st, &target);
-        self.push_consumer_locked(&mut st, fixed, target, next_offset, last_epoch, last_seq, None, filter, wake)
+        let (last_epoch, last_seq) = current_epoch_and_tail(&st);
+        self.push_consumer_locked(&mut st, fixed, next_offset, last_epoch, last_seq, None, filter, wake)
     }
 
     fn flush_retained_and_wait(&self, consumer_id: u64) -> Result<(), String> {
@@ -281,11 +241,7 @@ impl EventLog {
             return Err(err);
         }
 
-        let head_epoch_seq = match &st.consumers[idx].target {
-            SessionTarget::Any => st.entries.front(),
-            other => st.entries.iter().find(|e| other.matches(e.session_id.as_deref())),
-        }
-        .map(|e| (e.session_epoch.clone(), e.seq));
+        let head_epoch_seq = st.entries.front().map(|e| (e.session_epoch.clone(), e.seq));
 
         // Ordinary cursor fell behind the evicted ring head -> emit `Lagged { from_seq, to_seq }`.
         if !st.consumers[idx].fixed && st.consumers[idx].next_offset < head_offset {
@@ -326,24 +282,15 @@ impl EventLog {
         while scan < st.entries.len() {
             let entry_offset = st.entries[scan].offset;
             let entry_name = st.entries[scan].name.clone();
-            let entry_session_id = st.entries[scan].session_id.clone();
             let entry_epoch = st.entries[scan].session_epoch.clone();
             let entry_seq = st.entries[scan].seq;
 
             let decision = {
                 let c = &mut st.consumers[idx];
-                let matches_session = c.target.matches(entry_session_id.as_deref());
-                let d = if matches_session {
-                    pop_decision(c, entry_offset).or_else(|| c.filter.select(&entry_name).map(|(s, _)| s))
-                } else {
-                    let _ = pop_decision(c, entry_offset);
-                    None
-                };
+                let d = pop_decision(c, entry_offset).or_else(|| c.filter.select(&entry_name).map(|(s, _)| s));
                 c.next_offset = entry_offset + 1;
-                if matches_session {
-                    c.last_epoch = entry_epoch;
-                    c.last_seq = entry_seq;
-                }
+                c.last_epoch = entry_epoch;
+                c.last_seq = entry_seq;
                 if c.fixed {
                     advanced_fixed = true;
                 }
@@ -394,7 +341,6 @@ impl EventLog {
         if let Some(pos) = st.consumers.iter().position(|c| c.id == consumer_id) {
             let was_fixed = st.consumers[pos].fixed;
             st.consumers.remove(pos);
-            prune_stale_evicted_epochs(&mut st);
             if was_fixed {
                 flush_retained_locked(&mut st, None);
                 self.inner.space_wake.notify_waiters();
@@ -431,22 +377,11 @@ fn compute_lag_range(
             } else if head_seq > 1 {
                 let to = head_seq.saturating_sub(1);
                 (1, to, head_epoch, to)
-            } else if let Some(&max_old) = st.last_evicted_seq_by_epoch.get(&c.last_epoch) {
-                let from = c.last_seq.saturating_add(1);
-                (from, max_old, head_epoch, 0)
             } else {
                 (1, 0, head_epoch, 0)
             }
         }
-        None => {
-            let max_old = st.last_evicted_seq_by_epoch.get(&c.last_epoch).copied().unwrap_or(c.last_seq);
-            let from = c.last_seq.saturating_add(1);
-            let next_epoch = match c.target {
-                SessionTarget::Any => st.session_epoch.clone(),
-                _ => c.last_epoch.clone(),
-            };
-            (from, max_old, next_epoch, max_old)
-        }
+        None => (1, 0, st.session_epoch.clone(), st.next_seq().saturating_sub(1)),
     }
 }
 

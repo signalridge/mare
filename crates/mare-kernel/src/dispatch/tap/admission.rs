@@ -78,9 +78,7 @@ impl EventLog {
                 if !c.alive {
                     continue;
                 }
-                if c.target.matches(identity.session_id.as_deref())
-                    && let Some((_, req_hint)) = c.filter.select(event)
-                {
+                if let Some((_, req_hint)) = c.filter.select(event) {
                     filter_wants = true;
                     if req_hint == Some(true) {
                         headless_required = true;
