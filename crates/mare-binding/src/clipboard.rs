@@ -131,6 +131,16 @@ fn is_wsl() -> bool {
 #[cfg(target_os = "linux")]
 static LEASE: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
 
+/// Read text when present; an incompatible or empty clipboard is not an error.
+pub fn read_text() -> anyhow::Result<Option<String>> {
+    let mut clipboard = arboard::Clipboard::new()?;
+    match clipboard.get_text() {
+        Ok(text) => Ok(Some(text)),
+        Err(arboard::Error::ContentNotAvailable) => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
 pub fn native_copy(text: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let _quiet = SuppressStderr::new();

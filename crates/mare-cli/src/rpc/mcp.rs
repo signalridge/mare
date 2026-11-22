@@ -56,6 +56,7 @@ pub(super) fn set_elicitation_on(
                 elicitation_id: s("elicitationId"),
                 meta: p.get("_meta").cloned().filter(|v| !v.is_null()),
             };
+            let sid = host.kernel.event_log().session_identity().0.filter(|s| !s.is_empty()).unwrap_or(sid);
             let request = conn.call_with_timeout_for_session(
                 methods::MCP_ELICITATION,
                 &sid,

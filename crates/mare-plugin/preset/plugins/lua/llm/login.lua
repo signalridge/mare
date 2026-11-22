@@ -64,13 +64,36 @@ return function(D)
 	--- the API-key half of every provider's login: masked prompt (or `io.key`), stored 0600
 	function llm.login_api_key(_, caller, name, title, lio)
 		lio = llm.login_io(llm, caller, lio)
+		if not lio.key then
+			lio.say(
+				("API key for %s: check the provider's documented prefix; shared prefixes such as sk- do not identify a provider."):format(
+					name
+				)
+			)
+		end
 		local key = lio.key or lio.ask(title or (name .. " API key"), { secret = true })
 		key = key and key:match("^%s*(.-)%s*$")
 		if not key or key == "" then
 			lib.fail("llm.login_failed", "no API key given")
 		end
-		llm.auth_set(llm, caller, name, { type = "api_key", key = key })
-		llm.invalidate_api_key(llm, caller, name)
+		local ok, err = pcall(function()
+			llm.auth_set(llm, caller, name, { type = "api_key", key = key })
+			llm.invalidate_api_key(llm, caller, name)
+		end)
+		if not ok then
+			local message, out, at = tostring(err), {}, 1
+			while true do
+				local first, last = message:find(key, at, true)
+				if not first then
+					out[#out + 1] = message:sub(at)
+					break
+				end
+				out[#out + 1] = message:sub(at, first - 1)
+				out[#out + 1] = "[redacted]"
+				at = last + 1
+			end
+			error(table.concat(out), 0)
+		end
 	end
 
 	--- login(provider, io?) — runs the provider's login, then refreshes its model list in the

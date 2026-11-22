@@ -3712,6 +3712,89 @@ async fn rpc_load_locked_session_cancelled_select_returns_cancelled_not_session_
 }
 
 #[tokio::test]
+async fn approval_started_before_transition_is_not_sent_for_new_session() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (_home, _hg, _dir, _guard, rpc, cr, cw, task, old_sid) = setup_manager_rpc().await;
+        let rt = rpc.manager.session(&old_sid).unwrap();
+        struct GateReset;
+        impl Drop for GateReset {
+            fn drop(&mut self) { super::forward_approvals::tests::clear_flush_gate(); }
+        }
+        let _reset = GateReset;
+        let (entered, release) = super::forward_approvals::tests::arm_flush_gate();
+        let host = rt.host.clone();
+        let approval = tokio::task::spawn_local(async move {
+            let arg = json_to_lua(host.lua(), &json!({"host":"example.com","port":443})).unwrap();
+            host.kernel.policy("net/approval-host", MultiValue::from_vec(vec![arg])).await
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered).await.unwrap().unwrap();
+        let svc = rt.host.service_table("session").unwrap();
+        rt.host.lua().globals().set("TRANSITION_SVC", svc).unwrap();
+        rt.host.lua().load(r#"local i=TRANSITION_SVC:info(); return TRANSITION_SVC:transition({mode='new'}, {session_id=i.id, generation=i.generation})"#).call_async::<mlua::Table>(()).await.unwrap();
+        assert!(rpc.manager.active_ids().iter().any(|sid| sid != &old_sid));
+        let _ = release.send(());
+        let result = tokio::time::timeout(Duration::from_secs(2), approval).await.expect("old-session approval must fail closed").unwrap().unwrap();
+        assert_eq!(result.get::<String>("decision").unwrap(), "deny");
+        drop((cw, cr));
+        tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+        let _ = rpc.manager.shutdown_all().await;
+    }).await;
+}
+
+#[tokio::test]
+async fn transition_new_rekeys_registrations_and_elicitation_pending() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, task, old_sid) = setup_manager_rpc().await;
+        let rt = rpc.manager.session(&old_sid).unwrap();
+        let conn = rpc.connections.borrow().values().find_map(Weak::upgrade).unwrap();
+        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"message.register_type","params":{"scope":"session","session_id":old_sid,"type":"rekey_test"}})).await;
+        let registered = read_reply(&mut cr, 2).await;
+        let registration_id = registered["result"]["registration_id"].as_str().expect("registration succeeds").to_owned();
+        let svc = rt.host.service_table("session").unwrap();
+        rt.host.lua().globals().set("TRANSITION_SVC", svc).unwrap();
+        rt.host.lua().load(r#"local i = TRANSITION_SVC:info(); return TRANSITION_SVC:transition({mode="new"}, {session_id=i.id, generation=i.generation})"#).call_async::<mlua::Table>(()).await.unwrap();
+        let new_sid = rpc.manager.active_ids().into_iter().find(|sid| sid != &old_sid).unwrap();
+        {
+            let regs = conn.global_registrations.borrow();
+            let rec = &regs.by_id[&registration_id];
+            assert!(matches!(&rec.scope, ResolvedRegistrationScope::Session(s) if s == &new_sid));
+            assert_eq!(rec.active_session_instances.iter().collect::<Vec<_>>(), vec![&new_sid]);
+        }
+        conn.global_registrations.borrow_mut().on_session_closed(&old_sid);
+        assert!(conn.global_registrations.borrow().by_id.contains_key(&registration_id));
+        let host = rt.host.clone();
+        let elicit = tokio::task::spawn_local(async move { host.bail_json("mcp/elicit", json!({"server":"srv","params":{"message":"ask"}})).await });
+        let request = loop {
+            let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr)).await.unwrap();
+            if m["method"] == "mcp.elicitation" { break m; }
+        };
+        let id = request["id"].as_str().unwrap();
+        assert_eq!(conn.pending.borrow().get(id).unwrap().session_id.as_deref(), Some(new_sid.as_str()));
+        let host = rt.host.clone();
+        let approval = tokio::task::spawn_local(async move {
+            let arg = json_to_lua(host.lua(), &json!({"host":"example.com","port":443})).unwrap();
+            host.kernel.policy("net/approval-host", MultiValue::from_vec(vec![arg])).await
+        });
+        let request = loop {
+            let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr)).await.unwrap();
+            if m["method"] == "approval.request" { break m; }
+        };
+        let id = request["id"].as_str().unwrap();
+        assert_eq!(conn.pending.borrow().get(id).unwrap().session_id.as_deref(), Some(new_sid.as_str()));
+        rt.host.answerer.acquire(rt.host.lua(), mare_host::ConnId(999_999), Box::new(|_| {}));
+        tokio::time::timeout(Duration::from_secs(2), elicit).await.expect("elicitation must end on takeover").unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), approval).await.expect("approval must end on takeover").unwrap().unwrap();
+        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"registrations.release","params":{"registration_id":registration_id}})).await;
+        assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+        let types = call_service(&rt.host, "message", "list_types", vec![]).await.unwrap();
+        assert!(!types["data"].as_array().unwrap().iter().any(|v| v["type"] == "rekey_test"));
+        drop((cw, cr));
+        tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+        let _ = rpc.manager.shutdown_all().await;
+    }).await;
+}
+
+#[tokio::test]
 async fn rpc_session_in_place_new_transition_updates_host_manager_so_original_reloads_from_disk() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -3938,6 +4021,61 @@ async fn rpc_session_load_connects_ui_before_session_loaded_without_duplicate_no
             tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
             drop(host_guard);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn session_receipts_are_bounded_and_replayed_across_connections() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, cr, cw, task, sid) = setup_manager_rpc().await;
+            let conn = rpc.connections.borrow().values().find_map(Weak::upgrade).unwrap();
+            for i in 0..257 {
+                super::super::services::store_session_op_receipt(
+                    &conn,
+                    "create",
+                    Some(format!("request-{i}")),
+                    json!({"n":i}),
+                    &sid,
+                    &json!({"saved":i}),
+                );
+            }
+            assert_eq!(rpc.session_op_receipts.borrow().len(), 256);
+            assert!(
+                super::super::services::lookup_session_op_receipt(&conn, "create", Some("request-0"), &json!({"n":0}))
+                    .unwrap()
+                    .is_none()
+            );
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task2 =
+                tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            tokio::task::yield_now().await;
+            let conn2 = rpc.connections.borrow().values().filter_map(Weak::upgrade).find(|c| c.id != conn.id).unwrap();
+            let receipt = super::super::services::lookup_session_op_receipt(
+                &conn2,
+                "create",
+                Some("request-256"),
+                &json!({"n":256}),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(receipt, (sid, json!({"saved":256})));
+            assert!(
+                super::super::services::lookup_session_op_receipt(
+                    &conn2,
+                    "create",
+                    Some("request-256"),
+                    &json!({"n":999})
+                )
+                .is_err()
+            );
+            drop(client);
+            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
         })
         .await;
 }

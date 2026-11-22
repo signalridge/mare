@@ -1716,6 +1716,12 @@ function M.project_file(rel)
 	if (norm == ".mare" or norm:match("^%.mare[/\\]")) and mare_dir_rejected(root) then
 		return nil
 	end
+	if norm:match("^%.mare[/\\]") then
+		local entry = mare.fs.stat(root .. "/.mare")
+		if entry and entry.kind == "file" then
+			return nil
+		end
+	end
 	return root .. "/" .. rel
 end
 

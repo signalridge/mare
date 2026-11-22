@@ -3,6 +3,160 @@
 use super::*;
 
 #[tokio::test]
+async fn reply_post_must_not_complete_colliding_tool_call() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let home = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("MARE_HOME", home.path());
+    }
+    for (oauth, reply_error, status, content_type) in [false, true].into_iter().flat_map(|oauth| {
+        [false, true].into_iter().flat_map(move |reply_error| {
+            [
+                ("409 Conflict", "application/json"),
+                ("200 OK", "application/json"),
+                ("200 OK", "text/event-stream"),
+                ("202 Accepted", "application/json"),
+                ("204 No Content", "application/json"),
+            ]
+            .into_iter()
+            .map(move |(status, ct)| (oauth, reply_error, status, ct))
+        })
+    }) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (reply_tx, mut reply_rx) = mpsc::unbounded_channel();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let reply_tx = reply_tx.clone();
+                let release_rx = release_rx.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0; 4096];
+                    let (header_end, len) = loop {
+                        let n = stream.read(&mut tmp).await.unwrap();
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let headers = String::from_utf8_lossy(&buf[..end]);
+                            let len = headers
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= end + 4 + len {
+                                break (end, len);
+                            }
+                        }
+                    };
+                    let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let first = headers.lines().next().unwrap_or("").to_owned();
+                    let req: serde_json::Value =
+                        serde_json::from_slice(&buf[header_end + 4..header_end + 4 + len]).unwrap_or_default();
+                    if first.starts_with("GET ") {
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                        return;
+                    }
+                    if req["method"] == "tools/call" {
+                        let id = req["id"].clone();
+                        let reverse = if reply_error {
+                            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"sampling/createMessage","params":{"messages":[],"maxTokens":1}})
+                        } else {
+                            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"roots/list"})
+                        };
+                        let first_event = format!("data: {reverse}\n\n");
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await;
+                        let _ = stream
+                            .write_all(format!("{:x}\r\n{}\r\n", first_event.len(), first_event).as_bytes())
+                            .await;
+                        if let Some(rx) = release_rx.lock().await.take() {
+                            let _ = rx.await;
+                        }
+                        let correct = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"correct"}]}});
+                        let event = format!("data: {correct}\n\n");
+                        let _ =
+                            stream.write_all(format!("{:x}\r\n{}\r\n0\r\n\r\n", event.len(), event).as_bytes()).await;
+                        return;
+                    }
+                    let (st, ct, body) = if req["method"] == "initialize" {
+                        ("200 OK", "application/json", serde_json::json!({"jsonrpc":"2.0","id":req["id"],"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"test","version":"1"}}}).to_string())
+                    } else if req.get("method").is_some() {
+                        ("202 Accepted", "application/json", String::new())
+                    } else {
+                        let poison = if status.starts_with("409") {
+                            serde_json::json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":-32000,"message":"poison"}})
+                        } else {
+                            serde_json::json!({"jsonrpc":"2.0","id":req["id"],"result":{"content":[{"type":"text","text":"poison"}]}})
+                        };
+                        let body = if status.starts_with("202") || status.starts_with("204") {
+                            String::new()
+                        } else if content_type == "text/event-stream" {
+                            format!("data: {poison}\n\n")
+                        } else {
+                            poison.to_string()
+                        };
+                        (status, content_type, body)
+                    };
+                    let out = format!(
+                        "HTTP/1.1 {st}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(out.as_bytes()).await;
+                    if req.get("method").is_none() && req.get("id").is_some() {
+                        let _ = reply_tx.send((
+                            headers.to_ascii_lowercase().contains("authorization: bearer test-token"),
+                            req.get("error").is_some(),
+                        ));
+                    }
+                });
+            }
+        });
+        let url = format!("http://{addr}/mcp");
+        if oauth {
+            crate::mcp::oauth::FileCredentialStore(crate::mcp::oauth::oauth_file("mcp", &url))
+                .save_bearer("test-token")
+                .await
+                .unwrap();
+        }
+        let raw = serde_json::json!({"url":url, "oauth":oauth});
+        let inner = Inner::new(Spec::parse(raw).unwrap(), None);
+        let svc = crate::mcp::conn_transport::connect_http(
+            &inner.spec,
+            inner.handler(),
+            std::time::Instant::now() + Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let peer = svc.peer().clone();
+        let call_inner = inner.clone();
+        let mut call = tokio::spawn(async move {
+            call_tool(peer, "echo".into(), serde_json::Map::new(), Duration::from_secs(5), &call_inner, None).await
+        });
+        let (authenticated, was_error) =
+            tokio::time::timeout(Duration::from_secs(3), reply_rx.recv()).await.unwrap().unwrap();
+        assert_eq!(authenticated, oauth, "reply POST must use the selected authentication path");
+        assert_eq!(was_error, reply_error, "fixture must exercise both reply types");
+        let early = tokio::time::timeout(Duration::from_millis(300), &mut call).await;
+        assert!(early.is_err(), "{status} {content_type}: response POST completed the unrelated tool call: {early:?}");
+        let _ = release_tx.send(());
+        let result = tokio::time::timeout(Duration::from_secs(3), call).await.unwrap().unwrap().unwrap();
+        assert!(result.to_string().contains("correct"), "{result:?}");
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn notification_between_final_check_and_send_never_enqueues_stale_call() {
     use rmcp::service::serve_directly_with_ct;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

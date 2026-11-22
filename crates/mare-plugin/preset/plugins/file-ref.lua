@@ -68,7 +68,7 @@ return {
 				min_prefix = 0,
 				score_offset = 5,
 				enabled = function(ev)
-					return string.sub(ev.token or "", 1, 1) == "@"
+					return (not ev.shell_mode or ev.force) and string.sub(ev.token or "", 1, 1) == "@"
 				end,
 				complete = function(ev)
 					local tok = ev.token or ""

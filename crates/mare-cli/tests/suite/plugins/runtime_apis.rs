@@ -72,7 +72,8 @@ async fn keymap_uses_rust_shadowing_and_keeps_shared_callbacks() {
                local id = hd.entry.action
                mare.keymap.set("editor", "<C-z>", "redraw")
                mare.keymap.set("editor", "<C-z>", function() return false end)
-               local visible = table.concat(mare.keymap.keys_for("redraw"), ",")
+               assert(mare.keymap.keys_for == nil, "obsolete alias must be removed")
+               local visible = table.concat(mare.keymap.hint("redraw"), ",")
                local saved = mare.keymap._config_snapshot({hd})
                mare.keymap.del("editor", "<C-y>")
                local callback = mare.keymap.callback(id)()

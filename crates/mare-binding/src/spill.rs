@@ -304,7 +304,7 @@ fn parse_source(tbl: &Table) -> mlua::Result<SaveSource> {
             };
             Ok(SaveSource::Tool { tool_name, call_id, label })
         }
-        "session-reference" | "session_reference" => {
+        "session-reference" => {
             for item in tbl.clone().pairs::<String, mlua::Value>() {
                 let (k, _) = item?;
                 if !matches!(k.as_str(), "kind" | "session_id" | "label") {
@@ -533,6 +533,17 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_source_accepts_only_canonical_kind() {
+        let lua = mlua::Lua::new();
+        for (kind, expected) in [("session-reference", true), ("session_reference", false)] {
+            let source = lua.create_table().unwrap();
+            source.set("kind", kind).unwrap();
+            source.set("session_id", "s").unwrap();
+            source.set("label", "history").unwrap();
+            assert_eq!(parse_source(&source).is_ok(), expected, "{kind}");
+        }
+    }
     #[test]
     fn private_recoverable_text() {
         let tmp = tempfile::tempdir().unwrap();

@@ -702,8 +702,3 @@ end
 function mare.keymap.hint(action, context)
 	return ui._hint(action, context or "editor")
 end
-
---- Alias for hint(action, context), retained for external plugins.
-function mare.keymap.keys_for(action, mode)
-	return mare.keymap.hint(action, mode or "editor")
-end

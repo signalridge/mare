@@ -1,7 +1,7 @@
 //! Unix pseudo-terminals: openpty and the pre-exec session setup.
 
 use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -109,31 +109,6 @@ fn cloexec_inherited() {
     }
 }
 
-/// The input side: when the terminal goes away, a newline + the EOF character first, so a
-/// program reading the terminal sees end of input (what portable-pty's writer did on drop).
-struct Writer(File);
-
-impl Write for Writer {
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        self.0.write(b)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
-}
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        let mut t: libc::termios = unsafe { std::mem::zeroed() };
-        if unsafe { libc::tcgetattr(self.0.as_raw_fd(), &mut t) } == 0 {
-            let eof = t.c_cc[libc::VEOF];
-            if eof != 0 {
-                let _ = self.0.write_all(&[b'\n', eof]);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 thread_local! {
     static FAIL_MASTER_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -207,7 +182,7 @@ impl Imp {
         // Prepare every fallible terminal descriptor before starting a child. If a clone fails,
         // no process has been launched and the caller can safely release its sandbox resources.
         let reader = clone_master(&master)?;
-        let writer = Writer(clone_master(&master)?);
+        let writer = clone_master(&master)?;
         let mut child = crate::trees::spawn_std_registered(&mut cmd)?;
         // the slave copies were moved into `cmd`: drop it so only the child holds the slave
         drop(cmd);
@@ -351,6 +326,37 @@ fn input_waiting(_pgid: i32) -> Option<bool> {
 #[cfg(test)]
 mod failure_tests {
     use super::*;
+
+    #[test]
+    fn dropping_writer_does_not_inject_input_or_echo() {
+        use std::io::{BufRead, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let args = vec!["-c".to_string(), "echo READY; IFS= read -r line; echo GOT".to_string()];
+        let command =
+            super::super::TerminalCommand { prog: "sh", args: &args, cwd: &cwd, env: vec![], cols: 80, rows: 24 };
+        let (mut term, reader, writer) = Imp::spawn(command, None).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            tx.send(line).unwrap();
+            let mut next = String::new();
+            let _ = reader.read_line(&mut next);
+            let _ = tx.send(next);
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap().contains("READY"));
+        drop(writer);
+        let extra = rx.recv_timeout(std::time::Duration::from_millis(200));
+        let _ = term.kill();
+        let _ = term.wait();
+        thread.join().unwrap();
+        assert!(
+            matches!(extra, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
+            "writer drop produced unexpected input or echo: {extra:?}"
+        );
+    }
 
     #[test]
     fn descriptor_failure_happens_before_starting_the_child() {

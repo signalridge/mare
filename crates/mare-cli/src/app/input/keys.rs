@@ -101,11 +101,7 @@ impl App {
                 return self.apply_editor_action(act);
             }
             "external-editor" => self.external_editor(),
-            "paste-image" => match mare_binding::image::from_clipboard(2000) {
-                Ok(Some(img)) => self.attach(img),
-                Ok(None) => return false, // no image: let the editor handle the key
-                Err(e) => self.notices.push((format!("clipboard: {e}"), "warning".into(), Instant::now())),
-            },
+            "paste-image" => return self.paste_clipboard(),
             "editor.submit" => {
                 if self.modal.is_some() {
                     return false;

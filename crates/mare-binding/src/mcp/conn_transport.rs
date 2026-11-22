@@ -1,7 +1,7 @@
 //! MCP transport setup (stdio in its own process group, streamable HTTP with headers / bearer /
 //! OAuth / a custom CA), stderr tailing, and parallel prefetch of tools / resources / prompts.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,114 @@ use rmcp::service::{Peer, RoleClient};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::auth::AuthClient;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::streamable_http_client::{
+    SseError, StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
+};
+
+/// Keep a server's reply to a client response out of the JSON-RPC dispatcher.
+/// The guard sits below AuthClient so both authenticated and plain requests use it.
+#[derive(Clone)]
+struct ReplyGuard(reqwest::Client);
+
+impl StreamableHttpClient for ReplyGuard {
+    type Error = reqwest::Error;
+
+    async fn post_message(
+        &self,
+        uri: Arc<str>,
+        message: rmcp::model::ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth: Option<String>,
+        headers: HashMap<reqwest::header::HeaderName, reqwest::header::HeaderValue>,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        if matches!(
+            message,
+            rmcp::model::ClientJsonRpcMessage::Response(_) | rmcp::model::ClientJsonRpcMessage::Error(_)
+        ) {
+            self.post_message_with_max_sse_event_size(uri, message, session_id, auth, headers, 0).await
+        } else {
+            self.0.post_message(uri, message, session_id, auth, headers).await
+        }
+    }
+
+    async fn post_message_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        message: rmcp::model::ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth: Option<String>,
+        headers: HashMap<reqwest::header::HeaderName, reqwest::header::HeaderValue>,
+        max_size: usize,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        use rmcp::model::ClientJsonRpcMessage;
+        if !matches!(message, ClientJsonRpcMessage::Response(_) | ClientJsonRpcMessage::Error(_)) {
+            return self
+                .0
+                .post_message_with_max_sse_event_size(uri, message, session_id, auth, headers, max_size)
+                .await;
+        }
+        let mut request =
+            self.0.post(uri.as_ref()).header(reqwest::header::ACCEPT, "application/json, text/event-stream");
+        if let Some(auth) = auth {
+            request = request.bearer_auth(auth);
+        }
+        for (name, value) in headers {
+            if matches!(name.as_str(), "accept" | "mcp-session-id" | "last-event-id") {
+                return Err(StreamableHttpError::ReservedHeaderConflict(name.to_string()));
+            }
+            request = request.header(name, value);
+        }
+        if let Some(session_id) = session_id {
+            request = request.header("mcp-session-id", session_id.as_ref());
+        }
+        let response = request.json(&message).send().await.map_err(StreamableHttpError::Client)?;
+        match response.status() {
+            reqwest::StatusCode::ACCEPTED | reqwest::StatusCode::NO_CONTENT => Ok(StreamableHttpPostResponse::Accepted),
+            status => Err(StreamableHttpError::UnexpectedServerResponse(
+                format!("MCP reply POST expected 202 or 204, got HTTP {status}").into(),
+            )),
+        }
+    }
+
+    async fn delete_session(
+        &self,
+        uri: Arc<str>,
+        session_id: Arc<str>,
+        auth: Option<String>,
+        headers: HashMap<reqwest::header::HeaderName, reqwest::header::HeaderValue>,
+    ) -> Result<(), StreamableHttpError<Self::Error>> {
+        self.0.delete_session(uri, session_id, auth, headers).await
+    }
+
+    async fn get_stream(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth: Option<String>,
+        headers: HashMap<reqwest::header::HeaderName, reqwest::header::HeaderValue>,
+    ) -> Result<
+        futures_util::stream::BoxStream<'static, Result<sse_stream::Sse, SseError>>,
+        StreamableHttpError<Self::Error>,
+    > {
+        self.0.get_stream(uri, session_id, last_event_id, auth, headers).await
+    }
+
+    async fn get_stream_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth: Option<String>,
+        headers: HashMap<reqwest::header::HeaderName, reqwest::header::HeaderValue>,
+        max_size: usize,
+    ) -> Result<
+        futures_util::stream::BoxStream<'static, Result<sse_stream::Sse, SseError>>,
+        StreamableHttpError<Self::Error>,
+    > {
+        self.0.get_stream_with_max_sse_event_size(uri, session_id, last_event_id, auth, headers, max_size).await
+    }
+}
 
 use super::conn_handler::{Handler, Service, mcp_log};
 use crate::platform::{self, ProcessBackend};
@@ -277,14 +385,14 @@ pub(super) async fn connect_http(spec: &Spec, handler: Handler, deadline: Instan
             if !m.initialize_from_store().await.map_err(|e| e.to_string())? {
                 return Err(format!("not logged in to this MCP server — run `/mcp login {}`", spec.name));
             }
-            let transport = StreamableHttpClientTransport::with_client(AuthClient::new(http, m), cfg);
+            let transport = StreamableHttpClientTransport::with_client(AuthClient::new(ReplyGuard(http), m), cfg);
             let tracked = super::conn_handler::ProgressTrackingTransport::new(
                 rmcp::transport::IntoTransport::into_transport(transport),
                 handler.progress_tracker.clone(),
             );
             handler.clone().serve(tracked).await.map_err(|e| e.to_string())
         } else {
-            let transport = StreamableHttpClientTransport::with_client(http, cfg);
+            let transport = StreamableHttpClientTransport::with_client(ReplyGuard(http), cfg);
             let tracked = super::conn_handler::ProgressTrackingTransport::new(
                 rmcp::transport::IntoTransport::into_transport(transport),
                 handler.progress_tracker.clone(),

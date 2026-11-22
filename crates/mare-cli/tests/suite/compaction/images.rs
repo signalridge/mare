@@ -3,6 +3,79 @@
 use super::*;
 
 #[tokio::test]
+async fn image_wire_budget_counts_repeated_images_before_first_provider_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({"plugins":{"agent":{"max_image_wire_bytes":12},"compact":{"auto":false}}});
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text":"done" }])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, r#"
+            local data = mare.crypto.base64_encode('PNG-REF')
+            A:set_messages({{role='user', content={{type='image',mime='image/png',data=data},{type='image',mime='image/png',data=data}}}})
+            C.cordis:on('request/build', function(req, next)
+                req.messages[#req.messages + 1] = {role='assistant', content={{type='image',mime='image/png',data=data}}}
+                return next()
+            end)
+            REQUESTS, WIRED = 0, ''
+            local p = L:provider('faux')
+            local stream = p.stream
+            p.stream = function(req, sink)
+                REQUESTS = REQUESTS + 1
+                WIRED = mare.json.encode(req.messages)
+                return stream(req, sink)
+            end
+        "#).await;
+        let result = h.prompt("continue", json!({})).await.unwrap();
+        assert_eq!(result["text"], "done", "{result}");
+        let (requests, wire): (i64, String) = eval(&h, "return REQUESTS, WIRED").await;
+        assert_eq!(requests, 1, "preflight must occur before the first provider request");
+        let messages: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        assert!(messages[0]["content"].as_array().unwrap().iter().all(|block| block["type"] == "text"), "{wire}");
+        let assistant = messages.as_array().unwrap().iter().find(|message| message["role"] == "assistant").unwrap();
+        assert_eq!(assistant["content"][0]["data"], "UE5HLVJFRg==", "assistant content must not be offloaded: {wire}");
+        assert!(wire.contains("[Attachment:"), "{wire}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn image_wire_budget_rechecks_fallback_after_request_hook_duplicates_image() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({"model":"faux/echo", "fallback_models":["imgfallback/one"], "plugins":{
+            "agent":{"max_image_wire_bytes":12}, "compact":{"auto":false}, "llm":{"retries":0,"overloaded_retries":0}
+        }});
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, r#"
+            local data = mare.crypto.base64_encode('PNG-REF')
+            A:set_messages({{role='user', content={{type='image',mime='image/png',data=data}}}})
+            PRIMARY_WIRED, FALLBACK_WIRED = '', ''
+            local p = L:provider('faux')
+            p.stream = function(req) PRIMARY_WIRED = mare.json.encode(req.messages); error({message='quota',kind='quota',retryable=false}) end
+            L:register_provider({provider='imgfallback', is_configured=function() return true end,
+                models={{model_id='one',context_window=100000,max_output=4096}},
+                stream=function(req, sink)
+                    FALLBACK_WIRED = mare.json.encode(req.messages)
+                    return {role='assistant',stop_reason='stop',content={{type='text',text='fallback done'}}}
+                end})
+            C.cordis:on('request/build', function(req, next)
+                if req.model.provider == 'imgfallback' then req.messages[#req.messages + 1] = table.copy(req.messages[1]) end
+                return next()
+            end)
+        "#).await;
+        let result = h.prompt("continue", json!({})).await.unwrap();
+        assert_eq!(result["text"], "fallback done", "{result}");
+        let (primary, fallback): (String, String) = eval(&h, "return PRIMARY_WIRED, FALLBACK_WIRED").await;
+        assert!(primary.contains("UE5HLVJFRg=="), "the exact limit must not offload: {primary}");
+        assert!(!fallback.contains("UE5HLVJFRg==") && fallback.contains("[Attachment:"), "{fallback}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
 async fn optional_image_offload_preserves_the_provider_error_and_diagnoses_invalid_values() {
     local(async {
         for invalid in [false, true] {

@@ -161,7 +161,86 @@ return function(D)
 			end
 			return false
 		end
+		-- Count each occurrence in the prepared message tree. Image data is already base64;
+		-- derive its binary length and round back up to the encoded wire size.
+		local function image_bytes(value, stack)
+			if type(value) ~= "table" or stack[value] then
+				return 0
+			end
+			stack[value] = true
+			local total = 0
+			if value.type == "image" and type(value.data) == "string" then
+				local padding = value.data:match("(=*)$") or ""
+				local bytes = math.max(0, math.floor(#value.data * 3 / 4) - #padding)
+				total = math.max(#value.data, 4 * math.ceil(bytes / 3))
+			else
+				for _, child in pairs(value) do
+					total = total + image_bytes(child, stack)
+				end
+			end
+			stack[value] = nil
+			return total
+		end
+		local function replace_images(value, replacements, stack)
+			if type(value) ~= "table" or stack[value] or value.role == "assistant" then
+				return
+			end
+			stack[value] = true
+			for key, child in pairs(value) do
+				if
+					type(child) == "table"
+					and child.type == "image"
+					and type(child.data) == "string"
+					and replacements[child.data]
+				then
+					value[key] = lib.copy_deep(replacements[child.data])
+				else
+					replace_images(child, replacements, stack)
+				end
+			end
+			stack[value] = nil
+		end
+		local function preflight_images(prepared)
+			local limit = tonumber(prepared.model.max_image_wire_bytes) or cfg.max_image_wire_bytes or 20 * 1024 * 1024
+			local compact = D.follow.compact()
+			if
+				limit <= 0
+				or image_bytes(prepared.messages, {}) <= limit
+				or not compact
+				or not lib.callable(compact.offload_images)
+			then
+				return nil
+			end
+			local before = lib.copy_deep(A.messages)
+			local n, err = compact:offload_images({ keep = 0 })
+			if not n or n <= 0 then
+				ctx.bus:emit("notice", {
+					level = "warning",
+					text = "Image preflight could not offload images: " .. tostring(err or "nothing to offload"),
+				})
+				return nil
+			end
+			local replacements = {}
+			for i, old in ipairs(before) do
+				local new = A.messages[i]
+				for j, block in ipairs(old.content or {}) do
+					local replacement = new and new.content and new.content[j]
+					if
+						type(block) == "table"
+						and block.type == "image"
+						and type(block.data) == "string"
+						and type(replacement) == "table"
+						and replacement.type == "text"
+					then
+						replacements[block.data] = replacement
+					end
+				end
+			end
+			replace_images(prepared.messages, replacements, {})
+			return replacements
+		end
 		prepare(req, baseline_history)
+		preflight_images(req)
 		if A.halt then
 			S.run_error = A.halt
 			return nil, nil
@@ -214,6 +293,10 @@ return function(D)
 					request_base.messages =
 						lib.replace_history(request_base.messages, start, #fallback_history, A.messages)
 				end
+			end
+			local replacements = preflight_images(fallback_req)
+			if replacements then
+				replace_images(request_base.messages, replacements, {})
 			end
 			if A.halt then
 				error(A.halt, 0)

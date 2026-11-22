@@ -16,18 +16,6 @@ reason = "Protocol schema and wire types pending module split"
 ledger = "D1-rest"
 
 [[file]]
-path = "crates/mare-cli/src/rpc/dispatch.rs"
-lines = 1543
-reason = "RPC method dispatch table pending split by domain"
-ledger = "D1-rest"
-
-[[file]]
-path = "crates/mare-cli/src/rpc/serve.rs"
-lines = 1258
-reason = "RPC server loop and connection lifecycle pending module split"
-ledger = "D1-rest"
-
-[[file]]
 path = "crates/mare-plugin/preset/types/mare/ui.lua"
 lines = 803
 reason = "LuaLS UI type definitions slightly over 800 lines pending split"

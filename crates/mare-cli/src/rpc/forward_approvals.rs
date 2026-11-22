@@ -79,6 +79,8 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, c
                 let (Some(conn), Some(host)) = (weak.upgrade(), wh.upgrade()) else {
                     return unavailable("RPC host disconnected");
                 };
+                let identity = host.kernel.event_log().session_identity();
+                let sid = identity.0.clone().filter(|s| !s.is_empty()).unwrap_or(sid);
                 // a decision that took its voters before the host withdrew the capability (as
                 // mcp.rs checks its own at call time)
                 if !conn.is_answerer_on(&host) || !conn.caps.borrow().approvals {
@@ -192,6 +194,9 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, c
                 if !flushed || cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
                     return unavailable("RPC host: no answer to approval.request");
                 }
+                if host.kernel.event_log().session_identity() != identity {
+                    return unavailable("session changed before approval.request");
+                }
                 if conn.closed.get()
                     || conn.cap_revision.get() != cap_rev
                     || !conn.is_answerer_on(&host)
@@ -214,6 +219,9 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, c
                 } else {
                     request.await
                 };
+                if host.kernel.event_log().session_identity() != identity {
+                    return unavailable("session changed during approval.request");
+                }
                 if conn.closed.get()
                     || conn.cap_revision.get() != cap_rev
                     || !conn.is_answerer_on(&host)

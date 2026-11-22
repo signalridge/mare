@@ -201,6 +201,8 @@ impl App {
 
     pub(in crate::app) fn sync_editor_state(&mut self) {
         let snap = self.editor.snapshot();
+        let shell_level = self.ed().shell_level();
+        self.completion.set_shell_level(shell_level);
         let snapshot_differs = {
             let cur = self.ui.editor_snapshot.read().unwrap();
             cur.text != snap.text

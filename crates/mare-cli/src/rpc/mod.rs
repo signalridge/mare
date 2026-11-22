@@ -10,16 +10,6 @@
 //!   and is disposed when the connection closes;
 //! * stdout carries protocol messages only — logs go to the log file.
 //!
-//! The same server also runs over a local socket for peer sessions (SPEC §5.11, see `peer.rs`):
-//! [`serve`] takes any reader/writer pair. A socket connection is secondary — it never takes over
-//! the session's UI (`ui.*` forwarding stays with the primary frontend) and `shutdown` only ends
-//! that connection, not the session.
-//!
-//! Layout: the connection (`Conn`) and the helpers every handler shares live here; `access`
-//! (which methods a connection may call), `dispatch` (host → mare requests), `options`,
-//! `inbound` (peer messages), `host_tools` (host tools), `forward_approvals`, `tree_hooks` (remote
-//! event policy/projection rules), `forward_ui`, and `serve` (the connection loop) hold the rest.
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -158,7 +148,7 @@ impl Principal {
 
 /// Idempotency receipt `(request_fingerprint, session_id, response_snapshot)` for `session.create` / `session.fork`.
 pub(super) type SessionOpReceipt = (J, String, J);
-pub(super) type SessionOpReceiptMap = RefCell<HashMap<(String, String), SessionOpReceipt>>;
+pub(super) type SessionOpReceiptMap = RefCell<lru::LruCache<(String, String), SessionOpReceipt>>;
 
 /// Runtime LLM defaults applied only when spawning brand-new sessions via `session.create`
 /// without polluting CLI-layer `base_opts.config` (`options.set` must remain overridable).
@@ -208,7 +198,7 @@ impl RpcRuntime {
             fallback_host: RefCell::new(Some(anchor_host)),
             default_session_id: RefCell::new(default_session_id),
             connections: RefCell::new(HashMap::new()),
-            session_op_receipts: RefCell::new(HashMap::new()),
+            session_op_receipts: RefCell::new(lru::LruCache::new(std::num::NonZeroUsize::new(256).unwrap())),
             event_wake,
             shutdown_on_drop,
             attached_host: None,
@@ -278,7 +268,7 @@ impl RpcRuntime {
             fallback_host: RefCell::new(Some(host.clone())),
             default_session_id: RefCell::new(sid),
             connections: RefCell::new(HashMap::new()),
-            session_op_receipts: RefCell::new(HashMap::new()),
+            session_op_receipts: RefCell::new(lru::LruCache::new(std::num::NonZeroUsize::new(256).unwrap())),
             event_wake,
             shutdown_on_drop: false,
             attached_host: Some(host.clone()),
@@ -977,6 +967,7 @@ impl Conn {
             }
         }
         if matched_host {
+            self.cancel_answerer_pending_for_session(old_sid, "session changed");
             {
                 let mut explicit = self.explicit_sessions.borrow_mut();
                 if explicit.remove(old_sid) {
@@ -1001,6 +992,14 @@ impl Conn {
                     keymaps.insert(new_sid.to_owned(), regs);
                 }
             }
+            for rec in self.global_registrations.borrow_mut().by_id.values_mut() {
+                if matches!(&rec.scope, ResolvedRegistrationScope::Session(sid) if sid == old_sid) {
+                    rec.scope = ResolvedRegistrationScope::Session(new_sid.to_owned());
+                }
+                if rec.active_session_instances.remove(old_sid) {
+                    rec.active_session_instances.insert(new_sid.to_owned());
+                }
+            }
             self.sub_wake.notify_one();
         }
     }
@@ -1008,12 +1007,18 @@ impl Conn {
     pub(super) fn acquire_answerer(self: &Rc<Self>, host: &Arc<Host>, session_id: &str) {
         let sid_for_revoke = session_id.to_owned();
         let weak = Rc::downgrade(self);
+        let weak_host = Arc::downgrade(host);
         host.answerer.acquire(
             host.lua(),
             self.id,
             Box::new(move |reason| {
                 if let Some(c) = weak.upgrade() {
-                    c.cancel_answerer_pending_for_session(&sid_for_revoke, reason);
+                    let sid = weak_host
+                        .upgrade()
+                        .and_then(|h| h.kernel.event_log().session_identity().0)
+                        .filter(|sid| !sid.is_empty())
+                        .unwrap_or_else(|| sid_for_revoke.clone());
+                    c.cancel_answerer_pending_for_session(&sid, reason);
                 }
             }),
         );

@@ -481,6 +481,8 @@ function ui.transcript_close(title) end
 ---@field line_index integer
 ---@field text string
 ---@field force boolean
+---@field shell_level integer
+---@field shell_mode boolean
 
 ---@class mare.CompletionSource
 ---@field name string
@@ -845,7 +847,7 @@ mare.image = {}
 function mare.image.load(path, opts) end
 ---@async
 ---@param opts? {max_dim?: integer}
----@return mare.ImageBlock|nil
+---@return mare.ImageBlock|nil, string|nil err
 function mare.image.clipboard(opts) end
 ---@param path string
 ---@return boolean

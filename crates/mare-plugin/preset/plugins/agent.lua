@@ -41,6 +41,11 @@ return {
 			default = 3,
 			desc = "Consecutive context overflow, compact, retry rounds (Kimi).",
 		},
+		max_image_wire_bytes = {
+			type = "integer",
+			default = 20 * 1024 * 1024,
+			desc = "Maximum estimated inline image bytes before offloading older images.",
+		},
 		-- a request interrupted by a crash is retried on resume (SPEC §3.6 part four, pi durable):
 		-- attempts shared with network retries, backoff from 2 s doubling to 60 s
 		request_retries = {

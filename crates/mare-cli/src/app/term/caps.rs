@@ -167,6 +167,29 @@ pub(in crate::app) fn read_probe() -> ProbeReply {
 
 #[cfg(unix)]
 fn read_probe_from_fd(fd: libc::c_int) -> ProbeReply {
+    read_probe_with(
+        |left| {
+            let ready = unsafe {
+                let mut set: libc::fd_set = std::mem::zeroed();
+                libc::FD_ZERO(&mut set);
+                libc::FD_SET(fd, &mut set);
+                let mut tv = libc::timeval { tv_sec: 0, tv_usec: left.as_micros().min(999_999) as _ };
+                libc::select(fd + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), &mut tv)
+            };
+            if ready < 0 { Err(std::io::Error::last_os_error()) } else { Ok(ready > 0) }
+        },
+        |chunk| {
+            let n = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len()) };
+            if n < 0 { Err(std::io::Error::last_os_error()) } else { Ok(n as usize) }
+        },
+    )
+}
+
+#[cfg(unix)]
+fn read_probe_with(
+    mut select: impl FnMut(Duration) -> std::io::Result<bool>,
+    mut read: impl FnMut(&mut [u8]) -> std::io::Result<usize>,
+) -> ProbeReply {
     let deadline = Instant::now() + PROBE_TIMEOUT;
     let mut buf: Vec<u8> = Vec::with_capacity(128);
     loop {
@@ -174,24 +197,21 @@ fn read_probe_from_fd(fd: libc::c_int) -> ProbeReply {
         if left.is_zero() {
             break;
         }
-        // SAFETY: plain select(2) on the input fd with a stack fd_set and timeval
-        let ready = unsafe {
-            let mut set: libc::fd_set = std::mem::zeroed();
-            libc::FD_ZERO(&mut set);
-            libc::FD_SET(fd, &mut set);
-            let mut tv = libc::timeval { tv_sec: 0, tv_usec: left.as_micros().min(999_999) as _ };
-            libc::select(fd + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), &mut tv)
-        };
-        if ready <= 0 {
-            break;
+        match select(left) {
+            Ok(true) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            _ => break,
         }
         let mut chunk = [0u8; 512];
-        // SAFETY: reading into a stack buffer of the given length
-        let n = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len()) };
-        if n <= 0 {
+        let n = match read(&mut chunk) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        if n == 0 {
             break;
         }
-        buf.extend_from_slice(&chunk[..n as usize]);
+        buf.extend_from_slice(&chunk[..n]);
         // the DA1 reply (`ESC [ ? … c`) comes last: stop as soon as it arrived
         if mare_tui::term_input::probe_complete(&buf) {
             break;
@@ -270,6 +290,32 @@ mod tests {
         let (rgb, probe, typed) = read_probe_from_fd(reader.as_raw_fd());
         assert_eq!(rgb, Some([28, 28, 28]));
         assert_eq!(probe.cursor_row, Some(12));
+        assert_eq!(probe.da1, vec![62, 22]);
+        assert_eq!(typed, b"hi");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_retries_interrupted_select_and_read_preserving_partial_reply() {
+        let mut selects = 0;
+        let mut reads = 0;
+        let (rgb, probe, typed) = read_probe_with(
+            |_| {
+                selects += 1;
+                if selects == 2 { Err(std::io::ErrorKind::Interrupted.into()) } else { Ok(true) }
+            },
+            |buf| {
+                reads += 1;
+                let part: &[u8] = match reads {
+                    1 => b"h\x1b]11;rgb:1c1c/",
+                    2 => return Err(std::io::ErrorKind::Interrupted.into()),
+                    _ => b"1c1c/1c1c\x1b\\i\x1b[12;1R\x1b[?62;22c",
+                };
+                buf[..part.len()].copy_from_slice(part);
+                Ok(part.len())
+            },
+        );
+        assert_eq!(rgb, Some([28, 28, 28]));
         assert_eq!(probe.da1, vec![62, 22]);
         assert_eq!(typed, b"hi");
     }

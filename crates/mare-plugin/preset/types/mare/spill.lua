@@ -3,7 +3,7 @@
 --- All operations are async and throw on failure. Text and bounded raw bytes; files are private/exclusive.
 --- Save/remove bypass writable roots only for this storage, never deny_read; read honors restrict_read.
 --- Reject external paths, symlinks and hardlinks. Resume/unload retain files; remove invalidates the handle.
----@alias mare.SpillSource {kind: "tool", tool_name: string, call_id: string, label?: string}|{kind: "session-reference"|"session_reference", session_id: string, label: string}
+---@alias mare.SpillSource {kind: "tool", tool_name: string, call_id: string, label?: string}|{kind: "session-reference", session_id: string, label: string}
 ---@alias mare.SpillSaveOpts {suggested_name?: string, source?: mare.SpillSource}
 ---@alias mare.SpillRef {handle: string, size: integer, path: string, retrieval_hint: string, source?: mare.SpillSource}
 
