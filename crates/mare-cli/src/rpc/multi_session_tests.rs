@@ -861,7 +861,10 @@ async fn p0_remote_admin_scope_all_denied_when_any_target_host_forbids_it() {
                 "method": "tools.register",
                 "params": {
                     "scope": "all",
-                    "tools": [{ "name": "remote_tool", "description": "d", "parameters": { "type": "object", "properties": {} } }]
+                    "name": "remote_tool",
+                    "description": "d",
+                    "parameters": { "type": "object", "properties": {} },
+                    "callbacks": ["execute"]
                 }
             }),
         )
