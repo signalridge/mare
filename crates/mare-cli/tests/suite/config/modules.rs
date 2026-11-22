@@ -3,6 +3,29 @@
 use super::*;
 
 #[tokio::test]
+async fn project_optional_mare_paths_ignore_a_regular_file() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join(".mcp.json"), "{}").unwrap();
+        std::fs::write(env.cwd.join(".mare"), "protected file").unwrap();
+        let h = env.host().user_config(true).no_session().build().await;
+        let (project, mcp): (Option<String>, Option<String>) = eval(
+            &h,
+            r#"
+            local lib = require('mare_lib')
+            return lib.project_file('.mare/mcp.json'), lib.project_file('.mcp.json')
+        "#,
+        )
+        .await;
+        assert!(project.is_none(), "a non-directory .mare cannot contain optional project files");
+        assert!(mcp.is_some(), "other project files remain discoverable");
+        assert_eq!(std::fs::read_to_string(env.cwd.join(".mare")).unwrap(), "protected file");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn config_modules_are_layer_scoped_reloaded_and_consistent_in_short_vm() {
     local(async {
         let env = TestEnv::new().await;

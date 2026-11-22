@@ -75,6 +75,16 @@ fn protected_paths_participate_in_capability_matching() {
     }
 }
 
+#[test]
+fn regular_mare_file_at_mcp_project_root_remains_protected() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(".mcp.json"), "{}").unwrap();
+    let protected = dir.path().join(".mare");
+    std::fs::write(&protected, "do not write").unwrap();
+    let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &mlua::Value::Boolean(true)).unwrap();
+    assert!(policy.project_protected.contains(&protected), "{policy:?}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn bubblewrap_masks_missing_mare_and_rejects_symlinked_metadata() {

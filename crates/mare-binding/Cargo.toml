@@ -28,6 +28,7 @@ mlua.workspace = true
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 futures-util.workspace = true
+sse-stream = "0.2.6"
 reqwest.workspace = true
 # MCP client: the official Rust SDK (SPEC §2; Codex pins it too) — client features only
 rmcp = { workspace = true, features = [

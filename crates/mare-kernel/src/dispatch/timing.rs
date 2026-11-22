@@ -90,8 +90,9 @@ mod timing_tests {
     /// SPEC §6.7: the slow-callback budget counts the time a callback runs, not the time it waits.
     #[tokio::test]
     async fn timed_counts_polls_not_awaits() {
-        let (_, waited) = timed(tokio::time::sleep(std::time::Duration::from_millis(30))).await;
-        assert!(waited < SLOW_CALLBACK, "an await is not busy time: {waited:?}");
+        // A wide separation tolerates a descheduled poll while still rejecting wall-clock timing.
+        let (_, waited) = timed(tokio::time::sleep(std::time::Duration::from_secs(1))).await;
+        assert!(waited < std::time::Duration::from_millis(750), "an await is not busy time: {waited:?}");
         let (_, spun) = timed(async {
             let t0 = std::time::Instant::now();
             while t0.elapsed() < std::time::Duration::from_millis(5) {}

@@ -31,9 +31,17 @@ pub(in crate::app) struct Completion {
 pub(in crate::app) struct CompletionState {
     pub(in crate::app) popup: Option<Completion>,
     seq: u64,
+    shell_level: u8,
 }
 
 impl CompletionState {
+    pub(in crate::app) fn set_shell_level(&mut self, shell_level: u8) {
+        if self.shell_level != shell_level {
+            self.shell_level = shell_level;
+            self.invalidate();
+        }
+    }
+
     /// The sequence number of a new request (results of earlier ones no longer apply).
     fn next_seq(&mut self) -> u64 {
         self.seq += 1;
@@ -61,8 +69,9 @@ impl CompletionState {
 
 impl App {
     pub(in crate::app) fn request_completion(&mut self, force: bool) {
-        let (start, token, row, raw_text) = {
+        let (start, token, row, raw_text, shell_level) = {
             let ed = self.ed();
+            let shell_level = ed.shell_level();
             let Some((start, token)) = ed.current_token() else {
                 drop(ed);
                 self.completion.invalidate();
@@ -71,8 +80,11 @@ impl App {
             let (row, _) = ed.cursor();
             // in shell mode the line starts after the `!` marks: a `/path` there is no command
             let start = if row == 0 { start + ed.shell_level() as usize } else { start };
-            (start, token, row, ed.raw_text())
+            (start, token, row, ed.raw_text(), shell_level)
         };
+        if shell_level > 0 && !force {
+            self.completion.invalidate();
+        }
         let has_match = self.ui.completion_sources.read().unwrap().iter().any(|src| source_matches(src, &token, force));
         if !has_match {
             self.completion.invalidate();
@@ -88,6 +100,8 @@ impl App {
             "line_index": row,
             "text": raw_text,
             "force": force,
+            "shell_level": shell_level,
+            "shell_mode": shell_level > 0,
         });
         tokio::task::spawn_local(async move {
             let lua = h.lua();

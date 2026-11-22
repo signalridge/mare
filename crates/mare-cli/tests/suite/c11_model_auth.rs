@@ -455,6 +455,23 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
             assert(status().logged_in == true)
             P:logout("fakeauth")
 
+            -- A pasted key must be masked and identify the provider; prefixes alone can be ambiguous.
+            local hints, secret = {}, false
+            P:login("fakeauth", { method = "api_key", say = function(t) hints[#hints + 1] = t end,
+                ask = function(title, opts) secret = opts.secret == true; return fake_secret end })
+            local hint = table.concat(hints, " ")
+            assert(secret and hint:find("fakeauth", 1, true) and hint:find("prefix", 1, true), hint)
+            assert(not hint:find(fake_secret, 1, true), "key leaked in login hint")
+            P:logout("fakeauth")
+            local isolated = {auth_set=function() error("injected storage error " .. fake_secret, 0) end,
+                invalidate_api_key=function() end}
+            require('llm.login')({ctx={on=function() end}, providers={}, llm=isolated,
+                auth_store={read_auth=function() end}, api_keys={key_cache={}, known_envs={}},
+                credentials={auth_keys=function() end}, all_providers=function() return {} end})
+            local stored, store_err = pcall(isolated.login_api_key, isolated, nil, "fakeauth", "Fake API key", { key = fake_secret })
+            assert(not stored and tostring(store_err):find("injected storage error", 1, true), "fixture must reach storage")
+            assert(not tostring(store_err):find(fake_secret, 1, true), "key leaked in login error")
+
             -- Lua contract proxy check: usage & rate_limits reflect session-owned usage state.
             C.cordis:get("bus"):emit("llm/rate-limits", {
                 provider = "fakeauth",

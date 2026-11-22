@@ -438,6 +438,62 @@ async fn c9_6a_and_6b_keymap_and_editor_sync_lifecycle() {
 }
 
 #[tokio::test]
+async fn in_place_new_takeover_cancels_pending_input() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, mut cr1, mut cw1, task1, old_sid) = setup_c9_rpc(true).await;
+            let rt = rpc.manager.session(&old_sid).unwrap();
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":10,"method":"ui.attach","params":{"session_id":old_sid,"responder":true}})).await;
+            assert!(read_reply(&mut cr1, 10).await.get("error").is_none());
+            let host = rt.host.clone();
+            let old_input = tokio::task::spawn_local(async move {
+                host.lua().load(r#"return mare.ui.input({ title = "Old session" })"#).eval_async::<mlua::Value>().await
+            });
+            loop {
+                let msg = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1)).await.unwrap();
+                if msg["method"] == "ui.input" {
+                    assert_eq!(msg["params"]["session_id"], old_sid);
+                    break;
+                }
+            }
+            let service = rt.host.service_table("session").unwrap();
+            rt.host.lua().globals().set("TRANSITION_SVC", service).unwrap();
+            let result = rt.host.lua().load(r#"
+                local info = TRANSITION_SVC:info()
+                return TRANSITION_SVC:transition({ mode = "new" }, { session_id = info.id, generation = info.generation })
+            "#).call_async::<mlua::Table>(()).await.unwrap();
+            assert_eq!(result.get::<String>("status").unwrap(), "applied");
+            let new_sid = rpc.manager.active_ids().into_iter().find(|id| id != &old_sid).unwrap();
+            let host = rt.host.clone();
+            let input = tokio::task::spawn_local(async move {
+                host.lua().load(r#"return mare.ui.input({ title = "New session" })"#).eval_async::<mlua::Value>().await
+            });
+            loop {
+                let msg = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1)).await.unwrap();
+                if msg["method"] == "ui.input" {
+                    assert_eq!(msg["params"]["session_id"], new_sid);
+                    break;
+                }
+            }
+            let (client2, server2) = tokio::io::duplex(131072);
+            let (sr2, sw2) = tokio::io::split(server2);
+            let task2 = tokio::task::spawn_local(serve_manager(rpc.clone(), sr2, sw2, true, None, std::future::pending()));
+            let (cr2, mut cw2) = tokio::io::split(client2);
+            let mut cr2 = BufReader::new(cr2);
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}})).await;
+            assert!(read_reply(&mut cr2, 1).await.get("error").is_none());
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":new_sid,"responder":true}})).await;
+            assert!(read_reply(&mut cr2, 2).await.get("error").is_none());
+            let _ = tokio::time::timeout(Duration::from_secs(2), input).await.expect("old input must be cancelled").unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(2), old_input).await.expect("pre-transition input must not be orphaned").unwrap();
+            drop((cw1, cr1, cw2, cr2));
+            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        }).await;
+}
+
+#[tokio::test]
 async fn tdd_on_revoke_and_ui_detach_isolated_by_session_id() {
     tokio::task::LocalSet::new()
         .run_until(async {

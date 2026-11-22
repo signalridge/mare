@@ -2,7 +2,31 @@
 
 use crate::app::*;
 
+enum ClipboardPaste {
+    Image(mare_binding::image::Encoded),
+    Text(String),
+}
+
+fn choose_clipboard_paste(
+    image: impl FnOnce() -> anyhow::Result<Option<mare_binding::image::Encoded>>,
+    text: impl FnOnce() -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<Option<ClipboardPaste>> {
+    match image()? {
+        Some(image) => Ok(Some(ClipboardPaste::Image(image))),
+        None => Ok(text()?.map(ClipboardPaste::Text)),
+    }
+}
+
 impl App {
+    pub(super) fn paste_clipboard(&mut self) -> bool {
+        match choose_clipboard_paste(|| mare_binding::image::from_clipboard(2000), mare_binding::clipboard::read_text) {
+            Ok(Some(ClipboardPaste::Image(img))) => self.attach(img),
+            Ok(Some(ClipboardPaste::Text(text))) => self.handle_paste(&text),
+            Ok(None) => return false,
+            Err(e) => self.notices.push((format!("clipboard: {e}"), "warning".into(), Instant::now())),
+        }
+        true
+    }
     /// Images live in the input as an atomic `[Image #N]` marker; deleting the marker drops the
     /// attachment (SPEC §6.8). The marker stays in the text so the model can refer to it.
     fn fresh_image_marker(&mut self, reserved: &str) -> String {
@@ -133,7 +157,7 @@ impl App {
             None => {
                 // Cmd+V of a copied image: many terminals deliver an *empty* bracketed paste —
                 // fall back to reading the system clipboard for an image (SPEC §6.8)
-                if text.trim().is_empty() {
+                if text.is_empty() {
                     if let Ok(Some(img)) = mare_binding::image::from_clipboard(2000) {
                         self.attach(img);
                     }
@@ -173,5 +197,17 @@ impl App {
                 self.sync_editor_state();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::*;
+
+    #[test]
+    fn missing_image_falls_back_to_text_and_errors_remain_errors() {
+        let result = choose_clipboard_paste(|| Ok(None), || Ok(Some("pasted text".into()))).unwrap();
+        assert!(matches!(result, Some(ClipboardPaste::Text(ref text)) if text == "pasted text"));
+        assert!(choose_clipboard_paste(|| Err(anyhow::anyhow!("clipboard failure")), || Ok(None)).is_err());
     }
 }

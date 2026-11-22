@@ -167,7 +167,7 @@ fn map_selector_err(may_list: bool, e: anyhow::Error) -> proto::RpcError {
     }
 }
 
-fn lookup_session_op_receipt(
+pub(super) fn lookup_session_op_receipt(
     conn: &Conn,
     op: &str,
     req_id: Option<&str>,
@@ -176,7 +176,7 @@ fn lookup_session_op_receipt(
     let Some(rid) = req_id else {
         return Ok(None);
     };
-    let receipt = conn.rpc.session_op_receipts.borrow().get(&(op.to_owned(), rid.to_owned())).cloned();
+    let receipt = conn.rpc.session_op_receipts.borrow_mut().get(&(op.to_owned(), rid.to_owned())).cloned();
     let Some((prev_fp, prev_sid, prev_snap)) = receipt else {
         return Ok(None);
     };
@@ -186,9 +186,9 @@ fn lookup_session_op_receipt(
     Ok(Some((prev_sid, prev_snap)))
 }
 
-fn store_session_op_receipt(conn: &Conn, op: &str, req_id: Option<String>, fp: J, sid: &str, snap: &J) {
+pub(super) fn store_session_op_receipt(conn: &Conn, op: &str, req_id: Option<String>, fp: J, sid: &str, snap: &J) {
     if let Some(rid) = req_id {
-        conn.rpc.session_op_receipts.borrow_mut().insert((op.to_owned(), rid), (fp, sid.to_owned(), snap.clone()));
+        conn.rpc.session_op_receipts.borrow_mut().put((op.to_owned(), rid), (fp, sid.to_owned(), snap.clone()));
     }
 }
 

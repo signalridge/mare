@@ -600,6 +600,7 @@ async fn rich_spill_metadata_and_retrieval_hint_preserve_owner_isolation() {
             assert(not pcall(spill.read_owned, spill, "sess-0", b.spill_id))
             assert(not pcall(spill.save_owned, spill, "sess-a", "x", { unknown_opt = true }))
             assert(not pcall(spill.save_owned, spill, "sess-a", "x", { source = { kind = "invalid" } }))
+            assert(not pcall(spill.save_owned, spill, "sess-a", "x", { source = { kind = "session_reference", session_id = "sess-0", label = "transcript" } }))
             assert(not pcall(spill.save_owned, spill, "sess-a", "x", { source = { kind = "tool", tool_name = "p" } }))
             spill:delete_owned("sess-a", a.spill_id)
             spill:delete_owned("sess-a", b.spill_id)

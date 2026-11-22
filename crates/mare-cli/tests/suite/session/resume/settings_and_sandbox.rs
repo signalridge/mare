@@ -1,6 +1,46 @@
 use super::*;
 
 #[tokio::test]
+async fn readonly_resume_restores_permission_preset_and_keeps_tools_usable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(env.cwd.join("a.txt"), "read-only restore marker").unwrap();
+        let path = env.write_session("readonly-permission.jsonl", &[
+            msg("m1", None, "user", "HISTORY"),
+            json!({"type":"custom", "kind":"permission/preset", "provenance":"session-host", "data":{"preset":"read-only", "source":"user"}}),
+        ]);
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&dunce::canonicalize(elsewhere.path()).unwrap()).unwrap(), 1);
+        std::fs::write(&path, &body).unwrap();
+        let mut builder = env.host().faux(json!([
+            {"tool_calls":[{"name":"read", "arguments":{"path":"a.txt"}}]},
+            {"text":"tool round finished"}
+        ])).args(json!({"trust":"trusted"})).config(json!({"permission":"full-access", "plugins":{"permissions":{"enabled":true}}}));
+        builder.opts.project_trusted = true;
+        let h = builder.build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (readonly, level, preset): (bool, String, String) = eval(&h, r#"
+            mare.ui.select = function() return 3 end
+            S:load({path=TARGET})
+            return S:info().readonly == true, mare.proc.sandbox.current().level, C.cordis:get('permissions'):preset()
+        "#).await;
+        assert!(readonly);
+        assert_eq!((level.as_str(), preset.as_str()), ("read-only", "read-only"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body, "restore must not write the read-only session");
+        let result = h.prompt("read the file", json!({})).await.unwrap();
+        assert_eq!(result["text"], "tool round finished", "{result}");
+        let messages: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
+        assert!(messages.contains("read-only restore marker"), "read tool result must reach the conversation: {messages}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
 async fn missing_sandbox_root_does_not_block_resume() {
     local(async {
         let env = TestEnv::new().await;

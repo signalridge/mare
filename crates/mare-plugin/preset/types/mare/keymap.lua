@@ -45,11 +45,6 @@ function mare.keymap.hint(action, context) end
 --- Registered core and Lua actions (`core = true` for core actions).
 ---@return {name: string, desc?: string, contexts?: string[], core: boolean, essential?: boolean}[]
 function mare.keymap.actions() end
---- Deprecated alias for `mare.keymap.hint(action, context or "editor")`.
----@param action string
----@param context? mare.KeyContext
----@return string[]
-function mare.keymap.keys_for(action, context) end
 --- A named Lua action, bound by name: `mare.keymap.set("editor", "<M-c>", "copy.last")`.
 --- Built-in ones: "copy.last" (copy), "agents" (/agents; bound to ← with `when = "editor_empty"`),
 --- "agents.back" / "agents.prev" / "agents.next" (Esc, Alt+←/→ in a sub-agent's view; they

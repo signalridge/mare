@@ -1,6 +1,6 @@
 //! `mare.image`: load / clipboard images, downscale and encode for model input.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 use base64::Engine;
@@ -75,13 +75,27 @@ pub fn load_bytes(bytes: &[u8], max_dim: u32) -> anyhow::Result<Encoded> {
 }
 
 pub fn load_path(p: &Path, max_dim: u32) -> anyhow::Result<Encoded> {
-    encode(image::open(p)?, max_dim)
+    let file = crate::fs::open_no_follow(p, None)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_INPUT_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    load_bytes(&bytes, max_dim)
 }
 
 /// Read an image from the system clipboard (None when the clipboard holds no image).
 pub fn from_clipboard(max_dim: u32) -> anyhow::Result<Option<Encoded>> {
     let mut cb = arboard::Clipboard::new()?;
-    let Ok(img) = cb.get_image() else { return Ok(None) };
+    clipboard_image(cb.get_image(), max_dim)
+}
+
+fn clipboard_image(
+    result: Result<arboard::ImageData<'_>, arboard::Error>,
+    max_dim: u32,
+) -> anyhow::Result<Option<Encoded>> {
+    let img = match result {
+        Ok(img) => img,
+        Err(arboard::Error::ContentNotAvailable) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
     let rgba = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())
         .ok_or_else(|| anyhow::anyhow!("invalid clipboard image"))?;
     Ok(Some(encode(DynamicImage::ImageRgba8(rgba), max_dim)?))
@@ -95,6 +109,14 @@ fn to_table(lua: &Lua, e: Encoded) -> mlua::Result<Table> {
     t.set("width", e.width)?;
     t.set("height", e.height)?;
     Ok(t)
+}
+
+fn clipboard_values(lua: &Lua, result: anyhow::Result<Option<Encoded>>) -> mlua::Result<MultiValue> {
+    match result {
+        Ok(Some(image)) => Ok(MultiValue::from_vec(vec![Value::Table(to_table(lua, image)?)])),
+        Ok(None) => Ok(MultiValue::from_vec(vec![Value::Nil])),
+        Err(err) => nil_err(lua, err),
+    }
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: std::path::PathBuf) -> mlua::Result<()> {
@@ -122,10 +144,10 @@ pub fn install(lua: &Lua, mare: &Table, cwd: std::path::PathBuf) -> mlua::Result
         "clipboard",
         lua.create_async_function(|lua, opts: Option<Table>| async move {
             let max = opts.and_then(|o| o.get::<Option<u32>>("max_dim").ok().flatten()).unwrap_or(2000);
-            match tokio::task::spawn_blocking(move || from_clipboard(max)).await {
-                Ok(Ok(Some(e))) => Ok(Value::Table(to_table(&lua, e)?)),
-                _ => Ok(Value::Nil),
-            }
+            clipboard_values(
+                &lua,
+                tokio::task::spawn_blocking(move || from_clipboard(max)).await.unwrap_or_else(|e| Err(e.into())),
+            )
         })?,
     )?;
     t.set("is_image", lua.create_function(|_, p: String| Ok(is_image_path(Path::new(&p))))?)?;
@@ -164,6 +186,24 @@ mod tests {
     use image::ImageEncoder;
     use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 
+    #[test]
+    fn clipboard_no_image_is_empty_but_real_errors_propagate() {
+        assert!(clipboard_image(Err(arboard::Error::ContentNotAvailable), 2000).unwrap().is_none());
+        assert!(clipboard_image(Err(arboard::Error::ClipboardOccupied), 2000).is_err());
+    }
+
+    #[test]
+    fn clipboard_lua_result_reports_real_errors() {
+        let lua = Lua::new();
+        let empty = clipboard_values(&lua, Ok(None)).unwrap();
+        assert!(empty.front().unwrap().is_nil() && empty.get(1).is_none());
+        let error = clipboard_values(&lua, Err(anyhow::anyhow!("clipboard failure"))).unwrap();
+        assert!(error.front().unwrap().is_nil());
+        assert!(
+            matches!(error.get(1), Some(Value::String(message)) if message.to_string_lossy().contains("clipboard failure"))
+        );
+    }
+
     fn encode_rgba_png_b64(width: u32, height: u32, noisy: bool) -> String {
         let mut raw = vec![0u8; (width as usize) * (height as usize) * 4];
         if noisy {
@@ -189,6 +229,35 @@ mod tests {
             .write_image(&raw, width, height, image::ExtendedColorType::Rgba8)
             .unwrap();
         STANDARD.encode(&out)
+    }
+
+    #[test]
+    fn load_path_rejects_over_pixel_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.png");
+        std::fs::write(&path, STANDARD.decode(encode_rgba_png_b64(4500, 4500, false)).unwrap()).unwrap();
+        assert!(load_path(&path, 2000).is_err());
+    }
+
+    #[test]
+    fn load_path_rejects_over_byte_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.png");
+        std::fs::write(&path, STANDARD.decode(encode_rgba_png_b64(1, 1, false)).unwrap()).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(MAX_INPUT_BYTES as u64 + 1).unwrap();
+        assert!(load_path(&path, 2000).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_path_rejects_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.png");
+        std::fs::write(&path, STANDARD.decode(encode_rgba_png_b64(1, 1, false)).unwrap()).unwrap();
+        assert!(load_path(&path, 2000).is_ok());
+        let link = dir.path().join("link.png");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(load_path(&link, 2000).is_err());
     }
 
     #[tokio::test]

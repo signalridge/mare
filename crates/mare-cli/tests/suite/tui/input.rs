@@ -307,6 +307,129 @@ async fn shell_lines_and_plugin_processes_run_while_the_session_is_saved() {
 /// SPEC §6.8 `!` shell mode: `!` on an empty input becomes the prompt (never shown twice), a
 /// `/path` after it opens no command menu, Backspace on the empty line leaves the mode.
 #[tokio::test]
+async fn entering_shell_with_unchanged_raw_text_invalidates_pending_completion() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.editor_config({shell=false})
+            SAME_GATE, SAME_WAIT = mare.task.channel()
+            SAME_STARTED, SAME_FINISHED = false, false
+            mare.ui.completion.register({name='same-text', triggers={'!'}, min_prefix=2, timeout_ms=10000,
+                complete=function()
+                    SAME_STARTED=true; SAME_WAIT:recv(); SAME_FINISHED=true
+                    return {{label='STALE-SAME-TEXT',insert='STALE'}}
+                end})
+        "#,
+        )
+        .await;
+        t.step().await;
+        t.vt.type_str("!@x");
+        t.until_vt("completion started", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return SAME_STARTED")).unwrap_or(false)
+        })
+        .await;
+        exec(&t.vt.host, "mare.ui.editor_config({shell={placeholder='shell'}})").await;
+        t.step().await;
+        exec(&t.vt.host, "mare.ui.set_editor('!@x')").await;
+        tokio::time::timeout(Duration::from_secs(5), t.until("same text in shell mode", |s| s.contains("! @x")))
+            .await
+            .expect("shell mode was not entered");
+        exec(&t.vt.host, "SAME_GATE:send(true)").await;
+        t.until_vt("completion settled", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return SAME_FINISHED")).unwrap_or(false)
+        })
+        .await;
+        t.step().await;
+        assert!(!t.screen().contains("STALE-SAME-TEXT"), "{}", t.screen());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn shell_entry_invalidates_inflight_completion_and_tab_reports_mode() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(&t.vt.host, r#"
+            GATE, WAIT = mare.task.channel()
+            STARTED, FINISHED, FORCE_CTX = false, false, nil
+            mare.ui.completion.register({name='shell-probe', triggers={'@'}, min_prefix=0, timeout_ms=3000,
+                enabled=function(ev) return not ev.shell_mode or ev.force end,
+                complete=function(ev)
+                    if ev.shell_mode then FORCE_CTX={ev.force,ev.shell_level}; return {{label='@forced',insert='@forced'}} end
+                    STARTED=true; WAIT:recv(); FINISHED=true
+                    return {{label='@STALE',insert='@stale'}}
+                end})
+        "#).await;
+        t.vt.type_str("@a");
+        t.until_vt("completion started", |t| futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return STARTED")).unwrap_or(false)).await;
+        exec(&t.vt.host, "mare.ui.set_editor('!@x')").await;
+        t.until("shell mode", |s| s.contains("! @x")).await;
+        exec(&t.vt.host, "GATE:send(true)").await;
+        t.until_vt("stale completion finished", |t| futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return FINISHED")).unwrap_or(false)).await;
+        assert!(!t.screen().contains("@STALE"));
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("explicit completion", |s| s.contains("@forced")).await;
+        let (force, level): (bool, i64) = eval(&t.vt.host, "return FORCE_CTX[1], FORCE_CTX[2]").await;
+        assert!(force);
+        assert_eq!(level, 1);
+    }).await
+}
+
+#[tokio::test]
+async fn whitespace_paste_preserves_text() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str("a");
+        t.vt.paste(" ");
+        assert_eq!(t.vt.editor_text(), "a ");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn shell_at_argument_does_not_steal_enter_for_completion() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(&t.vt.host, r#"mare.ui.completion.register({name='at-test', triggers={'@'}, min_prefix=0, enabled=function(ev) return not ev.shell_mode or ev.force end, complete=function() return {{label='@data.json', insert='@wrong'}} end})"#).await;
+        t.vt.type_str("!curl -d @data.json");
+        for _ in 0..20 { t.step().await; }
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "", "Enter must submit the shell command");
+    }).await
+}
+
+#[tokio::test]
+async fn shell_aware_completion_can_automatically_offer_candidates() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.completion.register({name='shell-only', triggers={'@'}, min_prefix=0,
+                enabled=function(ev) return ev.shell_mode and not ev.force end,
+                complete=function() return {{label='@shell-candidate',insert='@shell-candidate'}} end})
+        "#,
+        )
+        .await;
+        t.vt.type_str("!@x");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !t.screen().contains("@shell-candidate") && std::time::Instant::now() < deadline {
+            t.step().await;
+            tokio::task::yield_now().await;
+        }
+        assert!(t.screen().contains("@shell-candidate"), "{}", t.screen());
+    })
+    .await
+}
+
+#[tokio::test]
 async fn bang_on_an_empty_input_turns_the_prompt_into_shell_mode() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
