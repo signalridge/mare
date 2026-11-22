@@ -611,7 +611,7 @@ async fn session_restoration_needs_the_model_operations_and_changes_nothing_when
         json_caller(&host);
         global(&host, "L", host.service_table("llm").unwrap());
         global(&host, "TARGET", target.to_string_lossy().to_string());
-        exec(&host, "BEFORE_ID, BEFORE_MODEL = S:info(nil).id, L:current().ref").await;
+        exec(&host, "BEFORE_ID, BEFORE_MODEL, BEFORE_LEAF = S:info(nil).id, L:current().ref, S:info(nil).leaf").await;
         // a peer granted session.load (and session.update for path resolution), but neither llm.set_model nor llm.set_effort
         let caller = host.kernel.open_owner("restore-denied-peer", "user").unwrap();
         let reader: mlua::Value = host
@@ -630,10 +630,20 @@ async fn session_restoration_needs_the_model_operations_and_changes_nothing_when
         );
         let err = host
             .kernel
-            .call_service_export(caller, Some(reader), "session", "load", json!({"path": target}), Default::default())
+            .call_service_export(caller, Some(reader.clone()), "session", "load", json!({"path": target}), Default::default())
             .await
             .unwrap_err();
         assert_eq!(err.code(), "denied", "{err}");
+        // tree navigation restores settings too: calling set_leaf through `reader:get("session")` exercises
+        // `fork.lua:12-25` (`D.authorize_settings(caller)`) before touching the leaf
+        global(&host, "READER", reader);
+        let (moved, why): (bool, String) = eval(
+            &host,
+            "local ok, err = pcall(function() return READER:get('session'):set_leaf(nil) end); return ok, type(err) == 'table' and tostring(err.code) or tostring(err)",
+        )
+        .await;
+        assert!(!moved && why == "denied", "{why}");
+        exec(&host, "assert(S:info(nil).leaf == BEFORE_LEAF, 'the leaf moved')").await;
         exec(
             &host,
             "assert(S:info(nil).id == BEFORE_ID, 'the session was published'); assert(L:current().ref == BEFORE_MODEL)",

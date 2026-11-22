@@ -268,9 +268,9 @@ fn failure(lua: &Lua, meta: &Table, code: &str, message: String) -> mlua::Result
     Ok(Value::Table(error))
 }
 
-/// The Lua proxy's view of one contract method: `enter(...)` authorizes the work's caller and
-/// checks the arguments, `leave(packed)` settles and checks the result (typed methods only).
-/// Both return an error value instead of raising, so the proxy raises it as a table.
+/// The Lua proxy's view of one contract method: `enter(...)` checks the arguments and
+/// `leave(packed)` settles and checks the result (typed methods only). Both return an error value
+/// instead of raising, so the proxy raises it as a table.
 fn guard(
     lua: &Lua,
     service: &str,
@@ -754,22 +754,19 @@ impl Kernel {
         let Some(caller_id) = caller else {
             return true;
         };
-        let (access, spec_access) = {
+        let (access, remote, spec_access) = {
             let state = self.st();
             let Some(access) = state.caller_access.get(&caller_id).cloned() else {
                 return true;
             };
-            let spec_access = match state.live_service(name) {
+            let (remote, spec_access) = match state.live_service(name) {
                 Some(entry) if entry.contract.full => match entry.contract.methods.get(method) {
-                    Some(spec) => Some((spec.remote(), spec.access_name().to_owned())),
+                    Some(spec) => (spec.remote(), spec.access_name().to_owned()),
                     None => return false,
                 },
                 _ => return true,
             };
-            (access, spec_access)
-        };
-        let Some((remote, spec_access)) = spec_access else {
-            return true;
+            (access, remote, spec_access)
         };
         !remote || (access.allows)(name, method, &spec_access)
     }

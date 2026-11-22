@@ -3,7 +3,7 @@
 -- Kernel::cordis_boot); they are never a global or a module, so plugins cannot get at the
 -- host and cannot build a second tree.
 --
---   prims.capture() -> scope   the running code's execution context (peer grant + tool context)
+--   prims.capture() -> scope   the running code's execution context (owner + tool context)
 --   scope:is_current()         whether that is the context running now
 --   scope:run(fn, ...)         call fn in that context and wait for it (async)
 --   scope:spawn(fn)            start fn as a task in that context

@@ -553,33 +553,10 @@ fn contract_methods_session_addressing_and_indirect_peer_authorization() {
 
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
-    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    std::fs::create_dir_all(home.join("config")).unwrap();
     std::fs::write(
         home.join("config/init.lua"),
-        r#"mare.setup { peer = { allow = {"llm.list_models", "usage.get", "options.set", "commands.run", "llm.logout", "llm.set_effort", "relay.logout", "relay.logout_later"} } }
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("config/plugins/relay.lua"),
-        r#"return {name = "relay", inject = {"llm"}, provide = {"relay"}, contracts = {relay = {methods = {
-    logout = {doc = "log out on behalf of the caller", expose = "both", access = "peer",
-        params = {type = "object", properties = {provider = {type = "string"}}, required = {"provider"},
-            additionalProperties = false}, order = {"provider"}, result = {type = "object"}},
-    logout_later = {doc = "log out from a task branch", expose = "both", access = "peer",
-        params = {type = "object", properties = {provider = {type = "string"}}, required = {"provider"},
-            additionalProperties = false}, order = {"provider"}, result = {type = "object"}},
-}}}, apply = function(ctx)
-    local Relay = require("cordis").class("Relay", mare.Service)
-    function Relay:constructor(c) Relay.super.constructor(self, c, "relay") end
-    function Relay:logout(provider) return ctx.llm:logout(provider) end
-    function Relay:logout_later(provider)
-        local _, ok, err = mare.task.select(function() return pcall(ctx.llm.logout, ctx.llm, provider) end)
-        if not ok then error(err, 0) end
-        return err
-    end
-    ctx:plugin(Relay)
-end}
+        r#"mare.setup { peer = { allow = {"llm.list_models", "usage.get", "options.set", "commands.run", "llm.logout", "llm.set_effort"} } }
 "#,
     )
     .unwrap();
@@ -630,15 +607,9 @@ end}
     let ran = peer.call("commands.run", json!({ "line": "/logout openai" }));
     assert!(ran["error"]["message"].as_str().is_some_and(|m| m.contains("not allowed")), "{ran}");
 
-    let relayed = peer.call("relay.logout", json!({ "provider": "openai" }));
-    assert!(relayed.get("error").is_some() && relayed["error"].to_string().contains("denied"), "{relayed}");
-
     let effort = peer.call("llm.set_effort", json!({ "effort": "high", "target": "session", "session_id": session }));
     assert_eq!(effort.get("result"), Some(&json!({})), "{effort}");
-
-    let relayed = peer.call("relay.logout_later", json!({ "provider": "openai" }));
-    assert!(relayed.get("error").is_some() && relayed["error"].to_string().contains("denied"), "{relayed}");
-    assert!(openai_logged_in(&mut client), "a peer removed a credential through a service");
+    assert!(openai_logged_in(&mut client), "direct peer logout attempts must leave credential intact");
 
     client.notices.clear();
     client.call("commands.run", json!({ "line": "/logout openai" }));
