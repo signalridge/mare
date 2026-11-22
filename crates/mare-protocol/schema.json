@@ -2048,7 +2048,7 @@
     "callback.update": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "CallbackUpdateParams",
-      "description": "`callback.update`: client → server notification streaming a partial update for an in-flight\n`callback.call` request identified by `id` (A7-1a, SPEC §5.8.1).",
+      "description": "`callback.update`: client → server notification streaming a partial update for an in-flight\n`callback.call` request identified by `id` (SPEC §5.8.1).",
       "type": "object",
       "properties": {
         "id": {
@@ -4458,7 +4458,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "CallbackCallParams",
-        "description": "`callback.call`: server → client request invoking one contract callback on a registration the\nclient holds (D11, SPEC §5.8.1 \"回调\"). Arguments match the callback's params schema; result is\nchecked against its result schema.",
+        "description": "`callback.call`: server → client request invoking one contract callback on a registration the\nclient holds (SPEC §5.8.1 \"回调\"). Arguments match the callback's params schema; result is\nchecked against its result schema.",
         "type": "object",
         "properties": {
           "registration_id": {
