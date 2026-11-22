@@ -197,7 +197,7 @@ return function(D)
 	--- is there, and with `summarize` carry a summary of what was left onto the new
 	--- position — /rewind's "files and conversation" and "summarize from here"
 	--- (Claude Code). Refused while a turn runs.
-	function session.rewind_conversation(_, _, before, opts)
+	function session.rewind_conversation(_, caller, before, opts)
 		opts = opts or {}
 		if ctx.agent:activity().busy then
 			return nil, "a turn is running — interrupt it first"
@@ -207,7 +207,7 @@ return function(D)
 		local abandoned = abandoned_messages(target)
 		local from_leaf = S.leaf
 		if target ~= S.leaf then
-			local ok, err = session.set_leaf(session, ctx, target)
+			local ok, err = session.set_leaf(session, caller, target)
 			if not ok then
 				return nil, err
 			end

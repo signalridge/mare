@@ -109,17 +109,6 @@ pub struct ErrorSpec {
     pub data: Option<Json>,
 }
 
-/// May work done for a restricted caller (a peer's request) call `method`? In-process Lua/SPI
-/// operations are trusted once past the RPC bridge (SPEC §5.13.1); remote-exposed operations called
-/// indirectly still check the peer's grant. Unrestricted work is not limited.
-pub fn admits(service: &str, contract: &ServiceContract, method: &str) -> bool {
-    if !mare_shared::authority::restricted() {
-        return true;
-    }
-    let Some(spec) = contract.methods.get(method) else { return false };
-    !spec.remote() || mare_shared::authority::permits(service, method, spec.access_name())
-}
-
 impl MethodSpec {
     pub fn remote(&self) -> bool {
         matches!(self.expose, Expose::Both | Expose::Remote)

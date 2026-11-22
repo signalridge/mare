@@ -187,12 +187,12 @@ return function(D)
 		})
 	end
 
-	function session.get(_, _, session_id)
+	function session.get(_, caller, session_id)
 		local lib = require("mare_lib")
 		if type(session_id) ~= "string" or session_id == "" then
 			lib.fail("invalid_arguments", "session_id must be a non-empty string")
 		end
-		local unrestricted = mare.contracts.permitted("session", "update")
+		local unrestricted = mare.contracts.permitted("session", "update", caller)
 		local resolved_host_cwd = D.normalize_cwd(mare.cwd)
 		local function same_project(cwd)
 			return type(cwd) == "string" and cwd ~= "" and D.normalize_cwd(cwd) == resolved_host_cwd
@@ -306,7 +306,7 @@ return function(D)
 		lib.fail("unknown_session", ("no session matches %q"):format(session_id))
 	end
 
-	function session.list(_, _, opts)
+	function session.list(_, caller, opts)
 		local lib = require("mare_lib")
 		if opts ~= nil and type(opts) ~= "table" then
 			lib.fail("invalid_arguments", "session.list options must be a table")
@@ -326,7 +326,7 @@ return function(D)
 		if loaded_filter ~= nil and type(loaded_filter) ~= "boolean" then
 			lib.fail("invalid_arguments", "loaded must be a boolean")
 		end
-		local unrestricted = mare.contracts.permitted("session", "update")
+		local unrestricted = mare.contracts.permitted("session", "update", caller)
 		local normalize_cwd = D.normalize_cwd
 		local resolved_host_cwd = normalize_cwd(mare.cwd)
 		local resolved_cwd_filter = cwd_filter and normalize_cwd(cwd_filter) or nil

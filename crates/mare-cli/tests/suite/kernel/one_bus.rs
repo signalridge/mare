@@ -119,10 +119,7 @@ async fn the_old_engines_ordered_chains_keep_their_order_on_the_bus() {
 }
 
 /// CK-3 step 4: a Rust host listener (Kernel::host_on) is a native registration on the host's fiber:
-/// it runs in the host's context and as `<root>`, not in the emitter's, so a restricted emitter
-/// neither restricts the host's own bookkeeping nor needs the bus's emitter-context branch for it.
-/// The emitter is a restricted peer (an authority grant, which, unlike a Lua thread's exec_ctx,
-/// stays with the dispatch through Rust's re-entry into Lua): the callback must not see it.
+/// it runs in the host's context (`exec_ctx == nil`), not in a restricted emitter's `exec_ctx`.
 #[tokio::test]
 async fn a_host_listener_runs_in_the_hosts_context_whoever_emits() {
     local(async {
@@ -133,19 +130,26 @@ async fn a_host_listener_runs_in_the_hosts_context_whoever_emits() {
         let record = seen.clone();
         let f = h
             .lua()
-            .create_function(move |_, _: mlua::MultiValue| {
-                record.set(Some(mare_shared::authority::restricted()));
+            .create_function(move |lua, _: mlua::MultiValue| {
+                record.set(Some(mare_shared::exec_ctx::current(lua).is_some()));
                 Ok(())
             })
             .unwrap();
         let (ctx, owner) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
         h.kernel.host_on(&ctx, owner, "custom/host-x1", f, mare_kernel::HostOn::default()).unwrap();
-        let emit = h.lua().load(r#"C.cordis.bus:emit("custom/host-x1")"#).into_function().unwrap();
-        let peer: mare_shared::authority::Grant = std::rc::Rc::new(|_, _, access| access == "peer");
-        mare_shared::authority::scope(peer, emit.call_async::<()>(())).await.unwrap();
+        exec(
+            &h,
+            r#"
+            local restricted = {sandbox={level="read-only"}}
+            mare.exec.run(restricted, function()
+                C.cordis.bus:emit("custom/host-x1")
+            end)
+        "#,
+        )
+        .await;
         let owners = h.kernel.listener_owners("custom/host-x1");
         h.shutdown().await;
-        assert_eq!(seen.get(), Some(false), "the host listener ran under the restricted emitter's grant");
+        assert_eq!(seen.get(), Some(false), "the host listener ran under the restricted emitter's exec_ctx");
         assert_eq!(owners, ["<root>"]);
     })
     .await

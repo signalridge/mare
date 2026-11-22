@@ -83,11 +83,12 @@ function Contracts.export(handle, value) end
 ---@return boolean removed
 function Contracts.withdraw(owner, seq) end
 
---- Whether work done now (a peer's grant included) may call `service.method`.
+--- Whether the explicit caller (or unrestricted host call when omitted) may call `service.method`.
 ---@param service string
 ---@param method string
+---@param caller? any
 ---@return boolean
-function Contracts.permitted(service, method) end
+function Contracts.permitted(service, method, caller) end
 
 --- Check `value` against `service.method`'s result contract without calling anything.
 ---@param service string
@@ -101,11 +102,12 @@ function Contracts.validate(service, method, value) end
 ---@class mare.contracts
 mare.contracts = {}
 
---- Whether work done now (a peer's grant included) may call `service.method`.
+--- Whether the explicit caller (or unrestricted host call when omitted) may call `service.method`.
 ---@param service string
 ---@param method string
+---@param caller? any
 ---@return boolean
-function mare.contracts.permitted(service, method) end
+function mare.contracts.permitted(service, method, caller) end
 
 --- Check `value` against `service.method`'s result contract without calling anything.
 ---@param service string

@@ -286,7 +286,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     .into_iter()
                     .map(|f| {
                         let (lua, ectx) = (lua.clone(), ectx.clone());
-                        mare_shared::authority::spawn_local(async move {
+                        mare_shared::txn_scope::spawn_local(async move {
                             mare_shared::exec_ctx::call_in::<MultiValue>(&lua, ectx, f, MultiValue::new()).await
                         })
                     })

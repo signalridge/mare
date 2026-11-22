@@ -50,12 +50,12 @@ return function(D)
 			return e.code .. ": " .. e.message
 		end,
 	}
-	function D.authorize_settings()
+	function D.authorize_settings(caller)
 		if not D.follow.llm() then
 			return
 		end
 		for _, operation in ipairs({ "set_model", "set_effort" }) do
-			if not mare.contracts.permitted("llm", operation) then
+			if not mare.contracts.permitted("llm", operation, caller) then
 				error(
 					setmetatable({
 						code = "denied",
@@ -395,14 +395,15 @@ return function(D)
 			end
 		end
 		-- Anything failing before handing the opened handle to S.file releases it now.
-		local res = table.pack(pcall(load_opened, path, known, opened, f, revision, reuse, lease))
+		local caller = type(opts) == "table" and opts.caller or nil
+		local res = table.pack(pcall(load_opened, path, known, opened, f, revision, reuse, lease, caller))
 		if not res[1] then
 			error(res[2], 0)
 		end
 		return table.unpack(res, 2, res.n)
 	end
 	local load_helpers = require("session.load_helpers")
-	load_opened = function(path, known, opened, f, revision, reuse, lease)
+	load_opened = function(path, known, opened, f, revision, reuse, lease, caller)
 		local fork_it, readonly, lenient = false, false, false
 		if not opened then
 			fork_it, readonly, lenient = load_helpers.resolve_unopened_mode(D, path, known, f)
@@ -442,7 +443,7 @@ return function(D)
 				readonly_opened,
 				stable
 			)
-		D.authorize_settings()
+		D.authorize_settings(caller)
 		D.store.publish(lease, snap, revision, msgs)
 		return load_helpers.run_finish_switch(D, ctx, active, critical_call, changed, lease, {
 			preparation_warnings = preparation_warnings,
@@ -475,13 +476,13 @@ return function(D)
 		return collapsed:sub(1, 160)
 	end
 
-	local function resolve_load_target(self, opts)
+	local function resolve_load_target(self, caller, opts)
 		local lib = require("mare_lib")
 		local sel_id, sel_path = opts.session_id, opts.path
 		if (sel_id == nil and sel_path == nil) or (sel_id ~= nil and sel_path ~= nil) then
 			lib.fail("invalid_arguments", "session.load requires exactly one of `session_id` or `path`")
 		end
-		local unrestricted = mare.contracts.permitted("session", "update")
+		local unrestricted = mare.contracts.permitted("session", "update", caller)
 		if sel_path ~= nil then
 			if type(sel_path) ~= "string" or sel_path == "" then
 				lib.fail("invalid_arguments", "path must be a non-empty string")
@@ -509,11 +510,11 @@ return function(D)
 				return resolved
 			end
 		end
-		local can_list = mare.contracts.permitted("session", "list")
+		local can_list = mare.contracts.permitted("session", "list", caller)
 		local list_opts_active = unrestricted and { all = true } or {}
 		local list_opts_archived = unrestricted and { all = true, archived = true } or { archived = true }
-		local active_res = self:list(ctx, list_opts_active)
-		local archived_res = self:list(ctx, list_opts_archived)
+		local active_res = self:list(caller, list_opts_active)
+		local archived_res = self:list(caller, list_opts_archived)
 		local rows, seen_rows = {}, {}
 		for _, batch in ipairs({ active_res and active_res.data or {}, archived_res and archived_res.data or {} }) do
 			for _, r in ipairs(batch) do
@@ -578,7 +579,7 @@ return function(D)
 		)
 	end
 
-	function session.load(self, _, opts)
+	function session.load(self, caller, opts)
 		local lib = require("mare_lib")
 		if type(opts) ~= "table" then
 			lib.fail("invalid_arguments", "session.load requires an options object")
@@ -586,8 +587,8 @@ return function(D)
 		if opts.subscribe ~= nil and type(opts.subscribe) ~= "boolean" then
 			lib.fail("invalid_arguments", "subscribe must be a boolean")
 		end
-		local path = resolve_load_target(self, opts)
-		load_file(path)
+		local path = resolve_load_target(self, caller, opts)
+		load_file(path, nil, { caller = caller })
 		return D.current_session_snapshot()
 	end
 	local function new_session(opts)
@@ -640,7 +641,7 @@ return function(D)
 		end)
 	end
 	local create_receipts = {}
-	function session.create(_, _, opts)
+	function session.create(_, caller, opts)
 		local lib = require("mare_lib")
 		if opts ~= nil and type(opts) ~= "table" then
 			lib.fail("invalid_arguments", "session.create options must be a table")
@@ -653,7 +654,7 @@ return function(D)
 			end
 			local resolved = D.normalize_cwd(opts.cwd)
 			local host_cwd = D.normalize_cwd(mare.cwd)
-			local unrestricted = mare.contracts.permitted("session", "update")
+			local unrestricted = mare.contracts.permitted("session", "update", caller)
 			if not unrestricted and (mare.store.dir(resolved) ~= dir or resolved ~= host_cwd) then
 				lib.fail("denied", "restricted callers cannot create sessions outside the current project")
 			end

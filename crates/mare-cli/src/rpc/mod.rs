@@ -712,6 +712,7 @@ impl Conn {
                 return Ok(cid);
             }
             let ctx_id = host.kernel.open_owner("<root>", "root").map_err(|e| failure(e.into()))?;
+            host.kernel.set_caller_access(ctx_id, services::caller_access(self, host));
             tree_hooks::connect_host(self, "", host, ctx_id).await;
             stream_pump::attach_connection_listeners_on(self, "", host, ctx_id);
             if self.caps.borrow().callbacks {
@@ -726,6 +727,7 @@ impl Conn {
             return Ok(cid);
         }
         let ctx_id = host.kernel.open_owner("<root>", "root").map_err(|e| failure(e.into()))?;
+        host.kernel.set_caller_access(ctx_id, services::caller_access(self, host));
         tree_hooks::connect_host(self, session_id, host, ctx_id).await;
         stream_pump::attach_connection_listeners_on(self, session_id, host, ctx_id);
         if self.caps.borrow().callbacks {

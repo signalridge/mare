@@ -32,8 +32,9 @@ pub use dispatch::policy::PolicyOptions;
 pub use dispatch::remote::RemoteChannel;
 pub use dispatch::runtime_fields::{ProjectedEventArgs, answer_to_lua, project_event_args, restore_event_result};
 pub use dispatch::service_rpc::{
-    CallbackChannel, ErrorValue, ProviderReloadGuard, SERVICE_SCHEMA_MAX_BYTES, ServiceCallError,
-    allow_provider_reload, internal_error, mark_service_call_committed, release_disposer,
+    CallbackChannel, CallerAccess, CallerAuthorizer, ErrorValue, ProviderReloadGuard, SERVICE_SCHEMA_MAX_BYTES,
+    ServiceCallError, allow_provider_reload, current_export_caller, internal_error, mark_service_call_committed,
+    release_disposer,
 };
 pub use dispatch::tap::{
     CursorRecord, EVENT_MAX_BYTES, EventCursor, EventLog, EventLogLimits, HeadlessCursor, HeadlessEvent,
@@ -133,6 +134,8 @@ struct State {
     pending_releases: Vec<(String, Registration)>,
     /// how a JSON caller's ctx answers contract callbacks (`callback.call`), set by its frontend
     callback_channels: HashMap<u64, std::rc::Rc<dyn crate::dispatch::service_rpc::CallbackChannel>>,
+    /// connection-level access rules registered for a JSON caller's ctx, set by its frontend
+    caller_access: HashMap<u64, crate::dispatch::service_rpc::CallerAccess>,
     /// the lifetime of each registration whose callbacks cross the wire: cancelled on release
     callback_lifetimes: HashMap<String, tokio_util::sync::CancellationToken>,
 }
@@ -178,6 +181,7 @@ impl Kernel {
             reload_incomplete: Mutex::new(std::collections::BTreeSet::new()),
             disposals: Mutex::new(HashMap::new()),
         }));
+        k.lua().set_app_data(k.weak());
         k.install_searcher()?;
         k.install_globals()?;
         Ok(k)

@@ -316,7 +316,7 @@ pub(crate) async fn start_host_webserver(
     let conn_sem = Arc::new(Semaphore::new(cfg.max_connections));
     let shutdown_loop = shutdown.clone();
     let header_timeout = cfg.header_read_timeout;
-    let task = mare_shared::authority::spawn_local(async move {
+    let task = mare_shared::txn_scope::spawn_local(async move {
         let mut accept_backoff = Duration::ZERO;
         loop {
             let Some(permit) = acquire_permit(&conn_sem, &shutdown_loop).await else {
@@ -342,7 +342,7 @@ pub(crate) async fn start_host_webserver(
             let permit = Arc::new(permit);
             let ctx_conn = ctx.clone();
             let tls_conn = tls_acceptor.clone();
-            mare_shared::authority::spawn_local(async move {
+            mare_shared::txn_scope::spawn_local(async move {
                 if let Some(acceptor) = tls_conn {
                     let tls_res = tokio::select! {
                         _ = ctx_conn.shutdown.cancelled() => return,

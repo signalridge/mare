@@ -1,7 +1,7 @@
 //! Which runtime config write the current work belongs to (SPEC 5.8.2 第 6 条). The host's config
 //! writer runs a transaction inside this scope; an owner's `option/apply` callback, and every task
-//! it spawns (through [`crate::authority::spawn_local`]), carry the transaction's number, so a
-//! config write issued from inside it is refused at once instead of waiting on itself.
+//! it spawns (through [`spawn_local`]), carry the transaction's number, so a config write issued
+//! from inside it is refused at once instead of waiting on itself.
 use std::future::Future;
 
 tokio::task_local! {
@@ -24,4 +24,9 @@ pub async fn inherit<F: Future>(id: Option<u64>, f: F) -> F::Output {
         Some(id) => TXN.scope(id, f).await,
         None => f.await,
     }
+}
+
+/// [`tokio::task::spawn_local`] carrying [`current`] across the task boundary.
+pub fn spawn_local<F: Future + 'static>(future: F) -> tokio::task::JoinHandle<F::Output> {
+    tokio::task::spawn_local(inherit(current(), future))
 }

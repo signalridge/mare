@@ -147,11 +147,8 @@ async fn install_provider_on(
     def: &proto::ProviderRegisterParams,
 ) -> mlua::Result<()> {
     if !def.replace {
-        let existing: Value = mare_shared::authority::act_for(
-            None,
-            super::tree_hooks::connection_call_on(host, ctx_id, "llm", "provider", def.name.clone()),
-        )
-        .await?;
+        let existing: Value =
+            super::tree_hooks::connection_call_on(host, ctx_id, "llm", "provider", def.name.clone()).await?;
         if !existing.is_nil() {
             return Err(mlua::Error::runtime("provider already registered; replacement must be explicit"));
         }
@@ -304,11 +301,8 @@ async fn install_provider_on(
     })?;
     provider_table.set("stream", stream_fn)?;
 
-    let release: Value = mare_shared::authority::act_for(
-        None,
-        super::tree_hooks::connection_call_on(host, ctx_id, "llm", "register_provider", provider_table),
-    )
-    .await?;
+    let release: Value =
+        super::tree_hooks::connection_call_on(host, ctx_id, "llm", "register_provider", provider_table).await?;
     let remove = super::tree_hooks::release_fn(lua, release)?;
     host.kernel
         .insert_connection_registration(ctx_id, Some(id.to_owned()), Value::Function(remove), Some(cancel))

@@ -68,7 +68,7 @@ fn register(lua: &Lua, (name, loader): (String, Function)) -> mlua::Result<Funct
     let mare: Table = lua.globals().get("mare")?;
     let exec: Table = mare.get("exec")?;
     let run: Function = exec.get("run")?;
-    mare_shared::authority::spawn_local(resolve_requests(
+    mare_shared::txn_scope::spawn_local(resolve_requests(
         lua.clone(),
         name.clone(),
         resolver.clone(),

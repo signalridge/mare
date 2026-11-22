@@ -614,7 +614,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
     }
 
     // Case 2: real PeerClient with `peer.allow = { "web.*", "services.call" }` can register/list/unregister
-    // via `act_for(None, ...)`, yet both `services.call` and `PeerClient` `web.fetch` remain confined under
+    // as its connection, yet both `services.call` and `PeerClient` `web.fetch` remain confined under
     // `--permission read-only` (running `run_host_query` and primary `approval.request`), and `WEB_INVALID_RESULT`
     // maps to `invalid_result`.
     {

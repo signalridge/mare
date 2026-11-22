@@ -15,7 +15,7 @@ use mlua::{Function, MultiValue, Table, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::Host;
-use mare_shared::{authority, txn_scope};
+use mare_shared::txn_scope;
 
 /// What a job's caller gets back: `true`, or `nil, message, info`.
 type Reply = oneshot::Sender<Vec<Value>>;
@@ -23,7 +23,6 @@ type Reply = oneshot::Sender<Vec<Value>>;
 struct Job {
     job: Value,
     reply: Reply,
-    grant: Option<authority::Grant>,
 }
 
 /// Announcements of one finished write (or of a direct core option write), then its answer.
@@ -136,7 +135,7 @@ pub(super) fn install(host: &Arc<Host>, lua: &mlua::Lua, mare: &Table) -> mlua::
                         start_worker(host, rx, running.clone(), notifier);
                     }
                     let (tx, rx) = oneshot::channel();
-                    let _ = jobs_tx.send(Job { job, reply: tx, grant: authority::current() });
+                    let _ = jobs_tx.send(Job { job, reply: tx });
                     match rx.await {
                         Ok(values) => Ok(MultiValue::from_vec(values)),
                         Err(_) => Err(mlua::Error::runtime("the config writer stopped")),
@@ -152,7 +151,7 @@ pub(super) fn install(host: &Arc<Host>, lua: &mlua::Lua, mare: &Table) -> mlua::
 fn start_worker(host: Weak<Host>, mut rx: mpsc::UnboundedReceiver<Job>, running: Rc<Cell<u64>>, notifier: Notifier) {
     tokio::task::spawn_local(async move {
         let mut next = 0u64;
-        while let Some(Job { job, reply, grant }) = rx.recv().await {
+        while let Some(Job { job, reply }) = rx.recv().await {
             if reply.is_closed() {
                 continue; // the caller was cancelled before its write started
             }
@@ -164,7 +163,7 @@ fn start_worker(host: Weak<Host>, mut rx: mpsc::UnboundedReceiver<Job>, running:
             // fetched every time: a config reload reinstalls the config layer
             let run = lua.globals().get::<Table>("mare").and_then(|m| m.get::<Function>("_config_run"));
             let result: mlua::Result<Table> = match run {
-                Ok(run) => txn_scope::scope(next, authority::inherit(grant, run.call_async::<Table>(job))).await,
+                Ok(run) => txn_scope::scope(next, run.call_async::<Table>(job)).await,
                 Err(e) => Err(e),
             };
             running.set(0);

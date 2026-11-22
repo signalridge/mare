@@ -111,10 +111,6 @@ pub(crate) fn now_ms() -> i64 {
 /// are pruned (collected first, then oldest-first) while running entries are always kept.
 const MAX_ENTRIES: usize = 64;
 
-pub(crate) fn restricted_source() -> Option<String> {
-    mare_shared::authority::restricted().then(|| "peer".to_string())
-}
-
 pub(crate) fn try_send_steer(
     tx: &mpsc::Sender<(String, Option<String>)>,
     text: String,

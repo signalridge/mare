@@ -194,7 +194,7 @@ impl PeerClient {
             reader: tokio::sync::Mutex::new(None),
         });
         let reader = inner.clone();
-        let task = mare_shared::authority::spawn_local(async move { reader.run().await });
+        let task = mare_shared::txn_scope::spawn_local(async move { reader.run().await });
         *inner.reader.try_lock().expect("new client reader lock") = Some(task);
         Self { inner, _lease: Arc::new(Lease(closed)), session, info: Value::Null }
     }

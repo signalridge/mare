@@ -12,9 +12,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::Host;
-use crate::agent_registry::{
-    AgentEntry, AgentInfo, AgentRegistry, AgentStatus, now_ms, restricted_source, try_send_steer,
-};
+use crate::agent_registry::{AgentEntry, AgentInfo, AgentRegistry, AgentStatus, now_ms, try_send_steer};
 use mare_kernel::TapEvent;
 use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, json_to_lua_lossless_bounded, lua_to_json, rt_err};
 
@@ -101,10 +99,19 @@ impl UserData for AgentHandle {
             this.cancel.cancel();
             Ok(())
         });
-        m.add_method("steer", |_, this, text: String| {
-            try_send_steer(&this.steer, text, restricted_source()).map_err(rt_err)
+        m.add_method("steer", |lua, this, text: String| {
+            try_send_steer(&this.steer, text, peer_caller_source(lua)).map_err(rt_err)
         });
     }
+}
+
+fn peer_caller_source(lua: &Lua) -> Option<String> {
+    let caller = mare_kernel::current_export_caller()?;
+    let is_peer = lua
+        .app_data_ref::<std::sync::Weak<mare_kernel::KernelInner>>()
+        .and_then(|w| mare_kernel::Kernel::from_weak(&w))
+        .is_some_and(|k| k.is_peer_caller(Some(caller)));
+    is_peer.then(|| "peer".to_string())
 }
 
 fn resolve_cwd(lua: &Lua, spec: &serde_json::Value) -> PathBuf {
@@ -126,9 +133,9 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
 }
 
 fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(AgentHandle, AgentInfo)> {
-    if mare_shared::authority::restricted() {
+    if let Some(src) = peer_caller_source(lua) {
         if let Some(obj) = spec.as_object_mut() {
-            obj.insert("source".into(), serde_json::Value::String("peer".into()));
+            obj.insert("source".into(), serde_json::Value::String(src));
         } else {
             return Err(rt_err("spawn requires an options table"));
         }
@@ -345,7 +352,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "steer",
         lua.create_function(|lua, (id, text): (String, String)| {
-            registry(lua)?.steer_with(&id, text, restricted_source()).map_err(rt_err)
+            registry(lua)?.steer_with(&id, text, peer_caller_source(lua)).map_err(rt_err)
         })?,
     )?;
     t.set("cancel", lua.create_function(|lua, id: String| registry(lua)?.cancel(&id).map_err(rt_err))?)?;

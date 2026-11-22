@@ -176,9 +176,9 @@ impl Kernel {
         let mut retained = BTreeMap::new();
 
         for (table, func) in invocations {
-            // Synchronous `Function::call` as host (`authority::as_host`): Lua yielding is refused,
-            // and peer-initiated `events.subscribe` cuts are authorized at the protocol boundary.
-            let res: Value = mare_shared::authority::as_host(|| func.call((table, Value::Nil)))?;
+            // Synchronous `Function::call`: Lua yielding is refused, and peer-initiated
+            // `events.subscribe` cuts are authorized at the protocol boundary.
+            let res: Value = func.call((table, Value::Nil))?;
             let Value::Table(res_table) = res else {
                 continue;
             };

@@ -7,7 +7,6 @@
 //!   prims.rpc.revoked(conn, event) -> reason | nil
 //!   prims.rpc.callbacks_active(conn) -> boolean
 //!   prims.rpc.may_subscribe(conn, event) -> reason | nil
-//!   prims.rpc.as_host(fn) -> ...
 //!   prims.rpc.project(event, ...) -> projected_args, token
 //!   prims.rpc.restore(token, value) -> restored_value
 //!   prims.rpc.with_timeout(ms, fn, ...) -> ...
@@ -112,12 +111,6 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
         "may_subscribe",
         lua.create_function(move |_, (conn, event): (u64, String)| {
             Ok(channel(&k, conn).and_then(|c| c.subscribe_refused(&event)))
-        })?,
-    )?;
-    t.set(
-        "as_host",
-        lua.create_async_function(|lua, f: mlua::Function| async move {
-            mare_shared::authority::act_for(None, mare_shared::lua::call_async::<MultiValue>(&lua, &f, ())).await
         })?,
     )?;
     t.set(
