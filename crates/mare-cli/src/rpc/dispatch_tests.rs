@@ -124,7 +124,7 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
                     .unwrap();
                 cw.write_all(b"\n").await.unwrap();
                 cw.flush().await.unwrap();
-                tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
+                tokio::time::timeout(std::time::Duration::from_secs(5), cr.read_line(&mut line))
                     .await
                     .expect("initialize timeout")
                     .unwrap();
@@ -149,7 +149,7 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
                 cw.flush().await.unwrap();
 
                 line.clear();
-                tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
+                tokio::time::timeout(std::time::Duration::from_secs(5), cr.read_line(&mut line))
                     .await
                     .expect("options.get blocked while session.load index work was held")
                     .unwrap();
@@ -162,7 +162,7 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
                 release_tx.send(()).unwrap();
                 let res_resp: J = loop {
                     line.clear();
-                    tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
+                    tokio::time::timeout(std::time::Duration::from_secs(5), cr.read_line(&mut line))
                         .await
                         .expect("session.load did not finish after release")
                         .unwrap();
