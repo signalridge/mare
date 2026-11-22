@@ -1863,17 +1863,17 @@ if "--rpc" in sys.argv:
             else:
                 p.write_bytes(raw)
                 print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{}}}}), flush=True)
-        elif m == "session.resume":
-            sess = pathlib.Path(req["params"]["session"]).name
+        elif m == "session.load":
+            sess = pathlib.Path(req["params"]["path"]).name
             if debug_enabled and os.environ.get("MARE_TEST_UNSTABLE_READ") == sess:
                 print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "error": {{"message": "session file keeps changing while it is opened"}}}}), flush=True)
             else:
                 print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{"id": "busy"}}}}), flush=True)
-        elif m == "models.list":
+        elif m == "llm.list_models":
             models = [{{"provider": "openai", "ref": "openai/gpt-6.1-terra"}}]
             if faux_enabled:
                 models.append({{"provider": "faux", "ref": "faux/echo"}})
-            print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{"models": models}}}}), flush=True)
+            print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{"data": models}}}}), flush=True)
         else:
             print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{}}}}), flush=True)
 """
