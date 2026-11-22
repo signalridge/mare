@@ -787,7 +787,7 @@ Defined in `types/mare/host/contracts.lua`.
 
 | | |
 |---|---|
-| `mare.contracts.permitted(service, method)` | Whether work done now (a peer's grant included) may call `service.method`. |
+| `mare.contracts.permitted(service, method, caller)` | Whether the explicit caller (or unrestricted host call when omitted) may call `service.method`. |
 | `mare.contracts.validate(service, method, value)` | Check `value` against `service.method`'s result contract without calling anything. |
 
 ## mare.crash

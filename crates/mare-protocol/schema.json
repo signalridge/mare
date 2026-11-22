@@ -829,9 +829,6 @@
                   "null"
                 ]
               },
-              "deprecated": {
-                "type": "boolean"
-              },
               "sensitive": {
                 "type": "boolean",
                 "default": false
@@ -1588,7 +1585,8 @@
                 ],
                 "default": null
               }
-            }
+            },
+            "additionalProperties": false
           }
         }
       },
@@ -2144,7 +2142,7 @@
           "default": 0
         },
         "turn_id": {
-          "description": "run (prompt) the event belongs to — matches `PromptResult.turnId`",
+          "description": "run (prompt) the event belongs to — matches `agent.prompt` `turn_id`",
           "type": [
             "string",
             "null"
@@ -3774,7 +3772,10 @@
         },
         "baseline_id": {
           "description": "Opaque handle for paging `parts` via `baseline.read`.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "retained": {
           "description": "Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions).",
@@ -3793,8 +3794,7 @@
       },
       "required": [
         "session_epoch",
-        "seq",
-        "baseline_id"
+        "seq"
       ]
     },
     "dropped": {
@@ -4682,7 +4682,7 @@
         ],
         "$defs": {
           "ApprovalDecision": {
-            "description": "An approval decision (Codex `ReviewDecision`): allow-class decisions run the call;\n`allowSession` / `allowAmend` are reported to the permissions plugin to cache / persist;\n`abort` denies and ends the current turn.",
+            "description": "An approval decision (Codex `ReviewDecision`): allow-class decisions run the call;\n`allow_session` / `allow_amend` are reported to the permissions plugin to cache / persist;\n`abort` denies and ends the current turn.",
             "type": "string",
             "enum": [
               "allow",

@@ -325,10 +325,9 @@ async fn call_session_lifecycle(
             {
                 tracing::warn!("applying runtime default effort to new session `{}` failed: {e}", rt.session_id);
             }
-            let snap_pre =
-                call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())])
-                    .await
-                    .map_err(super::failure)?;
+            let snap_pre = call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())])
+                .await
+                .map_err(super::failure)?;
             if rt.host.kernel.event_log().session_tail().1 == 0 {
                 let mut payload = json!({ "id": rt.session_id, "reason": "new" });
                 if let Some(path) = snap_pre.get("path").and_then(J::as_str)
@@ -542,11 +541,12 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     } else {
         None
     };
-    let default_rt = if named_rt.is_none() && !(service == "session" && matches!(method, "archive" | "unarchive" | "delete")) {
-        conn.rpc.default_session().ok()
-    } else {
-        None
-    };
+    let default_rt =
+        if named_rt.is_none() && !(service == "session" && matches!(method, "archive" | "unarchive" | "delete")) {
+            conn.rpc.default_session().ok()
+        } else {
+            None
+        };
     let perm_host = baseline_target
         .as_ref()
         .map(|(host, _)| host)
@@ -765,7 +765,10 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                     match resolve_session_target(conn, named_sid, Some(exp)).await {
                         Ok(target) => Some(target),
                         Err(e) if e.error_code() == Some("unknown_session") && named_sid.is_some() => {
-                            return Err(failure("stale_session", "the session changed since expected_epoch was obtained"));
+                            return Err(failure(
+                                "stale_session",
+                                "the session changed since expected_epoch was obtained",
+                            ));
                         }
                         Err(e) => return Err(e),
                     }
@@ -796,10 +799,10 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                         .or_else(|| {
                             ((service == "session" && matches!(method, "get" | "rewind" | "snapshot"))
                                 || (service == "hooks" && method == "subscribe"))
-                            .then(|| resolved_rt.or(named_rt.as_ref()).or(default_rt.as_ref()))
-                            .flatten()
-                            .or(session_rt.as_ref())
-                            .map(|rt| &rt.host)
+                                .then(|| resolved_rt.or(named_rt.as_ref()).or(default_rt.as_ref()))
+                                .flatten()
+                                .or(session_rt.as_ref())
+                                .map(|rt| &rt.host)
                         })
                         .unwrap_or(&anchor)
                 };

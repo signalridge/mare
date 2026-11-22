@@ -4480,6 +4480,10 @@
           "description": "Unique session id.",
           "type": "string"
         },
+        "source_leaf_id": {
+          "description": "Source leaf observed when creating a snapshot, if any.",
+          "type": "string"
+        },
         "status": {
           "description": "Live activity status when loaded.",
           "enum": [
@@ -4814,6 +4818,10 @@
               },
               "session_id": {
                 "description": "Unique session id.",
+                "type": "string"
+              },
+              "source_leaf_id": {
+                "description": "Source leaf observed when creating a snapshot, if any.",
                 "type": "string"
               },
               "status": {
@@ -5748,6 +5756,14 @@
         "expected_epoch": {
           "type": "string"
         },
+        "initiating_call_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "last_completed_turns": {
+          "minimum": 1,
+          "type": "integer"
+        },
         "model": {
           "type": "string"
         },
@@ -5815,6 +5831,10 @@
         },
         "session_id": {
           "description": "Unique session id.",
+          "type": "string"
+        },
+        "source_leaf_id": {
+          "description": "Source leaf observed when creating a snapshot, if any.",
           "type": "string"
         },
         "status": {
@@ -6582,6 +6602,164 @@
       "type": "object"
     }
   },
+  "subagent.list_types": {
+    "description": "List current subagent type definitions in bytewise name order.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "disallowed_tools": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "effort": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "model": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "system": {
+                "type": "string"
+              },
+              "tools": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "when_to_use": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "description"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "subagent.register_type": {
+    "description": "Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool lists are dense, nonempty-string arrays without duplicates.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "definition": {
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "disallowed_tools": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "effort": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "model": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "system": {
+              "type": "string"
+            },
+            "tools": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "when_to_use": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "description"
+          ],
+          "type": "object"
+        },
+        "replace": {
+          "type": "boolean"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "definition",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
   "subagent.start": {
     "description": "Start an isolated child subagent and return its subagent info.",
     "params": {
@@ -6595,6 +6773,21 @@
         },
         "effort": {
           "type": "string"
+        },
+        "fork": {
+          "oneOf": [
+            {
+              "enum": [
+                "none",
+                "all"
+              ],
+              "type": "string"
+            },
+            {
+              "minimum": 1,
+              "type": "integer"
+            }
+          ]
         },
         "label": {
           "type": "string"
@@ -6649,6 +6842,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "type": {
+          "minLength": 1,
+          "type": "string"
         },
         "session_id": {
           "type": "string"

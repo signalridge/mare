@@ -80,8 +80,8 @@
 "crates/mare-kernel/src/lua_env/cordis_host.rs" = 1
 "crates/mare-pkg/src/git.rs" = 1
 "crates/mare-plugin/src/pkg_binding.rs" = 8
-"crates/mare-shared/src/authority.rs" = 1
 "crates/mare-shared/src/private.rs" = 1
+"crates/mare-shared/src/txn_scope.rs" = 1
 
 [unbounded_channel]
 "crates/mare-binding/src/mcp/oauth.rs" = 1
