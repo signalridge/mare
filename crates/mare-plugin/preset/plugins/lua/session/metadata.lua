@@ -280,7 +280,7 @@ return function(D)
 		return {}
 	end
 
-	function session.rewind(_, _, opts)
+	function session.rewind(_, caller, opts)
 		if opts ~= nil and type(opts) ~= "table" then
 			lib.fail("invalid_arguments", "session.rewind options must be a table")
 		end
@@ -313,7 +313,7 @@ return function(D)
 				end
 			end
 		end
-		local ok, err, detail = session.rewind_conversation(session, ctx, before_item_id or false, {
+		local ok, err, detail = session.rewind_conversation(session, caller, before_item_id or false, {
 			summarize = opts.summarize == true,
 		})
 		if restore_files and changes_turn and (ok or (type(detail) == "table" and detail.rewound)) then

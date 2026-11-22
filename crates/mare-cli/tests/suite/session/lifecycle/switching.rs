@@ -390,19 +390,25 @@ async fn peer_session_create_can_cancel_in_process_compaction() {
         .await;
 
         let caller = h.kernel.open_owner("compact-peer-test", "root").unwrap();
-        let grant: mare_shared::authority::Grant =
-            std::rc::Rc::new(|service, method, access| service == "session" && method == "create" && access == "peer");
-        let permitted = mare_shared::authority::scope(grant.clone(), async {
-            (h.kernel.permitted("compact", "busy"), h.kernel.permitted("compact", "cancel"))
-        })
-        .await;
+        h.kernel.set_caller_access(
+            caller,
+            Some(mare_kernel::CallerAccess {
+                is_peer: true,
+                allows: std::rc::Rc::new(|service, method, access| {
+                    service == "session" && method == "create" && access == "peer"
+                }),
+            }),
+        );
+        let permitted = (
+            h.kernel.permitted_for_caller(Some(caller), "compact", "busy"),
+            h.kernel.permitted_for_caller(Some(caller), "compact", "cancel"),
+        );
         assert_eq!(permitted, (true, true), "peer work must reach in-process compact methods");
-        let result = mare_shared::authority::scope(
-            grant,
-            h.kernel.call_service_export(caller, None, "session", "create", json!({}), Default::default()),
-        )
-        .await
-        .expect("peer-granted session.create must drain compact through its in-process methods");
+        let result = h
+            .kernel
+            .call_service_export(caller, None, "session", "create", json!({}), Default::default())
+            .await
+            .expect("peer-granted session.create must drain compact through its in-process methods");
         assert_ne!(result["session_id"].as_str().unwrap(), old_id);
         let (busy_calls, cancel_calls, running): (i64, i64, bool) =
             eval(&h, "return BUSY_CALLS, CANCEL_CALLS, COMPACT_RUNNING").await;

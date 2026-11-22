@@ -255,7 +255,7 @@ pub(super) fn spawn_ws_rpc(
     permit: Arc<OwnedSemaphorePermit>,
 ) {
     let initial_token = auth.current_token();
-    mare_shared::authority::spawn_local(async move {
+    mare_shared::txn_scope::spawn_local(async move {
         let _permit = permit;
         let upgraded = match on_upgrade.await {
             Ok(u) => u,

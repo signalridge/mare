@@ -46,7 +46,7 @@ pub(super) fn install(
             ids.set(id);
             let scope = create.clone();
             let limits = limits.clone();
-            let task = mare_shared::authority::spawn_local(async move {
+            let task = mare_shared::txn_scope::spawn_local(async move {
                 if duration.is_zero() {
                     tokio::task::yield_now().await;
                 } else {

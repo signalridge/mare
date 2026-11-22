@@ -515,12 +515,9 @@ impl HostManager {
         let _load_guard = LoadGuard::acquire(&self.load_tracker);
         let opts = self.prepare_opts(opts);
         let ephemeral = opts.args.get("no_session").and_then(|v| v.as_bool()) == Some(true);
-        let host = mare_shared::authority::act_for(
-            None,
-            Host::new_with_fork_images_and_web(opts, fork_images, self.web.clone()),
-        )
-        .await
-        .map_err(SessionError::HostFailed)?;
+        let host = Host::new_with_fork_images_and_web(opts, fork_images, self.web.clone())
+            .await
+            .map_err(SessionError::HostFailed)?;
         self.register_host(host, None, ephemeral).await
     }
 
@@ -544,9 +541,7 @@ impl HostManager {
         };
         let opts = self.prepare_opts(opts);
         let ephemeral = opts.args.get("no_session").and_then(|v| v.as_bool()) == Some(true);
-        let host = mare_shared::authority::act_for(None, Host::new_with_web(opts, self.web.clone()))
-            .await
-            .map_err(SessionError::HostFailed)?;
+        let host = Host::new_with_web(opts, self.web.clone()).await.map_err(SessionError::HostFailed)?;
         self.register_host_inner(host, session_id, ephemeral, guard.as_mut()).await
     }
 

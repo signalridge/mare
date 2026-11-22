@@ -151,7 +151,7 @@ pub(super) fn scope(lua: &Lua) -> mlua::Result<SourceScope> {
     let cwd = active.as_ref().map_or(cwd, |a| a.cwd.to_string_lossy().into_owned());
     let dir = mare_shared::paths::sessions_dir().join(mare_store::cwd_slug(Path::new(&cwd)));
     crate::exec_ctx::check_process_path(lua, "read", &dir.to_string_lossy())?;
-    let owner = mare_shared::authority::current_caller_owner().unwrap_or_else(|| "host".to_string());
+    let owner = mare_shared::txn_scope::current_caller_owner().unwrap_or_else(|| "host".to_string());
     Ok(SourceScope { cwd, owner, dir, policy: active.map(|a| a.policy) })
 }
 

@@ -11,7 +11,7 @@ use crate::{CtxState, Kernel};
 tokio::task_local! {
     /// The plugin owner the running work is attributed to (`prims.owner.enter`, a captured cordis
     /// scope). `None` inside [`in_owner`]`(None, ..)`: explicitly the host's work again, even
-    /// inside a plugin's task (same shape as `mare_shared::authority::act_for`).
+    /// inside a plugin's task.
     static OWNER: Option<u64>;
 }
 

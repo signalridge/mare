@@ -7,10 +7,9 @@
 --     a missing required method, an undeclared function, or no contract raises, so the plugin's
 --     fiber is FAILED);
 --   * guards: every method the contract declares is replaced on the instance by a wrapper that runs
---     the method's guard (peer authorization, typed argument / result checks, error values) around
---     the implementation; the wrapper switches the owner (attribution, not rights) to the provider's
---     fiber, so events emitted inside a method are the provider's (M2); the grant and the tool
---     context stay the caller's;
+--     the method's guard (typed argument / result checks, error values) around the implementation;
+--     the wrapper switches the owner (attribution, not rights) to the provider's fiber, so events
+--     emitted inside a method are the provider's (M2); the tool context stays the caller's;
 --   * export: in an effect of the provider's fiber, the admitted value is registered for JSON callers
 --     and the catalog, and withdrawn with the fiber.
 --

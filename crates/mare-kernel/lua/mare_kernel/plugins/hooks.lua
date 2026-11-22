@@ -210,14 +210,7 @@ return function(prims, Service)
 				end
 				return policy:rewriter(event, fn, reg_opts)
 			end
-			local dispose
-			if conn_id then
-				dispose = rpc.as_host(function()
-					return calls.as_owner(prims, owner_id, do_register)
-				end)
-			else
-				dispose = calls.as_owner(prims, owner_id, do_register)
-			end
+			local dispose = calls.as_owner(prims, owner_id, do_register)
 			return function()
 				return dispose()
 			end

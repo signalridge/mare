@@ -65,6 +65,21 @@ pub(crate) fn export_caller() -> Option<u64> {
     EXPORT_CALLER.try_with(|caller| *caller).ok()
 }
 
+/// Caller context id of the currently running JSON export (`conn.ctx_id`), if any.
+pub fn current_export_caller() -> Option<u64> {
+    export_caller()
+}
+
+/// Per-operation connection authorizer `(service, method, access) -> bool`.
+pub type CallerAuthorizer = Rc<dyn Fn(&str, &str, &str) -> bool>;
+
+/// Connection-level access profile attached to an RPC connection's kernel `ctx_id`.
+#[derive(Clone)]
+pub struct CallerAccess {
+    pub is_peer: bool,
+    pub allows: CallerAuthorizer,
+}
+
 /// Mark the running service export call as past its commit boundary.
 pub fn mark_service_call_committed() {
     let _ = CALL_COMMITTED.try_with(|c| c.set(true));
@@ -282,9 +297,9 @@ fn failure(lua: &Lua, meta: &Table, code: &str, message: String) -> mlua::Result
     Ok(Value::Table(error))
 }
 
-/// The Lua proxy's view of one contract method: `enter(...)` authorizes the work's caller and
-/// checks the arguments, `leave(packed)` settles and checks the result (typed methods only).
-/// Both return an error value instead of raising, so the proxy raises it as a table.
+/// The Lua proxy's view of one contract method: `enter(...)` checks the arguments and
+/// `leave(packed)` settles and checks the result (typed methods only). Both return an error value
+/// instead of raising, so the proxy raises it as a table.
 fn guard(
     lua: &Lua,
     service: &str,
@@ -298,7 +313,6 @@ fn guard(
     guard.set("typed", typed.is_some())?;
     guard.set("passthrough", spec.lua_unchecked)?;
     let label = format!("{service}.{method}");
-    let (name_owned, method_owned, contract_owned) = (service.to_owned(), method.to_owned(), contract.clone());
     let remote_only = spec.expose == super::contracts::Expose::Remote;
     let check = if spec.lua_unchecked {
         None
@@ -311,11 +325,6 @@ fn guard(
         lua.create_function(move |lua, args: mlua::MultiValue| {
             if remote_only {
                 return failure(lua, &enter_meta, "method_not_found", format!("{enter_label} is remote only"));
-            }
-            // work done for a peer: default deny (SPEC 5.8.1 part six)
-            if !super::contracts::admits(&name_owned, &contract_owned, &method_owned) {
-                let message = format!("{enter_label} is not allowed for the connection this runs for");
-                return failure(lua, &enter_meta, "denied", message);
             }
             if let Some((spec, arguments)) = &check {
                 let given = args.clone();
@@ -617,7 +626,7 @@ impl Kernel {
             )
         };
         self.check_service_scope(unconfined)?;
-        if !mare_shared::authority::permits(name, method, definition.spec.access_name()) {
+        if !self.permitted_for_caller(Some(caller), name, method) {
             return Err(ServiceCallError::Denied);
         }
         let mut arguments = arguments;
@@ -778,17 +787,45 @@ impl Kernel {
             .map(|definition| definition.spec.clone())
     }
 
-    /// Would work done now be allowed to call `name.method`? Services without a full contract
-    /// carry no access rules and are allowed.
-    pub fn permitted(&self, name: &str, method: &str) -> bool {
-        let contract = {
-            let state = self.st();
-            match state.live_service(name) {
-                Some(entry) if entry.contract.full => entry.contract.clone(),
-                _ => return true,
+    /// Register or clear the connection-level [`CallerAccess`] policy for `ctx_id`.
+    pub fn set_caller_access(&self, ctx: u64, access: Option<CallerAccess>) {
+        let mut st = self.st();
+        match access {
+            Some(access) => {
+                st.caller_access.insert(ctx, access);
             }
+            None => {
+                st.caller_access.remove(&ctx);
+            }
+        }
+    }
+
+    /// Whether `caller` is a registered restricted peer connection `ctx_id`.
+    pub fn is_peer_caller(&self, caller: Option<u64>) -> bool {
+        caller.and_then(|id| self.st().caller_access.get(&id).map(|access| access.is_peer)).unwrap_or(false)
+    }
+
+    /// May `caller` (an RPC connection `ctx_id`, or `None` for unrestricted in-process work)
+    /// access `name.method`? Services without a full contract carry no access rules and are allowed.
+    pub fn permitted_for_caller(&self, caller: Option<u64>, name: &str, method: &str) -> bool {
+        let Some(caller_id) = caller else {
+            return true;
         };
-        super::contracts::admits(name, &contract, method)
+        let (access, remote, spec_access) = {
+            let state = self.st();
+            let Some(access) = state.caller_access.get(&caller_id).cloned() else {
+                return true;
+            };
+            let (remote, spec_access) = match state.live_service(name) {
+                Some(entry) if entry.contract.full => match entry.contract.methods.get(method) {
+                    Some(spec) => (spec.remote(), spec.access_name().to_owned()),
+                    None => return false,
+                },
+                _ => return true,
+            };
+            (access, remote, spec_access)
+        };
+        !remote || (access.allows)(name, method, &spec_access)
     }
 
     /// Check `value` against the result contract of `name.method` without calling anything, so

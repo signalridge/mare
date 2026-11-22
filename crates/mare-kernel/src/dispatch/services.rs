@@ -906,16 +906,15 @@ mod tests {
                 let kernel = kernel();
                 let owner = kernel.open_owner("first", "user").unwrap();
                 let caller = kernel.open_owner("caller", "user").unwrap();
+                kernel.set_caller_access(
+                    caller,
+                    Some(crate::CallerAccess { is_peer: true, allows: Rc::new(|_, _, _| false) }),
+                );
                 provide(&kernel, owner, "first").unwrap();
                 assert!(kernel.declared_contract(NAME).is_some());
                 assert!(!kernel.service_exports().is_empty());
                 assert!(kernel.service_method(NAME, "echo").is_some());
-                assert!(
-                    !mare_shared::authority::scope(Rc::new(|_, _, _| false), async {
-                        kernel.permitted(NAME, "missing")
-                    })
-                    .await
-                );
+                assert!(!kernel.permitted_for_caller(Some(caller), NAME, "missing"));
                 let (entered, release) = hold_disposal(&kernel, owner);
                 let disposing = kernel.dispose_ctx(owner);
                 tokio::pin!(disposing);
@@ -930,12 +929,7 @@ mod tests {
                 assert!(kernel.declared_contract(NAME).is_none());
                 assert!(kernel.service_exports().is_empty());
                 assert!(kernel.service_method(NAME, "echo").is_none());
-                assert!(
-                    mare_shared::authority::scope(Rc::new(|_, _, _| false), async {
-                        kernel.permitted(NAME, "missing")
-                    })
-                    .await
-                );
+                assert!(kernel.permitted_for_caller(Some(caller), NAME, "missing"));
                 assert!(kernel.validate_result(NAME, "echo", Value::Nil).unwrap_err().contains("unavailable"));
                 let error = kernel
                     .call_service_export(caller, None, NAME, "echo", serde_json::json!({}), Default::default())

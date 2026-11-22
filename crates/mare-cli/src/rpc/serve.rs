@@ -430,28 +430,17 @@ pub(crate) async fn serve_with_io<R>(
                 tokio::task::spawn_local(async move {
                     let guard = RequestGuard { connection: c.clone(), id: id.clone() };
                     let is_shutdown = method == methods::SHUTDOWN;
-                    // A peer's request runs, with everything it reaches (nested services, spawned
-                    // tasks), for that peer: contract guards authorize against its grant.
-                    // a request that reaches the plugin tree waits out a reload in progress, so it
+                    // A request that reaches the plugin tree waits out a reload in progress, so it
                     // never runs against a tree half reloaded (the kernel's reload barrier; the
-                    // whole Host::reload_all holds it); cancelling the request ends the wait
-                    let agent_work = super::access::AGENT_WORK.contains(&method.as_str());
-                    let target = super::request_target_host(&c, &method, &params);
+                    // whole Host::reload_all holds it); cancelling the request ends the wait.
                     let settled = envelope::reload_settled(&c, &method, &params, cancel.clone());
                     let request = REQUEST_CANCEL.scope(cancel, async {
                         settled.await?;
                         Ok::<_, proto::RpcError>(handle_with_activations(&c, &method, &params).await)
                     });
-                    let (mut outcome, activations) = if c.is_owner() || agent_work {
-                        match request.await {
-                            Ok((res, acts)) => (res, acts),
-                            Err(e) => (Err(e), Vec::new()),
-                        }
-                    } else {
-                        match mare_shared::authority::scope(super::services::grant(&c, &target), request).await {
-                            Ok((res, acts)) => (res, acts),
-                            Err(e) => (Err(e), Vec::new()),
-                        }
+                    let (mut outcome, activations) = match request.await {
+                        Ok((res, acts)) => (res, acts),
+                        Err(e) => (Err(e), Vec::new()),
                     };
                     if !c.closed.get() && c.flush_events().await {
                         c.refresh_post_flush_filter_outcome(&mut outcome, &activations);

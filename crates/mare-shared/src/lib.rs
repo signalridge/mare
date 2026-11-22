@@ -2,7 +2,6 @@
 
 pub mod ansi;
 pub mod artifact;
-pub mod authority;
 
 pub use artifact::ARTIFACTS;
 pub mod bindings;

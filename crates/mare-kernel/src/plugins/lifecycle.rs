@@ -93,7 +93,7 @@ impl Kernel {
                 let (send, recv) = tokio::sync::watch::channel(None);
                 disposals.insert(id, recv.clone());
                 let kernel = self.clone();
-                mare_shared::authority::spawn_local(async move {
+                mare_shared::txn_scope::spawn_local(async move {
                     struct Finished {
                         kernel: Kernel,
                         id: u64,
@@ -141,6 +141,7 @@ impl Kernel {
             let lifetime_tokens: Vec<_> =
                 held.keys().filter_map(|reg_id| st.callback_lifetimes.remove(reg_id)).collect();
             st.callback_channels.remove(&id);
+            st.caller_access.remove(&id);
             let r: Vec<_> = held.into_values().collect();
             (r, lifetime_tokens, plugin)
         };

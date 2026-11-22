@@ -393,7 +393,7 @@ async fn fs_contract_preserves_trust_boundaries() {
 
 /// Peer and remote caller permissions cannot grow after migration:
 /// - default peer cannot discover or call `fs.{read,write,list,stat}` (direct RPC, `services.call`,
-///   or inside a peer `authority::scope`);
+///   or `call_service_export` under a registered peer `CallerAccess`);
 /// - partial `peer.allow = {"fs.read", "services.call"}` grants only `fs.read` (still sandboxed)
 ///   and refuses `fs.write` both directly and via `services.call`;
 /// - `peer.allow = {"fs.*"}` still enforces sandbox & protected paths;
@@ -454,15 +454,17 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
                 assert_eq!(svc_res["error"]["code"], codes::METHOD_NOT_FOUND, "default peer services.call {m}: {svc_res}");
             }
 
-            // Authority scope for default peer refuses kernel service export calls too.
+            // Registered default-peer `CallerAccess` refuses kernel service export calls too.
             let ctx_id = host.kernel.open_owner("<test-peer>", "root").unwrap();
-            let deny_grant: mare_shared::authority::Grant = std::rc::Rc::new(|_, _, _| false);
-            let auth_err = mare_shared::authority::scope(
-                deny_grant,
-                host.kernel.call_service_export(ctx_id, None, "fs", "read", json!({"path": "public.txt"}), Default::default()),
-            )
-            .await
-            .unwrap_err();
+            host.kernel.set_caller_access(
+                ctx_id,
+                Some(mare_kernel::CallerAccess { is_peer: true, allows: std::rc::Rc::new(|_, _, _| false) }),
+            );
+            let auth_err = host
+                .kernel
+                .call_service_export(ctx_id, None, "fs", "read", json!({"path": "public.txt"}), Default::default())
+                .await
+                .unwrap_err();
             assert_eq!(auth_err.code(), "denied", "{auth_err}");
             close_rpc_session(pcw, pcr, peer_task).await;
 

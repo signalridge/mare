@@ -43,7 +43,7 @@ pub fn install_watchdog(
     let start = w.start;
     let cancel = tokio_util::sync::CancellationToken::new();
     let task_cancel = cancel.clone();
-    let task = mare_shared::authority::spawn_local(async move {
+    let task = mare_shared::txn_scope::spawn_local(async move {
         #[cfg(test)]
         let _active = ActiveTaskGuard::new();
         let mut iv = tokio::time::interval(std::time::Duration::from_millis(100));

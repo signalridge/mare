@@ -4,20 +4,18 @@
 //! argument only — never a global, never a `require`-able module — so plugins cannot reach the
 //! host or start a second tree.
 //!
-//! A scope is the execution context of the code that was running when it was captured: the
-//! peer grant ([`authority::current`]) and the tool execution context ([`exec_ctx::current`]).
-//! `scope:run(fn, ...)` calls `fn` under that context and waits for it; `scope:spawn(fn)` starts
-//! `fn` as a task under it. Unlike `mare.task.spawn` (which inherits the *spawner's* context) a
-//! scope uses the captured one, so a callback runs with the rights of whoever registered it,
-//! not of whoever triggers it. The root scope has neither: the host's own context.
+//! A scope is the execution context of the code that was running when it was captured: the tool
+//! execution context ([`exec_ctx::current`]) and the capturing plugin owner. `scope:run(fn, ...)`
+//! calls `fn` under that context and waits for it; `scope:spawn(fn)` starts `fn` as a task under
+//! it. Unlike `mare.task.spawn` (which inherits the *spawner's* context) a scope uses the captured
+//! one, so a callback runs with the rights of whoever registered it, not of whoever triggers it.
+//! The root scope has neither: the host's own context.
 //!
 //! The time each run or task keeps the loop thread busy is accounted like an event listener's
 //! (SPEC §6.7, [`crate::dispatch::timing`]): over the budget it is logged and shows up in
 //! `/profile` under the plugin `cordis`.
 
-use std::rc::Rc;
-
-use mare_shared::{authority, exec_ctx};
+use mare_shared::exec_ctx;
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::dispatch::timing::timed;
@@ -28,7 +26,6 @@ const TIMING_PLUGIN: &str = "cordis";
 
 #[derive(Clone)]
 struct Scope {
-    grant: Option<authority::Grant>,
     exec: Option<Table>,
     /// the plugin owner the captured code ran for (fidelity A2: the emitter of an event)
     owner: Option<u64>,
@@ -37,36 +34,26 @@ struct Scope {
 
 impl Scope {
     fn capture(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> Self {
-        Self {
-            grant: authority::current(),
-            exec: exec_ctx::current(lua),
-            owner: crate::plugins::prims::current_owner(),
-            kernel,
-        }
+        Self { exec: exec_ctx::current(lua), owner: crate::plugins::prims::current_owner(), kernel }
     }
 
     fn root(kernel: std::sync::Weak<KernelInner>) -> Self {
-        Self { grant: None, exec: None, owner: None, kernel }
+        Self { exec: None, owner: None, kernel }
     }
 
-    /// The host's own context: no peer grant, no tool context, no plugin owner.
+    /// The host's own context: no tool context, no plugin owner.
     fn is_root(&self) -> bool {
-        self.grant.is_none() && self.exec.is_none() && self.owner.is_none()
+        self.exec.is_none() && self.owner.is_none()
     }
 
     /// Is the code running now in this scope's context? Then `run` may call directly.
     fn is_current(&self, lua: &Lua) -> bool {
-        let grant = match (&self.grant, authority::current()) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Rc::ptr_eq(a, &b),
-            _ => false,
-        };
         let exec = match (&self.exec, exec_ctx::current(lua)) {
             (None, None) => true,
             (Some(a), Some(b)) => a.to_pointer() == b.to_pointer(),
             _ => false,
         };
-        grant && exec && self.owner == crate::plugins::prims::current_owner()
+        exec && self.owner == crate::plugins::prims::current_owner()
     }
 
     fn account(&self, event: &str, busy: std::time::Duration) {
@@ -76,34 +63,28 @@ impl Scope {
     }
 
     async fn run(self, lua: Lua, f: Function, args: MultiValue) -> mlua::Result<MultiValue> {
-        // the captured grant exactly: a host scope sheds a restricted caller's grant here. The
-        // recyclable call is built, awaited and (on a cancellation) dropped inside it and the
-        // owner scope, so its `<close>` cleanup runs under that grant and owner, not the
-        // caller's (b60 #1); both are task-local scopes, which drop their future inside the scope
         let (owner, exec) = (self.owner, self.exec.clone());
-        let (r, busy) = timed(authority::act_for(self.grant.clone(), async move {
+        let (r, busy) = timed(async move {
             let call = exec_ctx::scoped_call(&lua, exec, f, args)?;
             crate::plugins::prims::in_owner(owner, call).await
-        }))
+        })
         .await;
         self.account("cordis.run", busy);
         r
     }
 
     fn spawn(&self, lua: &Lua, f: Function, event: &'static str) -> mlua::Result<TaskHandle> {
-        // built here (an error goes to the caller); it runs, and is dropped on an abort, inside
-        // the scope's grant and owner (as `run`, b60 #1)
         let call = exec_ctx::scoped_call(lua, self.exec.clone(), f, MultiValue::new())?;
         let scope = self.clone();
-        // Inherit the spawning transaction; inside it act for the callback's registrant.
-        let task = authority::spawn_local(authority::act_for(self.grant.clone(), async move {
+        // Inherit the spawning transaction; inside it restore the registrant's exec context and owner.
+        let task = mare_shared::txn_scope::spawn_local(async move {
             let (r, busy) = timed(crate::plugins::prims::in_owner(scope.owner, call)).await;
             scope.account(event, busy);
             if let Err(e) = r {
                 // the library wraps user callbacks itself; an error here is the library's own
                 tracing::warn!("cordis host task failed: {e}");
             }
-        }));
+        });
         Ok(TaskHandle(task.abort_handle()))
     }
 }
@@ -285,7 +266,7 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
             let k = k.clone();
             async move {
                 let kernel = Kernel::from_weak(&k).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
-                let h = mare_shared::authority::spawn_local(async move { kernel.reload(name.as_deref()).await });
+                let h = mare_shared::txn_scope::spawn_local(async move { kernel.reload(name.as_deref()).await });
                 match h.await {
                     Ok(Ok(v)) => Ok(v),
                     Ok(Err(e)) => Err(mlua::Error::runtime(e.to_string())),
@@ -379,6 +360,7 @@ pub fn test_ctx(k: &Kernel) -> mlua::Result<Value> {
 mod tests {
     use super::*;
     use std::future::Future;
+    use std::rc::Rc;
     use std::task::{Context, Waker};
 
     fn nested_pending(lua: &Lua) -> Function {
@@ -394,7 +376,6 @@ mod tests {
                 lua.create_function(|lua, ()| {
                     let ctx = exec_ctx::current(lua);
                     lua.globals().set("CLOSED_TOOL", ctx.and_then(|ctx| ctx.get::<String>("tool").ok()))?;
-                    lua.globals().set("CLOSED_GRANT", authority::restricted())?;
                     lua.globals().set("CLOSED_OWNER", crate::plugins::prims::current_owner())?;
                     lua.globals().set("CLOSED", true)
                 })
@@ -427,19 +408,13 @@ mod tests {
     fn captured_scope(lua: &Lua) -> Scope {
         let ctx = lua.create_table().unwrap();
         ctx.set("tool", "captured").unwrap();
-        Scope {
-            grant: Some(Rc::new(|_, _, _| false)),
-            exec: Some(ctx),
-            owner: Some(42),
-            kernel: std::sync::Weak::new(),
-        }
+        Scope { exec: Some(ctx), owner: Some(42), kernel: std::sync::Weak::new() }
     }
 
     fn assert_closed(lua: &Lua) {
         let globals = lua.globals();
         assert!(globals.get::<bool>("CLOSED").unwrap(), "nested scope was not closed on cancellation");
         assert_eq!(globals.get::<String>("CLOSED_TOOL").unwrap(), "captured");
-        assert!(globals.get::<bool>("CLOSED_GRANT").unwrap());
         assert_eq!(globals.get::<u64>("CLOSED_OWNER").unwrap(), 42);
     }
 
@@ -474,12 +449,14 @@ mod tests {
             .await;
     }
 
-    fn lua_with_probe(seen: Rc<std::cell::RefCell<Vec<(bool, bool)>>>) -> Lua {
+    type ProbeLog = Rc<std::cell::RefCell<Vec<(Option<u64>, bool)>>>;
+
+    fn lua_with_probe(seen: ProbeLog) -> Lua {
         let lua = Lua::new();
         let probe = lua
             .create_function(move |lua, ()| {
-                // (acts for a restricted peer?, inside a tool execution context?)
-                seen.borrow_mut().push((authority::restricted(), exec_ctx::current(lua).is_some()));
+                // (active plugin owner, inside a tool execution context?)
+                seen.borrow_mut().push((crate::plugins::prims::current_owner(), exec_ctx::current(lua).is_some()));
                 Ok(())
             })
             .unwrap();
@@ -488,8 +465,8 @@ mod tests {
         lua
     }
 
-    /// Startup opt: captures in the host's own context share one scope object; a capture under a
-    /// peer grant or in a tool context is its own (never the shared one) and keeps its context.
+    /// Startup opt: captures in the host's own context share one scope object; a capture in a
+    /// tool context or non-root owner is its own (never the shared one) and keeps its context.
     #[tokio::test]
     async fn host_context_captures_share_one_scope_and_others_stay_their_own() {
         tokio::task::LocalSet::new()
@@ -505,45 +482,45 @@ mod tests {
                     .load("return function() c = prims.capture() return rawequal(c, a), c:is_root() end")
                     .eval()
                     .unwrap();
-                let grant: authority::Grant = Rc::new(|_, _, _| false);
-                let (shared, root): (bool, bool) =
-                    authority::scope(grant, async { capture.call_async(()).await.unwrap() }).await;
-                assert_eq!((shared, root), (false, false), "a capture under a grant is its own");
                 let tool_ctx = lua.create_table().unwrap();
-                let out = exec_ctx::run_in(&lua, tool_ctx, capture, MultiValue::new()).await.unwrap();
+                let out = exec_ctx::run_in(&lua, tool_ctx, capture.clone(), MultiValue::new()).await.unwrap();
                 let (shared, root): (bool, bool) = mlua::FromLuaMulti::from_lua_multi(out, &lua).unwrap();
                 assert_eq!((shared, root), (false, false), "a capture in a tool context is its own");
-                // the shared root scope still runs with neither grant nor tool context
+                let (shared_owner, root_owner): (bool, bool) =
+                    crate::plugins::prims::in_owner(Some(7), async { capture.call_async(()).await.unwrap() }).await;
+                assert_eq!((shared_owner, root_owner), (false, false), "a capture with an owner is its own");
+                // the shared root scope still runs with neither owner nor tool context
                 let call: Function = lua.load("return function() a:run(probe) end").eval().unwrap();
-                let grant: authority::Grant = Rc::new(|_, _, _| false);
-                authority::scope(grant, async { call.call_async::<()>(()).await.unwrap() }).await;
-                assert_eq!(*seen.borrow(), vec![(false, false)]);
+                let tool_ctx = lua.create_table().unwrap();
+                crate::plugins::prims::in_owner(Some(7), exec_ctx::run_in(&lua, tool_ctx, call, MultiValue::new()))
+                    .await
+                    .unwrap();
+                assert_eq!(*seen.borrow(), vec![(None, false)]);
             })
             .await;
     }
 
-    /// T3: a scope carries the peer grant and tool context of the code that captured it, into
-    /// `run` and `spawn`, whatever context later calls them; the root scope carries neither.
+    /// T3: a scope carries the owner and tool context of the code that captured it, into `run`
+    /// and `spawn`, whatever context later calls them; the root scope carries neither.
     #[tokio::test]
     async fn scopes_carry_the_capturing_context() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
                 let lua = lua_with_probe(seen.clone());
-                // capture inside a restricted peer scope and a tool execution context
                 let capture: Function = lua
                     .load("return function() scope = prims.capture(); return scope:is_current() end")
                     .eval()
                     .unwrap();
                 let tool_ctx = lua.create_table().unwrap();
-                let grant: authority::Grant = Rc::new(|_, _, _| false);
-                let current = authority::scope(grant, async {
-                    exec_ctx::run_in(&lua, tool_ctx, capture, MultiValue::new()).await.unwrap()
-                })
-                .await;
+                let current = crate::plugins::prims::in_owner(
+                    Some(9),
+                    exec_ctx::run_in(&lua, tool_ctx, capture, MultiValue::new()),
+                )
+                .await
+                .unwrap();
                 assert_eq!(current.into_iter().next().and_then(|v| v.as_boolean()), Some(true));
 
-                // the host's own context runs and spawns through the captured scope
                 let drive: Function = lua
                     .load(
                         r#"return function()
@@ -559,14 +536,13 @@ mod tests {
                 for _ in 0..10 {
                     tokio::task::yield_now().await;
                 }
-                assert_eq!(*seen.borrow(), vec![(true, true), (true, true), (false, false)]);
+                assert_eq!(*seen.borrow(), vec![(Some(9), true), (Some(9), true), (None, false)]);
             })
             .await;
     }
 
     /// CK-1 M3: work run through `prims.run_root` (boot.lua's start and reload) runs, and
-    /// captures, the host's own context even when a restricted peer inside a tool triggered it:
-    /// fibers built there do not inherit the trigger's grant.
+    /// captures, the host's own context even when a restricted owner/tool triggered it.
     #[tokio::test]
     async fn run_root_sheds_the_triggers_grant_and_tool_context() {
         tokio::task::LocalSet::new()
@@ -587,52 +563,85 @@ mod tests {
                     .eval()
                     .unwrap();
                 let tool_ctx = lua.create_table().unwrap();
-                let grant: authority::Grant = Rc::new(|_, _, _| false);
-                authority::scope(grant, async {
-                    exec_ctx::run_in(&lua, tool_ctx, trigger, MultiValue::new()).await.unwrap()
+                crate::plugins::prims::in_owner(Some(11), exec_ctx::run_in(&lua, tool_ctx, trigger, MultiValue::new()))
+                    .await
+                    .unwrap();
+                assert_eq!(*seen.borrow(), vec![(Some(11), true), (None, false), (None, false)]);
+            })
+            .await;
+    }
+
+    /// `Scope::spawn` inherits `txn_scope::current()` from the spawner while restoring the
+    /// captured registrant `exec` context and `owner` when the spawned coroutine executes.
+    #[tokio::test]
+    async fn scope_spawn_inherits_txn_scope_while_restoring_exec_and_owner() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = Lua::new();
+                let seen_exec = Rc::new(std::cell::Cell::new(false));
+                let seen_owner = Rc::new(std::cell::RefCell::new(None::<u64>));
+                let seen_txn = Rc::new(std::cell::Cell::new(None::<u64>));
+                let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+                let done_tx = Rc::new(std::cell::RefCell::new(Some(done_tx)));
+
+                let reg_ctx = lua.create_table().unwrap();
+                reg_ctx.set("tag", "registrant").unwrap();
+                let seen_exec_probe = seen_exec.clone();
+                let seen_owner_probe = seen_owner.clone();
+                let seen_txn_probe = seen_txn.clone();
+                let done_probe = done_tx.clone();
+                let probe = lua
+                    .create_function(move |lua, ()| {
+                        let same_exec = exec_ctx::current(lua).and_then(|t| t.get::<String>("tag").ok()).as_deref()
+                            == Some("registrant");
+                        seen_exec_probe.set(same_exec);
+                        *seen_owner_probe.borrow_mut() = crate::plugins::prims::current_owner();
+                        seen_txn_probe.set(mare_shared::txn_scope::current());
+                        if let Some(tx) = done_probe.borrow_mut().take() {
+                            let _ = tx.send(());
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                lua.globals().set("probe", probe).unwrap();
+
+                let scope_slot = Rc::new(std::cell::RefCell::new(None::<Scope>));
+                let scope_capture = scope_slot.clone();
+                let cap_fn = lua
+                    .create_function(move |lua, ()| {
+                        *scope_capture.borrow_mut() = Some(Scope::capture(lua, std::sync::Weak::new()));
+                        Ok(())
+                    })
+                    .unwrap();
+                crate::plugins::prims::in_owner(Some(101), exec_ctx::run_in(&lua, reg_ctx, cap_fn, MultiValue::new()))
+                    .await
+                    .unwrap();
+                let captured = scope_slot.borrow_mut().take().unwrap();
+
+                let spawn_fn: Function = lua.load("return function() probe() end").eval().unwrap();
+                let caller_ctx = lua.create_table().unwrap();
+                caller_ctx.set("tag", "caller").unwrap();
+                let trigger = lua
+                    .create_function(move |lua, ()| {
+                        let _handle = captured.spawn(lua, spawn_fn.clone(), "cordis.test")?;
+                        Ok(())
+                    })
+                    .unwrap();
+
+                mare_shared::txn_scope::scope(42, async {
+                    crate::plugins::prims::in_owner(
+                        Some(202),
+                        exec_ctx::run_in(&lua, caller_ctx, trigger, MultiValue::new()),
+                    )
+                    .await
+                    .unwrap();
+                    done_rx.await.unwrap();
                 })
                 .await;
-                assert_eq!(*seen.borrow(), vec![(true, true), (false, false), (false, false)]);
-            })
-            .await;
-    }
 
-    /// The captured context is the registrant's, not the caller's: a restricted caller running a
-    /// scope captured by the host acts for the host inside it.
-    #[tokio::test]
-    async fn a_host_scope_runs_with_host_rights_for_a_restricted_caller() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
-                let lua = lua_with_probe(seen.clone());
-                lua.load("scope = prims.capture()").exec().unwrap();
-                let call: Function = lua.load("return function() scope:run(probe) end").eval().unwrap();
-                let grant: authority::Grant = Rc::new(|_, _, _| false);
-                authority::scope(grant, async { call.call_async::<()>(()).await.unwrap() }).await;
-                assert_eq!(*seen.borrow(), vec![(false, false)]);
-            })
-            .await;
-    }
-
-    /// b60 #1: when a run is cancelled, closing its thread (`<close>` cleanup) still happens
-    /// under the scope's grant, not after it was restored to the caller's.
-    #[tokio::test]
-    async fn cancelled_run_closes_under_the_captured_grant() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
-                let lua = lua_with_probe(seen.clone());
-                let pend = lua.create_async_function(|_, ()| async { std::future::pending::<()>().await; Ok(()) }).unwrap();
-                lua.globals().set("pend", pend).unwrap();
-                let grant: authority::Grant = Rc::new(|_, _, _| false);
-                let scope = authority::scope(grant, async { Scope::capture(&lua, std::sync::Weak::new()) }).await;
-                let f: Function = lua
-                    .load("return function() local g <close> = setmetatable({}, { __close = function() probe() end }); pend() end")
-                    .eval()
-                    .unwrap();
-                let run = scope.run(lua.clone(), f, MultiValue::new());
-                assert!(tokio::time::timeout(std::time::Duration::from_millis(10), run).await.is_err());
-                assert_eq!(*seen.borrow(), vec![(true, false)]);
+                assert!(seen_exec.get(), "Scope::spawn must restore registrant exec_ctx");
+                assert_eq!(*seen_owner.borrow(), Some(101));
+                assert_eq!(seen_txn.get(), Some(42), "Scope::spawn must inherit caller txn_scope");
             })
             .await;
     }

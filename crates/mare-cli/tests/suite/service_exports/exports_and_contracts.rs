@@ -493,64 +493,8 @@ async fn a_remote_only_permit_does_not_reach_a_nested_call() {
     .await
 }
 
-/// Work a peer starts indirectly acts for that peer, also in every task it starts (spawn, timer,
-/// select branch), and default deny applies to internal methods not marked for peers.
-#[tokio::test]
-async fn a_peer_scope_follows_spawned_work_into_contract_operations() {
-    local(async {
-        let env = TestEnv::new().await;
-        svc_plugins(&env, &["scope-probe"]);
-        let host = env.host().user_plugins().faux(json!([])).build().await;
-        expose(&host);
-        svc(&host).await;
-        json_caller(&host);
-        exec(
-            &host,
-            r#"
-            CALLS = 0
-            PROVIDE('scope-probe', {op = function() CALLS = CALLS + 1 end, internal = function() end,
-                read = function() return 1 end}, {contract = {methods = {
-                op = {doc = 'o', expose = 'both', access = 'primary', result = {type = 'object'}},
-                internal = {doc = 'i'},
-                read = {doc = 'r', expose = 'both', access = 'peer', result = {type = 'number'}}}}})
-            PROBE = C.cordis:get('scope-probe')
-        "#,
-        )
-        .await;
-        let deny: mare_shared::authority::Grant = std::rc::Rc::new(|_, _, access| access == "peer");
-        let run = host
-            .lua()
-            .load(
-                r#"
-            local direct = pcall(PROBE.op, PROBE)
-            local done, timed = mare.task.token(), mare.task.token()
-            local spawned, timer
-            mare.task.spawn(function() spawned = pcall(PROBE.op, PROBE); done:cancel() end)
-            mare.task.sleep(10000, done)
-            mare.task.spawn(function() mare.task.sleep(1); timer = pcall(PROBE.op, PROBE); timed:cancel() end)
-            mare.task.sleep(10000, timed)
-            local _, branch = mare.task.select(function() return pcall(PROBE.op, PROBE) end)
-            local internal = pcall(PROBE.internal, PROBE)
-            local read = pcall(PROBE.read, PROBE)
-            return direct, spawned, timer, branch, internal, read
-        "#,
-            )
-            .into_function()
-            .unwrap();
-        let (direct, spawned, timer, branch, internal, read): (bool, bool, bool, bool, bool, bool) =
-            mare_shared::authority::scope(deny, run.call_async(())).await.unwrap();
-        assert!(!direct && !spawned && !timer && !branch, "a primary-only operation ran for a peer");
-        assert!(internal, "in-process Lua methods are trusted once past the RPC bridge (SPEC §5.13.1)");
-        assert!(read, "a remote method marked access = peer runs");
-        exec(&host, "assert(CALLS == 0); PROBE:op(); assert(CALLS == 1, 'host code is not restricted')").await;
-        host.shutdown().await;
-    })
-    .await
-}
-
-/// Provider plumbing that performs a public operation needs that operation's authorization
-/// (session restoration switches the model through `select_model`, which authorizes
-/// `set_model`), and the public setter and restoration share the provider's constraints.
+/// Public setter and in-process SPI restoration share the provider's constraints, while
+/// connection-level `CallerAccess` gates remote `llm.set_model` exports.
 #[tokio::test]
 async fn spi_setters_need_the_public_operation_and_share_its_constraints() {
     local(async {
@@ -562,24 +506,29 @@ async fn spi_setters_need_the_public_operation_and_share_its_constraints() {
         json_caller(&host);
         global(&host, "L", host.service_table("llm").unwrap());
         exec(&host, "P = C.cordis:get('llm')").await;
-        let only_reads: mare_shared::authority::Grant =
-            std::rc::Rc::new(|_, method, access| access == "peer" && method == "list_models");
-        let run = host
-            .lua()
-            .load(
-                r#"
+        let caller = host.kernel.open_owner("peer-list-only", "user").unwrap();
+        host.kernel.set_caller_access(
+            caller,
+            Some(mare_kernel::CallerAccess {
+                is_peer: true,
+                allows: std::rc::Rc::new(|_, method, access| access == "peer" && method == "list_models"),
+            }),
+        );
+        let export_err = host
+            .kernel
+            .call_service_export(caller, None, "llm", "set_model", json!({"model": "faux/echo2"}), Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(export_err.code(), "denied", "remote set_model remains gated for peers: {export_err}");
+        let spi_ok: bool = eval(
+            &host,
+            r#"
             local spi = P --[[@as mare.LlmSpi]]
-            local a, ea = pcall(spi.select_model, spi, 'faux/echo2', {save = false, checked = true})
-            local b, eb = pcall(P.set_model, P, 'faux/echo2', {save = false})
-            return a, b, type(ea) == 'table' and ea.code or '', type(eb) == 'table' and eb.code or ''
+            return pcall(spi.select_model, spi, 'faux/echo2', {save = false, checked = true})
         "#,
-            )
-            .into_function()
-            .unwrap();
-        let (spi_ok, public_ok, spi_code, public_code): (bool, bool, String, String) =
-            mare_shared::authority::scope(only_reads, run.call_async(())).await.unwrap();
-        assert!(spi_ok && spi_code.is_empty(), "in-process SPI select_model is trusted");
-        assert!(!public_ok && public_code == "denied", "remote set_model remains gated for peers");
+        )
+        .await;
+        assert!(spi_ok, "in-process SPI select_model is trusted");
         // one provider constraint, seen by both the public setter and restoration
         exec(
             &host,
@@ -662,29 +611,44 @@ async fn session_restoration_needs_the_model_operations_and_changes_nothing_when
         json_caller(&host);
         global(&host, "L", host.service_table("llm").unwrap());
         global(&host, "TARGET", target.to_string_lossy().to_string());
-        exec(&host, "BEFORE_ID, BEFORE_MODEL = S:info(nil).id, L:current().ref").await;
-        // a peer granted reads (and session.update for path resolution), but neither llm.set_model nor llm.set_effort
-        let deny: mare_shared::authority::Grant = std::rc::Rc::new(|service, method, access| {
-            (access == "peer" || (service == "session" && method == "update")) && !method.starts_with("set_")
-        });
-        let run = host
+        exec(&host, "BEFORE_ID, BEFORE_MODEL, BEFORE_LEAF = S:info(nil).id, L:current().ref, S:info(nil).leaf").await;
+        // a peer granted session.load (and session.update for path resolution), but neither llm.set_model nor llm.set_effort
+        let caller = host.kernel.open_owner("restore-denied-peer", "user").unwrap();
+        let reader: mlua::Value = host
             .lua()
-            .load("local ok, err = pcall(S.load, S, { path = TARGET }); return ok, type(err) == 'table' and tostring(err.code) or tostring(err)")
-            .into_function()
+            .load("local id = ...; local rpc = C.cordis:get('rpc'); rpc:connect(id); return rpc:context(id)")
+            .call(caller)
             .unwrap();
-        let (ok, code): (bool, String) = mare_shared::authority::scope(deny.clone(), run.call_async(())).await.unwrap();
-        assert!(!ok && code == "denied", "{code}");
-        // tree navigation restores settings too: the same check, before the leaf moves
-        exec(&host, "BEFORE_LEAF = S:info(nil).leaf").await;
-        let navigate = host
-            .lua()
-            .load("local ok, err = pcall(S.set_leaf, S, nil, nil); return ok, type(err) == 'table' and tostring(err.code) or tostring(err)")
-            .into_function()
-            .unwrap();
-        let (moved, why): (bool, String) = mare_shared::authority::scope(deny, navigate.call_async(())).await.unwrap();
+        host.kernel.set_caller_access(
+            caller,
+            Some(mare_kernel::CallerAccess {
+                is_peer: true,
+                allows: std::rc::Rc::new(|service, method, access| {
+                    (access == "peer" || (service == "session" && method == "update")) && !method.starts_with("set_")
+                }),
+            }),
+        );
+        let err = host
+            .kernel
+            .call_service_export(caller, Some(reader.clone()), "session", "load", json!({"path": target}), Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "denied", "{err}");
+        // tree navigation restores settings too: calling set_leaf through `reader:get("session")` exercises
+        // `fork.lua:12-25` (`D.authorize_settings(caller)`) before touching the leaf
+        global(&host, "READER", reader);
+        let (moved, why): (bool, String) = eval(
+            &host,
+            "local ok, err = pcall(function() return READER:get('session'):set_leaf(nil) end); return ok, type(err) == 'table' and tostring(err.code) or tostring(err)",
+        )
+        .await;
         assert!(!moved && why == "denied", "{why}");
         exec(&host, "assert(S:info(nil).leaf == BEFORE_LEAF, 'the leaf moved')").await;
-        exec(&host, "assert(S:info(nil).id == BEFORE_ID, 'the session was published'); assert(L:current().ref == BEFORE_MODEL)").await;
+        exec(
+            &host,
+            "assert(S:info(nil).id == BEFORE_ID, 'the session was published'); assert(L:current().ref == BEFORE_MODEL)",
+        )
+        .await;
         host.shutdown().await;
     })
     .await

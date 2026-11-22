@@ -380,12 +380,8 @@ async fn handle(
 
             let (session_id, session_epoch, session) = if let Ok(rt) = conn.rpc.default_session() {
                 let (_, ev_epoch) = rt.host.kernel.event_log().session_identity();
-                let snap = mare_shared::authority::act_for(
-                    None,
-                    call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())]),
-                )
-                .await
-                .ok();
+                let snap =
+                    call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())]).await.ok();
                 let sid = snap
                     .as_ref()
                     .and_then(|s| s.get("session_id").and_then(J::as_str))

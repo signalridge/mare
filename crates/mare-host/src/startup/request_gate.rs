@@ -121,7 +121,7 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
     host.kernel.register_host_internal(
         "caller_owner",
         lua.create_function(|_, ()| {
-            Ok(mare_shared::authority::current_caller_owner().unwrap_or_else(|| "host".to_string()))
+            Ok(mare_shared::txn_scope::current_caller_owner().unwrap_or_else(|| "host".to_string()))
         })?,
     )?;
     host.kernel.register_host_internal(

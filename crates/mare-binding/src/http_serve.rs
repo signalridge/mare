@@ -283,7 +283,7 @@ async fn handle_http_request(
     let tasks_c = ctx.tasks.clone();
     let shutdown_c = ctx.shutdown.clone();
     let close_grace = ctx.close_grace;
-    let handler_handle = mare_shared::authority::spawn_local(async move {
+    let handler_handle = mare_shared::txn_scope::spawn_local(async move {
         let cancel_wait = req_cancel.clone();
         let res = tokio::select! {
             biased;
@@ -352,7 +352,7 @@ async fn serve_stream(
     let body_stall = ctx.body_stall;
     #[cfg(test)]
     let test_hooks_pump = ctx.test_hooks.clone();
-    let mut pump_guard = AbortOnDrop::new(mare_shared::authority::spawn_local(async move {
+    let mut pump_guard = AbortOnDrop::new(mare_shared::txn_scope::spawn_local(async move {
         let mut buf = [0u8; 8192];
         let mut half_closed = false;
         loop {
@@ -722,7 +722,7 @@ where
         test_hooks: test_hooks.clone(),
     };
 
-    let task = mare_shared::authority::spawn_local(async move {
+    let task = mare_shared::txn_scope::spawn_local(async move {
         let mut accept_backoff = std::time::Duration::ZERO;
         loop {
             let Some(conn_permit) = acquire_permit(&conn_sem, &shutdown_loop).await else {
@@ -751,7 +751,7 @@ where
             };
             let ctx_conn = ctx.clone();
             let conn_permit = Arc::new(conn_permit);
-            let conn_handle = mare_shared::authority::spawn_local(async move {
+            let conn_handle = mare_shared::txn_scope::spawn_local(async move {
                 serve_stream(stream, peer_addr, ctx_conn, conn_permit).await;
             });
             tasks_loop.push(conn_handle);

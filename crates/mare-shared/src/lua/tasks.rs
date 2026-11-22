@@ -59,7 +59,7 @@ impl TaskHandle {
             Some(ctx) => Some(crate::exec_ctx::scoped_call(lua, Some(ctx), f.clone(), args.clone())?),
             None => None,
         };
-        let h = crate::authority::spawn_local(async move {
+        let h = crate::txn_scope::spawn_local(async move {
             let r = match inherited {
                 Some(call) => call.await,
                 None => f.call_async::<MultiValue>(args).await,

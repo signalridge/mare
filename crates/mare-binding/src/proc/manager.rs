@@ -237,7 +237,7 @@ fn spawn_lingering_reaper(inner: &Rc<RefCell<ManagerInner>>) {
         st.lingering_reaper_active = true;
     }
     let weak: Weak<RefCell<ManagerInner>> = Rc::downgrade(inner);
-    mare_shared::authority::spawn_local(async move {
+    mare_shared::txn_scope::spawn_local(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(100));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval.tick().await;
@@ -362,7 +362,7 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
         let lua_cb = lua.clone();
         let id_cb = process_id.clone();
         let guard = ProcDropGuard::new();
-        let task = mare_shared::authority::spawn_local(async move {
+        let task = mare_shared::txn_scope::spawn_local(async move {
             let _guard = guard;
             let mut projector = WireByteStream::new(projection_hook(&lua_cb));
             while let Some(chunk) = pty_task.read_chunk().await {
@@ -402,21 +402,21 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
         let lua_cb = lua.clone();
         let id_cb = process_id.clone();
         let guard = ProcDropGuard::new();
-        let task = mare_shared::authority::spawn_local(async move {
+        let task = mare_shared::txn_scope::spawn_local(async move {
             let _guard = guard;
             let out_task = stdout.map(|out| {
                 let l = lua_cb.clone();
                 let m = mgr_weak.clone();
                 let c = on_output.clone();
                 let i = id_cb.clone();
-                mare_shared::authority::spawn_local(async move { pump_pipe(l, m, c, i, "stdout", out).await })
+                mare_shared::txn_scope::spawn_local(async move { pump_pipe(l, m, c, i, "stdout", out).await })
             });
             let err_task = stderr.map(|err| {
                 let l = lua_cb.clone();
                 let m = mgr_weak.clone();
                 let c = on_output.clone();
                 let i = id_cb.clone();
-                mare_shared::authority::spawn_local(async move { pump_pipe(l, m, c, i, "stderr", err).await })
+                mare_shared::txn_scope::spawn_local(async move { pump_pipe(l, m, c, i, "stderr", err).await })
             });
             let (exit_code, killed) = tokio::select! {
                 status = raw.child.wait() => (status.ok().and_then(|s| s.code()), false),
@@ -750,7 +750,7 @@ mod tests {
                     let (kill_tx, _kill_rx) = oneshot::channel::<()>();
                     let flag = DropFlag(dropped);
                     let guard = ProcDropGuard::new();
-                    let task = mare_shared::authority::spawn_local(async move {
+                    let task = mare_shared::txn_scope::spawn_local(async move {
                         let _flag = flag;
                         let _guard = guard;
                         let _ = rx.await;

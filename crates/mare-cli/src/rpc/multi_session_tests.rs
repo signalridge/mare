@@ -3095,3 +3095,442 @@ async fn multi_session_side_isolation_turn_cancel_idempotency_continue_and_missi
         })
         .await;
 }
+
+#[tokio::test]
+async fn tdd_peer_session_single_host_five_restrictions() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir1 = tempfile::tempdir().unwrap();
+            let dir2 = tempfile::tempdir().unwrap();
+
+            // Create and persist a session in another project (`dir2`) while primary owns `dir2`.
+            let opts2 = mare_host::HostOptions {
+                cwd: dir2.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let h2 = mare_host::Host::new(opts2).await.unwrap();
+            let (oc, os) = tokio::io::duplex(65536);
+            let (osr, osw) = tokio::io::split(os);
+            let t2 = tokio::task::spawn_local(super::serve::serve(h2.clone(), osr, osw, true, std::future::pending()));
+            let (ocr, mut ocw) = tokio::io::split(oc);
+            let mut ocr = BufReader::new(ocr);
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            let init2 = read_reply(&mut ocr, 1).await;
+            assert!(init2.get("error").is_none(), "{init2}");
+            let s_other_id = init2["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":2,"method":"session.get","params":{"session_id":s_other_id}})).await;
+            let s_other_snap = read_reply(&mut ocr, 2).await;
+            assert!(s_other_snap.get("error").is_none(), "h2 session.get failed: {s_other_snap}");
+            let s_other_path = s_other_snap["result"]["path"].as_str().unwrap().to_string();
+            assert!(prompt_and_wait(&mut ocr, &mut ocw, 3, &s_other_id, json!("other project msg")).await.get("error").is_none());
+            drop(ocw);
+            drop(ocr);
+            tokio::time::timeout(Duration::from_secs(5), t2).await.unwrap().unwrap();
+            h2.shutdown().await;
+
+            // Start single-host server in `dir1` with peer permissions excluding `llm.set_model`,
+            // `llm.set_effort`, `session.update`, and `session.list` (tested first for list hiding).
+            let allow_no_list_no_llm = json!([
+                "session.create",
+                "session.load",
+                "session.get",
+                "session.fork",
+                "options.get",
+                "agent.prompt",
+                "agent.wait"
+            ]);
+            let opts1 = mare_host::HostOptions {
+                cwd: dir1.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "peer": { "allow": allow_no_list_no_llm },
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let host = mare_host::Host::new(opts1).await.unwrap();
+            let (c1, s1_io) = tokio::io::duplex(65536);
+            let (s1r, s1w) = tokio::io::split(s1_io);
+            let primary_task = tokio::task::spawn_local(super::serve::serve(host.clone(), s1r, s1w, true, std::future::pending()));
+            let (cr1, mut cw1) = tokio::io::split(c1);
+            let mut cr1 = BufReader::new(cr1);
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            let init1 = read_reply(&mut cr1, 1).await;
+            assert!(init1.get("error").is_none(), "{init1}");
+            let s_a = init1["result"]["session_id"].as_str().unwrap().to_string();
+
+            // Persist three same-project sessions: `s_a` (archived), `s_b` (`dup`, `faux/echo2`), `s_c` (`dup`, `faux/echo`).
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.get","params":{"session_id":s_a}})).await;
+            let s_a_snap = read_reply(&mut cr1, 2).await;
+            assert!(s_a_snap.get("error").is_none(), "s_a session.get failed: {s_a_snap}");
+            let s_a_path = s_a_snap["result"]["path"].as_str().unwrap().to_string();
+            assert!(prompt_and_wait(&mut cr1, &mut cw1, 3, &s_a, json!("in dir1 a")).await.get("error").is_none());
+
+            // Create s_b in dir1, switch model to faux/echo2, persist turn, then switch to s_c with faux/echo.
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":4,"method":"session.create","params":{"name":"dup"}})).await;
+            let s_b_snap = read_reply(&mut cr1, 4).await;
+            assert!(s_b_snap.get("error").is_none(), "s_b session.create failed: {s_b_snap}");
+            let s_b = s_b_snap["result"]["session_id"].as_str().unwrap().to_string();
+            let s_b_path = s_b_snap["result"]["path"].as_str().unwrap().to_string();
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":5,"method":"options.set","params":{"session_id":s_b,"values":{"model":"faux/echo2"}}})).await;
+            assert!(read_reply(&mut cr1, 5).await.get("error").is_none());
+            assert!(prompt_and_wait(&mut cr1, &mut cw1, 6, &s_b, json!("echo2 turn")).await.get("error").is_none());
+
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{"name":"dup"}})).await;
+            let s_c = read_reply(&mut cr1, 7).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":8,"method":"options.set","params":{"session_id":s_c,"values":{"model":"faux/echo"}}})).await;
+            assert!(read_reply(&mut cr1, 8).await.get("error").is_none());
+            assert!(prompt_and_wait(&mut cr1, &mut cw1, 9, &s_c, json!("echo1 turn")).await.get("error").is_none());
+
+            // Archive `s_a` so ambiguous/archived selector masking without `session.list` is also testable.
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":14,"method":"session.archive","params":{"session_id":s_a}})).await;
+            assert!(read_reply(&mut cr1, 14).await.get("error").is_none());
+
+            // Connect restricted peer via single-host `serve_peer`.
+            let (pc, ps) = tokio::io::duplex(65536);
+            let (psr, psw) = tokio::io::split(ps);
+            let peer_task = tokio::task::spawn_local(super::serve::serve_peer(host.clone(), psr, psw, None));
+            let (pcr, mut pcw) = tokio::io::split(pc);
+            let mut pcr = BufReader::new(pcr);
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            assert!(read_reply(&mut pcr, 1).await.get("error").is_none());
+
+            // Restriction 1 (`lifecycle.lua:484,512`): session.load by path or path-like selector refused,
+            // ambiguous title hides candidate IDs when `session.list` is not granted, archived hides short id.
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":20,"method":"session.load","params":{"path":s_other_path}})).await;
+            let load_by_path = read_reply(&mut pcr, 20).await;
+            assert!(load_by_path.get("error").is_some(), "peer session.load by path must fail: {load_by_path}");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":21,"method":"session.load","params":{"path":s_b_path}})).await;
+            let load_same_path = read_reply(&mut pcr, 21).await;
+            assert!(load_same_path.get("error").is_some(), "peer session.load by same-project path must fail: {load_same_path}");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":22,"method":"session.load","params":{"session_id":s_other_path}})).await;
+            let load_pathlike = read_reply(&mut pcr, 22).await;
+            assert_eq!(load_pathlike["error"]["data"]["code"], "invalid_arguments", "{load_pathlike}");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":23,"method":"session.load","params":{"session_id":s_other_id}})).await;
+            let load_other_id = read_reply(&mut pcr, 23).await;
+            assert_eq!(load_other_id["error"]["data"]["code"], "invalid_arguments", "{load_other_id}");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":24,"method":"session.load","params":{"session_id":"dup"}})).await;
+            let load_dup = read_reply(&mut pcr, 24).await;
+            let dup_msg = load_dup["error"]["message"].as_str().unwrap_or("");
+            assert!(dup_msg.contains("matches more than one session") && !dup_msg.contains(&s_b[..8]), "ambiguous selector without session.list must hide candidates: {load_dup}");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":25,"method":"session.load","params":{"session_id":&s_a[..18]}})).await;
+            let load_arch = read_reply(&mut pcr, 25).await;
+            let arch_msg = load_arch["error"]["message"].as_str().unwrap_or("");
+            assert!(arch_msg.contains("that session is archived") && !arch_msg.contains(&s_a[..8]), "archived selector without session.list must hide short id: {load_arch}");
+
+            // Restriction 2 (`lifecycle.lua:656`): session.create with outside cwd denied.
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":26,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}})).await;
+            let create_other = read_reply(&mut pcr, 26).await;
+            assert_eq!(create_other["error"]["data"]["code"], "denied", "single-host peer session.create out of project must deny: {create_other}");
+
+            // Restriction 3 (`lifecycle.lua:53-70`): D.authorize_settings refuses `session.load` when
+            // `llm.set_model` is not permitted, leaving active session & model unchanged. (`session.fork`
+            // is `access = "primary"`, so RPC admission rejects it before `fork.lua:491`.)
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":27,"method":"session.load","params":{"session_id":s_b}})).await;
+            let load_model_denied = read_reply(&mut pcr, 27).await;
+            assert_eq!(load_model_denied["error"]["data"]["code"], "denied", "session.load switching model without llm.set_model must deny: {load_model_denied}");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":29,"method":"session.fork","params":{"session_id":s_b}})).await;
+            let fork_primary_denied = read_reply(&mut pcr, 29).await;
+            assert_eq!(fork_primary_denied["error"]["data"]["code"], "denied", "primary-only session.fork must deny peer at RPC entry: {fork_primary_denied}");
+
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":30,"method":"session.get","params":{"session_id":s_c}})).await;
+            let active_after = read_reply(&mut pcr, 30).await;
+            assert_eq!(active_after["result"]["session_id"], s_c, "refused switches must keep active session unchanged: {active_after}");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":31,"method":"options.get","params":{"session_id":s_c,"keys":["model"]}})).await;
+            assert_eq!(read_reply(&mut pcr, 31).await["result"]["model"], "faux/echo");
+
+            // Restriction 4 (`queries.lua:195`): session.get refuses cross-project id, path, and active S.path.
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":32,"method":"session.get","params":{"session_id":s_other_id}})).await;
+            assert_eq!(read_reply(&mut pcr, 32).await["error"]["data"]["code"], "unknown_session");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":33,"method":"session.get","params":{"session_id":s_other_path}})).await;
+            assert_eq!(read_reply(&mut pcr, 33).await["error"]["data"]["code"], "unknown_session");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":34,"method":"session.get","params":{"session_id":s_a_path}})).await;
+            assert_eq!(read_reply(&mut pcr, 34).await["error"]["data"]["code"], "unknown_session");
+            // Same-project session.get works cleanly.
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":35,"method":"session.get","params":{"session_id":s_b}})).await;
+            let get_same = read_reply(&mut pcr, 35).await;
+            assert_eq!(get_same["result"]["session_id"], s_b, "{get_same}");
+
+            // Restriction 5 (`queries.lua:329`): test `session.list` and granted `llm.set_model` on a fresh host in `dir1`.
+            drop(pcw);
+            drop(pcr);
+            tokio::time::timeout(Duration::from_secs(5), peer_task).await.unwrap().unwrap();
+            drop(cw1);
+            drop(cr1);
+            tokio::time::timeout(Duration::from_secs(5), primary_task).await.unwrap().unwrap();
+            host.shutdown().await;
+
+            let opts1b = mare_host::HostOptions {
+                cwd: dir1.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "peer": { "allow": ["session.list", "session.load", "session.get", "llm.set_model", "llm.set_effort"] },
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let host2 = mare_host::Host::new(opts1b).await.unwrap();
+            let (pc2, ps2) = tokio::io::duplex(65536);
+            let (ps2r, ps2w) = tokio::io::split(ps2);
+            let peer_task2 = tokio::task::spawn_local(super::serve::serve_peer(host2.clone(), ps2r, ps2w, None));
+            let (pc2r, mut pc2w) = tokio::io::split(pc2);
+            let mut pc2r = BufReader::new(pc2r);
+            rpc_send(&mut pc2w, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            assert!(read_reply(&mut pc2r, 1).await.get("error").is_none());
+
+            rpc_send(&mut pc2w, json!({"jsonrpc":"2.0","id":40,"method":"session.list","params":{"all":true}})).await;
+            assert_eq!(read_reply(&mut pc2r, 40).await["error"]["data"]["code"], "denied");
+            rpc_send(&mut pc2w, json!({"jsonrpc":"2.0","id":41,"method":"session.list","params":{"cwd":dir2.path().to_string_lossy()}})).await;
+            assert_eq!(read_reply(&mut pc2r, 41).await["error"]["data"]["code"], "denied");
+            rpc_send(&mut pc2w, json!({"jsonrpc":"2.0","id":42,"method":"session.list","params":{}})).await;
+            let list_ok = read_reply(&mut pc2r, 42).await;
+            let listed_ids: Vec<&str> = list_ok["result"]["data"].as_array().unwrap().iter().filter_map(|r| r["session_id"].as_str()).collect();
+            assert!(!listed_ids.contains(&s_other_id.as_str()), "peer session.list must omit other project: {list_ok}");
+            assert!(listed_ids.contains(&s_c.as_str()), "peer session.list must include current project: {list_ok}");
+
+            // With llm.set_model + llm.set_effort granted, loading s_b (which switches model to faux/echo2) succeeds.
+            rpc_send(&mut pc2w, json!({"jsonrpc":"2.0","id":43,"method":"session.load","params":{"session_id":s_b}})).await;
+            let load_ok = read_reply(&mut pc2r, 43).await;
+            assert!(load_ok.get("error").is_none(), "granted peer session.load failed: {load_ok}");
+            assert_eq!(load_ok["result"]["session_id"], s_b);
+
+            drop(pc2w);
+            drop(pc2r);
+            tokio::time::timeout(Duration::from_secs(5), peer_task2).await.unwrap().unwrap();
+            host2.shutdown().await;
+            drop(host_guard);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_peer_session_multi_host_target_restrictions() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc_with(
+                json!({
+                    "model": "faux/echo",
+                    "peer": {
+                        "allow": [
+                            "session.create",
+                            "session.load",
+                            "session.get",
+                            "session.list",
+                            "session.list_items",
+                            "session.list_records",
+                            "options.get"
+                        ]
+                    },
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                json!({}),
+                true,
+            )
+            .await;
+            let dir2 = tempfile::tempdir().unwrap();
+
+            // Create same-project second Host session `s_same2` and cross-project Host session `s_other`.
+            assert!(prompt_and_wait(&mut cr, &mut cw, 2, &s1, json!("s1 turn")).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"session.create","params":{}})).await;
+            let s_same2 = read_reply(&mut cr, 3).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}})).await;
+            let s_other_snap = read_reply(&mut cr, 4).await;
+            let s_other = s_other_snap["result"]["session_id"].as_str().unwrap().to_string();
+            let s_other_path = s_other_snap["result"]["path"].as_str().unwrap().to_string();
+            assert!(prompt_and_wait(&mut cr, &mut cw, 5, &s_other, json!("other turn")).await.get("error").is_none());
+
+            // Connect restricted peer to manager RPC (anchor host in dir1).
+            let (pc, ps) = tokio::io::duplex(65536);
+            let (psr, psw) = tokio::io::split(ps);
+            let peer_task = tokio::task::spawn_local(super::serve::serve_peer_manager(rpc.clone(), psr, psw, None));
+            let (pcr, mut pcw) = tokio::io::split(pc);
+            let mut pcr = BufReader::new(pcr);
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            assert!(read_reply(&mut pcr, 1).await.get("error").is_none());
+
+            // Cross-project live session on another Host (`s_other`) MUST be rejected with `unknown_session`
+            // on every peer-grantable session method (`session.get`, `session.list_items`, `session.list_records`).
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":20,"method":"session.get","params":{"session_id":s_other}})).await;
+            let get_live_other = read_reply(&mut pcr, 20).await;
+            assert_eq!(get_live_other["error"]["data"]["code"], "unknown_session", "multi-host peer session.get must reject cross-project target Host: {get_live_other}");
+
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":21,"method":"session.list_items","params":{"session_id":s_other}})).await;
+            let items_other = read_reply(&mut pcr, 21).await;
+            assert_eq!(items_other["error"]["data"]["code"], "unknown_session", "multi-host peer session.list_items on cross-project Host must return unknown_session: {items_other}");
+
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":22,"method":"session.list_records","params":{"session_id":s_other,"kind":"notes"}})).await;
+            let records_other = read_reply(&mut pcr, 22).await;
+            assert_eq!(records_other["error"]["data"]["code"], "unknown_session", "multi-host peer session.list_records on cross-project Host must return unknown_session: {records_other}");
+
+            // Same-project session on secondary Host (`s_same2`) IS reachable via session.get and session.list_items.
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":23,"method":"session.get","params":{"session_id":s_same2}})).await;
+            let get_same2 = read_reply(&mut pcr, 23).await;
+            assert_eq!(get_same2["result"]["session_id"], s_same2, "{get_same2}");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":29,"method":"session.list_items","params":{"session_id":s_same2}})).await;
+            let items_same2 = read_reply(&mut pcr, 29).await;
+            assert!(items_same2.get("error").is_none(), "same-project second Host session.list_items must succeed: {items_same2}");
+
+            // Close `s_other` (disk-only) -> session.get, session.list_items, session.load by path still refused!
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"session.close","params":{"session_id":s_other}})).await;
+            assert!(read_reply(&mut cr, 6).await.get("error").is_none());
+
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":24,"method":"session.get","params":{"session_id":s_other}})).await;
+            assert_eq!(read_reply(&mut pcr, 24).await["error"]["data"]["code"], "unknown_session");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":30,"method":"session.list_items","params":{"session_id":s_other}})).await;
+            assert_eq!(read_reply(&mut pcr, 30).await["error"]["data"]["code"], "unknown_session");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":25,"method":"session.load","params":{"path":s_other_path}})).await;
+            assert!(read_reply(&mut pcr, 25).await.get("error").is_some());
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":26,"method":"session.list","params":{"all":true}})).await;
+            assert_eq!(read_reply(&mut pcr, 26).await["error"]["data"]["code"], "denied");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":27,"method":"session.list","params":{"cwd":dir2.path().to_string_lossy()}})).await;
+            assert_eq!(read_reply(&mut pcr, 27).await["error"]["data"]["code"], "denied");
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":28,"method":"session.list","params":{}})).await;
+            let list_rep = read_reply(&mut pcr, 28).await;
+            let ids: Vec<&str> = list_rep["result"]["data"].as_array().unwrap().iter().filter_map(|r| r["session_id"].as_str()).collect();
+            assert!(!ids.contains(&s_other.as_str()), "multi-host list must exclude other project: {list_rep}");
+            assert!(ids.contains(&s1.as_str()), "multi-host list must include same project: {list_rep}");
+
+            drop(pcw);
+            drop(pcr);
+            tokio::time::timeout(Duration::from_secs(5), peer_task).await.unwrap().unwrap();
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_remote_owner_runtime_remote_admin_toggle_updates_permitted_for_caller() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
+            std::fs::write(
+                home.path().join("config/plugins/admin-probe.lua"),
+                r#"return {
+    name = "admin-probe",
+    provide = { "admin-probe" },
+    contracts = {
+        ["admin-probe"] = {
+            methods = {
+                check_logout = {
+                    doc = "Return whether llm.logout is permitted for caller",
+                    expose = "both",
+                    access = "peer_default",
+                    scope = "session",
+                    params = { type = "object", properties = {}, additionalProperties = false },
+                    order = {},
+                    result = { type = "object", properties = { allowed = { type = "boolean" } }, required = { "allowed" } },
+                },
+            },
+        },
+    },
+    apply = function(ctx)
+        local Probe = require("cordis").class("AdminProbe", mare.Service)
+        function Probe:constructor(c)
+            Probe.super.constructor(self, c, "admin-probe")
+        end
+        function Probe:check_logout()
+            return { allowed = mare.contracts.permitted("llm", "logout", self.ctx) }
+        end
+        ctx:plugin(Probe)
+    end,
+}
+"#,
+            )
+            .unwrap();
+
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "webserver": { "remote_admin": true },
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: false,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            assert!(rt.host.kernel.problems().is_empty(), "host problems: {:?}", rt.host.kernel.problems());
+            let s1 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), false);
+
+            // Connect a non-admin remote owner (`Principal::Owner { remote_admin: false }`) while
+            // `webserver.remote_admin` is `true`, so `conn.session_ctxs[s1]` caches `ctx_id`.
+            let (rc, rs) = tokio::io::duplex(65536);
+            let (rsr, rsw) = tokio::io::split(rs);
+            let remote_task = tokio::task::spawn_local(super::serve_inner(
+                rpc.clone(),
+                rsr,
+                rsw,
+                super::Principal::Owner { remote_admin: false },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (rcr, mut rcw) = tokio::io::split(rc);
+            let mut rcr = BufReader::new(rcr);
+            rpc_send(&mut rcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            assert!(read_reply(&mut rcr, 1).await.get("error").is_none());
+
+            rpc_send(
+                &mut rcw,
+                json!({"jsonrpc":"2.0","id":2,"method":"admin-probe.check_logout","params":{"session_id":s1}}),
+            )
+            .await;
+            let before = read_reply(&mut rcr, 2).await;
+            assert_eq!(before["result"]["allowed"], true, "remote_admin=true should allow llm.logout: {before}");
+
+            // Toggle `webserver.remote_admin` to `false` at runtime on `rt.host.kernel`.
+            let mut updated_cfg = rt.host.kernel.config();
+            updated_cfg["webserver"]["remote_admin"] = json!(false);
+            rt.host.kernel.set_config(updated_cfg);
+
+            // Same remote connection (reusing cached `ctx_id`) must see `permitted_for_caller` drop to `false` synchronously.
+            rpc_send(
+                &mut rcw,
+                json!({"jsonrpc":"2.0","id":3,"method":"admin-probe.check_logout","params":{"session_id":s1}}),
+            )
+            .await;
+            let after = read_reply(&mut rcr, 3).await;
+            assert_eq!(
+                after["result"]["allowed"], false,
+                "disabling webserver.remote_admin must revoke cached remote owner ctx_id permissions: {after}"
+            );
+
+            drop(rcw);
+            drop(rcr);
+            tokio::time::timeout(Duration::from_secs(5), remote_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+            drop(host_guard);
+        })
+        .await;
+}

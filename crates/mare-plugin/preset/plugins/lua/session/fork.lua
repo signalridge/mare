@@ -9,7 +9,7 @@ return function(D)
 	--- set_leaf(id) -> new context | nil, err. `id` must be an entry of this session (nil: the
 	--- root, before the first message); the leaf moves only once the move is written (pi
 	--- branch() throws on an unknown id).
-	function session.set_leaf(_, _, id)
+	function session.set_leaf(_, caller, id)
 		local lease <close> = D.store.begin_switch()
 		D.store.require_idle()
 		ensure_full()
@@ -22,7 +22,7 @@ return function(D)
 		end
 		local msgs = context_for(id)
 		local settings = D.prepare_settings(id)
-		D.authorize_settings()
+		D.authorize_settings(caller)
 		local ok, err = add({ type = "leaf", target = id }, nil, true)
 		if not ok then
 			return nil, "session write failed: " .. tostring(err)
@@ -521,7 +521,7 @@ return function(D)
 		before_id, keep_all = nil, true
 
 		local snapshot, msgs = prepare_fork(source, before_id, keep_all, opts)
-		D.authorize_settings()
+		D.authorize_settings(opts and opts.caller or nil)
 		D.store.prepare_file(snapshot, lease)
 		D.store.publish(lease, snapshot, revision, msgs)
 		return D.store.finish_switch(lease, function(attempt)
@@ -590,6 +590,7 @@ return function(D)
 		end
 		local ok, err = pcall(fork_at, opts.before_item_id, opts.before_item_id == nil, {
 			name = opts.name ~= "" and opts.name or nil,
+			caller = caller,
 		}, target)
 		if not ok then
 			if type(err) == "table" and type(err.code) == "string" then

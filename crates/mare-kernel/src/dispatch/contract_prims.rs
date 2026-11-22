@@ -17,7 +17,7 @@
 //!   prims.contracts.full(handle) -> bool                   whether the contract is a full one (guarded)
 //!   prims.contracts.withdraw(owner, seq) -> bool            remove that registration (idempotent,
 //!                                                         synchronous: it runs in effect cleanups)
-//!   prims.contracts.permitted(service, method) -> bool
+//!   prims.contracts.permitted(service, method, caller?) -> bool
 //!   prims.contracts.validate(service, method, value) -> true, or raises `invalid_result: ...`
 
 use std::cell::RefCell;
@@ -150,8 +150,8 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     let k = kernel.clone();
     t.set(
         "permitted",
-        lua.create_function(move |_, (service, method): (String, String)| {
-            Ok(Kernel::from_weak(&k).ok_or_else(gone)?.permitted(&service, &method))
+        lua.create_function(move |_, (service, method, caller): (String, String, Option<u64>)| {
+            Ok(Kernel::from_weak(&k).ok_or_else(gone)?.permitted_for_caller(caller, &service, &method))
         })?,
     )?;
     t.set(

@@ -1738,14 +1738,14 @@ async fn rpc_markdown_isolates_dual_connections_and_cancels_on_disconnect() {
             let mut c1_r = BufReader::new(c1_r);
             let mut c2_r = BufReader::new(c2_r);
 
-            let srv1 = mare_shared::authority::spawn_local(serve(
+            let srv1 = mare_shared::txn_scope::spawn_local(serve(
                 host.clone(),
                 s1_r,
                 s1_w,
                 true,
                 std::future::pending(),
             ));
-            let srv2 = mare_shared::authority::spawn_local(serve(
+            let srv2 = mare_shared::txn_scope::spawn_local(serve(
                 host.clone(),
                 s2_r,
                 s2_w,

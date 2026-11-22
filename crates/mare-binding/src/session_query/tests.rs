@@ -760,8 +760,8 @@ async fn search_cursor_binds_caller_owner_under_identical_policy() {
     let own = run_as("rpc:peer:1", Some(token.clone())).unwrap();
     assert_eq!(own["data"].as_array().unwrap().len(), 1);
 
-    let scoped = mare_shared::authority::scope_caller_owner(Some("rpc:peer:7".into()), async {
-        mare_shared::authority::current_caller_owner()
+    let scoped = mare_shared::txn_scope::scope_caller_owner(Some("rpc:peer:7".into()), async {
+        mare_shared::txn_scope::current_caller_owner()
     })
     .await;
     assert_eq!(scoped.as_deref(), Some("rpc:peer:7"));

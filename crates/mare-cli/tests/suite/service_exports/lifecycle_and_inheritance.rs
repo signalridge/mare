@@ -87,31 +87,40 @@ async fn a_peer_cannot_reach_undeclared_methods_and_is_refused_before_the_provid
             PROBE = C.cordis:get('undeclared-probe')
             LLM = C.cordis:get('llm')
         "#).await;
-        let peer: mare_shared::authority::Grant = std::rc::Rc::new(|_, _, access| access == "peer");
-        let run = host.lua().load(r#"
-            local sok, secret = pcall(function() return PROBE.secret end)
-            -- a key that is not a string is never a declared method: refused, not "no contract"
-            local nok, numeric = pcall(function() return PROBE[1] end)
-            local bok, boolean = pcall(function() return PROBE[true] end)
-            assert(not (nok and numeric ~= nil) and not (bok and boolean ~= nil), 'a non-string key reached the provider for a peer')
-            local called = pcall(function() return PROBE:secret() end)
-            assert(not called, 'an undeclared method was callable for a peer')
-            local get = PROBE.get
-            local ok = pcall(get, PROBE)
-            local login = pcall(function() return LLM:logout('openai') end)
-            return sok and secret ~= nil, ok, login
-        "#).into_function().unwrap();
-        let (secret, ok, login): (bool, bool, bool) =
-            mare_shared::authority::scope(peer, run.call_async(())).await.unwrap();
-        assert!(!secret, "an undeclared method was reachable for a peer");
-        assert!(ok, "a declared, granted method still works");
-        assert!(!login, "llm.logout is primary-only: refused for a peer");
+        let peer = host.kernel.open_owner("undeclared-peer", "user").unwrap();
+        host.kernel.set_caller_access(
+            peer,
+            Some(mare_kernel::CallerAccess {
+                is_peer: true,
+                allows: std::rc::Rc::new(|_, _, access| access == "peer"),
+            }),
+        );
+        let secret_err = host
+            .kernel
+            .call_service_export(peer, None, "undeclared-probe", "secret", json!({}), Default::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(secret_err, mare_kernel::ServiceCallError::MethodUnavailable), "{secret_err}");
+        let get_ok = host
+            .kernel
+            .call_service_export(peer, None, "undeclared-probe", "get", json!({}), Default::default())
+            .await;
+        assert!(get_ok.is_ok(), "a declared, granted method still works: {get_ok:?}");
+        let logout_err = host
+            .kernel
+            .call_service_export(peer, None, "llm", "logout", json!({"provider": "openai"}), Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(logout_err.code(), "denied", "llm.logout is primary-only: refused for a peer: {logout_err}");
         // the contract is the whole surface: host code is refused an undeclared method too
         // (REV-BASE p1), and still reaches a declared one
         exec(
             &host,
-            r#"local ok, v = pcall(function() return PROBE.secret end)
-               assert(ok and v == nil, 'an undeclared key reads as nil')
+            r#"local sok, secret = pcall(function() return PROBE.secret end)
+               assert(sok and secret == nil, 'an undeclared key reads as nil')
+               local nok, numeric = pcall(function() return PROBE[1] end)
+               local bok, boolean = pcall(function() return PROBE[true] end)
+               assert(not (nok and numeric ~= nil) and not (bok and boolean ~= nil), 'a non-string key reached the provider')
                assert(not pcall(function() return PROBE:secret() end), 'an undeclared method was callable from host code')
                assert(not pcall(RC.call_service, RC, 'undeclared-probe', 'secret', {}), 'an undeclared method was callable as JSON')"#,
         )

@@ -51,13 +51,31 @@ pub(super) fn permits_on(conn: &Conn, host: &Host, service: &str, method: &str) 
         .is_some_and(|spec| allowed_on(conn, host, service, method, spec.access_name()))
 }
 
-/// This connection's grant, for work it starts indirectly.
-pub(super) fn grant(conn: &Rc<Conn>, host: &Arc<Host>) -> mare_shared::authority::Grant {
+/// Connection-level caller access policy registered on `host.kernel` for `ensure_session_ctx`.
+pub(super) fn caller_access(conn: &Rc<Conn>, host: &Arc<Host>) -> Option<mare_kernel::CallerAccess> {
+    if conn.is_owner() && conn.is_remote_admin() {
+        return None;
+    }
+    let is_peer = !conn.is_owner();
     let conn = Rc::downgrade(conn);
     let host = Arc::downgrade(host);
-    Rc::new(move |service, method, access| {
-        conn.upgrade().zip(host.upgrade()).is_some_and(|(conn, host)| allowed_on(&conn, &host, service, method, access))
+    Some(mare_kernel::CallerAccess {
+        is_peer,
+        allows: Rc::new(move |service, method, access| {
+            conn.upgrade()
+                .zip(host.upgrade())
+                .is_some_and(|(conn, host)| allowed_on(&conn, &host, service, method, access))
+        }),
     })
+}
+
+fn ensure_in_project(
+    unrestricted: bool,
+    project_cwd: &std::path::Path,
+    target_cwd: Option<&std::path::Path>,
+    err: impl FnOnce() -> proto::RpcError,
+) -> Result<(), proto::RpcError> {
+    if unrestricted || target_cwd.is_some_and(|dir| canonical_dir(dir) == project_cwd) { Ok(()) } else { Err(err()) }
 }
 
 /// The remote operations this connection may call, as `service.method` names.
@@ -218,12 +236,9 @@ async fn finish_opened_session_with_snap(
     conn.rpc.on_session_opened(rt, Some(conn), make_default).await;
     match existing_snap {
         Some(snap) => Ok(snap),
-        None => mare_shared::authority::act_for(
-            None,
-            call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())]),
-        )
-        .await
-        .map_err(super::failure),
+        None => call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())])
+            .await
+            .map_err(super::failure),
     }
 }
 
@@ -287,12 +302,9 @@ async fn call_session_lifecycle(
                 }
                 let path = std::path::PathBuf::from(raw_cwd);
                 let resolved = if path.is_absolute() { path } else { project_cwd.join(path) };
-                if !unrestricted && canonical_dir(&resolved) != project_cwd {
-                    return Err(failure(
-                        "denied",
-                        "restricted callers cannot create sessions outside the current project",
-                    ));
-                }
+                ensure_in_project(unrestricted, &project_cwd, Some(&resolved), || {
+                    failure("denied", "restricted callers cannot create sessions outside the current project")
+                })?;
             }
             let mut opts = conn.rpc.clone_clean_session_opts(cwd.as_deref(), None)?;
             if let Some(args) = opts.args.as_object_mut()
@@ -303,29 +315,20 @@ async fn call_session_lifecycle(
             let rt = conn.rpc.manager.create_session(opts).await.map_err(session_error_to_rpc)?;
             let defaults = conn.rpc.runtime_defaults.borrow().clone();
             if let Some(model) = defaults.model
-                && let Err(e) = mare_shared::authority::act_for(
-                    None,
-                    call_service(&rt.host, "llm", "set_model", vec![model, json!({ "save": false })]),
-                )
-                .await
+                && let Err(e) = call_service(&rt.host, "llm", "set_model", vec![model, json!({ "save": false })]).await
             {
                 tracing::warn!("applying runtime default model to new session `{}` failed: {e}", rt.session_id);
             }
             if let Some(effort) = defaults.effort
-                && let Err(e) = mare_shared::authority::act_for(
-                    None,
-                    call_service(&rt.host, "llm", "set_effort", vec![effort, json!({ "save": false })]),
-                )
-                .await
+                && let Err(e) =
+                    call_service(&rt.host, "llm", "set_effort", vec![effort, json!({ "save": false })]).await
             {
                 tracing::warn!("applying runtime default effort to new session `{}` failed: {e}", rt.session_id);
             }
-            let snap_pre = mare_shared::authority::act_for(
-                None,
-                call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())]),
-            )
-            .await
-            .map_err(super::failure)?;
+            let snap_pre =
+                call_service(&rt.host, "session", "get", vec![J::String(rt.session_id.clone())])
+                    .await
+                    .map_err(super::failure)?;
             if rt.host.kernel.event_log().session_tail().1 == 0 {
                 let mut payload = json!({ "id": rt.session_id, "reason": "new" });
                 if let Some(path) = snap_pre.get("path").and_then(J::as_str)
@@ -357,17 +360,10 @@ async fn call_session_lifecycle(
                     return Err(invalid("`session_id` or `path` is required"));
                 }
             };
-            let ensure_load_in_project = |target_cwd: Option<&std::path::Path>| -> Result<(), proto::RpcError> {
-                if unrestricted {
-                    return Ok(());
-                }
-                match target_cwd {
-                    Some(dir) if canonical_dir(dir) == project_cwd => Ok(()),
-                    _ => Err(invalid(&format!("no session matches `{selector}`"))),
-                }
-            };
             if !by_path && let Ok(rt) = conn.rpc.manager.session(&selector) {
-                ensure_load_in_project(Some(&rt.host.cwd))?;
+                ensure_in_project(unrestricted, &project_cwd, Some(&rt.host.cwd), || {
+                    invalid(&format!("no session matches `{selector}`"))
+                })?;
                 return finish_opened_session(conn, &rt, true, subscribe).await;
             }
             let resolved_path = resolve_session(anchor, &selector, conn.is_owner(), false)
@@ -375,12 +371,16 @@ async fn call_session_lifecycle(
                 .map_err(|e| map_selector_err(may_list, e))?;
             let header = mare_store::read_header(std::path::Path::new(&resolved_path));
             let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(std::path::Path::new);
-            ensure_load_in_project(header_cwd)?;
+            ensure_in_project(unrestricted, &project_cwd, header_cwd, || {
+                invalid(&format!("no session matches `{selector}`"))
+            })?;
             let header_sid = header.as_ref().and_then(|v| v.get("id")).and_then(J::as_str).map(str::to_owned);
             if let Some(ref existing_id) = header_sid
                 && let Ok(rt) = conn.rpc.manager.session(existing_id)
             {
-                ensure_load_in_project(Some(&rt.host.cwd))?;
+                ensure_in_project(unrestricted, &project_cwd, Some(&rt.host.cwd), || {
+                    invalid(&format!("no session matches `{selector}`"))
+                })?;
                 return finish_opened_session(conn, &rt, true, subscribe).await;
             }
             let mut opts = conn.rpc.clone_clean_session_opts(None, Some(false))?;
@@ -413,7 +413,15 @@ async fn call_session_lifecycle(
             if let Some(prev_snap) = replay_session_op_receipt(conn, "fork", req_id.as_deref(), &fp, subscribe).await? {
                 return Ok(prev_snap);
             }
-            let source_rt = find_session_runtime(conn, &sid).await.ok();
+            let source_rt = match find_session_runtime(conn, &sid).await {
+                Ok(rt) => {
+                    ensure_in_project(unrestricted, &project_cwd, Some(&rt.host.cwd), || {
+                        failure("unknown_session", format!("no session matches `{sid}`"))
+                    })?;
+                    Some(rt)
+                }
+                Err(_) => None,
+            };
             if let Some(ref exp) = expected_epoch {
                 let Some(ref rt) = source_rt else {
                     return Err(failure("stale_session", "the session changed since expected_epoch was obtained"));
@@ -441,6 +449,12 @@ async fn call_session_lifecycle(
                     let resolved_path = resolve_session(anchor, &sid, conn.is_owner(), false)
                         .await
                         .map_err(|e| map_selector_err(may_list, e))?;
+                    let header = mare_store::read_header(std::path::Path::new(&resolved_path));
+                    let header_cwd =
+                        header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(std::path::Path::new);
+                    ensure_in_project(unrestricted, &project_cwd, header_cwd, || {
+                        failure("unknown_session", format!("no session matches `{sid}`"))
+                    })?;
                     if let Some(args) = opts.args.as_object_mut() {
                         args.insert("resume".into(), J::String(resolved_path));
                     }
@@ -514,6 +528,15 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         .or_else(|| anchor.kernel.service_method(service, method))
         .ok_or_else(|| failure("method_not_found", format!("unknown method `{service}.{method}`")))?;
     let session_rt = spec_accepts_session_id(&spec).then(|| named_rt.clone()).flatten();
+    if service == "session"
+        && conn.rpc.attached_host.is_none()
+        && let Some(ref srt) = session_rt
+    {
+        let project_cwd = canonical_dir(&conn.rpc.base_opts.borrow().cwd);
+        ensure_in_project(permits_on(conn, &srt.host, "session", "update"), &project_cwd, Some(&srt.host.cwd), || {
+            failure("unknown_session", format!("unknown session: {}", srt.session_id))
+        })?;
+    }
     let workspace_rt = if spec.scope == mare_kernel::contracts::Scope::Workspace {
         obj.and_then(|o| o.get("cwd")).and_then(J::as_str).and_then(|cwd| resolve_workspace_host(conn, cwd).ok())
     } else {
@@ -719,7 +742,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         return Ok(json!({ "registration_id": logical_id }));
     }
     let owner = caller_owner(conn);
-    mare_shared::authority::scope_caller_owner(Some(owner), async move {
+    mare_shared::txn_scope::scope_caller_owner(Some(owner), async move {
         let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
         match spec.scope {
             mare_kernel::contracts::Scope::Host => {
