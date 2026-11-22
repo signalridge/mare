@@ -867,9 +867,15 @@ impl Conn {
                     .as_deref()
                     .filter(|d| session_ids.iter().any(|s| s == d))
                     .or_else(|| session_ids.first().map(String::as_str))
-                && let Ok(rt) = self.rpc.manager.session(sid)
+                && let Some(host) = self
+                    .rpc
+                    .manager
+                    .session(sid)
+                    .ok()
+                    .map(|rt| rt.host.clone())
+                    .or_else(|| self.rpc.attached_host.clone())
             {
-                let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail();
+                let (cur_epoch, cur_tail) = host.kernel.event_log().session_tail();
                 *value = serde_json::to_value(proto::EventsSubscribeResult {
                     mode: proto::SubscribeMode::Live,
                     session_epoch: cur_epoch,
@@ -907,6 +913,16 @@ impl Conn {
                             });
                         }
                         if let Some(h) = slot.host.upgrade() {
+                            let mut explicit = self.explicit_sessions.borrow_mut();
+                            subs.retain(|k, old| {
+                                if old.host.upgrade().is_some_and(|old_h| Arc::ptr_eq(&old_h, &h)) {
+                                    if k != &session_id {
+                                        explicit.remove(k);
+                                    }
+                                    return false;
+                                }
+                                true
+                            });
                             if let Some(snap) = snapshot {
                                 snapshots.push((h.clone(), slot.ctx_id, snap));
                             }

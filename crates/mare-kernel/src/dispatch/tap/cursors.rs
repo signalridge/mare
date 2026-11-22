@@ -18,7 +18,6 @@ pub(super) struct ConsumerSlot {
     pub(super) last_epoch: String,
     pub(super) last_seq: u64,
     pub(super) decisions: VecDeque<(u64, Option<bool>)>,
-    pub(super) pending_lag: Option<(u64, u64)>,
     pub(super) dropped: u64,
     pub(super) dropped_at_offset: u64,
     pub(super) alive: bool,
@@ -26,6 +25,45 @@ pub(super) struct ConsumerSlot {
     pub(super) failure_tx: watch::Sender<Option<String>>,
     pub(super) filter: ConsumerFilter,
     pub(super) wake: Arc<Notify>,
+}
+
+pub(super) struct SubscribePosition {
+    pub(super) mode: mare_protocol::SubscribeMode,
+    pub(super) session_epoch: String,
+    pub(super) next_seq: u64,
+    pub(super) next_offset: u64,
+    pub(super) start_last_seq: u64,
+}
+
+pub(super) fn resolve_subscribe_position(
+    st: &EventLogState,
+    requested_epoch: Option<&str>,
+    last_seq: Option<u64>,
+    live_only: bool,
+) -> SubscribePosition {
+    let (session_epoch, tail_seq) = current_epoch_and_tail(st);
+    let (mode, next_seq, next_offset, start_last_seq) = if live_only {
+        (mare_protocol::SubscribeMode::Live, tail_seq + 1, st.tail_offset, tail_seq)
+    } else if requested_epoch == Some(session_epoch.as_str()) && last_seq == Some(tail_seq) {
+        (mare_protocol::SubscribeMode::Live, tail_seq + 1, st.tail_offset, tail_seq)
+    } else if requested_epoch == Some(session_epoch.as_str())
+        && let Some(ls) = last_seq
+        && ls < tail_seq
+    {
+        let first_for_epoch = st.entries.iter().find(|e| e.session_epoch == session_epoch);
+        if let Some(first) = first_for_epoch
+            && first.seq <= ls + 1
+            && let Some(replay_entry) = st.entries.iter().find(|e| e.session_epoch == session_epoch && e.seq == ls + 1)
+        {
+            (mare_protocol::SubscribeMode::Replay, ls + 1, replay_entry.offset, ls)
+        } else {
+            (mare_protocol::SubscribeMode::Baseline, tail_seq + 1, st.tail_offset, tail_seq)
+        }
+    } else {
+        // Missing `last_seq`, mismatched `session_epoch`, or `last_seq > tail` -> baseline.
+        (mare_protocol::SubscribeMode::Baseline, tail_seq + 1, st.tail_offset, tail_seq)
+    };
+    SubscribePosition { mode, session_epoch, next_seq, next_offset, start_last_seq }
 }
 
 impl ConsumerSlot {
@@ -62,12 +100,11 @@ impl ConsumerSlot {
 impl EventLog {
     /// Open an ordinary (`fixed = false`) cursor starting at the current log tail.
     pub fn open_cursor(&self, wants: ReliableFilter) -> EventCursor {
-        let (cursor, _) = self.register_cursor(false, ConsumerFilter::Reliable(wants), None);
-        cursor
+        self.open_cursor_with_wake(wants, None)
     }
 
     /// Open a cursor with a caller-supplied [`Notify`] (shared across a connection's cursors).
-    pub fn open_scoped_cursor(&self, wants: ReliableFilter, wake: Option<Arc<Notify>>) -> EventCursor {
+    pub fn open_cursor_with_wake(&self, wants: ReliableFilter, wake: Option<Arc<Notify>>) -> EventCursor {
         let (cursor, _) = self.register_cursor(false, ConsumerFilter::Reliable(wants), wake);
         cursor
     }
@@ -96,45 +133,25 @@ impl EventLog {
         retain_filter: &dyn Fn(&str) -> bool,
     ) -> (SubscribeCursorOutcome, Option<String>, std::collections::BTreeMap<String, serde_json::Value>) {
         let mut st = self.lock();
-        let (session_epoch, tail_seq) = current_epoch_and_tail(&st);
-        let (mode, seq, next_offset, start_last_seq) = if live_only {
-            (mare_protocol::SubscribeMode::Live, tail_seq + 1, st.tail_offset, tail_seq)
-        } else if requested_epoch == Some(session_epoch.as_str()) && last_seq == Some(tail_seq) {
-            (mare_protocol::SubscribeMode::Live, tail_seq + 1, st.tail_offset, tail_seq)
-        } else if requested_epoch == Some(session_epoch.as_str())
-            && let Some(ls) = last_seq
-            && ls < tail_seq
-        {
-            let first_for_epoch = st.entries.iter().find(|e| e.session_epoch == session_epoch);
-            if let Some(first) = first_for_epoch
-                && first.seq <= ls + 1
-                && let Some(replay_entry) =
-                    st.entries.iter().find(|e| e.session_epoch == session_epoch && e.seq == ls + 1)
-            {
-                (mare_protocol::SubscribeMode::Replay, ls + 1, replay_entry.offset, ls)
-            } else {
-                (mare_protocol::SubscribeMode::Baseline, tail_seq + 1, st.tail_offset, tail_seq)
-            }
-        } else {
-            // Missing `last_seq`, mismatched `session_epoch`, or `last_seq > tail` -> baseline.
-            (mare_protocol::SubscribeMode::Baseline, tail_seq + 1, st.tail_offset, tail_seq)
-        };
-
+        let pos = resolve_subscribe_position(&st, requested_epoch, last_seq, live_only);
         let snapshot_session_id = st.session_id.clone();
         let retained = collect_retained_locked(&mut st, retain_filter);
 
         let (cursor, _) = self.push_consumer_locked(
             &mut st,
             false,
-            next_offset,
-            session_epoch.clone(),
-            start_last_seq,
-            None,
+            pos.next_offset,
+            pos.session_epoch.clone(),
+            pos.start_last_seq,
             ConsumerFilter::Reliable(wants),
             wake,
         );
         drop(st);
-        (SubscribeCursorOutcome { mode, session_epoch, seq, cursor }, snapshot_session_id, retained)
+        (
+            SubscribeCursorOutcome { mode: pos.mode, session_epoch: pos.session_epoch, seq: pos.next_seq, cursor },
+            snapshot_session_id,
+            retained,
+        )
     }
 
     pub(crate) fn reanchor_cursor_at_tail(
@@ -174,7 +191,6 @@ impl EventLog {
         next_offset: u64,
         last_epoch: String,
         last_seq: u64,
-        pending_lag: Option<(u64, u64)>,
         filter: ConsumerFilter,
         wake: Option<Arc<Notify>>,
     ) -> (EventCursor, watch::Receiver<Option<String>>) {
@@ -189,7 +205,6 @@ impl EventLog {
             last_epoch,
             last_seq,
             decisions: VecDeque::new(),
-            pending_lag,
             dropped: 0,
             dropped_at_offset: next_offset,
             alive: true,
@@ -211,7 +226,7 @@ impl EventLog {
         let mut st = self.lock();
         let next_offset = st.tail_offset;
         let (last_epoch, last_seq) = current_epoch_and_tail(&st);
-        self.push_consumer_locked(&mut st, fixed, next_offset, last_epoch, last_seq, None, filter, wake)
+        self.push_consumer_locked(&mut st, fixed, next_offset, last_epoch, last_seq, filter, wake)
     }
 
     fn flush_retained_and_wait(&self, consumer_id: u64) -> Result<(), String> {
@@ -261,12 +276,6 @@ impl EventLog {
             if from_seq <= to_seq {
                 return Ok(Some(CursorRecord::Lagged { from_seq, to_seq }));
             }
-        }
-
-        if let Some((from_seq, to_seq)) = st.consumers[idx].pending_lag.take()
-            && from_seq <= to_seq
-        {
-            return Ok(Some(CursorRecord::Lagged { from_seq, to_seq }));
         }
 
         if let Some(dropped) = st.consumers[idx].take_pending_drop() {

@@ -960,6 +960,58 @@ async fn same_host_session_switch_tail_baseline_stale_and_epoch_eviction_boundar
     let Some(CursorRecord::Event { event: slow_first, .. }) = cur_slow.try_recv().unwrap() else { panic!() };
     assert_eq!((slow_first.session_epoch.as_str(), slow_first.seq), (e2.as_str(), 1));
 
+    // Verify e1 pending_retained does not leak across switch_session and e2 retained stays isolated.
+    let k_ret = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let log_ret = k_ret.event_log();
+    log_ret.set_limits(EventLogLimits { capacity: 1, ..EventLogLimits::default() });
+    let _e1_ret = log_ret.switch_session(Some("s1".into()));
+    let (pin_ret, mut hcur_ret) =
+        k_ret.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
+    log_ret.admit_json("turn/started", serde_json::json!({"turn_id": "t1", "trigger": "prompt"})).await.unwrap();
+    log_ret
+        .admit_json("status/changed", serde_json::json!({"state": "working", "message": "e1-pending"}))
+        .await
+        .unwrap();
+    let _e2_ret = log_ret.switch_session(Some("s2".into()));
+    let _ = hcur_ret.try_recv();
+    drop((pin_ret, hcur_ret));
+    let (_, snap_after_switch) = k_ret
+        .subscribe_with_baseline(
+            1,
+            None,
+            None,
+            false,
+            Arc::new(|_| Some(true)),
+            None,
+            &|_| true,
+            Default::default(),
+            true,
+            None,
+        )
+        .unwrap();
+    let snap_after_switch = snap_after_switch.unwrap();
+    assert!(
+        snap_after_switch.retained["events"].get("status/changed").is_none(),
+        "stale e1 pending_retained must be cleared on epoch rotation: {:?}",
+        snap_after_switch.retained
+    );
+    log_ret.admit_json("status/changed", serde_json::json!({"state": "idle", "message": "e2-fresh"})).await.unwrap();
+    let (_, snap_e2) = k_ret
+        .subscribe_with_baseline(
+            2,
+            None,
+            None,
+            false,
+            Arc::new(|_| Some(true)),
+            None,
+            &|_| true,
+            Default::default(),
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(snap_e2.unwrap().retained["events"]["status/changed"]["message"], "e2-fresh");
+
     // Emit s2-3, s2-4, s2-5 so cur_slow falls behind e2 seq 2..3 (head_seq = 4 > 1 -> Lagged { 1..=3 } or { 2..=3 }).
     for n in 3..=5 {
         log.admit_json("notice", serde_json::json!({"level":"info","text":format!("s2-{n}")})).await.unwrap();

@@ -354,20 +354,8 @@ impl EventLog {
             return false;
         }
         let st = self.lock();
-        let (session_epoch, tail_seq) = current_epoch_and_tail(&st);
-        if requested_epoch == Some(session_epoch.as_str()) && last_seq == Some(tail_seq) {
-            return false;
-        }
-        if requested_epoch == Some(session_epoch.as_str())
-            && let Some(ls) = last_seq
-            && ls < tail_seq
-        {
-            let first_for_epoch = st.entries.iter().find(|e| e.session_epoch == session_epoch);
-            let has_replay = first_for_epoch.is_some_and(|first| first.seq <= ls + 1)
-                && st.entries.iter().any(|e| e.session_epoch == session_epoch && e.seq == ls + 1);
-            return !has_replay;
-        }
-        true
+        cursors::resolve_subscribe_position(&st, requested_epoch, last_seq, live_only).mode
+            == mare_protocol::SubscribeMode::Baseline
     }
 
     pub(crate) fn tapped_status(&self, event: &str) -> (bool, bool) {
@@ -412,13 +400,11 @@ impl Kernel {
     }
 
     pub fn open_cursor(&self, wants: ReliableFilter) -> EventCursor {
-        let cursor = self.0.event_log.open_cursor(wants);
-        self.taps_changed();
-        cursor
+        self.open_cursor_with_wake(wants, None)
     }
 
-    pub fn open_scoped_cursor(&self, wants: ReliableFilter, wake: Option<Arc<Notify>>) -> EventCursor {
-        let cursor = self.0.event_log.open_scoped_cursor(wants, wake);
+    pub fn open_cursor_with_wake(&self, wants: ReliableFilter, wake: Option<Arc<Notify>>) -> EventCursor {
+        let cursor = self.0.event_log.open_cursor_with_wake(wants, wake);
         self.taps_changed();
         cursor
     }
@@ -483,7 +469,7 @@ impl Kernel {
         let payload = match project_tap_arg(self.lua(), args) {
             Ok(payload) => payload,
             Err(err) => {
-                self.0.event_log.record_refusal_drop(event, &identity);
+                self.0.event_log.record_refusal_drop(event);
                 self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err.to_string());
                 return EventEnvelope {
                     event: event.to_owned(),

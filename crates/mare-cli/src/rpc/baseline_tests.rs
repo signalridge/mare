@@ -955,8 +955,8 @@ async fn baseline_pages_800_short_message_entries_below_strict_json_node_limit()
         .await;
 }
 
-/// Must-Fix #2 regression: an inactive `Exact(s1)` cursor that lags after switching to `s2` must
-/// never cut `s2` state/queue into an `s1` snapshot or emit an orphaned `lagged` for `s1`.
+/// Dual-runtime isolation regression: when a separate runtime (`s2`) lags/overflows its ring,
+/// an old-session cursor on `s1` never sees `s2` snapshots, `lagged`, or private queue state.
 #[tokio::test]
 async fn dual_runtime_lagged_old_session_cursor_does_not_receive_other_runtime_state() {
     tokio::task::LocalSet::new()
@@ -1172,14 +1172,18 @@ async fn same_host_session_switch_preserves_tail_and_continues_into_new_epoch() 
             let (_, s2_epoch) = host.kernel.event_log().session_identity();
             assert_ne!(s2_epoch, s1_epoch);
 
-            // Reading the old s1 baseline after epoch rotation must fail stale.
+            // Reading the old s1 baseline after epoch rotation must return status == "stale".
             rpc_send(
                 &mut cw2,
-                json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{"baseline_id":s1_baseline_id}}),
+                json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{"baseline_id":s1_baseline_id,"part":"entries"}}),
             )
             .await;
             let (stale_rep, pre) = read_reply_and_pre(&mut cr2, 3).await;
-            assert!(stale_rep.get("error").is_some(), "e1 baseline must be stale after switch: {stale_rep}");
+            assert!(stale_rep.get("error").is_none(), "{stale_rep}");
+            assert_eq!(
+                stale_rep["result"]["status"], "stale",
+                "e1 baseline must be stale after switch: {stale_rep}"
+            );
 
             host.kernel
                 .event_log()
@@ -1214,6 +1218,68 @@ async fn same_host_session_switch_preserves_tail_and_continues_into_new_epoch() 
                 "same-host switch must preserve s1 tail before delivering s2 events"
             );
             assert_eq!(seen_epochs, vec![s1_epoch, s2_epoch]);
+
+            // Re-subscribing on the same Host after session switch (explicit session_id on peer, and
+            // explicit s2 followed by parameterless filter_only subscribe on owner) must replace /
+            // deduplicate prior slots on that Host so events are delivered exactly once (never 2x/Nx).
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":4,"method":"events.subscribe","params":{"session_id":s2_id}}),
+            )
+            .await;
+            let (resub_peer, _) = read_reply_and_pre(&mut cr2, 4).await;
+            assert!(resub_peer.get("error").is_none(), "{resub_peer}");
+            if resub_peer["result"]["mode"] == "baseline" {
+                let snap2 = rpc_read(&mut cr2).await;
+                assert_eq!(snap2["method"], "snapshot", "{snap2}");
+            }
+
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":3,"method":"events.subscribe","params":{"session_id":s2_id}}),
+            )
+            .await;
+            let (resub_owner_s2, _) = read_reply_and_pre(&mut cr1, 3).await;
+            assert!(resub_owner_s2.get("error").is_none(), "{resub_owner_s2}");
+            if resub_owner_s2["result"]["mode"] == "baseline" {
+                let snap_owner = rpc_read(&mut cr1).await;
+                assert_eq!(snap_owner["method"], "snapshot", "{snap_owner}");
+            }
+
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":4,"method":"events.subscribe","params":{}})).await;
+            let (resub_owner_all, _) = read_reply_and_pre(&mut cr1, 4).await;
+            assert!(resub_owner_all.get("error").is_none(), "{resub_owner_all}");
+
+            host.kernel
+                .event_log()
+                .admit_json("notice", json!({"level":"info","text":"s2-dedup-target"}))
+                .await
+                .unwrap();
+
+            async fn count_target_before_barrier(
+                reader: &mut BufReader<ReadHalf<tokio::io::DuplexStream>>,
+                writer: &mut WriteHalf<tokio::io::DuplexStream>,
+                req_id: u64,
+            ) -> usize {
+                rpc_send(writer, json!({"jsonrpc":"2.0","id":req_id,"method":"events.list","params":{}})).await;
+                let (rep, pre) = read_reply_and_pre(reader, req_id).await;
+                assert!(rep.get("error").is_none(), "{rep}");
+                pre.into_iter()
+                    .filter(|msg| {
+                        msg["method"] == "event" && msg["params"]["data"]["text"].as_str() == Some("s2-dedup-target")
+                    })
+                    .count()
+            }
+            assert_eq!(
+                count_target_before_barrier(&mut cr2, &mut cw2, 5).await,
+                1,
+                "explicit re-subscribe on same Host must deliver each event exactly once"
+            );
+            assert_eq!(
+                count_target_before_barrier(&mut cr1, &mut cw1, 5).await,
+                1,
+                "owner filter_only subscribe after same-Host switch must not duplicate cursors"
+            );
 
             drop((cw2, cr2));
             st2.await.unwrap();
