@@ -180,7 +180,7 @@ pub struct RpcRuntime {
     pub(super) session_op_receipts: SessionOpReceiptMap,
     pub(super) event_wake: tokio::sync::watch::Sender<u64>,
     pub(super) shutdown_on_drop: bool,
-    pub(super) single_host: bool,
+    pub(super) attached_host: Option<Arc<Host>>,
     peer_cleanup: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
@@ -211,7 +211,7 @@ impl RpcRuntime {
             session_op_receipts: RefCell::new(HashMap::new()),
             event_wake,
             shutdown_on_drop,
-            single_host: false,
+            attached_host: None,
             peer_cleanup: RefCell::new(None),
         })
     }
@@ -222,7 +222,7 @@ impl RpcRuntime {
         }
     }
 
-    pub(super) async fn from_single_host(host: &Arc<Host>) -> Rc<Self> {
+    pub(super) async fn from_host(host: &Arc<Host>) -> Rc<Self> {
         let manager = HostManager::new();
         let (ev_id, _) = host.kernel.event_log().session_identity();
         let ephemeral = ev_id.is_none()
@@ -264,7 +264,7 @@ impl RpcRuntime {
             session_op_receipts: RefCell::new(HashMap::new()),
             event_wake,
             shutdown_on_drop: false,
-            single_host: true,
+            attached_host: Some(host.clone()),
             peer_cleanup: RefCell::new(None),
         })
     }
@@ -280,7 +280,7 @@ impl RpcRuntime {
         match sid {
             Some(id) => match self.manager.session(&id) {
                 Ok(rt) => Ok(rt),
-                Err(_) if self.single_host => self
+                Err(_) if self.attached_host.is_some() => self
                     .active_sessions()
                     .into_iter()
                     .next()
@@ -350,14 +350,6 @@ impl RpcRuntime {
 
     pub(super) fn wake_events(&self) {
         self.event_wake.send_modify(|v| *v = v.wrapping_add(1));
-    }
-
-    pub(super) fn cursor_target(&self, session_id: &str, exact_in_single_host: bool) -> mare_kernel::SessionTarget {
-        if self.single_host && !exact_in_single_host {
-            mare_kernel::SessionTarget::Any
-        } else {
-            mare_kernel::SessionTarget::Exact(session_id.to_owned())
-        }
     }
 
     pub(super) fn broadcast_ui_for(&self, host: &Host, method: &str, component: Option<&str>, params: J) {
@@ -684,7 +676,6 @@ pub(super) struct EventFilter {
 pub(super) struct SubscriptionSlot {
     host: SyncWeak<Host>,
     ctx_id: u64,
-    exact: bool,
     cursor: mare_kernel::EventCursor,
     filter: Arc<std::sync::RwLock<EventFilter>>,
     failure: tokio::sync::watch::Receiver<Option<String>>,
@@ -1006,27 +997,14 @@ impl Conn {
         let default_filter = update_default.then(|| event_filter.clone());
         let filter = Arc::new(std::sync::RwLock::new(event_filter));
         let wants = build_rpc_filter(host, self.is_owner(), Arc::clone(&filter));
-        let exact = !self.rpc.single_host || narrow_to_session;
-        let target = self.rpc.cursor_target(session_id, exact);
         let (outcome, snapshot) = if live_only {
-            (
-                host.kernel.subscribe_cursor(
-                    target,
-                    requested_epoch,
-                    last_seq,
-                    true,
-                    wants,
-                    Some(self.sub_wake.clone()),
-                ),
-                None,
-            )
+            (host.kernel.subscribe_cursor(requested_epoch, last_seq, true, wants, Some(self.sub_wake.clone())), None)
         } else {
             let retain_filter = |name: &str| event_selected_for_rpc(host, self.is_owner(), &filter, name);
             let include_state = access::events_stream_allowed(self, host);
             host.kernel
                 .subscribe_with_baseline(
                     ctx_id,
-                    target,
                     requested_epoch,
                     last_seq,
                     false,
@@ -1047,7 +1025,6 @@ impl Conn {
             slot: Box::new(SubscriptionSlot {
                 host: Arc::downgrade(host),
                 ctx_id,
-                exact,
                 failure: outcome.cursor.failure(),
                 cursor: outcome.cursor,
                 filter,
@@ -1069,15 +1046,20 @@ impl Conn {
         let Ok(value) = outcome else { return };
         let default_sid = self.rpc.default_session_id.borrow().clone();
         for act in activations {
-            if let PendingActivation::Filter { session_ids, narrow_to_session, .. } = act
+            if let PendingActivation::Filter { session_ids, .. } = act
                 && let Some(sid) = default_sid
                     .as_deref()
                     .filter(|d| session_ids.iter().any(|s| s == d))
                     .or_else(|| session_ids.first().map(String::as_str))
-                && let Ok(rt) = self.rpc.manager.session(sid)
+                && let Some(host) = self
+                    .rpc
+                    .manager
+                    .session(sid)
+                    .ok()
+                    .map(|rt| rt.host.clone())
+                    .or_else(|| self.rpc.attached_host.clone())
             {
-                let target = self.rpc.cursor_target(sid, narrow_to_session.is_some());
-                let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
+                let (cur_epoch, cur_tail) = host.kernel.event_log().session_tail();
                 *value = serde_json::to_value(proto::EventsSubscribeResult {
                     mode: proto::SubscribeMode::Live,
                     session_epoch: cur_epoch,
@@ -1115,6 +1097,16 @@ impl Conn {
                             });
                         }
                         if let Some(h) = slot.host.upgrade() {
+                            let mut explicit = self.explicit_sessions.borrow_mut();
+                            subs.retain(|k, old| {
+                                if old.host.upgrade().is_some_and(|old_h| Arc::ptr_eq(&old_h, &h)) {
+                                    if k != &session_id {
+                                        explicit.remove(k);
+                                    }
+                                    return false;
+                                }
+                                true
+                            });
                             if let Some(snap) = snapshot {
                                 snapshots.push((h.clone(), slot.ctx_id, snap));
                             }

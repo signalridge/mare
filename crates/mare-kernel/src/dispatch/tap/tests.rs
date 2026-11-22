@@ -111,15 +111,8 @@ async fn keyed_retained_events_survive_independently_and_clear_by_key() {
     log.admit_json("turn/started", serde_json::json!({"turn_id": "t", "trigger": "prompt"})).await.unwrap();
     log.admit_json("widget/activity-started", serde_json::json!({"item_id": "a"})).await.unwrap();
     log.admit_json("widget/activity-started", serde_json::json!({"item_id": "b"})).await.unwrap();
-    let (_, _, before) = log.subscribe_cursor_with_retained(
-        SessionTarget::Any,
-        None,
-        None,
-        false,
-        Arc::new(|_| Some(true)),
-        None,
-        &|_| true,
-    );
+    let (_, _, before) =
+        log.subscribe_cursor_with_retained(None, None, false, Arc::new(|_| Some(true)), None, &|_| true);
     let active = before["widget/activity-started"].as_array().expect("keyed retention is an array of instances");
     assert_eq!(active.len(), 2, "both active instances must appear in a baseline");
     assert!(cursor.try_recv().is_some(), "consume the event that pins the ring");
@@ -139,7 +132,6 @@ async fn keyed_retained_events_survive_independently_and_clear_by_key() {
     let (_, snapshot) = kernel
         .subscribe_with_baseline(
             1,
-            SessionTarget::Any,
             None,
             None,
             false,
@@ -367,7 +359,7 @@ async fn stalled_fixed_cursor_fails_only_itself_while_ordinary_cursor_lags_and_p
     let last = ord.try_recv().unwrap().unwrap();
     assert!(matches!(last, CursorRecord::Event { event, .. } if event.seq == 4));
 
-    // Rotating away and flushing entries prunes unreachable evicted epochs cleanly.
+    // Rotating away delivers remaining s2 events cleanly with sequence reset to 1.
     log.switch_session(Some("s2".into()));
     log.admit_json("agent/turn-end", serde_json::json!({"n": 5})).await.unwrap();
     log.admit_json(
@@ -376,12 +368,14 @@ async fn stalled_fixed_cursor_fails_only_itself_while_ordinary_cursor_lags_and_p
     )
     .await
     .unwrap();
-    while let Ok(Some(_)) = ord.try_recv() {}
-    assert!(log.lock().last_evicted_seq_by_epoch.len() <= 2);
+    let Some(CursorRecord::Event { event: s2_first, .. }) = ord.try_recv().unwrap() else { panic!() };
+    let Some(CursorRecord::Event { event: s2_second, .. }) = ord.try_recv().unwrap() else { panic!() };
+    assert_eq!((s2_first.seq, s2_second.seq), (1, 2));
+    assert!(ord.try_recv().unwrap().is_none());
 }
 
 #[tokio::test]
-async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
+async fn subscribe_cursor_handles_evicted_boundary_and_tail_on_switch() {
     let log = EventLog::with_limits(EventLogLimits {
         capacity: 3,
         max_bytes: 1024 * 1024,
@@ -398,28 +392,14 @@ async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
         .await
         .unwrap();
     }
-    // Ring holds seq 3..=5 (1 and 2 evicted): last_seq = 2 -> replay from 3; last_seq = 1 -> baseline + lagged.
-    let mut at_boundary = log.subscribe_cursor(
-        SessionTarget::Exact("s1".into()),
-        Some(&epoch),
-        Some(2),
-        false,
-        Arc::new(|_| Some(true)),
-        None,
-    );
+    // Ring holds seq 3..=5 (1 and 2 evicted): last_seq = 2 -> replay from 3; last_seq = 1 -> baseline.
+    let mut at_boundary = log.subscribe_cursor(Some(&epoch), Some(2), false, Arc::new(|_| Some(true)), None);
     assert_eq!(at_boundary.mode, mare_protocol::SubscribeMode::Replay);
     assert_eq!(at_boundary.seq, 3);
     let Some(CursorRecord::Event { event: first, .. }) = at_boundary.cursor.try_recv().unwrap() else { panic!() };
     assert_eq!(first.seq, 3);
 
-    let mut evicted = log.subscribe_cursor(
-        SessionTarget::Exact("s1".into()),
-        Some(&epoch),
-        Some(1),
-        false,
-        Arc::new(|_| Some(true)),
-        None,
-    );
+    let mut evicted = log.subscribe_cursor(Some(&epoch), Some(1), false, Arc::new(|_| Some(true)), None);
     assert_eq!(evicted.mode, mare_protocol::SubscribeMode::Baseline);
     assert_eq!(evicted.seq, 6);
     assert!(
@@ -427,22 +407,23 @@ async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
         "baseline mode starts cleanly at tail without interim lagged"
     );
 
-    // Even after switching to s2 (only s2#3 fits with capacity 3 after one event), reading at_boundary gets 4,5
-    // and does not get s2 events.
-    log.switch_session(Some("s2".into()));
+    // After switching to s2, reading `at_boundary` preserves s1 tail (4, 5) before delivering s2 (seq 1).
+    let s2_epoch = log.switch_session(Some("s2".into()));
     log.admit_json(
         "step/completed",
         serde_json::json!({"turn_id": "t1", "step_id": "s6", "status": "completed", "n": 6}),
     )
     .await
     .unwrap();
+    let mut seen = Vec::new();
     while let Ok(Some(rec)) = at_boundary.cursor.try_recv() {
         if let CursorRecord::Event { event, .. } = rec {
-            assert_eq!(event.session_id.as_deref(), Some("s1"));
+            seen.push((event.session_id, event.seq));
         }
     }
+    assert_eq!(seen, vec![(Some("s1".into()), 4), (Some("s1".into()), 5), (Some("s2".into()), 1)]);
 
-    // Evict all remaining s1 entries while `evicted` still anchors `epoch` as an alive cursor.
+    // Evict all remaining s1 entries in `s2`.
     for n in 7..=9 {
         log.admit_json(
             "step/completed",
@@ -453,35 +434,20 @@ async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
     }
     assert!(log.lock().entries.iter().all(|e| e.session_id.as_deref() == Some("s2")));
 
-    // Reconnecting with opaque `epoch` after all s1 entries left the ring must resolve to `(epoch, 5)`
-    // instead of falling back to `<sid>#0`.
-    let mut resumed_lag = log.subscribe_cursor(
-        SessionTarget::Exact("s1".into()),
-        Some(&epoch),
-        Some(1),
-        false,
-        Arc::new(|_| Some(true)),
-        None,
-    );
-    assert_eq!(resumed_lag.mode, mare_protocol::SubscribeMode::Baseline);
-    assert_eq!(resumed_lag.session_epoch, epoch);
-    assert_eq!(resumed_lag.seq, 6);
+    // Reconnecting with prior `s1` epoch resolves cleanly to `Baseline` in the current `s2` epoch.
+    let mut stale_epoch_sub = log.subscribe_cursor(Some(&epoch), Some(1), false, Arc::new(|_| Some(true)), None);
+    assert_eq!(stale_epoch_sub.mode, mare_protocol::SubscribeMode::Baseline);
+    assert_eq!(stale_epoch_sub.session_epoch, s2_epoch);
+    assert_eq!(stale_epoch_sub.seq, 5);
     assert!(
-        resumed_lag.cursor.try_recv().unwrap().is_none(),
+        stale_epoch_sub.cursor.try_recv().unwrap().is_none(),
         "baseline mode starts cleanly at tail without interim lagged"
     );
 
-    let resumed_live = log.subscribe_cursor(
-        SessionTarget::Exact("s1".into()),
-        Some(&epoch),
-        Some(5),
-        false,
-        Arc::new(|_| Some(true)),
-        None,
-    );
+    let resumed_live = log.subscribe_cursor(Some(&s2_epoch), Some(4), false, Arc::new(|_| Some(true)), None);
     assert_eq!(resumed_live.mode, mare_protocol::SubscribeMode::Live);
-    assert_eq!(resumed_live.session_epoch, epoch);
-    assert_eq!(resumed_live.seq, 6);
+    assert_eq!(resumed_live.session_epoch, s2_epoch);
+    assert_eq!(resumed_live.seq, 5);
 }
 
 #[tokio::test]
@@ -629,15 +595,10 @@ async fn retained_baseline_reprojects_values_registered_while_event_is_waiting()
     revision.store(1, Ordering::SeqCst);
     active.store(true, Ordering::SeqCst);
 
-    let (subscription, _, retained) = log.subscribe_cursor_with_retained(
-        SessionTarget::Any,
-        None,
-        None,
-        false,
-        Arc::new(|_| Some(true)),
-        None,
-        &|name| name == "status/changed",
-    );
+    let (subscription, _, retained) =
+        log.subscribe_cursor_with_retained(None, None, false, Arc::new(|_| Some(true)), None, &|name| {
+            name == "status/changed"
+        });
     assert_eq!(retained["status/changed"]["message"], "[first] LATER_SECRET");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     revision.store(2, Ordering::SeqCst);
@@ -804,4 +765,259 @@ async fn session_scoped_event_does_not_inherit_active_turn_id() {
     };
     assert_eq!(notice_ev.name, "notice");
     assert_eq!(notice_ev.turn_id, None, "session event without payload.turn_id must not inherit active_turn_id");
+}
+
+#[tokio::test]
+async fn dual_runtime_isolated_taps_and_keyed_retained_state() {
+    use mlua::LuaSerdeExt;
+
+    let contract_src = r#"return { widget = { methods = {}, events = {
+        ['activity-started'] = {
+            doc = 'Activity started', expose = 'both', delivery = 'lossy', ignorable = false,
+            retain = { key = 'item_id', cleared_by = 'widget/activity-completed' },
+            data = { type = 'object', properties = { item_id = { type = 'string' }, tag = { type = 'string' } }, required = { 'item_id' } },
+            example = { item_id = 'a', tag = 'A' },
+        },
+        ['activity-completed'] = {
+            doc = 'Activity completed', expose = 'lua', delivery = 'lossy', ignorable = true,
+            data = { type = 'object', properties = { item_id = { type = 'string' } }, required = { 'item_id' } },
+            example = { item_id = 'a' },
+        },
+    } } }"#;
+
+    let k_a = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let k_b = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let ca: mlua::Table = k_a.lua().load(contract_src).eval().unwrap();
+    let cb: mlua::Table = k_b.lua().load(contract_src).eval().unwrap();
+    k_a.install_service_contracts(ca).unwrap();
+    k_b.install_service_contracts(cb).unwrap();
+
+    k_a.0.event_log.set_limits(EventLogLimits { capacity: 1, ..EventLogLimits::default() });
+    k_b.0.event_log.set_limits(EventLogLimits { capacity: 4, ..EventLogLimits::default() });
+    let epoch_a = k_a.0.event_log.switch_session(Some("rt-a".into()));
+    let epoch_b = k_b.0.event_log.switch_session(Some("rt-b".into()));
+
+    let (pin_a, mut hcur_a) =
+        k_a.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
+    let mut cur_a = k_a.open_cursor(Arc::new(|_| Some(true)));
+    let mut cur_b = k_b.open_cursor(Arc::new(|_| Some(true)));
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let ba = Arc::clone(&barrier);
+    let bb = Arc::clone(&barrier);
+    let log_a = k_a.event_log();
+    let log_b = k_b.event_log();
+
+    let emit_a = async {
+        // Pin k_a capacity=1 so `widget/activity-started` goes into `pending_retained` while k_b completes `shared`.
+        log_a.admit_json("turn/started", serde_json::json!({"turn_id": "ta", "trigger": "prompt"})).await.unwrap();
+        ba.wait().await;
+        log_a
+            .admit_json("widget/activity-started", serde_json::json!({"item_id": "shared", "tag": "from-A"}))
+            .await
+            .unwrap();
+        log_a
+            .admit_json("widget/activity-started", serde_json::json!({"item_id": "only-a", "tag": "A2"}))
+            .await
+            .unwrap();
+    };
+    let emit_b = async {
+        bb.wait().await;
+        log_b.admit_json("turn/started", serde_json::json!({"turn_id": "tb", "trigger": "prompt"})).await.unwrap();
+        log_b
+            .admit_json("widget/activity-started", serde_json::json!({"item_id": "shared", "tag": "from-B"}))
+            .await
+            .unwrap();
+        let comp =
+            mlua::MultiValue::from_vec(vec![k_b.lua().to_value(&serde_json::json!({"item_id": "shared"})).unwrap()]);
+        k_b.tap_event("widget/activity-completed", &comp).await;
+    };
+    tokio::join!(emit_a, emit_b);
+
+    // k_a must still retain `"shared"` (`tag == "from-A"`) while k_b cleared `"shared"` cleanly.
+    let (_, snap_a) = k_a
+        .subscribe_with_baseline(
+            1,
+            None,
+            None,
+            false,
+            Arc::new(|_| Some(true)),
+            None,
+            &|_| true,
+            Default::default(),
+            true,
+            None,
+        )
+        .unwrap();
+    let (_, snap_b) = k_b
+        .subscribe_with_baseline(
+            1,
+            None,
+            None,
+            false,
+            Arc::new(|_| Some(true)),
+            None,
+            &|_| true,
+            Default::default(),
+            true,
+            None,
+        )
+        .unwrap();
+    let snap_a = snap_a.unwrap();
+    let snap_b = snap_b.unwrap();
+    let retained_a = snap_a.retained["events"]["widget/activity-started"].as_array().unwrap();
+    assert_eq!(retained_a.len(), 2);
+    assert!(retained_a.iter().any(|v| v["item_id"] == "shared" && v["tag"] == "from-A"));
+    assert!(snap_b.retained["events"].get("widget/activity-started").is_none());
+
+    let _ = hcur_a.try_recv();
+    drop((pin_a, hcur_a));
+    let mut seqs_a = Vec::new();
+    let mut lagged_a = None;
+    while let Ok(Some(rec)) = cur_a.try_recv() {
+        match rec {
+            CursorRecord::Lagged { from_seq, to_seq } => lagged_a = Some((from_seq, to_seq)),
+            CursorRecord::Event { event, .. } => {
+                assert_eq!(event.session_id.as_deref(), Some("rt-a"));
+                assert_eq!(event.session_epoch, epoch_a);
+                seqs_a.push(event.seq);
+            }
+            CursorRecord::Dropped { .. } => panic!("unexpected drop on k_a"),
+        }
+    }
+    let mut seqs_b = Vec::new();
+    while let Ok(Some(rec)) = cur_b.try_recv() {
+        let CursorRecord::Event { event, .. } = rec else { panic!("unexpected non-event on k_b: {rec:?}") };
+        assert_eq!(event.session_id.as_deref(), Some("rt-b"));
+        assert_eq!(event.session_epoch, epoch_b);
+        seqs_b.push(event.seq);
+    }
+    assert_eq!(lagged_a, Some((1, 2)));
+    assert_eq!(seqs_a, vec![3]);
+    assert_eq!(seqs_b, vec![1, 2, 3]);
+}
+
+#[tokio::test]
+async fn same_host_session_switch_tail_baseline_stale_and_epoch_eviction_boundary() {
+    let k = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let log = k.event_log();
+    log.set_limits(EventLogLimits { capacity: 2, ..EventLogLimits::default() });
+    let e1 = log.switch_session(Some("s1".into()));
+
+    // Cut a baseline handle in e1.
+    let (_, snap1) = k
+        .subscribe_with_baseline(
+            7,
+            None,
+            None,
+            false,
+            Arc::new(|_| Some(true)),
+            None,
+            &|_| true,
+            Default::default(),
+            true,
+            Some(Arc::new(|_| true)),
+        )
+        .unwrap();
+    let b1 = snap1.unwrap().baseline_id.expect("page_access enabled creates baseline handle");
+    assert!(k.owns_baseline(7, &b1));
+
+    let mut cur_e1_to_e2 = log.open_cursor(Arc::new(|_| Some(true)));
+    let mut cur_slow = log.open_cursor(Arc::new(|_| Some(true)));
+    log.admit_json("notice", serde_json::json!({"level":"info","text":"s1-1"})).await.unwrap();
+    log.admit_json("notice", serde_json::json!({"level":"info","text":"s1-2"})).await.unwrap();
+    // Consume only s1-1 on cur_e1_to_e2, leaving s1-2 unread in the ring.
+    let Some(CursorRecord::Event { event: got1, .. }) = cur_e1_to_e2.try_recv().unwrap() else { panic!() };
+    assert_eq!((got1.seq, got1.payload["text"].as_str()), (1, Some("s1-1")));
+
+    // Switch session to s2; e2 starts at seq 1, and reading e1's baseline handle must return stale.
+    let e2 = log.switch_session(Some("s2".into()));
+    assert_ne!(e1, e2);
+    let lua = k.lua();
+    let stale_args = mlua::MultiValue::from_vec(vec![
+        mlua::Value::String(lua.create_string(&b1).unwrap()),
+        mlua::Value::String(lua.create_string("part").unwrap()),
+    ]);
+    let stale_res = k.baseline_read_lua(lua, "baseline", 7, stale_args).unwrap();
+    let stale_tbl: mlua::Table = match stale_res.into_iter().next().unwrap() {
+        mlua::Value::Table(t) => t,
+        other => panic!("expected stale table, got {other:?}"),
+    };
+    assert_eq!(stale_tbl.get::<String>("status").unwrap(), "stale");
+    assert!(!k.owns_baseline(7, &b1));
+
+    // Verify e1 -> e2 boundary when ring head is e2 seq 1 (no bogus Lagged emitted across epochs).
+    log.admit_json("notice", serde_json::json!({"level":"info","text":"s2-1"})).await.unwrap();
+    // Note: capacity=2, so s2-1 evicted s1-1 while keeping s1-2 (tail of s1!) and s2-1.
+    let mut seq_pairs = Vec::new();
+    while let Ok(Some(CursorRecord::Event { event, .. })) = cur_e1_to_e2.try_recv() {
+        seq_pairs.push((event.session_epoch, event.seq, event.payload["text"].as_str().unwrap().to_owned()));
+    }
+    assert_eq!(seq_pairs, vec![(e1.clone(), 2, "s1-2".to_owned()), (e2.clone(), 1, "s2-1".to_owned())]);
+
+    // Emit s2-2 (ring now holds [s2-1, s2-2]; cur_slow missed s1-1..2, head is e2 seq 1 -> clean jump to s2-1).
+    log.admit_json("notice", serde_json::json!({"level":"info","text":"s2-2"})).await.unwrap();
+    let Some(CursorRecord::Event { event: slow_first, .. }) = cur_slow.try_recv().unwrap() else { panic!() };
+    assert_eq!((slow_first.session_epoch.as_str(), slow_first.seq), (e2.as_str(), 1));
+
+    // Verify e1 pending_retained does not leak across switch_session and e2 retained stays isolated.
+    let k_ret = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let log_ret = k_ret.event_log();
+    log_ret.set_limits(EventLogLimits { capacity: 1, ..EventLogLimits::default() });
+    let _e1_ret = log_ret.switch_session(Some("s1".into()));
+    let (pin_ret, mut hcur_ret) =
+        k_ret.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
+    log_ret.admit_json("turn/started", serde_json::json!({"turn_id": "t1", "trigger": "prompt"})).await.unwrap();
+    log_ret
+        .admit_json("status/changed", serde_json::json!({"state": "working", "message": "e1-pending"}))
+        .await
+        .unwrap();
+    let _e2_ret = log_ret.switch_session(Some("s2".into()));
+    let _ = hcur_ret.try_recv();
+    drop((pin_ret, hcur_ret));
+    let (_, snap_after_switch) = k_ret
+        .subscribe_with_baseline(
+            1,
+            None,
+            None,
+            false,
+            Arc::new(|_| Some(true)),
+            None,
+            &|_| true,
+            Default::default(),
+            true,
+            None,
+        )
+        .unwrap();
+    let snap_after_switch = snap_after_switch.unwrap();
+    assert!(
+        snap_after_switch.retained["events"].get("status/changed").is_none(),
+        "stale e1 pending_retained must be cleared on epoch rotation: {:?}",
+        snap_after_switch.retained
+    );
+    log_ret.admit_json("status/changed", serde_json::json!({"state": "idle", "message": "e2-fresh"})).await.unwrap();
+    let (_, snap_e2) = k_ret
+        .subscribe_with_baseline(
+            2,
+            None,
+            None,
+            false,
+            Arc::new(|_| Some(true)),
+            None,
+            &|_| true,
+            Default::default(),
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(snap_e2.unwrap().retained["events"]["status/changed"]["message"], "e2-fresh");
+
+    // Emit s2-3, s2-4, s2-5 so cur_slow falls behind e2 seq 2..3 (head_seq = 4 > 1 -> Lagged { 1..=3 } or { 2..=3 }).
+    for n in 3..=5 {
+        log.admit_json("notice", serde_json::json!({"level":"info","text":format!("s2-{n}")})).await.unwrap();
+    }
+    let Some(CursorRecord::Lagged { from_seq, to_seq }) = cur_slow.try_recv().unwrap() else {
+        panic!("expected e2 Lagged")
+    };
+    assert_eq!((from_seq, to_seq), (2, 3));
 }

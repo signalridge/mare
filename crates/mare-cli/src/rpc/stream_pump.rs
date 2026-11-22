@@ -118,8 +118,7 @@ fn sync_session_tracking(
     tracking.retain(|sid, _| active_ids.contains(sid.as_str()));
     for rt in &active {
         if !tracking.contains_key(&rt.session_id) {
-            let cur = rt.host.kernel.open_scoped_cursor(
-                conn.rpc.cursor_target(&rt.session_id, false),
+            let cur = rt.host.kernel.open_cursor_with_wake(
                 Arc::new(|name| (name == proto::event_registry::EVENT_STATUS_CHANGED).then_some(false)),
                 Some(conn.sub_wake.clone()),
             );
@@ -129,6 +128,14 @@ fn sync_session_tracking(
     let mut failures = conn.tracking_failures.borrow_mut();
     *failures = tracking.iter().map(|(sid, (_, cur))| (sid.clone(), cur.failure())).collect();
     active
+}
+
+fn existing_slot_key_for_host(conn: &Conn, sid: &str, host: &Arc<Host>) -> Option<String> {
+    let subs = conn.subscriptions.borrow();
+    if subs.get(sid).is_some_and(|slot| slot.host.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host))) {
+        return Some(sid.to_owned());
+    }
+    subs.iter().find_map(|(key, slot)| slot.host.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)).then(|| key.clone()))
 }
 
 fn activate_new_default_subs(conn: &Rc<Conn>, new_subs: Vec<(String, SubscriptionSlot, Arc<Host>)>) {
@@ -157,7 +164,7 @@ fn reconcile_session_cursors_initial(
     for rt in &active {
         if conn.default_subscribe_all.get()
             && access::events_stream_allowed(conn, &rt.host)
-            && !conn.subscriptions.borrow().contains_key(&rt.session_id)
+            && existing_slot_key_for_host(conn, &rt.session_id, &rt.host).is_none()
             && !conn.suppressed_subscriptions.borrow().contains(&rt.session_id)
             && let Some(ctx_id) = conn.ctx_id_for_host(&rt.host)
         {
@@ -181,7 +188,7 @@ async fn reconcile_session_cursors(
     for rt in &active {
         if conn.default_subscribe_all.get()
             && access::events_stream_allowed(conn, &rt.host)
-            && !conn.subscriptions.borrow().contains_key(&rt.session_id)
+            && existing_slot_key_for_host(conn, &rt.session_id, &rt.host).is_none()
             && !conn.suppressed_subscriptions.borrow().contains(&rt.session_id)
             && let Ok(ctx_id) = conn.ensure_session_ctx(&rt.session_id, &rt.host).await
         {
@@ -221,10 +228,8 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
     // Snapshot the buffered records out of each subscription without holding `RefCell` across `send`.
     // Stop draining a slot immediately upon `Lagged` so we re-cut a baseline before reading further.
     struct DrainedRecord {
-        session_id: String,
         host: SyncWeak<Host>,
         ctx_id: u64,
-        exact: bool,
         cursor_id: u64,
         filter: Arc<std::sync::RwLock<EventFilter>>,
         record: mare_kernel::CursorRecord,
@@ -233,7 +238,7 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
         let mut subs = ev_conn.subscriptions.borrow_mut();
         let mut batch = Vec::new();
         let mut failed = false;
-        for (sid, slot) in subs.iter_mut() {
+        for slot in subs.values_mut() {
             if slot.failure.borrow().is_some() {
                 failed = true;
                 break;
@@ -244,10 +249,8 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
                     Ok(Some(rec)) => {
                         let is_lagged = matches!(rec, mare_kernel::CursorRecord::Lagged { .. });
                         batch.push(DrainedRecord {
-                            session_id: sid.clone(),
                             host: slot.host.clone(),
                             ctx_id: slot.ctx_id,
-                            exact: slot.exact,
                             cursor_id,
                             filter: Arc::clone(&slot.filter),
                             record: rec,
@@ -283,7 +286,6 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
                 let include_state = access::events_stream_allowed(ev_conn, &slot_host);
                 match slot_host.kernel.reanchor_with_baseline(
                     item.ctx_id,
-                    ev_conn.rpc.cursor_target(&item.session_id, item.exact),
                     item.cursor_id,
                     &retain_filter,
                     if include_state { ev_conn.baseline_extra_retained() } else { Default::default() },
@@ -394,60 +396,28 @@ async fn finish_session_switch(
     if !conn.default_subscribe_all.get() && !conn.subscriptions.borrow().is_empty() {
         return;
     }
-    if conn.rpc.single_host && !conn.subscriptions.borrow().is_empty() {
+    if conn.rpc.attached_host.is_some() && !conn.subscriptions.borrow().is_empty() {
         return;
     }
-    if let Ok(rt) = conn.rpc.manager.session(sid)
-        && access::events_stream_allowed(conn, &rt.host)
-    {
-        match conn.ensure_session_ctx(sid, &rt.host).await {
-            Ok(ctx_id) => {
-                let (_, cur_epoch) = rt.host.kernel.event_log().session_identity();
-                let filter = conn.default_filter.borrow().clone();
-                match conn.open_subscription_on(
-                    sid,
-                    &rt.host,
-                    ctx_id,
-                    Some(&cur_epoch),
-                    Some(0),
-                    false,
-                    filter,
-                    false,
-                    false,
-                ) {
-                    Ok((_, _, _, activation)) => activations.push(activation),
-                    Err(e) => tracing::warn!("baseline subscribe on session switch failed: {}", e.message()),
-                }
-            }
-            Err(e) => tracing::warn!("baseline subscribe session ctx init failed: {}", e.message()),
-        }
-    } else if conn.rpc.single_host {
-        let host = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
-        if access::events_stream_allowed(conn, &host) {
-            match conn.ensure_session_ctx(sid, &host).await {
-                Ok(ctx_id) => {
-                    let (_, cur_epoch) = host.kernel.event_log().session_identity();
-                    let filter = conn.default_filter.borrow().clone();
-                    match conn.open_subscription_on(
-                        sid,
-                        &host,
-                        ctx_id,
-                        Some(&cur_epoch),
-                        Some(0),
-                        false,
-                        filter,
-                        false,
-                        false,
-                    ) {
-                        Ok((_, _, _, activation)) => activations.push(activation),
-                        Err(e) => {
-                            tracing::warn!("baseline subscribe on single-host session switch failed: {}", e.message())
-                        }
-                    }
-                }
-                Err(e) => tracing::warn!("baseline subscribe single-host ctx init failed: {}", e.message()),
+    let target_host = match conn.rpc.manager.session(sid) {
+        Ok(rt) => Some(rt.host.clone()),
+        Err(_) => conn.rpc.attached_host.clone(),
+    };
+    let Some(host) = target_host else { return };
+    if !access::events_stream_allowed(conn, &host) {
+        return;
+    }
+    match conn.ensure_session_ctx(sid, &host).await {
+        Ok(ctx_id) => {
+            let (_, cur_epoch) = host.kernel.event_log().session_identity();
+            let filter = conn.default_filter.borrow().clone();
+            match conn.open_subscription_on(sid, &host, ctx_id, Some(&cur_epoch), Some(0), false, filter, false, false)
+            {
+                Ok((_, _, _, activation)) => activations.push(activation),
+                Err(e) => tracing::warn!("baseline subscribe on session switch failed: {}", e.message()),
             }
         }
+        Err(e) => tracing::warn!("baseline subscribe session ctx init failed: {}", e.message()),
     }
 }
 
@@ -488,8 +458,7 @@ pub(super) async fn handle_events_subscribe(
         let target_sid = &identity.id;
         let ctx_id = conn.ensure_session_ctx(target_sid, &rt.host).await?;
         if filter_only && filter_change && conn.subscriptions.borrow().contains_key(target_sid) {
-            let target = conn.rpc.cursor_target(target_sid, true);
-            let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
+            let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail();
             activations.push(PendingActivation::Filter {
                 session_ids: vec![target_sid.clone()],
                 filter: new_filter,
@@ -525,11 +494,12 @@ pub(super) async fn handle_events_subscribe(
         let mut filter_ids = Vec::new();
         for rt in &sessions {
             let is_preferred = preferred_sid.as_deref() == Some(rt.session_id.as_str());
-            if conn.subscriptions.borrow().contains_key(&rt.session_id) {
-                filter_ids.push(rt.session_id.clone());
+            if let Some(existing_key) = existing_slot_key_for_host(conn, &rt.session_id, &rt.host) {
+                if !filter_ids.contains(&existing_key) {
+                    filter_ids.push(existing_key);
+                }
                 if reply.is_none() && is_preferred {
-                    let target = conn.rpc.cursor_target(&rt.session_id, false);
-                    let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
+                    let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail();
                     reply = Some(proto::EventsSubscribeResult {
                         mode: proto::SubscribeMode::Live,
                         session_epoch: cur_epoch,
@@ -558,8 +528,7 @@ pub(super) async fn handle_events_subscribe(
         if reply.is_none()
             && let Some(rt) = sessions.first()
         {
-            let target = conn.rpc.cursor_target(&rt.session_id, false);
-            let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
+            let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail();
             reply = Some(proto::EventsSubscribeResult {
                 mode: proto::SubscribeMode::Live,
                 session_epoch: cur_epoch,
@@ -589,8 +558,7 @@ pub(super) async fn handle_events_subscribe(
     let rt = conn.rpc.default_session()?;
     let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
     if filter_only && conn.subscriptions.borrow().contains_key(&rt.session_id) {
-        let target = conn.rpc.cursor_target(&rt.session_id, false);
-        let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
+        let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail();
         activations.push(PendingActivation::Filter {
             session_ids: vec![rt.session_id.clone()],
             filter: new_filter,

@@ -8,8 +8,7 @@ use super::EventLog;
 use super::log::{
     CommitOutcome, EventIdentity, PendingRetained, ProjectedPayload, clear_retained_locked, clear_rules_in_map,
     commit_entry_locked, encode_wire_event, evict_unpinned, fail_next_blocking_fixed_consumer, flush_retained_locked,
-    has_room, is_external_in_map, payload_turn_id, project_payload, record_drop_for_identity_locked,
-    record_retained_locked,
+    has_room, is_external_in_map, payload_turn_id, project_payload, record_drop_locked, record_retained_locked,
 };
 use crate::dispatch::contract_events::EventRetain;
 
@@ -19,9 +18,9 @@ struct LossyMetadata {
 }
 
 impl EventLog {
-    pub(super) fn record_refusal_drop(&self, event: &str, identity: &EventIdentity) {
+    pub(super) fn record_refusal_drop(&self, event: &str) {
         let mut st = self.lock();
-        record_drop_for_identity_locked(&mut st, event, identity);
+        record_drop_locked(&mut st, event);
     }
 
     /// Admit a JSON event into the session log, projecting through the VM wire projector if active.
@@ -69,7 +68,7 @@ impl EventLog {
             if resolved_scope == mare_protocol::EventScope::Turn
                 && payload.get("turn_id").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty())
             {
-                record_drop_for_identity_locked(&mut st, event, &identity);
+                record_drop_locked(&mut st, event);
                 return Err(format!("turn-scoped event `{event}` requires non-empty string `turn_id`"));
             }
             let mut filter_wants = false;
@@ -78,9 +77,7 @@ impl EventLog {
                 if !c.alive {
                     continue;
                 }
-                if c.target.matches(identity.session_id.as_deref())
-                    && let Some((_, req_hint)) = c.filter.select(event)
-                {
+                if let Some((_, req_hint)) = c.filter.select(event) {
                     filter_wants = true;
                     if req_hint == Some(true) {
                         headless_required = true;
@@ -125,12 +122,12 @@ impl EventLog {
                 {
                     Ok(wire_json) => wire_json,
                     Err(err) => {
-                        record_drop_for_identity_locked(&mut st, event, &identity);
+                        record_drop_locked(&mut st, event);
                         return Err(err);
                     }
                 };
             if wire_json.len() > st.limits.max_event_bytes {
-                record_drop_for_identity_locked(&mut st, event, &identity);
+                record_drop_locked(&mut st, event);
                 return Ok(None);
             }
             if let Some(key) = &retain_key
@@ -209,7 +206,7 @@ impl EventLog {
                 });
             }
         } else {
-            record_drop_for_identity_locked(&mut st, event, identity);
+            record_drop_locked(&mut st, event);
         }
         None
     }
@@ -269,7 +266,7 @@ impl EventLog {
                     let mut committed_seq = None;
                     loop {
                         if !fail_next_blocking_fixed_consumer(&mut st) {
-                            record_drop_for_identity_locked(&mut st, event, identity);
+                            record_drop_locked(&mut st, event);
                             break;
                         }
                         match commit_entry_locked(&mut st, identity, event, payload, ignorable, None, &mut projected) {

@@ -61,11 +61,9 @@ async fn retained_baselines_hide_values_registered_after_the_event_was_queued() 
                 .unwrap();
             k.lua().load("_G.FIRST_LEASE = mare.projection.register('FIRST_BASELINE_SECRET')").exec().unwrap();
 
-            let target = mare_kernel::SessionTarget::Any;
             let (sub, snapshot) = k
                 .subscribe_with_baseline(
                     0,
-                    target.clone(),
                     None,
                     None,
                     false,
@@ -87,7 +85,6 @@ async fn retained_baselines_hide_values_registered_after_the_event_was_queued() 
             let snapshot = k
                 .reanchor_with_baseline(
                     0,
-                    target,
                     sub.cursor.id(),
                     &|name| name == "status/changed",
                     Default::default(),

@@ -38,7 +38,7 @@ pub use dispatch::service_rpc::{
 pub use dispatch::tap::{
     CursorRecord, EVENT_MAX_BYTES, EventCursor, EventLog, EventLogLimits, HeadlessCursor, HeadlessEvent,
     HeadlessFilter, HeadlessRecord, HeadlessSelection, HeadlessTapHandle, ReliableFilter, SESSION_LOG_CAPACITY,
-    SESSION_LOG_MAX_BYTES, SessionTarget, SubscribeCursorOutcome, TAP_BLOCK_LIMIT, TapEvent, strip_event_envelope,
+    SESSION_LOG_MAX_BYTES, SubscribeCursorOutcome, TAP_BLOCK_LIMIT, TapEvent, strip_event_envelope,
 };
 pub use dispatch::timing::{SLOW_CALLBACK, timed};
 pub use lua_env::cordis_host::test_ctx;

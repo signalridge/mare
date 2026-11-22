@@ -1,6 +1,6 @@
 //! In-memory ring buffer storage, wire JSON encoding, epoch rotation, and eviction.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -9,7 +9,7 @@ use serde_json::Value;
 use tokio::sync::Notify;
 
 use super::cursors::ConsumerSlot;
-use super::{EventLogLimits, SessionTarget, TapEvent};
+use super::{EventLogLimits, TapEvent};
 use crate::dispatch::contract_events::EventRetain;
 
 pub(super) struct LogEntry {
@@ -58,7 +58,6 @@ pub(super) struct PendingRetained {
 pub(super) struct EventIdentity {
     pub(super) session_id: Option<String>,
     pub(super) session_epoch: String,
-    pub(super) epoch_counter: u64,
     // Shared with in-flight emissions so the old epoch's counter outlives a switch.
     // Reads and increments occur under the log mutex; the atomic only provides shared ownership.
     next_seq: Arc<AtomicU64>,
@@ -69,7 +68,6 @@ impl EventIdentity {
         Self {
             session_id: st.session_id.clone(),
             session_epoch: st.session_epoch.clone(),
-            epoch_counter: st.epoch_counter,
             next_seq: st.next_seq.clone(),
         }
     }
@@ -115,10 +113,7 @@ pub(super) struct EventLogState {
     pub(super) entries: VecDeque<LogEntry>,
     pub(super) pending_retained: Vec<PendingRetained>,
     pub(super) pending_required_waiters: usize,
-    pub(super) last_evicted_seq_by_epoch: HashMap<String, u64>,
-    pub(super) retained_by_session:
-        HashMap<Option<String>, (String, std::collections::BTreeMap<String, RetainedPayload>)>,
-    pub(super) epoch_meta: HashMap<String, (Option<String>, u64)>,
+    pub(super) retained: std::collections::BTreeMap<String, RetainedPayload>,
     pub(super) next_consumer_id: u64,
     pub(super) consumers: Vec<ConsumerSlot>,
 }
@@ -148,15 +143,12 @@ pub(super) fn format_session_epoch(session_id: Option<&str>, nonce: &str, counte
 pub(super) fn set_current_epoch(st: &mut EventLogState, session_id: Option<String>) {
     st.session_id = session_id;
     st.session_epoch = format_session_epoch(st.session_id.as_deref(), &st.epoch_nonce, st.epoch_counter);
-    st.epoch_meta.insert(st.session_epoch.clone(), (st.session_id.clone(), st.epoch_counter));
 }
 
 impl Default for EventLogState {
     fn default() -> Self {
         let epoch_nonce = new_epoch_nonce();
         let session_epoch = format_session_epoch(None, &epoch_nonce, 1);
-        let mut epoch_meta = HashMap::new();
-        epoch_meta.insert(session_epoch.clone(), (None, 1));
         Self {
             limits: EventLogLimits::default(),
             wire_projector: mare_shared::wire_projection::WireProjectorSlot::default(),
@@ -170,9 +162,7 @@ impl Default for EventLogState {
             entries: VecDeque::new(),
             pending_retained: Vec::new(),
             pending_required_waiters: 0,
-            last_evicted_seq_by_epoch: HashMap::new(),
-            retained_by_session: HashMap::new(),
-            epoch_meta,
+            retained: std::collections::BTreeMap::new(),
             next_consumer_id: 1,
             consumers: Vec::new(),
         }
@@ -241,72 +231,30 @@ pub(super) fn encode_wire_event(
     Ok(Arc::<str>::from(json))
 }
 
-pub(super) fn record_drop_for_identity_locked(st: &mut EventLogState, event: &str, identity: &EventIdentity) {
+pub(super) fn record_drop_locked(st: &mut EventLogState, event: &str) {
     let tail = st.tail_offset;
-    let sid = identity.session_id.as_deref();
     for c in &mut st.consumers {
-        if c.alive && c.target.matches(sid) && c.filter.select(event).is_some_and(|(selected, _)| selected) {
+        if c.alive && c.filter.select(event).is_some_and(|(selected, _)| selected) {
             c.record_drop(tail);
         }
     }
 }
 
-pub(super) fn latest_session_epoch_and_tail(st: &EventLogState, target: &SessionTarget) -> (String, u64) {
-    if target.matches(st.session_id.as_deref()) {
-        return (st.session_epoch.clone(), st.next_seq().saturating_sub(1));
-    }
-    if let Some(last) = st.entries.iter().rev().find(|e| target.matches(e.session_id.as_deref())) {
-        return (last.session_epoch.clone(), last.seq);
-    }
-    match target {
-        SessionTarget::Exact(sid) => {
-            if let Some((epoch, seq)) = st
-                .last_evicted_seq_by_epoch
-                .iter()
-                .filter_map(|(epoch, &seq)| {
-                    let (entry_sid, counter) = st.epoch_meta.get(epoch)?;
-                    (entry_sid.as_deref() == Some(sid.as_str())).then_some((*counter, epoch, seq))
-                })
-                .max_by_key(|(counter, _, _)| *counter)
-                .map(|(_, epoch, seq)| (epoch.clone(), seq))
-            {
-                (epoch, seq)
-            } else {
-                (format!("{sid}#0"), 0)
-            }
-        }
-        SessionTarget::NoSession => ("#0".to_string(), 0),
-        SessionTarget::Any => (st.session_epoch.clone(), st.next_seq().saturating_sub(1)),
-    }
+pub(super) fn current_epoch_and_tail(st: &EventLogState) -> (String, u64) {
+    (st.session_epoch.clone(), st.next_seq().saturating_sub(1))
 }
 
 pub(super) fn payload_turn_id(payload: &Value) -> Option<String> {
     payload.get("turn_id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string)
 }
 
-pub(super) fn target_session_id(st: &EventLogState, target: &SessionTarget) -> Option<String> {
-    match target {
-        SessionTarget::Exact(sid) => Some(sid.clone()),
-        SessionTarget::NoSession => None,
-        SessionTarget::Any => st.session_id.clone(),
-    }
-}
-
 pub(super) fn collect_retained_locked(
     st: &mut EventLogState,
-    session_id: Option<&String>,
-    session_epoch: &str,
     retain_filter: &dyn Fn(&str) -> bool,
 ) -> std::collections::BTreeMap<String, Value> {
-    let key = session_id.cloned();
     let projector = st.wire_projector.get();
-    let Some((epoch, map)) = st.retained_by_session.get_mut(&key) else {
-        return std::collections::BTreeMap::new();
-    };
-    if epoch != session_epoch {
-        return std::collections::BTreeMap::new();
-    }
-    map.iter_mut()
+    st.retained
+        .iter_mut()
         .filter(|(name, _)| retain_filter(name))
         .map(|(name, retained)| {
             let value = match retained {
@@ -335,32 +283,24 @@ pub(super) fn record_retained_locked(
     key: &Option<String>,
     payload: &ProjectedPayload,
 ) {
-    let session_id = st.session_id.clone();
-    let epoch = st.session_epoch.clone();
-    let entry = st.retained_by_session.entry(session_id).or_insert_with(|| (epoch.clone(), Default::default()));
-    if entry.0 != epoch {
-        entry.0 = epoch;
-        entry.1.clear();
-    }
     if let Some(key) = key {
-        let retained = entry.1.entry(event.to_string()).or_insert_with(|| RetainedPayload::Keyed(Default::default()));
+        let retained =
+            st.retained.entry(event.to_string()).or_insert_with(|| RetainedPayload::Keyed(Default::default()));
         if let RetainedPayload::Keyed(values) = retained {
             values.insert(key.clone(), payload.clone());
         } else {
             *retained = RetainedPayload::Keyed([(key.clone(), payload.clone())].into_iter().collect());
         }
     } else {
-        entry.1.insert(event.to_string(), RetainedPayload::Last(payload.clone()));
+        st.retained.insert(event.to_string(), RetainedPayload::Last(payload.clone()));
     }
 }
 
 pub(super) fn clear_retained_locked(st: &mut EventLogState, event: &str, key: &str) {
-    if let Some((_, retained)) = st.retained_by_session.get_mut(&st.session_id)
-        && let Some(RetainedPayload::Keyed(values)) = retained.get_mut(event)
-    {
+    if let Some(RetainedPayload::Keyed(values)) = st.retained.get_mut(event) {
         values.remove(key);
         if values.is_empty() {
-            retained.remove(event);
+            st.retained.remove(event);
         }
     }
     st.pending_retained.retain(|pending| !(pending.name == event && pending.key.as_deref() == Some(key)));
@@ -371,26 +311,7 @@ pub(super) fn rotate_epoch(st: &mut EventLogState, next_session_id: Option<Strin
     set_current_epoch(st, next_session_id);
     st.reset_sequence();
     st.pending_retained.clear();
-    let current_sid = st.session_id.clone();
-    st.retained_by_session
-        .retain(|sid, _| *sid == current_sid || st.entries.iter().any(|entry| entry.session_id == *sid));
-    st.retained_by_session.insert(current_sid, (st.session_epoch.clone(), Default::default()));
-    prune_stale_evicted_epochs(st);
-}
-
-pub(super) fn prune_stale_evicted_epochs(st: &mut EventLogState) {
-    let mut keep: HashSet<String> = HashSet::new();
-    keep.insert(st.session_epoch.clone());
-    for entry in &st.entries {
-        keep.insert(entry.session_epoch.clone());
-    }
-    for c in &st.consumers {
-        if c.alive {
-            keep.insert(c.last_epoch.clone());
-        }
-    }
-    st.last_evicted_seq_by_epoch.retain(|epoch, _| keep.contains(epoch.as_str()));
-    st.epoch_meta.retain(|epoch, _| keep.contains(epoch.as_str()));
+    st.retained.clear();
 }
 
 pub(super) fn has_room(st: &EventLogState, needed_bytes: usize, limit_cap: usize, limit_bytes: usize) -> bool {
@@ -407,7 +328,6 @@ pub(super) fn evict_unpinned(st: &mut EventLogState, needed_bytes: usize, limit_
         }
         let evicted = st.entries.pop_front().expect("checked front");
         st.total_bytes = st.total_bytes.saturating_sub(evicted.encoded_bytes());
-        st.last_evicted_seq_by_epoch.insert(evicted.session_epoch, evicted.seq);
         for c in &mut st.consumers {
             while let Some((off, _)) = c.decisions.front() {
                 if *off <= evicted.offset {
@@ -418,7 +338,6 @@ pub(super) fn evict_unpinned(st: &mut EventLogState, needed_bytes: usize, limit_
             }
         }
     }
-    prune_stale_evicted_epochs(st);
 }
 
 pub(super) fn fail_next_blocking_fixed_consumer(st: &mut EventLogState) -> bool {
@@ -528,13 +447,13 @@ pub(super) fn commit_entry_locked(
     let wire_json = match encode_wire_event(identity, event, seq, turn_id.as_deref(), ignorable, payload) {
         Ok(wire) => wire,
         Err(_) => {
-            record_drop_for_identity_locked(st, event, identity);
+            record_drop_locked(st, event);
             return CommitOutcome::Dropped;
         }
     };
     let needed = wire_json.len();
     if needed > st.limits.max_event_bytes || needed > st.limits.max_bytes {
-        record_drop_for_identity_locked(st, event, identity);
+        record_drop_locked(st, event);
         return CommitOutcome::Dropped;
     }
     let extra_slot = usize::from(reserve_bytes.is_some());
@@ -562,15 +481,11 @@ pub(super) fn commit_entry_locked(
         wire_json,
     });
 
-    st.epoch_meta
-        .entry(identity.session_epoch.clone())
-        .or_insert((identity.session_id.clone(), identity.epoch_counter));
-    let current_sid = identity.session_id.as_deref();
     for c in &mut st.consumers {
         if !c.alive {
             continue;
         }
-        let decision = c.target.matches(current_sid).then(|| c.filter.select(event).map(|(sel, _)| sel)).flatten();
+        let decision = c.filter.select(event).map(|(sel, _)| sel);
         if c.decisions.len() < st.limits.capacity + 64 {
             c.decisions.push_back((offset, decision));
         }

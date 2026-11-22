@@ -955,10 +955,163 @@ async fn baseline_pages_800_short_message_entries_below_strict_json_node_limit()
         .await;
 }
 
-/// Must-Fix #2 regression: an inactive `Exact(s1)` cursor that lags after switching to `s2` must
-/// never cut `s2` state/queue into an `s1` snapshot or emit an orphaned `lagged` for `s1`.
+/// Dual-runtime isolation regression: when a separate runtime (`s2`) lags/overflows its ring,
+/// an old-session cursor on `s1` never sees `s2` snapshots, `lagged`, or private queue state.
 #[tokio::test]
-async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_session_cursor() {
+async fn dual_runtime_lagged_old_session_cursor_does_not_receive_other_runtime_state() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            struct EnvRestore(Option<std::ffi::OsString>);
+            impl Drop for EnvRestore {
+                fn drop(&mut self) {
+                    match &self.0 {
+                        Some(value) => unsafe { std::env::set_var("MARE_HOME", value) },
+                        None => unsafe { std::env::remove_var("MARE_HOME") },
+                    }
+                }
+            }
+            let _env_restore = EnvRestore(std::env::var_os("MARE_HOME"));
+            unsafe { std::env::set_var("MARE_HOME", dir.path().join("mare-home")) };
+
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "peer": { "allow": ["events.subscribe", "events.list", "baseline.read"] }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let s1 = manager.create_session(opts.clone()).await.unwrap();
+            let s1_id = s1.session_id.clone();
+            let rpc = RpcRuntime::new(manager.clone(), opts, s1.host.clone(), Some(s1_id.clone()), false);
+
+            let (c1, srv1) = tokio::io::duplex(1 << 20);
+            let (sr1, sw1) = tokio::io::split(srv1);
+            let st1 = tokio::task::spawn_local(serve_manager(
+                rpc.clone(),
+                sr1,
+                sw1,
+                true,
+                None,
+                std::future::pending(),
+            ));
+            let (cr1, mut cw1) = tokio::io::split(c1);
+            let mut cr1 = BufReader::new(cr1);
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            let (init1, _) = read_reply_and_pre(&mut cr1, 1).await;
+            assert!(init1.get("error").is_none(), "{init1}");
+
+            let (c2, srv2) = tokio::io::duplex(4 * 1024 * 1024);
+            let (sr2, sw2) = tokio::io::split(srv2);
+            let st2 = tokio::task::spawn_local(serve_manager(
+                rpc.clone(),
+                sr2,
+                sw2,
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr2, mut cw2) = tokio::io::split(c2);
+            let mut cr2 = BufReader::new(cr2);
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            let (init2, _) = read_reply_and_pre(&mut cr2, 1).await;
+            assert!(init2.get("error").is_none(), "{init2}");
+
+            // Peer 2 subscribes explicitly to s1.
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":s1_id}}),
+            )
+            .await;
+            let (sub, _) = read_reply_and_pre(&mut cr2, 2).await;
+            assert_eq!(sub["result"]["mode"], "baseline");
+            let init_snap = rpc_read(&mut cr2).await;
+            assert_eq!(init_snap["params"]["session_id"], s1_id);
+
+            // Create a separate second runtime (`s2`) via RPC, set private queued state, and overflow s2's ring.
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
+            let (sn, _) = read_reply_and_pre(&mut cr1, 2).await;
+            assert!(sn.get("error").is_none(), "{sn}");
+            let s2_id = sn["result"]["session_id"].as_str().unwrap().to_owned();
+            assert_ne!(s2_id, s1_id);
+            let s2 = manager.session(&s2_id).unwrap();
+            {
+                let lua = s2.host.kernel.lua();
+                let fn_q: mlua::Function = lua
+                    .load(r#"local ag = ...; ag:set_queued({ steer = { { id = "q2", text = "S2_PRIVATE_STEER", images = {} } } })"#)
+                    .into_function()
+                    .unwrap();
+                fn_q.call_async::<()>(s2.host.kernel.service("agent").unwrap()).await.unwrap();
+            }
+
+            let barrier = Arc::new(tokio::sync::Barrier::new(2));
+            let b1 = Arc::clone(&barrier);
+            let b2 = Arc::clone(&barrier);
+            let s1_host = Arc::clone(&s1.host);
+            let s2_host = Arc::clone(&s2.host);
+            let emit_s2 = tokio::task::spawn_local(async move {
+                b2.wait().await;
+                for i in 0..=(mare_kernel::SESSION_LOG_CAPACITY + 64) {
+                    s2_host
+                        .kernel
+                        .event_log()
+                        .admit_json("notice", json!({"level":"info","text": format!("s2-{i}")}))
+                        .await
+                        .unwrap();
+                }
+            });
+            let emit_s1 = tokio::task::spawn_local(async move {
+                b1.wait().await;
+                s1_host
+                    .kernel
+                    .event_log()
+                    .admit_json("notice", json!({"level":"info","text":"s1-isolated-check"}))
+                    .await
+                    .unwrap();
+            });
+            let (r1, r2) = tokio::join!(emit_s1, emit_s2);
+            r1.unwrap();
+            r2.unwrap();
+
+            // Emit a trailing barrier marker on s1 after s2 finished overflowing; peer 2 must see s1-barrier-done
+            // without ever observing S2_PRIVATE_STEER or any s2 event.
+            s1.host
+                .kernel
+                .event_log()
+                .admit_json("notice", json!({"level":"info","text":"s1-barrier-done"}))
+                .await
+                .unwrap();
+
+            let mut saw_barrier = false;
+            while let Ok(msg) = tokio::time::timeout(Duration::from_secs(5), rpc_read(&mut cr2)).await {
+                let raw = msg.to_string();
+                assert!(!raw.contains("S2_PRIVATE_STEER"), "s2 queue leaked into s1 subscriber: {raw}");
+                assert_ne!(msg["params"]["session_id"], s2_id, "s2 event leaked into s1 subscriber: {raw}");
+                if msg["method"] == "event" && msg["params"]["data"]["text"] == "s1-barrier-done" {
+                    saw_barrier = true;
+                    break;
+                }
+            }
+            assert!(saw_barrier, "s1 subscriber must observe s1 barrier without interference from s2");
+
+            drop((cw2, cr2));
+            st2.await.unwrap();
+            drop((cw1, cr1));
+            st1.await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn same_host_session_switch_preserves_tail_and_continues_into_new_epoch() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
@@ -991,17 +1144,9 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
             .unwrap();
 
             let (mut cr1, mut cw1, st1, s1_id) = open_test_conn(&host, true, 1 << 20).await;
-            {
-                let lua = host.kernel.lua();
-                let fn_seed: mlua::Function = lua
-                    .load(r#"local s = ...; s:persist_message({ message = { role = "user", content = { { type = "text", text = "seed-s1" } } } })"#)
-                    .into_function()
-                    .unwrap();
-                fn_seed.call_async::<()>(host.kernel.service("session").unwrap()).await.unwrap();
-            }
-            let (mut cr2, mut cw2, st2, _) = open_test_conn(&host, false, 4 * 1024 * 1024).await;
+            let (mut cr2, mut cw2, st2, _) = open_test_conn(&host, false, 1 << 20).await;
 
-            // Peer 2 subscribes explicitly to Exact(s1).
+            // Peer 2 subscribes while on s1 (with s1_id specified) and consumes initial baseline.
             rpc_send(
                 &mut cw2,
                 json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":s1_id}}),
@@ -1010,65 +1155,131 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
             let (sub, _) = read_reply_and_pre(&mut cr2, 2).await;
             assert_eq!(sub["result"]["mode"], "baseline");
             let init_snap = rpc_read(&mut cr2).await;
-            assert_eq!(init_snap["params"]["session_id"], s1_id);
+            let s1_epoch = init_snap["params"]["session_epoch"].as_str().unwrap().to_owned();
+            let s1_baseline_id = init_snap["params"]["baseline_id"].as_str().unwrap().to_owned();
 
-            // Emit an unread s1 event, then switch host to s2 with sensitive queued s2 text and overflow ring.
+            // Emit an unread s1 tail event, then switch this single Host to a new session s2.
             host.kernel
                 .event_log()
-                .admit_json("notice", json!({"level":"info","text":"s1-unread"}))
+                .admit_json("notice", json!({"level":"info","text":"s1-tail-before-switch"}))
                 .await
                 .unwrap();
             rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
             let (sn, _) = read_reply_and_pre(&mut cr1, 2).await;
             assert!(sn.get("error").is_none(), "{sn}");
-            {
-                let lua = host.kernel.lua();
-                let fn_q: mlua::Function =
-                    lua.load(r#"local ag = ...; ag:set_queued({ steer = { { id = "q2", text = "S2_PRIVATE_STEER", images = {} } } })"#).into_function().unwrap();
-                fn_q.call_async::<()>(host.kernel.service("agent").unwrap()).await.unwrap();
-            }
-            for i in 0..=(mare_kernel::SESSION_LOG_CAPACITY + 64) {
-                host.kernel
-                    .event_log()
-                    .admit_json("notice", json!({"level":"info","text": format!("s2-{i}")}))
-                    .await
-                    .unwrap();
-            }
-            tokio::task::yield_now().await;
+            let s2_id = sn["result"]["session_id"].as_str().unwrap().to_owned();
+            assert_ne!(s2_id, s1_id);
+            let (_, s2_epoch) = host.kernel.event_log().session_identity();
+            assert_ne!(s2_epoch, s1_epoch);
 
-            // Drain peer 2 briefly; it must never receive S2_PRIVATE_STEER or a cross-session snapshot!
-            while let Ok(msg) = tokio::time::timeout(Duration::from_millis(100), rpc_read(&mut cr2)).await {
-                let raw = msg.to_string();
-                assert!(!raw.contains("S2_PRIVATE_STEER"), "s2 queue leaked into s1 subscriber: {raw}");
-                assert_ne!(msg["method"], "snapshot", "inactive Exact(s1) cursor must not cut new snapshot: {msg}");
-                assert_ne!(msg["method"], "lagged", "inactive Exact(s1) cursor must not emit orphan lagged: {msg}");
-            }
-
-            // Switch host back to `s1` via `session.load { subscribe: false }`: the kept `Exact(s1)`
-            // cursor (moved to tail on inactive lag) must still receive newly emitted `s1` events!
+            // Reading the old s1 baseline after epoch rotation must return status == "stale".
             rpc_send(
-                &mut cw1,
-                json!({"jsonrpc":"2.0","id":3,"method":"session.load","params":{"session_id":s1_id,"subscribe":false}}),
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{"baseline_id":s1_baseline_id,"part":"entries"}}),
             )
             .await;
-            let (res_s1, _) = read_reply_and_pre(&mut cr1, 3).await;
-            assert!(res_s1.get("error").is_none(), "session.load back to s1 failed: {res_s1}");
+            let (stale_rep, pre) = read_reply_and_pre(&mut cr2, 3).await;
+            assert!(stale_rep.get("error").is_none(), "{stale_rep}");
+            assert_eq!(
+                stale_rep["result"]["status"], "stale",
+                "e1 baseline must be stale after switch: {stale_rep}"
+            );
+
             host.kernel
                 .event_log()
-                .admit_json("notice", json!({"level":"info","text":"s1-resumed-after-lag"}))
+                .admit_json("notice", json!({"level":"info","text":"s2-after-switch"}))
                 .await
                 .unwrap();
-            let mut saw_resumed_s1_event = false;
-            while let Ok(msg) = tokio::time::timeout(Duration::from_millis(500), rpc_read(&mut cr2)).await {
+
+            let mut seen_texts = Vec::new();
+            let mut seen_epochs = Vec::new();
+            for msg in pre {
                 if msg["method"] == "event"
-                    && msg["params"]["session_id"] == s1_id
-                    && msg["params"]["data"]["text"] == "s1-resumed-after-lag"
+                    && let Some(text) = msg["params"]["data"]["text"].as_str()
                 {
-                    saw_resumed_s1_event = true;
-                    break;
+                    seen_texts.push(text.to_owned());
+                    seen_epochs.push(msg["params"]["session_epoch"].as_str().unwrap().to_owned());
                 }
             }
-            assert!(saw_resumed_s1_event, "retained Exact(s1) cursor must receive new s1 events after switching back");
+            while let Ok(msg) = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr2)).await {
+                if msg["method"] == "event"
+                    && let Some(text) = msg["params"]["data"]["text"].as_str()
+                {
+                    seen_texts.push(text.to_owned());
+                    seen_epochs.push(msg["params"]["session_epoch"].as_str().unwrap().to_owned());
+                    if text == "s2-after-switch" {
+                        break;
+                    }
+                }
+            }
+            assert_eq!(
+                seen_texts,
+                vec!["s1-tail-before-switch".to_owned(), "s2-after-switch".to_owned()],
+                "same-host switch must preserve s1 tail before delivering s2 events"
+            );
+            assert_eq!(seen_epochs, vec![s1_epoch, s2_epoch]);
+
+            // Re-subscribing on the same Host after session switch (explicit session_id on peer, and
+            // explicit s2 followed by parameterless filter_only subscribe on owner) must replace /
+            // deduplicate prior slots on that Host so events are delivered exactly once (never 2x/Nx).
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":4,"method":"events.subscribe","params":{"session_id":s2_id}}),
+            )
+            .await;
+            let (resub_peer, _) = read_reply_and_pre(&mut cr2, 4).await;
+            assert!(resub_peer.get("error").is_none(), "{resub_peer}");
+            if resub_peer["result"]["mode"] == "baseline" {
+                let snap2 = rpc_read(&mut cr2).await;
+                assert_eq!(snap2["method"], "snapshot", "{snap2}");
+            }
+
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":3,"method":"events.subscribe","params":{"session_id":s2_id}}),
+            )
+            .await;
+            let (resub_owner_s2, _) = read_reply_and_pre(&mut cr1, 3).await;
+            assert!(resub_owner_s2.get("error").is_none(), "{resub_owner_s2}");
+            if resub_owner_s2["result"]["mode"] == "baseline" {
+                let snap_owner = rpc_read(&mut cr1).await;
+                assert_eq!(snap_owner["method"], "snapshot", "{snap_owner}");
+            }
+
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":4,"method":"events.subscribe","params":{}})).await;
+            let (resub_owner_all, _) = read_reply_and_pre(&mut cr1, 4).await;
+            assert!(resub_owner_all.get("error").is_none(), "{resub_owner_all}");
+
+            host.kernel
+                .event_log()
+                .admit_json("notice", json!({"level":"info","text":"s2-dedup-target"}))
+                .await
+                .unwrap();
+
+            async fn count_target_before_barrier(
+                reader: &mut BufReader<ReadHalf<tokio::io::DuplexStream>>,
+                writer: &mut WriteHalf<tokio::io::DuplexStream>,
+                req_id: u64,
+            ) -> usize {
+                rpc_send(writer, json!({"jsonrpc":"2.0","id":req_id,"method":"events.list","params":{}})).await;
+                let (rep, pre) = read_reply_and_pre(reader, req_id).await;
+                assert!(rep.get("error").is_none(), "{rep}");
+                pre.into_iter()
+                    .filter(|msg| {
+                        msg["method"] == "event" && msg["params"]["data"]["text"].as_str() == Some("s2-dedup-target")
+                    })
+                    .count()
+            }
+            assert_eq!(
+                count_target_before_barrier(&mut cr2, &mut cw2, 5).await,
+                1,
+                "explicit re-subscribe on same Host must deliver each event exactly once"
+            );
+            assert_eq!(
+                count_target_before_barrier(&mut cr1, &mut cw1, 5).await,
+                1,
+                "owner filter_only subscribe after same-Host switch must not duplicate cursors"
+            );
 
             drop((cw2, cr2));
             st2.await.unwrap();

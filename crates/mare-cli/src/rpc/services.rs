@@ -326,8 +326,7 @@ async fn call_session_lifecycle(
             )
             .await
             .map_err(super::failure)?;
-            let target = mare_kernel::SessionTarget::Exact(rt.session_id.clone());
-            if rt.host.kernel.event_log().session_tail(&target).1 == 0 {
+            if rt.host.kernel.event_log().session_tail().1 == 0 {
                 let mut payload = json!({ "id": rt.session_id, "reason": "new" });
                 if let Some(path) = snap_pre.get("path").and_then(J::as_str)
                     && let Some(obj) = payload.as_object_mut()
@@ -558,7 +557,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     }
     if service == "session"
         && matches!(method, "create" | "load" | "fork" | "close")
-        && !conn.rpc.single_host
+        && conn.rpc.attached_host.is_none()
         && anchor.kernel.service_provider("session").is_some_and(|(_, origin)| origin == mare_kernel::Origin::Builtin)
     {
         return call_session_lifecycle(conn, &anchor, method, &arguments).await;
@@ -808,7 +807,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 let call = invoke_export_on(target_host, ctx_id, service, method, arguments, spec.confined, cancel);
                 let mut out = CALL_CONN
                     .scope(Rc::downgrade(conn), async {
-                        if service == "session" && method == "list" && !conn.rpc.single_host {
+                        if service == "session" && method == "list" && conn.rpc.attached_host.is_none() {
                             let loaded_entries = conn
                                 .rpc
                                 .active_sessions()
@@ -827,7 +826,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                     .map_err(error)?;
                 if service == "session"
                     && method == "get"
-                    && !conn.rpc.single_host
+                    && conn.rpc.attached_host.is_none()
                     && let Some(obj) = out.as_object_mut()
                     && let Some(row_sid) = obj.get("session_id").and_then(J::as_str).map(str::to_owned)
                 {
@@ -835,7 +834,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 }
                 if service == "session"
                     && method == "list"
-                    && !conn.rpc.single_host
+                    && conn.rpc.attached_host.is_none()
                     && let Some(rows) = out.get_mut("data").and_then(J::as_array_mut)
                 {
                     for row in rows.iter_mut() {
@@ -846,7 +845,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                         }
                     }
                 }
-                if conn.rpc.single_host
+                if conn.rpc.attached_host.is_some()
                     && service == "session"
                     && matches!(method, "create" | "load" | "fork")
                     && let (Some(new_sid), _) = target_host.kernel.event_log().session_identity()
@@ -963,7 +962,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 let allow_poisoned = rt.host.kernel.allows_when_poisoned(service, method);
                 let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
                 // Re-verify session identity after async admission / image reads, then hold the session.
-                if !conn.rpc.single_host
+                if conn.rpc.attached_host.is_none()
                     && !find_session_runtime(conn, &named).await.is_ok_and(|cur| Arc::ptr_eq(&cur.host, &rt.host))
                 {
                     return Err(failure(

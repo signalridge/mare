@@ -33,7 +33,7 @@ use crate::dispatch::runtime_fields::project_tap_arg;
 pub use cursors::{EventCursor, HeadlessCursor, HeadlessTapHandle};
 pub use log::ContractTapMeta;
 use log::{
-    EventIdentity, EventLogInner, EventLogState, clear_rules_in_map, is_external_in_map, latest_session_epoch_and_tail,
+    EventIdentity, EventLogInner, EventLogState, clear_rules_in_map, current_epoch_and_tail, is_external_in_map,
     payload_turn_id, rotate_epoch, set_current_epoch,
 };
 
@@ -218,36 +218,6 @@ impl ConsumerFilter {
     }
 }
 
-/// Which sessions a stream cursor receives events from.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum SessionTarget {
-    /// Unscoped internal/legacy cursor receiving events from all sessions.
-    Any,
-    /// Only events belonging to this specific `session_id`.
-    Exact(String),
-    /// Only events emitted while no session is active (`session_id == None`).
-    NoSession,
-}
-
-impl SessionTarget {
-    pub fn matches(&self, event_session_id: Option<&str>) -> bool {
-        match self {
-            Self::Any => true,
-            Self::Exact(sid) => event_session_id == Some(sid.as_str()),
-            Self::NoSession => event_session_id.is_none(),
-        }
-    }
-}
-
-impl From<Option<String>> for SessionTarget {
-    fn from(session_id: Option<String>) -> Self {
-        match session_id {
-            Some(sid) => Self::Exact(sid),
-            None => Self::NoSession,
-        }
-    }
-}
-
 /// Result of opening a session-scoped / resumptive event cursor (`SPEC §5.8.3`).
 pub struct SubscribeCursorOutcome {
     pub mode: mare_protocol::SubscribeMode,
@@ -369,25 +339,13 @@ impl EventLog {
         EventIdentity::current(&self.lock())
     }
 
-    pub fn session_tail(&self, target: &SessionTarget) -> (String, u64) {
+    pub fn session_tail(&self) -> (String, u64) {
         let st = self.lock();
-        latest_session_epoch_and_tail(&st, target)
-    }
-
-    pub fn current_epoch_for_target(&self, target: &SessionTarget) -> Option<String> {
-        let st = self.lock();
-        match target {
-            SessionTarget::Exact(sid) => {
-                (st.session_id.as_deref() == Some(sid.as_str())).then(|| st.session_epoch.clone())
-            }
-            SessionTarget::NoSession => st.session_id.is_none().then(|| st.session_epoch.clone()),
-            SessionTarget::Any => Some(st.session_epoch.clone()),
-        }
+        current_epoch_and_tail(&st)
     }
 
     pub(crate) fn will_need_baseline(
         &self,
-        target: &SessionTarget,
         requested_epoch: Option<&str>,
         last_seq: Option<u64>,
         live_only: bool,
@@ -396,23 +354,8 @@ impl EventLog {
             return false;
         }
         let st = self.lock();
-        let (session_epoch, tail_seq) = latest_session_epoch_and_tail(&st, target);
-        if requested_epoch == Some(session_epoch.as_str()) && last_seq == Some(tail_seq) {
-            return false;
-        }
-        if requested_epoch == Some(session_epoch.as_str())
-            && let Some(ls) = last_seq
-            && ls < tail_seq
-        {
-            let first_for_epoch =
-                st.entries.iter().find(|e| target.matches(e.session_id.as_deref()) && e.session_epoch == session_epoch);
-            let has_replay = first_for_epoch.is_some_and(|first| first.seq <= ls + 1)
-                && st.entries.iter().any(|e| {
-                    target.matches(e.session_id.as_deref()) && e.session_epoch == session_epoch && e.seq == ls + 1
-                });
-            return !has_replay;
-        }
-        true
+        cursors::resolve_subscribe_position(&st, requested_epoch, last_seq, live_only).mode
+            == mare_protocol::SubscribeMode::Baseline
     }
 
     pub(crate) fn tapped_status(&self, event: &str) -> (bool, bool) {
@@ -426,15 +369,7 @@ impl EventLog {
         let clears_retained = clear_rules_in_map(&map, event).next().is_some();
         drop(map);
         let st = self.lock();
-        let current_sid = st.session_id.as_deref();
-        (
-            clears_retained
-                || st
-                    .consumers
-                    .iter()
-                    .any(|c| c.alive && c.target.matches(current_sid) && c.filter.select(event).is_some()),
-            false,
-        )
+        (clears_retained || st.consumers.iter().any(|c| c.alive && c.filter.select(event).is_some()), false)
     }
 
     pub fn tapped(&self, event: &str) -> bool {
@@ -465,32 +400,24 @@ impl Kernel {
     }
 
     pub fn open_cursor(&self, wants: ReliableFilter) -> EventCursor {
-        let cursor = self.0.event_log.open_cursor(wants);
-        self.taps_changed();
-        cursor
+        self.open_cursor_with_wake(wants, None)
     }
 
-    pub fn open_scoped_cursor(
-        &self,
-        target: SessionTarget,
-        wants: ReliableFilter,
-        wake: Option<Arc<Notify>>,
-    ) -> EventCursor {
-        let cursor = self.0.event_log.open_scoped_cursor(target, wants, wake);
+    pub fn open_cursor_with_wake(&self, wants: ReliableFilter, wake: Option<Arc<Notify>>) -> EventCursor {
+        let cursor = self.0.event_log.open_cursor_with_wake(wants, wake);
         self.taps_changed();
         cursor
     }
 
     pub fn subscribe_cursor(
         &self,
-        target: SessionTarget,
         requested_epoch: Option<&str>,
         last_seq: Option<u64>,
         live_only: bool,
         wants: ReliableFilter,
         wake: Option<Arc<Notify>>,
     ) -> SubscribeCursorOutcome {
-        let outcome = self.0.event_log.subscribe_cursor(target, requested_epoch, last_seq, live_only, wants, wake);
+        let outcome = self.0.event_log.subscribe_cursor(requested_epoch, last_seq, live_only, wants, wake);
         self.taps_changed();
         outcome
     }
@@ -542,7 +469,7 @@ impl Kernel {
         let payload = match project_tap_arg(self.lua(), args) {
             Ok(payload) => payload,
             Err(err) => {
-                self.0.event_log.record_refusal_drop(event, &identity);
+                self.0.event_log.record_refusal_drop(event);
                 self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err.to_string());
                 return EventEnvelope {
                     event: event.to_owned(),
