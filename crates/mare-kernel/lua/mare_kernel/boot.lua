@@ -133,6 +133,7 @@ return function(prims)
 
 	-- CK-2: host plugins, outside the plugin tree
 	local calls = require("mare_kernel.calls")
+	calls.coded = prims.coded_error
 	local proto = require("cordis.proto")
 	root:on("internal/provide", function(_, name, value)
 		if type(name) ~= "string" then

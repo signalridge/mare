@@ -1,6 +1,6 @@
 # イベントリファレンス
 
-`protocol_events!`（`crates/mare-protocol/src/event_registry.rs`）で宣言されたすべての組み込み公開イベントと、`mare rpc schema` 由来のペイロードスキーマです。使い方は [JSON イベントストリーム](../integrate/json-stream.md) と [サービスとイベント](../extend/services-and-events.md) を参照してください。
+組み込みの公開プロトコルイベントとコントラクトイベント、およびそのペイロードスキーマです。使い方は [JSON イベントストリーム](../integrate/json-stream.md) と [サービスとイベント](../extend/services-and-events.md) を参照してください。
 
 > このページは `scripts/gen_docs.py` がコードから生成します。手で編集しないでください。説明文はコード由来のため英語のままです。
 
@@ -16,7 +16,13 @@ Agent turn started.
 |---|---|---|---|---|
 | `emit` | `required` | いいえ | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `turn_id` | `string` | はい |  |
+| `trigger` | `string` | はい |  |
+| `input_item_ids` | `string[] \| null` |  |  |
+| `text` | `string \| null` |  |  |
+| `source` | `string \| null` |  |  |
 
 **例**
 
@@ -35,7 +41,17 @@ Agent turn completed after run-end durability confirmation.
 |---|---|---|---|---|
 | `emit` | `required` | いいえ | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `turn_id` | `string` | はい |  |
+| `status` | `TurnStatus` | はい |  |
+| `termination_reason` | `AgentTerminationReason \| null` |  |  |
+| `text` | `string \| null` |  |  |
+| `structured` | `any` |  |  |
+| `usage` | `object \| null` |  |  |
+| `error` | `string \| null` |  |  |
+| `error_kind` | `string \| null` |  |  |
+| `not_sent` | `boolean \| null` |  |  |
 
 **例**
 
@@ -57,7 +73,13 @@ Model step started within a turn.
 |---|---|---|---|---|
 | `emit` | `required` | いいえ | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `turn_id` | `string` | はい |  |
+| `step_id` | `string` | はい |  |
+| `turn` | `integer \| null` |  |  |
+| `model` | `any` |  |  |
+| `attempt` | `integer \| null` |  |  |
 
 **例**
 
@@ -78,7 +100,19 @@ Model step finished (completed, failed, or retrying).
 |---|---|---|---|---|
 | `emit` | `required` | いいえ | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `turn_id` | `string` | はい |  |
+| `step_id` | `string` | はい |  |
+| `status` | `StepStatus` | はい |  |
+| `stop_reason` | `string \| null` |  |  |
+| `usage` | `any` |  |  |
+| `error` | `string \| null` |  |  |
+| `kind` | `string \| null` |  |  |
+| `will_retry` | `boolean \| null` |  |  |
+| `attempt` | `integer \| null` |  |  |
+| `delay_ms` | `number \| null` |  |  |
+| `reset` | `boolean \| null` |  |  |
 
 **例**
 
@@ -101,7 +135,12 @@ Semantic item (message, tool call, custom record, or compaction) started.
 |---|---|---|---|---|
 | `emit` | `required` | いいえ | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `turn_id` | `string \| null` |  |  |
+| `item_id` | `string` | はい |  |
+| `step_id` | `string \| null` |  |  |
+| `item` | `Item` | はい |  |
 
 **例**
 
@@ -124,7 +163,16 @@ Append-only incremental delta for an in-flight item.
 |---|---|---|---|---|
 | `emit` | `required` | はい | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `turn_id` | `string` | はい |  |
+| `item_id` | `string` | はい |  |
+| `kind` | `ItemDeltaKind` | はい |  |
+| `delta` | `string` | はい |  |
+| `offset` | `integer ≥ 0` | はい |  |
+| `call_id` | `string \| null` |  |  |
+| `partial` | `any` |  |  |
+| `event` | `any` |  |  |
 
 **例**
 
@@ -146,7 +194,13 @@ Authoritative completed item (or item_omitted when oversized).
 |---|---|---|---|---|
 | `emit` | `required` | いいえ | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `turn_id` | `string \| null` |  |  |
+| `item_id` | `string` | はい |  |
+| `status` | `ItemStatus` | はい |  |
+| `item` | `Item \| null` |  |  |
+| `item_omitted` | `boolean \| null` |  |  |
 
 **例**
 
@@ -188,7 +242,12 @@ Agent steer/follow-up queue snapshot changed.
 |---|---|---|---|---|
 | `emit` | `lossy` | いいえ | はい | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `items` | `QueueItem[]` | はい |  |
+| `steer` | `any[] \| null` |  |  |
+| `follow` | `any[] \| null` |  |  |
+| `action` | `string \| null` |  |  |
 
 **例**
 
@@ -216,7 +275,11 @@ Informational or warning notice from the agent or host.
 |---|---|---|---|---|
 | `emit` | `lossy` | はい | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `level` | `string` | はい |  |
+| `text` | `string` | はい |  |
+| `message` | `string \| null` |  |  |
 
 **例**
 
@@ -237,7 +300,17 @@ Subagent run started.
 |---|---|---|---|---|
 | `emit` | `required` | いいえ | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `subagent_id` | `string` | はい |  |
+| `agent_id` | `string \| null` |  |  |
+| `name` | `string \| null` |  |  |
+| `label` | `string \| null` |  |  |
+| `run_id` | `string \| null` |  |  |
+| `seq` | `integer \| null` |  |  |
+| `task` | `string \| null` |  |  |
+| `parent_session_id` | `string \| null` |  |  |
+| `parent_generation` | `string \| null` |  |  |
 
 **例**
 
@@ -256,7 +329,12 @@ Latest coalesced progress snapshot for a subagent.
 |---|---|---|---|---|
 | `emit` | `lossy` | はい | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `subagent_id` | `string` | はい |  |
+| `parent_session_id` | `string \| null` |  |  |
+| `parent_generation` | `string \| null` |  |  |
+| `progress` | `object` | はい |  |
 
 **例**
 
@@ -278,7 +356,20 @@ Subagent run completed.
 |---|---|---|---|---|
 | `emit` | `required` | いいえ | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `subagent_id` | `string` | はい |  |
+| `agent_id` | `string \| null` |  |  |
+| `name` | `string \| null` |  |  |
+| `label` | `string \| null` |  |  |
+| `status` | `string` | はい |  |
+| `run_id` | `string \| null` |  |  |
+| `seq` | `integer \| null` |  |  |
+| `parent_session_id` | `string \| null` |  |  |
+| `parent_generation` | `string \| null` |  |  |
+| `text` | `string \| null` |  |  |
+| `error` | `string \| null` |  |  |
+| `usage` | `any` |  |  |
 
 **例**
 
@@ -300,7 +391,13 @@ Approval prompt opened or requested for an action.
 |---|---|---|---|---|
 | `emit` | `required` | いいえ | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `approval_id` | `string` | はい |  |
+| `category` | `string` | はい |  |
+| `call_id` | `string \| null` |  |  |
+| `snapshot` | `any` |  |  |
+| `child_approval_id` | `integer \| null` |  |  |
 
 **例**
 
@@ -321,7 +418,12 @@ Approval prompt resolved with its decision outcome.
 |---|---|---|---|---|
 | `emit` | `required` | いいえ | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `approval_id` | `string` | はい |  |
+| `category` | `string` | はい |  |
+| `call_id` | `string \| null` |  |  |
+| `result` | `ApprovalResult` | はい |  |
 
 **例**
 
@@ -341,6 +443,57 @@ Approval prompt resolved with its decision outcome.
 }
 ```
 
+### `approval/changed`
+
+Approval policy or revision changed.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `policy` | `any` | はい |  |
+| `revision` | `integer` | はい |  |
+
+**例**
+
+```json
+{
+  "policy": "ask",
+  "revision": 1
+}
+```
+
+### `approval/review-result`
+
+Automated approval reviewer outcome.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `category` | `string` | はい |  |
+| `result` | `object` | はい |  |
+
+**例**
+
+```json
+{
+  "category": "exec",
+  "result": {
+    "call": {
+      "id": "c-1",
+      "name": "exec"
+    },
+    "decision": "allow",
+    "source": "reviewer"
+  }
+}
+```
+
 ## status
 
 ### `status/changed`
@@ -351,7 +504,12 @@ Unified agent status changed.
 |---|---|---|---|---|
 | `emit` | `lossy` | いいえ | はい | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `state` | `string` | はい |  |
+| `message` | `string` | はい |  |
+| `session` | `object` | はい |  |
+| `seq` | `integer ≥ 0` | はい |  |
 
 **例**
 
@@ -374,7 +532,12 @@ Interactive prompt opened and waiting for a responder.
 |---|---|---|---|---|
 | `emit` | `required` | いいえ | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `interaction_id` | `string` | はい |  |
+| `kind` | `InteractionKind` | はい |  |
+| `title` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 **例**
 
@@ -394,7 +557,13 @@ Interactive prompt finished with answered, cancelled, or unavailable.
 |---|---|---|---|---|
 | `emit` | `required` | いいえ | いいえ | `continue` |
 
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `interaction_id` | `string` | はい |  |
+| `kind` | `InteractionKind` | はい |  |
+| `outcome` | `InteractionOutcome` | はい |  |
+| `title` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 **例**
 
@@ -403,5 +572,344 @@ Interactive prompt finished with answered, cancelled, or unavailable.
   "interaction_id": "int-1",
   "kind": "select",
   "outcome": "answered"
+}
+```
+
+## compact
+
+### `compact/completed`
+
+Context compaction completed (succeeded, cancelled, failed, or stalled).
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cancelled` | `boolean \| null` |  |  |
+| `changed` | `boolean` | はい |  |
+| `compactions` | `integer \| null` |  |  |
+| `error` | `string \| null` |  |  |
+| `id` | `string` |  |  |
+| `message` | `string \| null` |  |  |
+| `offloaded_count` | `integer \| null` |  |  |
+| `pruned_count` | `integer \| null` |  |  |
+| `reason` | `string` | はい |  |
+| `stalled` | `boolean \| null` |  |  |
+| `status` | `"completed" \| "cancelled" \| "failed" \| "stalled"` | はい |  |
+| `tokens_after` | `number` | はい |  |
+| `tokens_before` | `number` | はい |  |
+
+**例**
+
+```json
+{
+  "changed": true,
+  "id": "c-1",
+  "reason": "auto",
+  "status": "completed",
+  "tokens_after": 60,
+  "tokens_before": 100
+}
+```
+
+### `compact/stage`
+
+Best-effort compaction pipeline stage diagnostic.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | はい | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `changed` | `boolean` |  |  |
+| `phase` | `string` | はい |  |
+| `reason` | `string` |  |  |
+| `stage` | `string` | はい |  |
+| `tokens` | `number` |  |  |
+| `tokens_after` | `number` |  |  |
+| `tokens_before` | `number` |  |  |
+
+**例**
+
+```json
+{
+  "phase": "before",
+  "stage": "prune",
+  "tokens": 100.0
+}
+```
+
+### `compact/started`
+
+Context compaction started.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` |  |  |
+| `messages` | `integer` |  |  |
+| `reason` | `string` | はい |  |
+
+**例**
+
+```json
+{
+  "id": "c-1",
+  "messages": 4,
+  "reason": "manual"
+}
+```
+
+## jobs
+
+### `jobs/changed`
+
+Background job state changed.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `job` | `object` | はい |  |
+
+**例**
+
+```json
+{
+  "job": {
+    "id": "j-1",
+    "status": "running"
+  }
+}
+```
+
+## model
+
+### `model/changed`
+
+Active model selection changed.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `provider` | `string` | はい |  |
+| `ref` | `string` | はい |  |
+
+**例**
+
+```json
+{
+  "id": "gpt-5",
+  "provider": "openai",
+  "ref": "openai/gpt-5"
+}
+```
+
+## permission
+
+### `permission/changed`
+
+Active permission preset or policy state changed.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `label` | `string` |  |  |
+| `partial` | `boolean` |  |  |
+| `preset` | `string` |  |  |
+
+**例**
+
+```json
+{
+  "label": "DEFAULT",
+  "preset": "default"
+}
+```
+
+## session
+
+### `session/changed`
+
+Active session created, resumed, or forked.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `path` | `string` |  |  |
+| `reason` | `"resume" \| "new" \| "fork"` | はい |  |
+
+**例**
+
+```json
+{
+  "id": "s-1",
+  "reason": "new"
+}
+```
+
+## ui
+
+### `ui/card`
+
+UI card emitted via ui.card (persistent cards are also written to session records).
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `after_entry_id` | `string` |  |  |
+| `block_id` | `integer` |  |  |
+| `id` | `string` |  |  |
+| `kind` | `string` | はい |  |
+| `markdown` | `string` | はい |  |
+| `meta` | `any` |  |  |
+| `persistent` | `boolean` | はい |  |
+| `title` | `string` | はい |  |
+
+**例**
+
+```json
+{
+  "kind": "info",
+  "markdown": "**hi**",
+  "persistent": false,
+  "title": "Note"
+}
+```
+
+### `ui/keymap-changed`
+
+Runtime keymap bindings changed (set, delete, or detach cleanup).
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `action` | `string \| boolean` |  |  |
+| `context` | `string` |  |  |
+| `key` | `string` |  |  |
+| `session_id` | `string` |  |  |
+
+**例**
+
+```json
+{
+  "action": "transcript",
+  "context": "editor",
+  "key": "ctrl+t"
+}
+```
+
+### `ui/print`
+
+Ephemeral UI print output outside the durable session log.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | はい | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `lines` | `string[]` |  |  |
+| `text` | `string` | はい |  |
+
+**例**
+
+```json
+{
+  "lines": [
+    "hello"
+  ],
+  "text": "hello"
+}
+```
+
+## usage
+
+### `usage/changed`
+
+Session token usage and cost totals changed.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cache_read` | `integer` | はい |  |
+| `cache_write` | `integer` | はい |  |
+| `cache_write_1h` | `integer` |  |  |
+| `cost` | `number` | はい |  |
+| `cost_unknown` | `boolean` |  |  |
+| `input` | `integer` | はい |  |
+| `last_cache_read` | `integer` | はい |  |
+| `last_context` | `integer` | はい |  |
+| `output` | `integer` | はい |  |
+| `requests` | `integer` | はい |  |
+| `side_requests` | `integer` | はい |  |
+| `subscription_requests` | `integer` | はい |  |
+
+**例**
+
+```json
+{
+  "cache_read": 0.0,
+  "cache_write": 0.0,
+  "cost": 0.01,
+  "input": 1.0,
+  "last_cache_read": 0.0,
+  "last_context": 10.0,
+  "output": 2.0,
+  "requests": 1.0,
+  "side_requests": 0.0,
+  "subscription_requests": 0.0
+}
+```
+
+## web
+
+### `web/providers-changed`
+
+Registered web search or fetch providers changed.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `action` | `string` |  |  |
+| `id` | `string` |  |  |
+| `kind` | `string` | はい |  |
+
+**例**
+
+```json
+{
+  "kind": "added"
 }
 ```

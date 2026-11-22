@@ -73,8 +73,11 @@ call("initialize", {
     "client": {"name": "demo", "version": "0.1"},
     "capabilities": {"approvals": True},
 })
-result = call("prompt", {"text": "Summarize this repository", "wait": True})
-print(result["result"]["text"])
+session = call("session.create")
+sid = session["session_id"]
+started = call("agent.prompt", {"session_id": sid, "input": "Summarize this repository"})
+result = call("agent.wait", {"session_id": sid, "turn_id": started["turn_id"]})
+print(result.get("text", ""))
 call("shutdown")
 proc.wait()
 ```
@@ -116,11 +119,11 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 | グループ | メソッド |
 |---|---|
-| セッション | `session.create`、`session.load` `{session_id}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_item_id?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
+| セッション | `session.create`、`session.load` `{session_id?, path?}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_item_id?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
 | プロンプト | `agent.prompt` `{session_id, input}`、`agent.wait` `{session_id, turn_id?}`、`agent.steer` `{session_id, input}`、`agent.cancel` `{session_id}`、`agent.continue` `{session_id}`、`agent.get` `{session_id}`、`agent.list_messages` `{session_id}`、`agent.list_queue` / `agent.update_queued` / `agent.delete_queued`、`compact.run` `{session_id, instructions?}` |
-| 状態 | `state.get`、`state.snapshot`、`state.compare_exchange`、`status.get`、`models.list`、`flags.list`、`flags.get`、`workspace.get` `{cwd}`、`workspace.set_trust` `{cwd, trusted, save?}`、`commands.run` `{line}` |
+| 状態 | `state.snapshot`、`state.compare_exchange`、`status.get`、`llm.list_models`、`flags.list`、`flags.get`、`workspace.get` `{cwd}`、`workspace.set_trust` `{cwd, trusted, save?}`、`commands.run` `{line}` |
 | オプション | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
-| 拡張 | `events.list`、`events.subscribe` `{session_id?, session_epoch?, last_seq?, include?, exclude?}`、`baseline.read`、`tools.register` `{tools, scope?, session_id?}`、`hooks.subscribe` `{event, callbacks: ["handle"], ...}`、`providers.register` |
+| 拡張 | `events.list`、`events.subscribe` `{session_id?, session_epoch?, last_seq?, include?, exclude?}`、`baseline.read`、`tools.register` `{tools, scope?, session_id?}`、`hooks.subscribe` `{event, callbacks: ["handle"], ...}` |
 | サービス | `services.list`、`services.register`、`registrations.release` `{registration_id}`。コントラクトのリモートメソッドはすべて直接 `service.method` として提供（`theme.*`、`llm.*`、`usage.get`、`web.*`、`ui.*`。`mare rpc schema` を参照） |
 | 出力の復元 | `spill.list_backends`、`spill.save`、`spill.read`、`spill.delete` |
 | ライフサイクル | `initialize`、`shutdown` |
@@ -128,14 +131,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ### プロンプト
 
-`prompt` は `{session_id?, text, attachments?, content?, wait?, requestId?, outputSchema?}` を受け取り、`{started, queued, turnId?, result?}` を返します。
-
-- `wait` がない場合、レスポンスはすぐに返り、進捗は `event` 通知で追います。`wait: true` の場合は、ターンの後にレスポンスが届き、`result` に `{text, messages, usage, structured?, error?}` が入ります。
-- エージェントがビジーの場合、プロンプトはフォローアップとしてキューに入ります。`queued: true` で、`turnId` はありません。
-- `attachments` の項目は `{kind?, path?, data?, mime?, url?, name?}` で、`kind` は `file`、`image`、`video`、`audio` のいずれかです。動画または音声の入力は `unsupported` で失敗します。
-- `requestId` は、セッションごとに呼び出しを冪等にします。同じ内容で繰り返すと、最初の `turnId` が `duplicate: true` とともに返り、ターンは開始されません。同じ ID で内容が異なると、`request_id_conflict` で失敗します。空の ID や 1024 UTF-8 バイトを超える ID は、何も実行される前に `-32602` で拒否されます。
-
-`steer` は、実行中のターンにテキストを注入します。`follow_up` は、ターンの後に実行されるようテキストをキューに入れます。`abort` はターンを中断し、保留中の `callback.call` をすべて取り消します。
+`agent.prompt` は `{session_id, input, when_busy?, request_id?, output_schema?}` を受け取り、`{status, turn_id?, input_id?, duplicate?}` を返します。`input` は文字列またはコンテンツ配列です。ビジー時は既定でキューに入り、`when_busy: "reject"` で拒否できます。`agent.wait {session_id, turn_id}` で結果を取得するか、`event` 通知で追跡します。実行中の入力には `agent.steer`、中断には `agent.cancel` を使います。`request_id` はセッション内の冪等な再試行に使えます。
 
 ### オプション
 
@@ -205,7 +201,7 @@ mare はコールバックがもうアクティブでなくなると、 `$/cance
 
 | 通知 | パラメーター | 備考 |
 |---|---|---|
-| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` は `prompt` の結果と一致します。`seq` は `(session_id, session_epoch)` ごとに連続増加します。 |
+| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` は `agent.prompt` の結果と一致します。`seq` は `(session_id, session_epoch)` ごとに連続増加します。 |
 | `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | `mode = "baseline"` の `events.subscribe` 応答直後、またはカーソル追い出し時の `lagged` 直後に送られます。 |
 | `lagged` | `{from_seq, to_seq}` | 新しい `snapshot` を再作成する前の追い出し範囲。 |
 | `dropped` | `{count}` | ストリームから省略された未保持 `lossy` または拒否イベントの件数。 |
@@ -240,7 +236,7 @@ mare はコールバックがもうアクティブでなくなると、 `$/cance
 | `overloaded` | `-32000` | 実行中のリクエストが 256 を超えた。 |
 | `busy` | `-32000` | 接続ごとの上限、または peer の受信キューが満杯。 |
 | `unsupported_version` | `-32000` | 非対応のプロトコルバージョン。 |
-| `request_id_conflict` | `-32000` | `prompt` の `request_id` が異なる内容で再利用された。 |
+| `request_id_conflict` | `-32000` | `agent.prompt` の `request_id` が異なる内容で再利用された。 |
 | `unsupported` | `-32000` | 非対応の機能またはメディア入力。`data.data.capability` が対象を示します。 |
 | `timed_out`、`disconnected`、`denied` | `-32000` | サービス呼び出しのタイムアウト、コールバックの切断、この接続には許可されない。構造化コードのないリモート実装のエラーは `internal` です。 |
 
@@ -265,7 +261,7 @@ mare はコールバックがもうアクティブでなくなると、 `$/cance
 
 ```lua
 mare.setup {
-  peer = { name = "main", allow = { "prompt", "tools.register", "events" } },
+  peer = { name = "main", allow = { "agent.prompt", "tools.register", "events" } },
 }
 ```
 

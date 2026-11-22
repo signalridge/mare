@@ -330,7 +330,7 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
                 mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
                     tracing::warn!(from_seq, to_seq, "sub-agent event cursor lagged");
                 }
-                mare_kernel::CursorRecord::Dropped { count } => {
+                mare_kernel::CursorRecord::Dropped { count, .. } => {
                     tracing::warn!(count, "sub-agent event cursor dropped events");
                 }
             }

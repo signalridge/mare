@@ -10,7 +10,7 @@ fn drain_cursor_no_loss(cursor: &mut mare_kernel::EventCursor) -> Vec<mare_kerne
         match rec {
             mare_kernel::CursorRecord::Event { event, selected } if selected => out.push(event),
             mare_kernel::CursorRecord::Event { .. } => {}
-            mare_kernel::CursorRecord::Dropped { count } => panic!("unexpected dropped count {count}"),
+            mare_kernel::CursorRecord::Dropped { count, .. } => panic!("unexpected dropped count {count}"),
             mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => panic!("unexpected lagged {from_seq}..={to_seq}"),
         }
     }
@@ -358,7 +358,7 @@ async fn non_json_public_plugin_extension_fails_its_subscription() {
             .eval_async::<()>()
             .await
             .expect("unencodable public event must never throw to emitter");
-        assert!(matches!(cursor.recv().await, Some(mare_kernel::CursorRecord::Dropped { count: 1 })));
+        assert!(matches!(cursor.recv().await, Some(mare_kernel::CursorRecord::Dropped { count: 1, .. })));
         exec(&h, r#"C.cordis:get("bus"):emit("myplugin/event", { extra = { answer = 43 }, kept = "after" })"#).await;
         let Some(mare_kernel::CursorRecord::Event { event: after, .. }) = cursor.recv().await else {
             panic!("healthy cursor must keep receiving after dropped refusal")

@@ -18,9 +18,9 @@ struct LossyMetadata {
 }
 
 impl EventLog {
-    pub(super) fn record_refusal_drop(&self, event: &str) {
+    pub(super) fn record_refusal_drop(&self, event: &str, identity: &EventIdentity) {
         let mut st = self.lock();
-        record_drop_locked(&mut st, event);
+        record_drop_locked(&mut st, event, identity);
     }
 
     /// Admit a JSON event into the session log, projecting through the VM wire projector if active.
@@ -68,7 +68,7 @@ impl EventLog {
             if resolved_scope == mare_protocol::EventScope::Turn
                 && payload.get("turn_id").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty())
             {
-                record_drop_locked(&mut st, event);
+                record_drop_locked(&mut st, event, &identity);
                 return Err(format!("turn-scoped event `{event}` requires non-empty string `turn_id`"));
             }
             let mut filter_wants = false;
@@ -122,12 +122,12 @@ impl EventLog {
                 {
                     Ok(wire_json) => wire_json,
                     Err(err) => {
-                        record_drop_locked(&mut st, event);
+                        record_drop_locked(&mut st, event, &identity);
                         return Err(err);
                     }
                 };
             if wire_json.len() > st.limits.max_event_bytes {
-                record_drop_locked(&mut st, event);
+                record_drop_locked(&mut st, event, &identity);
                 return Ok(None);
             }
             if let Some(key) = &retain_key
@@ -206,7 +206,7 @@ impl EventLog {
                 });
             }
         } else {
-            record_drop_locked(&mut st, event);
+            record_drop_locked(&mut st, event, identity);
         }
         None
     }
@@ -266,7 +266,7 @@ impl EventLog {
                     let mut committed_seq = None;
                     loop {
                         if !fail_next_blocking_fixed_consumer(&mut st) {
-                            record_drop_locked(&mut st, event);
+                            record_drop_locked(&mut st, event, identity);
                             break;
                         }
                         match commit_entry_locked(&mut st, identity, event, payload, ignorable, None, &mut projected) {

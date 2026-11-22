@@ -231,11 +231,11 @@ pub(super) fn encode_wire_event(
     Ok(Arc::<str>::from(json))
 }
 
-pub(super) fn record_drop_locked(st: &mut EventLogState, event: &str) {
+pub(super) fn record_drop_locked(st: &mut EventLogState, event: &str, identity: &EventIdentity) {
     let tail = st.tail_offset;
     for c in &mut st.consumers {
         if c.alive && c.filter.select(event).is_some_and(|(selected, _)| selected) {
-            c.record_drop(tail);
+            c.record_drop(tail, identity);
         }
     }
 }
@@ -447,13 +447,13 @@ pub(super) fn commit_entry_locked(
     let wire_json = match encode_wire_event(identity, event, seq, turn_id.as_deref(), ignorable, payload) {
         Ok(wire) => wire,
         Err(_) => {
-            record_drop_locked(st, event);
+            record_drop_locked(st, event, identity);
             return CommitOutcome::Dropped;
         }
     };
     let needed = wire_json.len();
     if needed > st.limits.max_event_bytes || needed > st.limits.max_bytes {
-        record_drop_locked(st, event);
+        record_drop_locked(st, event, identity);
         return CommitOutcome::Dropped;
     }
     let extra_slot = usize::from(reserve_bytes.is_some());

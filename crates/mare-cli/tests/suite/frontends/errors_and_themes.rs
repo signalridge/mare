@@ -237,7 +237,7 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
             "additionalProperties": false,
         },
         "result": { "type": "string" },
-        "param_order": ["kind"],
+        "order": ["kind"],
     });
     client.call("services.register", json!({ "name": "err-remote", "methods": { "echo": remote } }));
     let error = call_error(&mut client, "err-remote", "echo", json!({ "kind": "plain" }));

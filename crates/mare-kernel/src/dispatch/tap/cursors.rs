@@ -18,13 +18,19 @@ pub(super) struct ConsumerSlot {
     pub(super) last_epoch: String,
     pub(super) last_seq: u64,
     pub(super) decisions: VecDeque<(u64, Option<bool>)>,
-    pub(super) dropped: u64,
-    pub(super) dropped_at_offset: u64,
+    pub(super) dropped: VecDeque<DropBatch>,
     pub(super) alive: bool,
     pub(super) error: Option<String>,
     pub(super) failure_tx: watch::Sender<Option<String>>,
     pub(super) filter: ConsumerFilter,
     pub(super) wake: Arc<Notify>,
+}
+
+pub(super) struct DropBatch {
+    at_offset: u64,
+    count: u64,
+    session_id: Option<String>,
+    session_epoch: String,
 }
 
 pub(super) struct SubscribePosition {
@@ -76,21 +82,30 @@ impl ConsumerSlot {
         }
     }
 
-    pub(super) fn record_drop(&mut self, at_offset: u64) {
-        if self.dropped == 0 {
-            self.dropped_at_offset = at_offset;
+    pub(super) fn record_drop(&mut self, at_offset: u64, identity: &super::log::EventIdentity) {
+        if let Some(batch) = self.dropped.back_mut().filter(|batch| batch.session_epoch == identity.session_epoch) {
+            batch.count = batch.count.saturating_add(1);
+        } else {
+            self.dropped.push_back(DropBatch {
+                at_offset,
+                count: 1,
+                session_id: identity.session_id.clone(),
+                session_epoch: identity.session_epoch.clone(),
+            });
         }
-        self.dropped = self.dropped.saturating_add(1);
         if !self.fixed {
             self.wake.notify_waiters();
         }
     }
 
     fn take_pending_drop(&mut self) -> Option<CursorRecord> {
-        if self.dropped > 0 && self.next_offset >= self.dropped_at_offset {
-            let count = self.dropped;
-            self.dropped = 0;
-            Some(CursorRecord::Dropped { count })
+        if self.dropped.front().is_some_and(|batch| self.next_offset >= batch.at_offset) {
+            let batch = self.dropped.pop_front().expect("checked above");
+            Some(CursorRecord::Dropped {
+                count: batch.count,
+                session_id: batch.session_id,
+                session_epoch: batch.session_epoch,
+            })
         } else {
             None
         }
@@ -205,8 +220,7 @@ impl EventLog {
             last_epoch,
             last_seq,
             decisions: VecDeque::new(),
-            dropped: 0,
-            dropped_at_offset: next_offset,
+            dropped: VecDeque::new(),
             alive: true,
             error: None,
             failure_tx,

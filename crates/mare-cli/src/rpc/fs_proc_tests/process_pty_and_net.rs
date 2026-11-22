@@ -440,7 +440,7 @@ async fn proc_service_rpc_isolation_exec_ctx_and_validation_errors() {
                 &mut cr,
                 3,
                 "services.register",
-                json!({"name": "proc", "replace": true, "methods": {"spawn": {}}}),
+                json!({"name": "proc", "methods": {"spawn": {}}}),
             )
             .await;
             assert!(svc_reg.get("error").is_some(), "replacing built-in proc service via RPC must fail: {svc_reg}");

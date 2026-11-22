@@ -81,16 +81,21 @@ pub(super) fn attach_connection_listeners_on(conn: &Rc<Conn>, session_id: &str, 
 
 fn forward_record(ev_conn: &Rc<Conn>, rec: mare_kernel::CursorRecord) -> bool {
     match rec {
-        mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
-            ev_conn.notify(
-                methods::LAGGED,
-                serde_json::to_value(proto::headless::Lagged { from_seq, to_seq }).unwrap_or(J::Null),
-            );
-            true
+        mare_kernel::CursorRecord::Lagged { .. } => {
+            // Subscription lag must be handled together with its new baseline below.
+            ev_conn.fail_stream();
+            false
         }
-        mare_kernel::CursorRecord::Dropped { count } => {
-            ev_conn
-                .notify(methods::DROPPED, serde_json::to_value(proto::headless::Dropped { count }).unwrap_or(J::Null));
+        mare_kernel::CursorRecord::Dropped { count, session_id, session_epoch } => {
+            ev_conn.notify(
+                methods::DROPPED,
+                serde_json::to_value(proto::headless::Dropped {
+                    count,
+                    session_id,
+                    session_epoch: Some(session_epoch),
+                })
+                .unwrap_or(J::Null),
+            );
             true
         }
         mare_kernel::CursorRecord::Event { event: ev, selected } => {
@@ -301,7 +306,13 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
                     Ok(Some(snap)) => {
                         ev_conn.notify(
                             methods::LAGGED,
-                            serde_json::to_value(proto::headless::Lagged { from_seq, to_seq }).unwrap_or(J::Null),
+                            serde_json::to_value(proto::headless::Lagged {
+                                from_seq,
+                                to_seq,
+                                session_id: snap.session_id.clone(),
+                                session_epoch: Some(snap.session_epoch.clone()),
+                            })
+                            .unwrap_or(J::Null),
                         );
                         ev_conn.send_snapshot_on(&slot_host, item.ctx_id, snap);
                         need_rewake = true;

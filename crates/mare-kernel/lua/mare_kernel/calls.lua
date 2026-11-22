@@ -10,17 +10,6 @@ M.admitted = setmetatable({}, { __mode = "k" })
 
 local UNLOADING, DISPOSED = cordis.FiberState.UNLOADING, cordis.FiberState.DISPOSED
 
-local ERROR = {
-	__tostring = function(e)
-		return e.code .. ": " .. e.message
-	end,
-}
-
----A coded error value.
-function M.coded(code, message)
-	return setmetatable({ code = code, message = message }, ERROR)
-end
-
 ---The caller's fiber and cordis ctx, when the caller is a cordis ctx.
 function M.caller_fiber(caller)
 	if type(caller) ~= "table" or not cordis.Context.is(caller) then

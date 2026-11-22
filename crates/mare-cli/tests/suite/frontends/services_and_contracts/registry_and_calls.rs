@@ -85,14 +85,14 @@ end}
     let owner_only = json!({
         "parameters": schema(json!({ "text": { "type": "string" } }), &["text"]),
         "result": { "type": "string" },
-        "param_order": ["text"],
+        "order": ["text"],
     });
     let mut echo = owner_only.clone();
     echo["access"] = json!("peer");
     let roundtrip = json!({
         "parameters": schema(json!({ "value": {} }), &["value"]),
         "result": {},
-        "param_order": ["value"],
+        "order": ["value"],
     });
     let definition = json!({
         "name": "rpc-demo",
@@ -132,7 +132,7 @@ end}
     let echo_v = json!({
         "parameters": schema(json!({ "v": either }), &["v"]),
         "result": either,
-        "param_order": ["v"],
+        "order": ["v"],
     });
     let either_service =
         client.call("services.register", json!({ "name": "rpc-either", "methods": { "echo": echo_v } }));
@@ -152,7 +152,7 @@ end}
     client.call("services.register", json!({ "name": "rpc-wide", "methods": { "open": echo, "owner": owner_only } }));
 
     let first = client.call("services.register", definition.clone());
-    let mut first_id = first["id"].as_str().unwrap().to_string();
+    let first_id = first["id"].as_str().unwrap().to_string();
     assert_eq!(invoke(&mut client, "echo", json!({ "text": "hello" })), json!(format!("{first_id}:hello")));
     assert_eq!(
         client.call("services.list", json!({})).as_array().unwrap().iter().find(|r| r["name"] == "rpc-demo").unwrap()["methods"]
@@ -162,28 +162,11 @@ end}
     refused(&mut client, "rpc-demo.echo", json!({ "text": 12 }), None);
     refused(&mut client, "rpc-demo.echo", json!({ "text": "hello", "unknown": true }), None);
     refused(&mut client, "rpc-demo._private", json!({}), None);
-    refused(&mut client, "services.register", definition.clone(), Some("replacement must be explicit"));
-    let mut replace_def = definition.clone();
-    replace_def["replace"] = json!(true);
-    let replacement = client.call("services.register", replace_def);
-    let replacement_id = replacement["id"].as_str().unwrap().to_string();
-    assert_eq!(invoke(&mut client, "echo", json!({ "text": "new" })), json!(format!("{replacement_id}:new")));
-    assert_eq!(client.call("registrations.release", json!({ "registration_id": replacement["id"] })), json!({}));
-    {
-        // the cordis tree has one slot per service and no fallback (SPEC 3.2): the replacement
-        // withdrew the connection's first provision, so nothing provides rpc-demo now
-        refused(&mut client, "rpc-demo.echo", json!({ "text": "fallback" }), Some("method_not_found"));
-        first_id = client.call("services.register", definition.clone())["id"].as_str().unwrap().to_string();
-    }
-    assert_eq!(client.call("registrations.release", json!({ "registration_id": replacement["id"] })), json!({}));
+    refused(&mut client, "services.register", definition.clone(), Some("already_provided"));
+    assert_eq!(invoke(&mut client, "echo", json!({ "text": "new" })), json!(format!("{first_id}:new")));
 
     let usage_methods = ["get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits", "quota_lines"];
-    refused(
-        &mut client,
-        "services.register",
-        json!({ "name": "usage", "replace": true, "methods": { "get": {} } }),
-        None,
-    );
+    refused(&mut client, "services.register", json!({ "name": "usage", "methods": { "get": {} } }), None);
     let bad_usage_methods: serde_json::Map<String, Value> = usage_methods
         .iter()
         .map(|&m| (m.to_string(), if m == "get" { json!({ "result": { "type": "string" } }) } else { json!({}) }))
@@ -191,18 +174,13 @@ end}
     refused(
         &mut client,
         "services.register",
-        json!({ "name": "usage", "replace": true, "methods": bad_usage_methods }),
+        json!({ "name": "usage", "methods": bad_usage_methods }),
         Some("differs"),
     );
     // one slot per service on the cordis tree (SPEC 3.2): a remote backend cannot take the built-in
     // usage service while it runs (the built-in must be turned off first)
     let empty: serde_json::Map<String, Value> = usage_methods.iter().map(|&m| (m.to_string(), json!({}))).collect();
-    refused(
-        &mut client,
-        "services.register",
-        json!({ "name": "usage", "replace": true, "methods": empty }),
-        Some("already_provided"),
-    );
+    refused(&mut client, "services.register", json!({ "name": "usage", "methods": empty }), Some("already_provided"));
     let switched_to = client.call("session.create", json!({}));
     let session = switched_to["session_id"].as_str().unwrap().to_string();
     *handler.lock().unwrap() = Box::new(|_, msg| ServiceReply::Result(msg["params"]["arguments"]["text"].clone()));
@@ -217,19 +195,14 @@ end}
     refused(
         &mut client,
         "services.register",
-        json!({ "name": "theme", "replace": true, "methods": { "get": {} } }),
+        json!({ "name": "theme", "methods": { "get": {} } }),
         Some("registration"),
     );
-    refused(
-        &mut client,
-        "services.register",
-        json!({ "name": "llm", "replace": true, "methods": { "get_model": {} } }),
-        Some("spi"),
-    );
+    refused(&mut client, "services.register", json!({ "name": "llm", "methods": { "get_model": {} } }), Some("spi"));
     let mut bad_schema_echo = echo.clone();
     bad_schema_echo["parameters"] = json!({ "type": "object", "bogus": true });
     let mut bad_order_echo = echo.clone();
-    bad_order_echo["param_order"] = json!(["missing"]);
+    bad_order_echo["order"] = json!(["missing"]);
     for bad in [
         json!({ "name": "_private", "methods": { "echo": echo } }),
         json!({ "name": "allowed.private", "methods": { "echo": echo } }),
@@ -478,7 +451,7 @@ end}
             "additionalProperties": false,
         },
         "result": { "type": "object" },
-        "param_order": ["items"],
+        "order": ["items"],
     });
     let array_service = client.call("services.register", json!({ "name": "rpc-array", "methods": { "take": items } }));
     assert_eq!(client.call("forward-probe.forward", json!({})), json!({ "items": [] }));
@@ -494,7 +467,7 @@ end}
             "additionalProperties": false,
         },
         "result": { "type": "string" },
-        "param_order": ["text"],
+        "order": ["text"],
         "access": "peer",
     });
     let services_before = client.call("services.list", json!({}));
@@ -503,7 +476,7 @@ end}
     for _ in 0..3 {
         let err = client.call_err(
             "services.register",
-            json!({ "name": "forward-probe", "replace": true, "methods": { "forward": forward.clone() } }),
+            json!({ "name": "forward-probe", "methods": { "forward": forward.clone() } }),
         );
         assert!(err.to_string().contains("already_provided"), "{err}");
     }

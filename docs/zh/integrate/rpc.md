@@ -73,8 +73,11 @@ call("initialize", {
     "client": {"name": "demo", "version": "0.1"},
     "capabilities": {"approvals": True},
 })
-result = call("prompt", {"text": "Summarize this repository", "wait": True})
-print(result["result"]["text"])
+session = call("session.create")
+sid = session["session_id"]
+started = call("agent.prompt", {"session_id": sid, "input": "Summarize this repository"})
+result = call("agent.wait", {"session_id": sid, "turn_id": started["turn_id"]})
+print(result.get("text", ""))
 call("shutdown")
 proc.wait()
 ```
@@ -116,11 +119,11 @@ proc.wait()
 
 | 分组 | 方法 |
 |---|---|
-| 会话 | `session.create`、`session.load` `{session_id}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_item_id?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
+| 会话 | `session.create`、`session.load` `{session_id?, path?}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_item_id?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
 | 提示 | `agent.prompt` `{session_id, input}`、`agent.wait` `{session_id, turn_id?}`、`agent.steer` `{session_id, input}`、`agent.cancel` `{session_id}`、`agent.continue` `{session_id}`、`agent.get` `{session_id}`、`agent.list_messages` `{session_id}`、`agent.list_queue` / `agent.update_queued` / `agent.delete_queued`、`compact.run` `{session_id, instructions?}` |
-| 状态 | `state.get`、`state.snapshot`、`state.compare_exchange`、`status.get`、`models.list`、`flags.list`、`flags.get`、`workspace.get` `{cwd}`、`workspace.set_trust` `{cwd, trusted, save?}`、`commands.run` `{line}` |
+| 状态 | `state.snapshot`、`state.compare_exchange`、`status.get`、`llm.list_models`、`flags.list`、`flags.get`、`workspace.get` `{cwd}`、`workspace.set_trust` `{cwd, trusted, save?}`、`commands.run` `{line}` |
 | 选项 | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
-| 扩展 | `events.list`、`events.subscribe` `{session_id?, session_epoch?, last_seq?, include?, exclude?}`、`baseline.read`、`tools.register` `{tools, scope?, session_id?}`、`hooks.subscribe` `{event, callbacks: ["handle"], ...}`、`providers.register` |
+| 扩展 | `events.list`、`events.subscribe` `{session_id?, session_epoch?, last_seq?, include?, exclude?}`、`baseline.read`、`tools.register` `{tools, scope?, session_id?}`、`hooks.subscribe` `{event, callbacks: ["handle"], ...}` |
 | 服务 | `services.list`、`services.register`、`registrations.release` `{registration_id}`；契约中每个远程方法直接以 `service.method` 调用（`theme.*`、`llm.*`、`usage.get`、`web.*`、`ui.*`，见 `mare rpc schema`） |
 | 输出恢复 | `spill.list_backends`、`spill.save`、`spill.read`、`spill.delete` |
 | 生命周期 | `initialize`、`shutdown` |
@@ -128,14 +131,7 @@ proc.wait()
 
 ### 提示
 
-`prompt` 接受 `{session_id?, text, attachments?, content?, wait?, requestId?, outputSchema?}`，返回 `{started, queued, turnId?, result?}`。
-
-- 不带 `wait` 时，响应立即到达，你通过 `event` 通知跟踪进度。带 `wait: true` 时，响应在这一轮结束后到达，`result` 包含 `{text, messages, usage, structured?, error?}`。
-- 如果智能体正忙，提示词会作为后续消息排队：`queued: true`，没有 `turnId`。
-- `attachments` 的条目是 `{kind?, path?, data?, mime?, url?, name?}`，`kind` 为 `file`、`image`、`video`、`audio` 之一。视频或音频输入会以 `unsupported` 失败。
-- `requestId` 使调用在每个会话内幂等。用相同内容重复使用它，会返回第一次的 `turnId` 并带有 `duplicate: true`，且不启动新的一轮。同一个 id 搭配不同内容会以 `request_id_conflict` 失败。空 id 或超过 1024 个 UTF-8 字节的 id 会在执行任何操作前以 `-32602` 拒绝。
-
-`steer` 把文本注入正在运行的这一轮。`follow_up` 把它排队，在这一轮之后处理。`abort` 中断这一轮并取消任何待处理的 `callback.call`。
+`agent.prompt` 接受 `{session_id, input, when_busy?, request_id?, output_schema?}`，返回 `{status, turn_id?, input_id?, duplicate?}`。`input` 是文本或内容块数组。忙时默认排队，设置 `when_busy: "reject"` 可拒绝。使用 `agent.wait {session_id, turn_id}` 获取结果，或通过 `event` 通知跟踪；`agent.steer` 向运行中的轮次提供输入，`agent.cancel` 取消轮次。`request_id` 支持会话内幂等重试。
 
 ### 选项
 
@@ -205,7 +201,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 | 通知 | 参数 | 说明 |
 |---|---|---|
-| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` 与 `prompt` 的结果匹配。`seq` 在每个 `(session_id, session_epoch)` 内严格连续递增。 |
+| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` 与 `agent.prompt` 的结果匹配。`seq` 在每个 `(session_id, session_epoch)` 内严格连续递增。 |
 | `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | 在 `events.subscribe` 返回 `mode = "baseline"` 后立即发送，或在慢游标被淘汰发出 `lagged` 后立即发送。 |
 | `lagged` | `{from_seq, to_seq}` | 游标落后的序号范围，随后紧跟新的 `snapshot`。 |
 | `dropped` | `{count}` | 流中被省略的未保留 `lossy` 或拒收事件计数。 |
@@ -240,7 +236,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | `overloaded` | `-32000` | 进行中的请求超过 256 个。 |
 | `busy` | `-32000` | 某项每连接上限已满，或 peer 入站队列已满。 |
 | `unsupported_version` | `-32000` | 不支持的协议版本。 |
-| `request_id_conflict` | `-32000` | `prompt` 的 `request_id` 被不同内容重复使用。 |
+| `request_id_conflict` | `-32000` | `agent.prompt` 的 `request_id` 被不同内容重复使用。 |
 | `unsupported` | `-32000` | 不支持的能力或媒体输入；`data.data.capability` 说明是哪一项。 |
 | `timed_out`、`disconnected`、`denied` | `-32000` | 服务调用超时、回调断开、对本连接不允许。远端实现返回的错误没有结构化码时为 `internal`。 |
 
@@ -265,7 +261,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 ```lua
 mare.setup {
-  peer = { name = "main", allow = { "prompt", "tools.register", "events" } },
+  peer = { name = "main", allow = { "agent.prompt", "tools.register", "events" } },
 }
 ```
 

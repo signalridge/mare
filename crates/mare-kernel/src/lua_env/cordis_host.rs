@@ -117,6 +117,12 @@ impl UserData for Scope {
 /// `{ capture = fn() -> scope, spawn_root = fn(f) }` for boot.lua.
 pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    t.set(
+        "coded_error",
+        lua.create_function(|lua, (code, message): (String, String)| {
+            mare_shared::lua_error::error_value(lua, &code, &message, mlua::Value::Nil)
+        })?,
+    )?;
     let k = kernel.clone();
     // startup opt: a capture in the host's own context (no grant, no tool context, no owner: the
     // fibers, effects and futures boot builds) returns one shared root scope instead of a new one

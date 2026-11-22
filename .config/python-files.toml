@@ -151,6 +151,11 @@ max_lines = 136
 id = "L6"
 
 [[file]]
+path = "scripts/docs_event_catalog.py"
+category = "check"
+max_lines = 100
+
+[[file]]
 path = "scripts/gen_docs.py"
 category = "migrating"
 max_lines = 868

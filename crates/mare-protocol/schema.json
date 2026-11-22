@@ -191,10 +191,6 @@
               "$ref": "#/methods/services.register/params/$defs/MethodSpec"
             }
           },
-          "replace": {
-            "type": "boolean",
-            "default": false
-          },
           "scope": {
             "anyOf": [
               {
@@ -219,12 +215,12 @@
         ],
         "$defs": {
           "MethodSpec": {
-            "description": "A method of a registered service. For a service that already has a contract, omit\nparameters, result and param_order: the remote implements the declared interface.",
+            "description": "A method of a registered service. For a service that already has a contract, omit\nparameters, result and order: the remote implements the declared interface.",
             "type": "object",
             "properties": {
               "parameters": true,
               "result": true,
-              "param_order": {
+              "order": {
                 "description": "Positional Lua arguments, in order, mapped to keys of the JSON parameters object.",
                 "type": "array",
                 "items": {
@@ -3733,6 +3729,18 @@
       "description": "Sequence range omitted when an ordinary consumer cursor fell behind the bounded event log.",
       "type": "object",
       "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_epoch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "from_seq": {
           "type": "integer",
           "format": "uint64",
@@ -3803,6 +3811,18 @@
       "description": "Drop count for unretained `lossy` or refused events omitted from external stream consumers.",
       "type": "object",
       "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_epoch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "count": {
           "type": "integer",
           "format": "uint64",
@@ -5708,6 +5728,18 @@
               "description": "Sequence range omitted when an ordinary consumer cursor fell behind the bounded event log.",
               "type": "object",
               "properties": {
+                "session_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "session_epoch": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "from_seq": {
                   "type": "integer",
                   "format": "uint64",
@@ -5742,6 +5774,18 @@
               "description": "Drop count for unretained `lossy` or refused events omitted from external stream consumers.",
               "type": "object",
               "properties": {
+                "session_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "session_epoch": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "count": {
                   "type": "integer",
                   "format": "uint64",
@@ -8713,6 +8757,18 @@
       "description": "Sequence range omitted when an ordinary consumer cursor fell behind the bounded event log.",
       "type": "object",
       "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_epoch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "from_seq": {
           "type": "integer",
           "format": "uint64",
@@ -8735,6 +8791,18 @@
       "description": "Drop count for unretained `lossy` or refused events omitted from external stream consumers.",
       "type": "object",
       "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_epoch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "count": {
           "type": "integer",
           "format": "uint64",
@@ -8839,6 +8907,10 @@
     "invalid_arguments": {
       "number": -32602,
       "meaning": "the arguments do not match the method's schema"
+    },
+    "already_provided": {
+      "number": -32000,
+      "meaning": "the service already has a provider"
     },
     "invalid_result": {
       "number": -32000,
