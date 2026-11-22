@@ -47,7 +47,11 @@ pub(super) fn install(
             let scope = create.clone();
             let limits = limits.clone();
             let task = mare_shared::authority::spawn_local(async move {
-                tokio::time::sleep(duration).await;
+                if duration.is_zero() {
+                    tokio::task::yield_now().await;
+                } else {
+                    tokio::time::sleep(duration).await;
+                }
                 if limits.check().is_ok() && callback.call_async::<()>(()).await.is_err() {
                     limits.stop("timer callback failed");
                 }
