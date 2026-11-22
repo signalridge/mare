@@ -1,4 +1,4 @@
-# Known baseline failures (M11-R3): read only by scripts/triage.py for accept's "baseline
+# Known baseline failures: read only by scripts/triage.py for accept's "baseline
 # triage" section. An entry never turns a failure into a pass. Delete the entry in the commit
 # that fixes the test: one that matches no failure (fixed, renamed, passing) fails the step, as
 # does one past `expires` (at most 14 days out) or one matching twice. List only failures that

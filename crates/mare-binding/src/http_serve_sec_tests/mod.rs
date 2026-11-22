@@ -105,7 +105,7 @@ async fn per_listener_cookie_names_do_not_collide_on_same_port() {
             // Probe which second loopback address genuinely has listen capability before starting servers.
             let mut candidate_host = None;
             // MARE_TEST_NO_SECOND_LOOPBACK simulates a host without one (the skip-report check in
-            // ossandbox::s8_tests drives this test through nextest that way)
+            // ossandbox::host_protection_tests drives this test through nextest that way)
             let hosts: &[&str] =
                 if std::env::var_os("MARE_TEST_NO_SECOND_LOOPBACK").is_some() { &[] } else { &["::1", "127.0.0.2"] };
             for &host in hosts {

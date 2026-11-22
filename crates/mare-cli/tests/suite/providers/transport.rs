@@ -174,7 +174,7 @@ async fn openai_websocket_transport_reuses_one_connection_across_turns() {
     .await
 }
 
-/// A WebSocket belongs to the credential it was opened with (provider corpus P0 #6; Codex
+/// A WebSocket belongs to the credential it was opened with (provider corpus; Codex
 /// core/tests/suite/client_websockets.rs:1103, pi openai-codex-stream.test.ts:1520): after the
 /// API key changes, the next turn opens a new handshake carrying the new authorization, and the
 /// connection opened with the old key gets no further `response.create` frame — a turn must
@@ -810,10 +810,10 @@ async fn oauth_code_exchange_and_device_polling_block_cross_origin_redirects() {
     .await
 }
 
-/// M10-S8: `provider-openai` handles WebSocket via `provider/transport`, isolates pooled sockets by
+/// `provider-openai` handles WebSocket via `provider/transport`, isolates pooled sockets by
 /// `(session_id, provider, credential_id, proxy)`, and leaves transport handling on `provider/transport`.
 #[tokio::test]
-async fn s8_websocket_provider_transport_isolates_proxy_and_session() {
+async fn websocket_provider_transport_isolates_proxy_and_session() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
@@ -861,7 +861,7 @@ return ok
     .await
 }
 
-/// M10 Must-Fix #2:
+/// Regression:
 /// 1) Switching OAuth users in the same ChatGPT workspace (`account_id` unchanged) or rotating OAuth
 ///    `access` token must open a new WebSocket connection (never reuse a previous user's WS).
 /// 2) HTTP 401 during WebSocket handshake must NOT permanently set `ws_off`, and must trigger

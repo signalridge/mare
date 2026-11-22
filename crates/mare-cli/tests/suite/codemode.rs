@@ -1,4 +1,4 @@
-//! C16: code mode `cells.*` contract + host callback + RPC parity.
+//! code mode `cells.*` contract + host callback + RPC parity.
 
 use crate::common::*;
 use serde_json::json;

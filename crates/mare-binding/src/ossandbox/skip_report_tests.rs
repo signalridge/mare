@@ -22,7 +22,7 @@ const PROFILES: &[&str] = &["default", "gate"];
 /// `(test filter, env that takes the capability away, marker the skip prints)`.
 const SKIPS: &[(&str, &str, &str)] = &[
     (
-        "test(=ossandbox::s8_tests::bwrap_refuses_relative_symlink_dotdot_mare_home_before_token)",
+        "test(=ossandbox::host_protection_tests::bwrap_refuses_relative_symlink_dotdot_mare_home_before_token)",
         "MARE_SANDBOX_BACKEND=none",
         "SKIPPED[capability=bwrap]: bwrap_refuses_relative_symlink_dotdot_mare_home_before_token",
     ),

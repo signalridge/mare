@@ -48,7 +48,7 @@ fn acp_close_session_propagates_stop_unconfirmed_and_releases_once_stop_is_confi
     let err_data = close_resp["error"]["data"].as_str().unwrap_or("");
     assert!(err_data.contains("stop_unconfirmed"), "expected stop_unconfirmed in error: {close_resp}");
 
-    // b7b M8-CG #8: the session stays "closing" (refusing resume) only until a later attempt
+    // the session stays "closing" (refusing resume) only until a later attempt
     // confirms the stop — here the hung app/shutdown listener was dropped with its plugin, so the
     // next attempt confirms — and is then resumable again instead of refused forever.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -100,7 +100,7 @@ fn release_barrier(mut barrier: std::net::TcpStream) {
     let _ = barrier.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
 }
 
-/// b7b M8-CG #9 (+#3/#4): with the session actor provably blocked (a `session/new` parked in a
+/// with the session actor provably blocked (a `session/new` parked in a
 /// plugin's `app/ready` on an HTTP barrier) and the request queue provably full (later
 /// `session/list` requests are refused with "request queue full"), `session/cancel` for a
 /// session whose turn is waiting on a permission still ends that turn as `cancelled`.
@@ -195,7 +195,7 @@ fn acp_cancel_succeeds_while_the_session_actor_is_blocked_and_the_queue_is_full(
     rpc.kill_and_wait();
 }
 
-/// b7b M8-CG #3: a `session/prompt` followed by `session/cancel`, both received while the
+/// a `session/prompt` followed by `session/cancel`, both received while the
 /// session actor is blocked (so the prompt has not started), ends as `cancelled` and never
 /// reaches the model; a prompt sent after the cancel runs normally.
 /// Reference tests: dsh packages/core/agent-loop/tests/cancel.spec.ts:387 (work queued before the

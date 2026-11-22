@@ -117,7 +117,7 @@ async fn nested_coroutines_cancel_tool_writer_requests_and_handoff() {
 async fn cancelled_host_record_during_attachment_write_stops_before_record_commit() {
     local(async {
         let env = TestEnv::new().await;
-        // the store is built for a plugin ctx (it spawns its writer there): a real one (CK-2 D5)
+    // the store is built for a plugin ctx (it spawns its writer there): a real one
         store_probe(&env);
         let h = env.host().user_plugins().build().await;
         expose(&h);
@@ -203,7 +203,7 @@ async fn cancelling_a_tool_spawn_closes_its_scope_under_the_tool_policy() {
 async fn cancelled_or_replaced_host_request_never_starts_the_next_attachment() {
     local(async {
         let env = TestEnv::new().await;
-        // the store is built for a plugin ctx (it spawns its writer there): a real one (CK-2 D5)
+    // the store is built for a plugin ctx (it spawns its writer there): a real one
         store_probe(&env);
         let h = env.host().user_plugins().build().await;
         expose(&h);

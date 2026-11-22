@@ -251,7 +251,7 @@ async fn service_exports_validate_arguments_results_and_exact_registration_dispo
 
 #[tokio::test]
 /// Withdrawing a provider closes its in-flight calls (their `<close>` runs once, in the caller's
-/// execution context) and nothing falls back: with one slot per name (CK-2) the name has no
+/// execution context) and nothing falls back: with one slot per name the name has no
 /// provider until one provides it again.
 async fn withdrawing_a_service_closes_in_flight_calls_and_nothing_falls_back() {
     local(async {

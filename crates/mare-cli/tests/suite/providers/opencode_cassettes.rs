@@ -846,7 +846,7 @@ return { message = M1, thinking_deltas = table.concat(thinking) }"#,
 }
 
 /// opencode openai-chat.test.ts:1547 ("uses reasoning details as display fallback without inventing
-/// a scalar replay field", terra review R14): a `reasoning.summary` entry and a
+/// a scalar replay field", review): a `reasoning.summary` entry and a
 /// `reasoning.encrypted` one, with no scalar reasoning field — the summary is the shown thinking, and
 /// the next request carries exactly these entries (summary text included) and no `reasoning` /
 /// `reasoning_content`. And :1569: an entry of an unknown type is not echoed back.

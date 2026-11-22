@@ -533,7 +533,7 @@ async fn revoked_refresh_cannot_delete_or_warn_about_a_replacement_login() {
     .await
 }
 
-/// Canonical credential priority (SPEC §3.3.1, M10-S12a): explicit `init.lua` api_key > stored
+/// Canonical credential priority (SPEC §3.3.1): explicit `init.lua` api_key > stored
 /// login (`auth.json` OAuth or key) > environment variable, enforced in `llm/credentials.lua`.
 #[tokio::test]
 async fn explicit_init_lua_key_wins_over_a_stored_login_and_a_stored_login_over_env() {

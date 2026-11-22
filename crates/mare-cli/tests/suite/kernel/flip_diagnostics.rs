@@ -1,8 +1,8 @@
-//! Flip diagnostics (ck2-flip-checklist §7.4): the cordis tree reports what the old path did.
+//! Diagnostics: the cordis tree reports what the old path did.
 //!
 //! A plugin left PENDING on a required service that nothing provides is reported with that
 //! service, as the old path did ("plugin X not started: required service `Y` is not available"),
-//! not as "setup failed: unknown error" (flip diagnostics, ck2-flip-checklist §7.4; plugin e2e
+//! not as "setup failed: unknown error" (plugin e2e
 //! skip probes match on the wording).
 
 use crate::common::*;

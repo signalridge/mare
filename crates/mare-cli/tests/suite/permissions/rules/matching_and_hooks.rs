@@ -34,7 +34,7 @@ async fn allow_session_skips_the_next_identical_request() {
     .await
 }
 
-/// A prompt rule may still be approved for the current session (pre-S1 behavior).
+/// A prompt rule may still be approved for the current session.
 #[tokio::test]
 async fn a_prompt_rule_respects_an_existing_session_approval() {
     local(async {
@@ -302,7 +302,7 @@ async fn unanalyzable_commands_never_match_allow_rules() {
                       d.decision, d.reason"#,
         )
         .await;
-        // S1: the login shell is the outer command and cannot borrow the inner git allow rule.
+        // the login shell is the outer command and cannot borrow the inner git allow rule.
         assert_eq!((subst.as_str(), nested.as_str(), sink.as_str()), ("ask", "ask", "allow"));
         // a forbidden command hidden behind unanalyzable syntax still asks (never allowed)
         assert_eq!(dodge, "ask");

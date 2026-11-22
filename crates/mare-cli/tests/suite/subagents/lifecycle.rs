@@ -916,7 +916,7 @@ async fn model_subagent_tool_list_steer_and_cancel() {
 }
 
 /// `subagent{wait=true}` returns the child's last non-empty answer and nothing else
-/// (agent-loop corpus P0 #8; deepseek-harness packages/subagent/subagent/tests/
+/// (agent-loop corpus; deepseek-harness packages/subagent/subagent/tests/
 /// assistant-output.spec.ts:39, :67; kimi-code session/subagent/runAgentTurn.test.ts:298, :320):
 /// not its reasoning, not text it wrote before calling a tool, not the tool's output. Parent and
 /// child each run the faux script from its start (separate turn counters); the child cannot

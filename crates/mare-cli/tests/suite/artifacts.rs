@@ -1,4 +1,4 @@
-//! M5-R6 Artifact Registry, C1 Contract Tests, C2 Closure Verification, and SPEC Table Check.
+//! Artifact Registry, Contract Tests, Closure Verification, and SPEC Table Check.
 
 use crate::common::*;
 use crate::suite::mcp::Fake;
@@ -98,14 +98,14 @@ async fn assert_registered_rejects_unregistered_file_and_wrong_mode() {
     mare_shared::paths::write_atomic(&home.join("state/trust.json"), b"{}", WriteMode::Private).unwrap();
     assert_registered(home);
 
-    // Unregistered stray file fails C2.
+    // Unregistered stray file fails the closure check.
     let rogue = home.join("state/rogue-unregistered.json");
     mare_shared::paths::write_atomic(&rogue, b"{}", WriteMode::Private).unwrap();
     let err = mare_host::artifacts::assert_registered(home, C2_KNOWN_MODE_GAPS).unwrap_err();
     assert!(err.contains("unregistered file State:rogue-unregistered.json"), "{err}");
     std::fs::remove_file(&rogue).unwrap();
 
-    // Wrong permission mode on a registered private artifact fails C2 on Unix.
+    // Wrong permission mode on a registered private artifact fails the closure check on Unix.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -116,7 +116,7 @@ async fn assert_registered_rejects_unregistered_file_and_wrong_mode() {
     }
 }
 
-/// C1 contract dispatcher: exhaustive `match` over `ArtifactId` guarantees every registered row has
+/// contract dispatcher: exhaustive `match` over `ArtifactId` guarantees every registered row has
 /// a production-path contract test checking permissions, version handling, and corruption policy.
 async fn verify_contract(id: ArtifactId) {
     let meta = mare_host::artifacts::get(id).expect("artifact registered");

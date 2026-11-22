@@ -359,7 +359,7 @@ async fn idle_admission_rejects_unsupported_media_in_images_and_content() {
     .await
 }
 
-/// TDD (dsh agent.ts:192-225, loop.spec.ts:341-403): manual compaction must be rejected
+/// Reference (dsh agent.ts:192-225, loop.spec.ts:341-403): manual compaction must be rejected
 /// while an agent turn is busy, and agent turns (prompt / try_prompt / continue) must be
 /// rejected/blocked while compaction is running.
 #[tokio::test]
@@ -503,7 +503,7 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
     .await
 }
 
-/// TDD (dsh agent.ts:192-202, loop.spec.ts:353-382): public `agent:abort()` must also cancel
+/// Reference (dsh agent.ts:192-202, loop.spec.ts:353-382): public `agent:abort()` must also cancel
 /// an in-progress compaction.
 #[tokio::test]
 async fn agent_abort_cancels_in_progress_compaction() {
@@ -566,7 +566,7 @@ async fn agent_abort_cancels_in_progress_compaction() {
     .await
 }
 
-/// TDD: RPC `compact`, `prompt`, `prompt.try`, and `abort` enforce mutual exclusion and
+/// RPC `compact`, `prompt`, `prompt.try`, and `abort` enforce mutual exclusion and
 /// compaction cancellation.
 #[test]
 fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {

@@ -278,7 +278,7 @@ async fn rpc_request_build_conversion_failure_stops_primary_and_fallback_request
         .await;
 }
 
-/// terra API1 review, reproduced on the real RPC path: a restricted peer submits a valid
+/// terra review, reproduced on the real RPC path: a restricted peer submits a valid
 /// `outputSchema` whose deepest value sits at depth 64 (63 nested objects under `default`).
 /// It compiles on its own, but inside the `request/build` value it is at depth 65, so the
 /// primary's RPC hook cannot receive it. The request stops there: no hook call, and neither the
@@ -464,7 +464,7 @@ async fn rpc_waterfall_over_a_model_table_round_trips_or_fails() {
         .await;
 }
 
-/// api1c-r1 P1: a policy vote is not a replacement value. With a current model whose parameter
+/// a policy vote is not a replacement value. With a current model whose parameter
 /// rules hold functions, an RPC `request/ready` hook voting `{"decision":"allow"}` lets the request
 /// go: the vote is not required to carry the model back.
 #[tokio::test]

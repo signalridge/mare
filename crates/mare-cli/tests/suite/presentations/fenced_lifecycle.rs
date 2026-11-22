@@ -4,7 +4,7 @@ use crate::common::*;
 async fn owned_fenced_presenters_snapshot_deduplicate_and_restore_on_dispose() {
     local(async {
         let env = TestEnv::new().await;
-        // owners are real plugin ctxs (CK-2 D5): O the main owner, P the provider that goes, D independent
+// owners are real plugin ctxs: O the main owner, P the provider that goes, D independent
         ctx_probes(&env, &["o", "p", "d"]);
         let h = env.host().user_plugins().no_session().build().await;
         expose(&h);

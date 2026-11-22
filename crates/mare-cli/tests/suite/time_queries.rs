@@ -1,5 +1,5 @@
 //! Pure time queries through Lua, real child model tools and headless model tools
-//! (RPC exposure is an API6 service contract, not a hand-written method).
+//! (RPC exposure is a service contract, not a hand-written method).
 use crate::common::*;
 use serde_json::{Value, json};
 const PROBE: &str = r#"

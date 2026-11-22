@@ -55,7 +55,7 @@ async fn mark_probe_records_a_call_that_runs() {
     .await
 }
 
-/// Agent-loop corpus P0 #1: three calls in one turn, the user aborts while the first runs.
+/// Agent-loop corpus: three calls in one turn, the user aborts while the first runs.
 async fn abort_during_the_first_of_three_calls_answers_each_call_once(wire: Wire) {
     local(async {
         let mut env = TestEnv::new().await;
@@ -97,7 +97,7 @@ async fn abort_during_the_first_of_three_calls_answers_each_call_once(wire: Wire
     .await
 }
 
-/// Agent-loop corpus P0 #4: two steers arrive while a tool runs.
+/// Agent-loop corpus: two steers arrive while a tool runs.
 async fn two_steers_during_a_tool_follow_its_result_in_order(wire: Wire) {
     local(async {
         let mut env = TestEnv::new().await;
@@ -155,7 +155,7 @@ async fn two_steers_during_a_tool_follow_its_result_in_order(wire: Wire) {
     .await
 }
 
-/// Agent-loop corpus P0 #2: the user aborts while a tool runs, then follows up and resumes.
+/// Agent-loop corpus: the user aborts while a tool runs, then follows up and resumes.
 async fn abort_during_a_tool_then_follow_up_carries_its_output_and_one_marker(wire: Wire) {
     local(async {
         let mut env = TestEnv::new().await;
@@ -235,7 +235,7 @@ macro_rules! per_wire {
     };
 }
 
-/// Agent-loop corpus P0 #5, its last clause: the stream is cut after a complete tool call but
+/// Agent-loop corpus, its last clause: the stream is cut after a complete tool call but
 /// before the response ends. The retried answer is the turn's answer and the tool call of the cut
 /// attempt never runs (it was never committed). dsh packages/core/agent-loop/tests/cancel.spec.ts:748;
 /// review/test-corpus/agent-loop.md #5 ("失败那次的工具调用不执行").

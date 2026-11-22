@@ -476,7 +476,7 @@ async fn fallback_must_not_select_unavailable_provider_model() {
         );
         // the current model is one no provider knows (configured, never resolvable), so current()
         // has to fall back; the faux provider (configured, with a default) reports that default
-        // unavailable at the provider layer (CK-3: conditions are set on providers, not by
+        // unavailable at the provider layer (conditions are set on providers, not by
         // patching the llm service's own methods)
         let h = env.host().faux(json!([{ "text":"OK" }])).config(json!({ "model": "gone/x" })).build().await;
         expose(&h);

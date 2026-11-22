@@ -52,7 +52,7 @@ fn doctor_reports_git_bash_per_tier() {
     assert_eq!(msys_verdict(Backend::Seatbelt, None), None);
 }
 
-/// The enhanced Windows account shares proxy ports across calls (R1), so neither network
+/// The enhanced Windows account shares proxy ports across calls, so neither network
 /// capability is safe to advertise until proxy access is bound to an individual call.
 #[test]
 fn windows_enhanced_does_not_claim_per_call_network_isolation() {
@@ -62,7 +62,7 @@ fn windows_enhanced_does_not_claim_per_call_network_isolation() {
     assert!(!caps.contains(&Cap::NetProxy), "proxy policy is not bound to a call: {caps:?}");
 }
 
-/// Missing .mare and existing .git require process-level enforcement (S7).
+/// Missing .mare and existing .git require process-level enforcement.
 #[test]
 fn protected_paths_participate_in_capability_matching() {
     let dir = tempfile::tempdir().unwrap();

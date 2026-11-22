@@ -16,7 +16,7 @@ fn status_of(h: &mare_host::Host, name: &str) -> (String, bool) {
     (origin, active)
 }
 
-/// SPEC §3.2 / §3.5.1 (user decision C9, name slots): a user plugin with a built-in's name isn't
+/// SPEC §3.2 / §3.5.1 (name slots): a user plugin with a built-in's name isn't
 /// loaded without `override = true`; the built-in stays, the error names it and both fixes
 /// (`override = true` or a rename), and it is a warning (not an essential-plugin failure).
 /// Closing the slot is no way around it: `enabled = false` turns off every source of the name.

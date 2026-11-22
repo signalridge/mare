@@ -221,7 +221,7 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
     assert_eq!(slow_res.unwrap()["result"], json!({ "ok": false, "code": "cancelled" }));
     assert_eq!(client.call("cb-demo.fire", json!({ "name": "stale" })), json!({ "ok": false, "err": "none" }));
 
-    // Disconnecting a client while its `callback.call` is in flight unblocks immediately without hanging (M7-3 + D11).
+    // Disconnecting a client while its `callback.call` is in flight unblocks immediately without hanging.
     let peer_fire_req;
     {
         let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
@@ -292,7 +292,7 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
     client.shutdown_and_wait();
 }
 
-/// D11 A-review verification: `callback.call` projects registered secrets (and fails closed on
+/// `callback.call` projects registered secrets (and fails closed on
 /// sensitive keys), validates callback results strictly without `shape_empty` (rejecting `{}` for
 /// array and `[]` for object, plus >10k-node payloads), normalizes non-core errors to `internal`
 /// while preserving core codes, handles timeouts (`$/cancelRequest`), propagates `turn_id`, invokes
@@ -782,7 +782,7 @@ async fn contract_confined_flag_wraps_non_web_service_exports_in_run_host_query(
     .await;
 }
 
-/// B16 (`fable-content.md:387`, `api6-plan.md`): `hooks.subscribe {event, priority?, timeout_ms?}`
+/// `hooks.subscribe {event, priority?, timeout_ms?}`
 /// replaces the legacy batch `hooks.subscribe`, `hooks.unsubscribe`, `hooks.next`, `hook.call`, and
 /// `hook.notify`: single registration via `hooks` contract, reverse calls via D11 `callback.call`,
 /// disposal via `registrations.release`, and immediate unblock on peer disconnect without hanging.
@@ -998,7 +998,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     client.shutdown_and_wait();
 }
 
-/// B16 A-review regression: `hooks.subscribe { timeout_ms }` enforces `minimum = 1`, clamps remote
+/// `hooks.subscribe { timeout_ms }` enforces `minimum = 1`, clamps remote
 /// callers to the host's `kernel.policy_timeout()` ceiling (cannot disable or exceed it), and
 /// expires in-flight bus callbacks with `$/cancelRequest` rather than waiting for `callbackTimeoutMs`.
 #[test]
@@ -1136,7 +1136,7 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
     client.shutdown_and_wait();
 }
 
-/// A7-1a: `callback.update { id: RequestId, partial }` streams partial results to an in-flight
+/// `callback.update { id: RequestId, partial }` streams partial results to an in-flight
 /// contract callback in order before its final `callback.call` reply returns, ignores late/unknown/
 /// invalid partials cleanly, rejects missing `update` schema when Lua passes an update handler, and
 /// cleans up cleanly under registration release or withdrawn `capabilities.callbacks`.

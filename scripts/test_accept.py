@@ -197,7 +197,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         "check_seams.py", "check_projection_boundaries.py",
                         "check_file_size.py",
                         "check_spec_rules.py",
-                        "check_m8_concurrency.py",
+                        "check_concurrency_ratchet.py",
                     ):
                         (scripts / py_stub).write_text("import sys; sys.exit(0)\n")
                     commands = root / "bin"
@@ -342,9 +342,9 @@ class AcceptanceTempTests(unittest.TestCase):
                         )
                         self.assertNotIn("scripts/check_ui_ratchet.py", invocations)
                         self.assertIn(
-                            "scripts/check_m8_concurrency.py --self-test", invocations
+                            "scripts/check_concurrency_ratchet.py --self-test", invocations
                         )
-                        self.assertIn("scripts/check_m8_concurrency.py", invocations)
+                        self.assertIn("scripts/check_concurrency_ratchet.py", invocations)
                         if WINDOWS:
                             self.assertNotIn(
                                 "scripts/check_core_literals.py --self-test", invocations
@@ -471,13 +471,13 @@ class AcceptanceTempTests(unittest.TestCase):
 
             commands = root / "bin"
             commands.mkdir()
-            # every tool accept.sh requires (M11-R1/R2 REQUIRED_TOOLS_COMMON + _UNIX); python3 is wrapped below
+            # every tool accept.sh requires (REQUIRED_TOOLS_COMMON + _UNIX); python3 is wrapped below
             for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
                 cmd = commands / name
                 cmd.write_text("#!/bin/sh\nexit 0\n")
                 cmd.chmod(0o755)
             # cargo reports the built mare binary as real cargo does, so the generated-docs step
-            # (API3) has a binary to run and only the evidence step is under test here
+            #  has a binary to run and only the evidence step is under test here
             cargo = commands / "cargo"
             cargo.write_text(
                 "#!/bin/sh\n"
@@ -956,7 +956,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
 
     def test_baseline_triage_alone_refuses_a_left_over_report(self):
         """Selected without the gate nextest, baseline triage has no run id of its own: it must
-        fail on a report another run left in the target directory, never triage it (M11-R3 b31)."""
+        fail on a report another run left in the target directory, never triage it."""
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             shims = tmp_path / "bin"
@@ -1063,7 +1063,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
             commands = root / "bin"
             commands.mkdir()
-            # every tool accept.sh requires (M11-R1/R2) and a cargo that reports a built mare (API3 docs step)
+            # every tool accept.sh requires  and a cargo that reports a built mare (docs step)
             for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
                 command = commands / name
                 command.write_text("#!/bin/sh\nexit 0\n")
@@ -1134,7 +1134,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
             commands = root / "bin"
             commands.mkdir()
-            # every tool accept.sh requires (M11-R1/R2) and a cargo that reports a built mare (API3 docs step)
+            # every tool accept.sh requires  and a cargo that reports a built mare (docs step)
             for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
                 command = commands / name
                 command.write_text("#!/bin/sh\nexit 0\n")
@@ -1158,7 +1158,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             py_cmd.chmod(0o755)
             shim = root / "home" / ".local" / "share" / "mbx" / "bin" / "cargo"
             shim.parent.mkdir(parents=True)
-            # acceptance must disable mbx (exit 90 otherwise); a build reports the mare it made (API3 docs step)
+            # acceptance must disable mbx (exit 90 otherwise); a build reports the mare it made (docs step)
             shim.write_text(
                 '#!/bin/sh\n[ "$MBX_DISABLE" = 1 ] || exit 90\n'
                 'case "$1" in build*) b="$CARGO_TARGET_DIR/debug/mare"; mkdir -p "${b%/*}"; '
@@ -1230,7 +1230,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             "check_core_literals.py",
             "check_persist.py",
             "check_ui_ratchet.py",
-            "check_m8_concurrency.py",
+            "check_concurrency_ratchet.py",
             "gen_options.py",
             "gen_docs.py",
             "check_coverage_floors.py",
@@ -1642,7 +1642,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 (scripts / "check_coverage_floors.py").write_text("import sys; sys.exit(0)\n")
                 # baseline triage is not under test here (test_release_mode… runs the real one)
                 (scripts / "triage.py").write_text("import sys; sys.exit(0)\n")
-                for name in ("check_seams.py", "check_projection_boundaries.py", "check_file_size.py", "check_spec_rules.py", "check_exec_ctx_ratchet.py", "check_core_literals.py", "check_persist.py", "check_m8_concurrency.py"):
+                for name in ("check_seams.py", "check_projection_boundaries.py", "check_file_size.py", "check_spec_rules.py", "check_exec_ctx_ratchet.py", "check_core_literals.py", "check_persist.py", "check_concurrency_ratchet.py"):
                     (scripts / name).write_text("import sys; sys.exit(0)\n")
 
                 commands = root / "bin"
@@ -1743,7 +1743,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
         (scripts / "check_test_flags.sh").write_text("exit 0\n")
         (scripts / "check_no_js_in_tests.sh").write_text("exit 0\n")
         (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
-        # the new-sleeps diff gate (M11-R9) needs a repository; it is not under test here
+        # the new-sleeps diff gate needs a repository; it is not under test here
         (scripts / "check_new_sleeps.py").write_text("import sys; sys.exit(0)\n")
         (scripts / "check_commit_evidence.py").write_text("import sys; sys.exit(0)\n")
         subprocess.run(["git", "init", "-q", str(root)], check=True)
@@ -1814,7 +1814,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
             'case "$1" in\n'
             '  scripts/nextest_test_home.py) echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured"; exit 0 ;;\n'
-            '  scripts/test_accept.py|scripts/test_nextest_test_home.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_exec_ctx_ratchet.py|scripts/check_core_literals.py|scripts/check_persist.py|scripts/check_ui_ratchet.py|scripts/check_m8_concurrency.py|scripts/check_projection_boundaries.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
+            '  scripts/test_accept.py|scripts/test_nextest_test_home.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_exec_ctx_ratchet.py|scripts/check_core_literals.py|scripts/check_persist.py|scripts/check_ui_ratchet.py|scripts/check_concurrency_ratchet.py|scripts/check_projection_boundaries.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
             f'  *) exec "{sys.executable}" "$@" ;;\n'
             "esac\n"
         )
@@ -2951,7 +2951,7 @@ if "--rpc" in sys.argv:
             self.assertEqual(sentinel.read_text(), "do-not-delete\n")
 
 
-class M8AndSnapshotGateTests(unittest.TestCase):
+class ConcurrencyAndSnapshotGateTests(unittest.TestCase):
     def _setup_minimal_repo(self, root: Path, *, py_script: str = "#!/bin/sh\nexit 0\n"):
         scripts = root / "scripts"
         scripts.mkdir()
@@ -3036,15 +3036,15 @@ class M8AndSnapshotGateTests(unittest.TestCase):
             self.assertIn("pending snapshot files (*.snap.new)", dirty.stdout + dirty.stderr)
             self.assertIn("| pending snapshots | FAIL |", dirty.stdout)
 
-    def test_m8_concurrency_failure_blocks_acceptance(self):
+    def test_concurrency_ratchet_failure_blocks_acceptance(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             env = self._setup_minimal_repo(
                 root,
                 py_script=(
                     "#!/bin/sh\n"
-                    'case "$*" in *"scripts/check_m8_concurrency.py"*) '
-                    'echo "mock m8 concurrency violation" >&2; exit 1;; esac\n'
+                    'case "$*" in *"scripts/check_concurrency_ratchet.py"*) '
+                    'echo "mock concurrency violation" >&2; exit 1;; esac\n'
                     "exit 0\n"
                 ),
             )

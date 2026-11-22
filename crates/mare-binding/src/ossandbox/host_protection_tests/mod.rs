@@ -1,4 +1,4 @@
-//! S8 deny-read policy behavior. These use real paths and do not assume a sandbox backend.
+//! Deny-read policy behavior. These use real paths and do not assume a sandbox backend.
 
 use super::*;
 use mlua::{Lua, Value};
@@ -68,7 +68,7 @@ fn run_with_mare_home_subprocess_at(env_key: &str, test_path: &str, marker: &str
 }
 
 fn run_with_mare_home_subprocess(env_key: &str, test_name: &str, marker: &str) {
-    run_with_mare_home_subprocess_at(env_key, &format!("ossandbox::s8_tests::{test_name}"), marker);
+    run_with_mare_home_subprocess_at(env_key, &format!("ossandbox::host_protection_tests::{test_name}"), marker);
 }
 
 #[cfg(target_os = "linux")]
@@ -290,7 +290,7 @@ fn fs_host_protect_gates_landlock_and_winacl_when_token_exists() {
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "ossandbox::s8_tests::fs_host_protect_gates_landlock_and_winacl_when_token_exists",
+            "ossandbox::host_protection_tests::fs_host_protect_gates_landlock_and_winacl_when_token_exists",
             "--nocapture",
         ])
         .env(CHILD, ws.path())
@@ -374,7 +374,7 @@ fn bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created() {
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "ossandbox::s8_tests::bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created",
+            "ossandbox::host_protection_tests::bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created",
             "--nocapture",
         ])
         .env(CHILD, shm_ws.path())
@@ -467,7 +467,7 @@ fn bwrap_blocks_relative_mare_home_parent_rename_and_refuses_relative_symlink() 
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "ossandbox::s8_tests::bwrap_blocks_relative_mare_home_parent_rename_and_refuses_relative_symlink",
+            "ossandbox::host_protection_tests::bwrap_blocks_relative_mare_home_parent_rename_and_refuses_relative_symlink",
             "--nocapture",
         ])
         .env(CHILD, &ws)
@@ -581,7 +581,7 @@ fn bwrap_masks_and_locks_bind_mount_aliases_of_host_protected() {
         .arg(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "ossandbox::s8_tests::bwrap_masks_and_locks_bind_mount_aliases_of_host_protected",
+            "ossandbox::host_protection_tests::bwrap_masks_and_locks_bind_mount_aliases_of_host_protected",
             "--nocapture",
         ])
         .env(CHILD, &base)
@@ -633,7 +633,7 @@ fn bwrap_refuses_relative_symlink_dotdot_mare_home_before_token() {
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "ossandbox::s8_tests::bwrap_refuses_relative_symlink_dotdot_mare_home_before_token",
+            "ossandbox::host_protection_tests::bwrap_refuses_relative_symlink_dotdot_mare_home_before_token",
             "--nocapture",
         ])
         .env(CHILD, &ws)
@@ -711,7 +711,7 @@ fn bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias() {
         .arg(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "ossandbox::s8_tests::bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias",
+            "ossandbox::host_protection_tests::bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias",
             "--nocapture",
         ])
         .env(CHILD, &base)

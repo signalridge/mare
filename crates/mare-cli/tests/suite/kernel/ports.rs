@@ -1,7 +1,7 @@
-//! CK-2 semantics ported from Cordis (upstream specs via cordis-lua, which keeps their file:line),
+//! Semantics ported from Cordis (upstream specs via cordis-lua, which keeps their file:line),
 //! dsh's vendored Cordis hardening (deepseek-harness vendor/README.md V6, V25;
 //! packages/extensions/tool-cordis/tests/cordis-lifecycle.spec.ts) and the fidelity review
-//! (review/ck/fidelity-decisions.md B1-4, B2-1). Public paths only, as in ck2_semantics.rs.
+//! (review/ck/fidelity-decisions.md). Public paths only, as in semantics.rs.
 
 use super::{host, write_plugin};
 use crate::common::*;
@@ -160,7 +160,7 @@ const ZERO_INTERVAL: &str = r#"return { name = "zero-every", inject = { "task" }
 end }"#;
 
 /// A zero (or already elapsed) interval still yields between runs: the host stays responsive and
-/// the callback runs a bounded number of times per turn. Fidelity review B1-4
+/// the callback runs a bounded number of times per turn. Fidelity review
 /// (review/ck/fidelity-decisions.md).
 #[tokio::test]
 async fn a_zero_interval_yields_between_runs() {
@@ -244,9 +244,9 @@ end }"#;
 /// The host's root spawn is not reachable from plugin code — neither from a plugin's ctx nor
 /// from inside a tool it registered (a restricted execution must not escape through it). `ctx.host`
 /// is the X1 facade, public: a task it spawns from a sandboxed execution stays in that sandbox.
-/// Fidelity review B2-1 (review/ck/fidelity-decisions.md: "root spawn 不可经 ctx.host /
+/// Fidelity review (review/ck/fidelity-decisions.md: "root spawn 不可经 ctx.host /
 /// Future._host 取得 … 补受限 peer、工具、host 三类端到端测试"); the restricted-peer case needs
-/// an RPC peer and is left to CK-4's connection fibers.
+/// an RPC peer and is left to connection fibers.
 #[tokio::test]
 async fn the_hosts_root_spawn_is_not_reachable_from_plugin_or_tool_code() {
     local(async {
@@ -612,7 +612,7 @@ async fn a_provider_outlives_its_dependents_in_flight_cleanup() {
 /// The dependent fails to start on a replacement provider after registering a cleanup: that
 /// cleanup runs to the end before anything else, and the next provider starts the dependent
 /// again — a failed restart does not leave it off for good. Old mare kernel/services.rs
-/// with_service_failed_callback_cleans_before_next_provider; batch 10 B10 (rollback before report).
+/// with_service_failed_callback_cleans_before_next_provider; the lifecycle design (rollback before report).
 #[tokio::test]
 async fn a_failed_restart_is_cleaned_up_and_the_next_provider_starts_the_dependent() {
     local(async {

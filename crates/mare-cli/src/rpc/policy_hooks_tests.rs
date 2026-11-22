@@ -55,7 +55,7 @@ async fn rpc_tool_access_path_arg_is_validated_and_bound_to_the_call() {
     }).await;
 }
 
-/// Remote voters on decision points (A3: a remote participant in a policy decision point the
+/// Remote voters on decision points (a remote participant in a policy decision point the
 /// policy service lists): without `capabilities.callbacks` nothing subscribes; a deny, `false`,
 /// a malformed or a missing answer is a deny; a withdrawn capability turns an existing voter into a
 /// deny; a point the service does not list refuses a remote voter.
@@ -250,7 +250,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                     break;
                 }
             }
-            // a point the policy service does not list has no remote voters (A3)
+            // a point the policy service does not list has no remote voters
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":6,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}}),

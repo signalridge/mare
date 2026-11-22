@@ -136,7 +136,7 @@ async fn image_resources_resolve_readonly_on_demand_and_revoke_native_and_wire_i
 async fn output_resource_pressure_evicts_and_rematerializes_without_history_bytes() {
     local(async {
         let env=TestEnv::new().await;
-        // the test provides its own `spill` reader below: with one service slot (CK-2) the built-in
+        // the test provides its own `spill` reader below: with one service slot the built-in
         // spill plugin is turned off so the slot is free, and the provider is a user plugin (the root
         // ctx is kernel-held: its provide never reaches the cordis registry)
         let plugins = env.home.path().join("config/plugins");

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run cordis-lua's test suite on mare's mlua executor (`mare test`) against the vendored copy in
-# crates/mare-kernel/lua/cordis/ (batch-10 CK-0 T6). Needs a cordis-lua checkout
+# crates/mare-kernel/lua/cordis/. Needs a cordis-lua checkout
 # ($CORDIS_LUA_REPO or ../cordis-lua) for the specs at the VENDOR commit, so it is not part of
 # `just test`. Usage: scripts/cordis-suite.sh [mare binary] (default: target/debug/mare)
 set -euo pipefail

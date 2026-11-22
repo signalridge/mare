@@ -661,7 +661,7 @@ async fn a_kept_status_segment_stays_whole_on_a_narrow_bar() {
     .await
 }
 
-/// The Lua action contract (design note B1 §4.2): an action that returns `false` declines and
+/// The Lua action contract (design note §4.2): an action that returns `false` declines and
 /// the key goes on to the editor; one that yields first has taken the key and still finishes; an
 /// error takes the key and shows a notice.
 #[tokio::test]
@@ -842,7 +842,7 @@ async fn ui_handlers_run_in_order_and_a_disposed_one_leaves_the_chain() {
 }
 
 /// The ui:handler chains run without an attached UI too (RPC `command.run`, headless): the host
-/// emits input/submit and reads `ev.handled` (mare-api1: commands moved to ui:handler answered
+/// emits input/submit and reads `ev.handled` (commands moved to ui:handler answered
 /// "unhandled command" over RPC when only the attached-UI routing ran the chain).
 #[tokio::test]
 async fn ui_handlers_run_without_an_attached_ui() {
@@ -1260,7 +1260,7 @@ async fn shift_backspace_and_shift_delete_edit_in_main_input() {
 }
 
 /// Ref: Kimi `packages/pi-tui/src/keybindings.ts:7-90`, Codex `textarea/editing.rs:25-62`,
-/// & `m9-plan.md:121-126` (`text.select_*`, `text.redo`, and selection replacement in TUI).
+/// for `text.select_*`, `text.redo`, and selection replacement in TUI.
 #[tokio::test]
 async fn text_selection_and_redo_work_end_to_end_in_main_input() {
     local(async {
@@ -1293,7 +1293,7 @@ async fn text_selection_and_redo_work_end_to_end_in_main_input() {
     .await
 }
 
-/// Ref: b-m9-ed1 mandatory fix (`paste.rs:111`, Codex `textarea.rs:480-496`) + `render.rs` `editor.selection`.
+/// Ref: `paste.rs:111`, Codex `textarea.rs:480-496`, and `render.rs` `editor.selection`.
 #[tokio::test]
 async fn modal_input_multiline_paste_over_selection_and_left_does_not_panic() {
     local(async {
@@ -1329,12 +1329,12 @@ async fn modal_input_multiline_paste_over_selection_and_left_does_not_panic() {
     .await
 }
 
-/// SPEC §6.6 & M9-U7: plugin actions declare default keys (`opts.keys`) owned by the plugin,
+/// SPEC §6.6: plugin actions declare default keys (`opts.keys`) owned by the plugin,
 /// `ui.key` is removed, unknown action names do not fall back to `key/<name>` events, and
 /// disposing/unloading the plugin removes both its action and default bindings while restoring
 /// lower bindings.
 #[tokio::test]
-async fn m9_u7_plugin_action_default_keys_no_ui_key_and_no_key_event_fallback() {
+async fn plugin_action_default_keys_no_ui_key_and_no_key_event_fallback() {
     local(async {
         let lua = mlua::Lua::new();
         let value: mlua::Value = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
@@ -1474,7 +1474,7 @@ async fn m9_u7_plugin_action_default_keys_no_ui_key_and_no_key_event_fallback() 
 
 /// Existing user and runtime bindings survive plugin defaults and are restored after unload.
 #[tokio::test]
-async fn m9_u7_existing_bindings_survive_plugin_load_and_reload() {
+async fn existing_bindings_survive_plugin_load_and_reload() {
     local(async {
         let env = TestEnv::new().await;
         let plugins = env.config_dir().join("plugins");
@@ -1548,7 +1548,7 @@ async fn m9_u7_existing_bindings_survive_plugin_load_and_reload() {
 }
 
 #[tokio::test]
-async fn m9_u7_ctrl_b_declines_on_empty_input_and_reaches_the_editor() {
+async fn ctrl_b_declines_on_empty_input_and_reaches_the_editor() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
@@ -1577,7 +1577,7 @@ async fn m9_u7_ctrl_b_declines_on_empty_input_and_reaches_the_editor() {
 }
 
 #[tokio::test]
-async fn m9_u7_action_rebinds_each_updated_key_once() {
+async fn action_rebinds_each_updated_key_once() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.until_vt("startup", |t| !t.vt.starting()).await;

@@ -160,7 +160,7 @@ fn wait_end(
     }
 }
 
-/// Regression test (TDD, scenario inspired by Codex `codex-rs/utils/pty/src/child_tests.rs:18-42`):
+/// Regression test (scenario inspired by Codex `codex-rs/utils/pty/src/child_tests.rs:18-42`):
 /// when a child process hangs without writing EOF, `wait_end` must return by the deadline,
 /// kill the child first, and then collect stderr diagnostics without blocking on child exit or EOF.
 #[cfg(unix)]
@@ -196,7 +196,7 @@ fn wait_end_times_out_and_kills_hung_child_before_collecting_diagnostics() {
     }
 }
 
-/// Regression test (TDD): when a hung child has a descendant holding `stderr` open
+/// Regression test: when a hung child has a descendant holding `stderr` open
 /// (`sleep 60 &`), `kill_and_collect_diagnostics` must kill the process group and bound stderr
 /// reads so `wait_end` still returns by the deadline with `hung-diag` diagnostics, and the
 /// descendant itself is dead/reaped without hitting the stderr read timeout fallback.

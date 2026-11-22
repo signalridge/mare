@@ -423,7 +423,7 @@ async fn require_never_loads_modules_from_the_working_directory() {
 
 /// The vendored cordis-lua (`crates/mare-kernel/lua/cordis/`) through `require`: cordis is the
 /// plugin interface itself (`types/cordis` is a public type set), so any plugin reaches it
-/// (coordinator ruling 2026-11-17; the CK-0 T4 isolation was the old path's, gone with D1).
+/// (coordinator ruling 2026-11-17; the previous isolation belonged to the removed path).
 #[tokio::test]
 async fn kernel_libraries_are_reachable_by_require() {
     local(async {

@@ -14,10 +14,10 @@ mod filters;
 mod fork_durability;
 mod lifecycle;
 mod metadata_and_transitions;
-mod p3_restart;
 mod persistence;
 mod picker;
 mod query;
+mod restart;
 mod resume;
 
 // --- batch S / SE: session storage integrity and the session UI (SPEC §3.6, §5.3.2) ----------

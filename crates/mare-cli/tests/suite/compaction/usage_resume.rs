@@ -1,4 +1,4 @@
-//! Usage across resume and fork after compaction/prune (API-AUDIT M3): provider usage that
+//! Usage across resume and fork after compaction/prune (provider usage audit): provider usage that
 //! predates a compaction or prune is stale, a later reply makes it current again.
 
 use super::*;

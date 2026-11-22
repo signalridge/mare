@@ -135,7 +135,7 @@ return has_listed("openai/gpt-only-a") and not has_listed("openai/gpt-api-key")
     })
     .await
 }
-/// Self-authored (G29b audit #3): two API keys with identical first 3 and last 4 characters must not
+/// Self-authored: two API keys with identical first 3 and last 4 characters must not
 /// collide in `catalog_scope`, and raw keys must not be written plaintext into `models-cache/*.json`.
 #[tokio::test]
 async fn catalog_cache_separates_keys_with_same_prefix_and_suffix() {
@@ -200,7 +200,7 @@ return has_a, has_b_only, no_a_under_b, restored_a
     })
     .await
 }
-/// Self-authored (G29b audit #6): rotating the output of an `api_key = { cmd = ... }` helper
+/// Self-authored: rotating the output of an `api_key = { cmd =... }` helper
 /// must isolate `catalog_scope` by an irreversible fingerprint of the command-output credential,
 /// rather than hashing only the command itself.
 #[tokio::test]
@@ -276,7 +276,7 @@ return has_a, has_b_only, no_a_under_b, restored_a, no_b_under_a
     })
     .await
 }
-/// Self-authored (G29b audit 08:08 #3): when `catalog_scope` changes between `refresh_catalog`
+/// Self-authored: when `catalog_scope` changes between `refresh_catalog`
 /// calls (without `llm/login` or `llm/logout`), the in-memory catalog for that provider must be
 /// cleared and rebuilt from the new scope's cache/listing, and `llm/providers-changed` must fire.
 #[tokio::test]
@@ -412,7 +412,7 @@ return not has_listed("anthropic/claude-acct-a")
     })
     .await
 }
-/// Self-authored (G29b terra #2; SPEC §3.3.2): catalog scope must include the normalized catalog
+/// Self-authored (SPEC §3.3.2): catalog scope must include the normalized catalog
 /// endpoint URL and affecting parameters so changing gateway `base_url` with the same key does not
 /// reuse stale cached models.
 #[tokio::test]
@@ -507,7 +507,7 @@ return (mb ~= nil and mb.listed == true),
     })
     .await
 }
-/// Self-authored (G29b terra #7): rotating credentials must not grow the per-provider catalog cache
+/// Self-authored: rotating credentials must not grow the per-provider catalog cache
 /// file without bound; old scopes are evicted while the current scope is kept.
 #[tokio::test]
 async fn catalog_cache_evicts_old_credential_scopes() {
@@ -551,7 +551,7 @@ return m ~= nil and m.listed == true
     .await
 }
 /// Ref: Codex `codex-rs/model-provider/src/models_endpoint_tests.rs:516` (catalog URL query params).
-/// Self-authored (G29b terra #3): OpenAI OAuth `catalog_target` must include effective
+/// Self-authored: OpenAI OAuth `catalog_target` must include effective
 /// `provider/request` headers, query parameters, and their dynamically resolved env values
 /// (without storing raw secrets in plaintext) so changing them invalidates the cache.
 #[tokio::test]
@@ -672,7 +672,7 @@ return (m_a1 ~= nil and m_a1.listed == true),
 }
 /// Ref: dsh `packages/llm/llm-deepseek/tests/listing-cache.spec.ts:133` (rescoping on credential switch);
 /// Codex/Kimi Code 无跨进程 A→B→A 切回同类测试.
-/// Self-authored (G29b terra #1): `refresh_models` must bind the catalog scope to the exact
+/// Self-authored: `refresh_models` must bind the catalog scope to the exact
 /// OAuth credential and request snapshot used to fetch `/codex/models`, so an external
 /// A -> B -> A credential switch across processes without a local `refresh_gen` bump cannot
 /// publish or cache B's models under A's scope.
@@ -967,10 +967,10 @@ return (m_alice_1 ~= nil and m_alice_1.listed == true),
     .await
 }
 
-/// M10-S1: An `api_key = { cmd = ... }` credential must not run on startup, and when unparsed
+/// An `api_key = { cmd = ... }` credential must not run on startup, and when unparsed
 /// its `catalog_scope` is nil so stale cached models are not loaded before resolution.
 #[tokio::test]
-async fn s1_unresolved_cmd_credential_skips_startup_execution_and_cache() {
+async fn unresolved_cmd_credential_skips_startup_execution_and_cache() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
@@ -1034,10 +1034,10 @@ return type(r.anthropic) == "number" and m ~= nil and m.listed == true
     .await
 }
 
-/// M10-S1 Must-Fix #3: custom compat `mare.config.providers` with `api_key = { cmd = ... }`
+/// custom compat `mare.config.providers` with `api_key = { cmd = ... }`
 /// must not crash `provider-openai-compat` startup (`sha256(table)`) and must not run `cmd` at startup.
 #[tokio::test]
-async fn s1_custom_compat_cmd_credential_does_not_crash_startup() {
+async fn custom_compat_cmd_credential_does_not_crash_startup() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
@@ -1127,11 +1127,11 @@ async fn custom_compat_cmd_credential_refreshes_after_401() {
     .await
 }
 
-/// M10-S1: A child agent VM (`mare.mode == "child"`) reads cached catalogs on startup when
+/// A child agent VM (`mare.mode == "child"`) reads cached catalogs on startup when
 /// resolved, never initiates network refresh calls (`refresh_catalog` / `refresh_models` / `ui/ready`),
 /// and never writes catalog files to disk.
 #[tokio::test]
-async fn s1_child_vm_reads_cache_without_network_refresh_or_write() {
+async fn child_vm_reads_cache_without_network_refresh_or_write() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;

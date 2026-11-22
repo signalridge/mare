@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""UI ratchet checks for RATCHET-UI (batch-1 Rust-only widget & M9 hardcoded-key ratchets).
+"""UI ratchet checks for Rust-only widgets and hardcoded keys.
 
 1. No new Rust-only UI widgets in `crates/mare-cli/src/app/view/`:
    New view modules, `Modal` variants, or widget-rendering functions must be backed by

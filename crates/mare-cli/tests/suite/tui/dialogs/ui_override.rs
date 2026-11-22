@@ -1,4 +1,4 @@
-//! SPEC §6.6 (M9-U11): `mare.ui.override(name, fn(opts, next))` and `ctx.ui:override` for
+//! SPEC §6.6: `mare.ui.override(name, fn(opts, next))` and `ctx.ui:override` for
 //! `select`, `input`, `confirm`, and `notify`.
 
 use super::*;

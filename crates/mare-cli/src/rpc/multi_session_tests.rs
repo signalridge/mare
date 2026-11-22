@@ -570,34 +570,34 @@ async fn setup_manager_rpc_with(
     (home, home_guard, dir, host_guard, rpc, cr, cw, task, s1)
 }
 
-async fn p0_second_runtime(rpc: &Rc<RpcRuntime>, dir: &std::path::Path) -> Rc<SessionRuntime> {
+async fn second_runtime(rpc: &Rc<RpcRuntime>, dir: &std::path::Path) -> Rc<SessionRuntime> {
     let mut opts = rpc.base_opts.borrow().clone();
     opts.cwd = dir.to_owned();
     rpc.manager.create_session(opts).await.unwrap()
 }
 
-fn p0_allow(host: &Host, allow: &[&str]) {
+fn allow(host: &Host, allow: &[&str]) {
     let mut config = host.kernel.config();
     config["peer"] = json!({"allow":allow});
     host.kernel.set_config(config);
 }
 
-fn p0_poll_once<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+fn poll_once<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
     future.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
 }
 
 #[tokio::test]
-async fn p0_peer_authorization_uses_the_target_host_in_both_directions() {
+async fn peer_authorization_uses_the_target_host_in_both_directions() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
             let dir2 = tempfile::tempdir().unwrap();
             let rt1 = rpc.manager.session(&s1).unwrap();
-            let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
+            let rt2 = second_runtime(&rpc, dir2.path()).await;
             let s2 = rt2.session_id.clone();
             assert_eq!(rpc.default_session_id.borrow().as_deref(), Some(s1.as_str()));
-            p0_allow(&rt1.host, &["options.get", "agent.get"]);
-            p0_allow(&rt2.host, &[]);
+            allow(&rt1.host, &["options.get", "agent.get"]);
+            allow(&rt2.host, &[]);
             let (peer, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
             let peer_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr, sw, None));
@@ -625,8 +625,8 @@ async fn p0_peer_authorization_uses_the_target_host_in_both_directions() {
             let allowed = read_reply(&mut pr, 3).await;
             assert!(allowed.get("error").is_none(), "target grant should authorize: {allowed}");
 
-            p0_allow(&rt1.host, &[]);
-            p0_allow(&rt2.host, &["options.get", "agent.get"]);
+            allow(&rt1.host, &[]);
+            allow(&rt2.host, &["options.get", "agent.get"]);
             rpc_send(
                 &mut pw,
                 json!({"jsonrpc":"2.0","id":4,"method":"options.get","params":{"session_id":s2,"keys":["model"]}}),
@@ -648,14 +648,14 @@ async fn p0_peer_authorization_uses_the_target_host_in_both_directions() {
 }
 
 #[tokio::test]
-async fn p0_ignored_session_id_cannot_retarget_host_scoped_protocol_authorization() {
+async fn ignored_session_id_cannot_retarget_host_scoped_protocol_authorization() {
     tokio::task::LocalSet::new().run_until(async {
         let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
         let dir2 = tempfile::tempdir().unwrap();
         let rt1 = rpc.manager.session(&s1).unwrap();
-        let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
-        p0_allow(&rt1.host, &[]);
-        p0_allow(&rt2.host, &["config.describe"]);
+        let rt2 = second_runtime(&rpc, dir2.path()).await;
+        allow(&rt1.host, &[]);
+        allow(&rt2.host, &["config.describe"]);
         let (peer, server) = tokio::io::duplex(65536);
         let (sr, sw) = tokio::io::split(server);
         let peer_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr, sw, None));
@@ -675,7 +675,7 @@ async fn p0_ignored_session_id_cannot_retarget_host_scoped_protocol_authorizatio
     }).await;
 }
 
-fn p0_seed_entry(host: &Host, marker: &str) {
+fn seed_entry(host: &Host, marker: &str) {
     let lua = host.kernel.lua();
     let setup: mlua::Function = lua
         .load(
@@ -689,7 +689,7 @@ fn p0_seed_entry(host: &Host, marker: &str) {
     setup.call::<()>((host.kernel.service("session").unwrap(), marker)).unwrap();
 }
 
-async fn p0_read_snapshot(cr: &mut (impl AsyncBufReadExt + Unpin)) -> J {
+async fn read_snapshot(cr: &mut (impl AsyncBufReadExt + Unpin)) -> J {
     loop {
         let msg = rpc_read(cr).await;
         if msg["method"] == "snapshot" {
@@ -699,15 +699,15 @@ async fn p0_read_snapshot(cr: &mut (impl AsyncBufReadExt + Unpin)) -> J {
 }
 
 #[tokio::test]
-async fn p0_ignored_session_id_cannot_retarget_host_scoped_contract_authorization() {
+async fn ignored_session_id_cannot_retarget_host_scoped_contract_authorization() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
             let dir2 = tempfile::tempdir().unwrap();
             let rt1 = rpc.manager.session(&s1).unwrap();
-            let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
-            p0_allow(&rt1.host, &[]);
-            p0_allow(&rt2.host, &["session.create", "pkg.list"]);
+            let rt2 = second_runtime(&rpc, dir2.path()).await;
+            allow(&rt1.host, &[]);
+            allow(&rt2.host, &["session.create", "pkg.list"]);
 
             let (peer, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
@@ -755,18 +755,18 @@ async fn p0_ignored_session_id_cannot_retarget_host_scoped_contract_authorizatio
 }
 
 #[tokio::test]
-async fn p0_cross_host_baseline_handle_ownership_and_revocation() {
+async fn cross_host_baseline_handle_ownership_and_revocation() {
     tokio::task::LocalSet::new().run_until(async {
         let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
         let dir2 = tempfile::tempdir().unwrap();
         let rt1 = rpc.manager.session(&s1).unwrap();
-        let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
+        let rt2 = second_runtime(&rpc, dir2.path()).await;
         let s2 = rt2.session_id.clone();
-        p0_seed_entry(&rt1.host, "HOST1_ENTRY");
-        p0_seed_entry(&rt2.host, "HOST2_ENTRY");
+        seed_entry(&rt1.host, "HOST1_ENTRY");
+        seed_entry(&rt2.host, "HOST2_ENTRY");
 
-        p0_allow(&rt1.host, &[]);
-        p0_allow(&rt2.host, &["events", "baseline.read"]);
+        allow(&rt1.host, &[]);
+        allow(&rt2.host, &["events", "baseline.read"]);
 
         let (peer1, server1) = tokio::io::duplex(65536);
         let (sr1, sw1) = tokio::io::split(server1);
@@ -779,7 +779,7 @@ async fn p0_cross_host_baseline_handle_ownership_and_revocation() {
         rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":s2,"session_epoch":"old","last_seq":0}})).await;
         let sub2 = read_reply(&mut pr1, 2).await;
         assert_eq!(sub2["result"]["mode"], "baseline", "{sub2}");
-        let snap2 = p0_read_snapshot(&mut pr1).await;
+        let snap2 = read_snapshot(&mut pr1).await;
         let bid2 = snap2["params"]["baseline_id"].as_str().unwrap().to_owned();
 
         rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{"baseline_id":bid2,"part":"entries"}})).await;
@@ -787,7 +787,7 @@ async fn p0_cross_host_baseline_handle_ownership_and_revocation() {
         assert!(page2.to_string().contains("HOST2_ENTRY"), "target host baseline.read failed despite target grant: {page2}");
 
         // Second peer must not read Peer1's handle on rt2 even when both hosts allow baseline.read.
-        p0_allow(&rt1.host, &["events", "baseline.read"]);
+        allow(&rt1.host, &["events", "baseline.read"]);
         let (peer2, server2) = tokio::io::duplex(65536);
         let (sr2, sw2) = tokio::io::split(server2);
         let peer2_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr2, sw2, None));
@@ -804,10 +804,10 @@ async fn p0_cross_host_baseline_handle_ownership_and_revocation() {
         rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":4,"method":"events.subscribe","params":{"session_id":s1,"session_epoch":"old","last_seq":0}})).await;
         let sub1 = read_reply(&mut pr1, 4).await;
         assert_eq!(sub1["result"]["mode"], "baseline", "{sub1}");
-        let snap1 = p0_read_snapshot(&mut pr1).await;
+        let snap1 = read_snapshot(&mut pr1).await;
         let bid1 = snap1["params"]["baseline_id"].as_str().unwrap().to_owned();
 
-        p0_allow(&rt2.host, &["events"]);
+        allow(&rt2.host, &["events"]);
         rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":5,"method":"baseline.read","params":{"baseline_id":bid2,"part":"active_items"}})).await;
         let revoked2 = read_reply(&mut pr1, 5).await;
         assert!(revoked2.get("error").is_some() || revoked2["result"]["status"] == "stale", "{revoked2}");
@@ -816,7 +816,7 @@ async fn p0_cross_host_baseline_handle_ownership_and_revocation() {
         let page1 = read_reply(&mut pr1, 6).await;
         assert!(page1.to_string().contains("HOST1_ENTRY"), "revoking rt2 broke rt1 baseline: {page1}");
 
-        p0_allow(&rt2.host, &["events", "baseline.read"]);
+        allow(&rt2.host, &["events", "baseline.read"]);
         rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":7,"method":"baseline.read","params":{"baseline_id":bid2,"part":"active_items"}})).await;
         let regranted2 = read_reply(&mut pr1, 7).await;
         assert_eq!(regranted2["result"]["status"], "stale", "revoked handle must stay stale after regrant: {regranted2}");
@@ -832,12 +832,12 @@ async fn p0_cross_host_baseline_handle_ownership_and_revocation() {
 }
 
 #[tokio::test]
-async fn p0_remote_admin_scope_all_denied_when_any_target_host_forbids_it() {
+async fn remote_admin_scope_all_denied_when_any_target_host_forbids_it() {
     tokio::task::LocalSet::new().run_until(async {
         let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
         let dir2 = tempfile::tempdir().unwrap();
         let rt1 = rpc.manager.session(&s1).unwrap();
-        let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
+        let rt2 = second_runtime(&rpc, dir2.path()).await;
         for (host, value) in [(&rt1.host, true), (&rt2.host, false)] {
             let mut config = host.kernel.config();
             config["webserver"] = json!({"remote_admin": value});
@@ -893,7 +893,7 @@ async fn workspace_trust_checks_remote_admin_for_every_session_in_workspace() {
         .run_until(async {
             let (_home, _hg, dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
             let rt1 = rpc.manager.session(&s1).unwrap();
-            let rt2 = p0_second_runtime(&rpc, dir.path()).await;
+            let rt2 = second_runtime(&rpc, dir.path()).await;
             assert_eq!(rt1.workspace, rt2.workspace);
             assert!(rt1.host.is_project_trusted() && rt2.host.is_project_trusted());
             for (host, enabled) in [(&rt1.host, true), (&rt2.host, false)] {
@@ -946,12 +946,12 @@ async fn workspace_trust_checks_remote_admin_for_every_session_in_workspace() {
 }
 
 #[tokio::test]
-async fn p0_remote_admin_is_checked_on_the_target_host() {
+async fn remote_admin_is_checked_on_the_target_host() {
     tokio::task::LocalSet::new().run_until(async {
         let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
         let dir2 = tempfile::tempdir().unwrap();
         let rt1 = rpc.manager.session(&s1).unwrap();
-        let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
+        let rt2 = second_runtime(&rpc, dir2.path()).await;
         let s2 = rt2.session_id.clone();
         for (host, value) in [(&rt1.host, true), (&rt2.host, false)] {
             let mut config = host.kernel.config();
@@ -990,11 +990,11 @@ async fn p0_remote_admin_is_checked_on_the_target_host() {
     }).await;
 }
 
-async fn p0_cancel_waits_on_target_reload(method: &str, resource_field: &str, service: &str) {
+async fn cancel_waits_on_target_reload(method: &str, resource_field: &str, service: &str) {
     let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
     let dir2 = tempfile::tempdir().unwrap();
     let rt1 = rpc.manager.session(&s1).unwrap();
-    let rt2 = p0_second_runtime(&rpc, dir2.path()).await;
+    let rt2 = second_runtime(&rpc, dir2.path()).await;
     let sid = rt2.session_id.clone();
     for host in [&rt1.host, &rt2.host] {
         let service_value = host.kernel.service(service).unwrap();
@@ -1011,10 +1011,7 @@ async fn p0_cancel_waits_on_target_reload(method: &str, resource_field: &str, se
         &params,
         tokio_util::sync::CancellationToken::new(),
     ));
-    assert!(
-        matches!(p0_poll_once(waiting.as_mut()), std::task::Poll::Pending),
-        "{method} bypassed target reload barrier"
-    );
+    assert!(matches!(poll_once(waiting.as_mut()), std::task::Poll::Pending), "{method} bypassed target reload barrier");
     let mut agent_cancel = Box::pin(super::super::envelope::reload_settled(
         &conn,
         "agent.cancel",
@@ -1022,7 +1019,7 @@ async fn p0_cancel_waits_on_target_reload(method: &str, resource_field: &str, se
         tokio_util::sync::CancellationToken::new(),
     ));
     assert!(
-        matches!(p0_poll_once(agent_cancel.as_mut()), std::task::Poll::Ready(Ok(()))),
+        matches!(poll_once(agent_cancel.as_mut()), std::task::Poll::Ready(Ok(()))),
         "agent.cancel must remain exempt"
     );
     drop(hold);
@@ -1035,7 +1032,7 @@ async fn p0_cancel_waits_on_target_reload(method: &str, resource_field: &str, se
         tokio_util::sync::CancellationToken::new(),
     ));
     assert!(
-        matches!(p0_poll_once(unrelated.as_mut()), std::task::Poll::Ready(Ok(()))),
+        matches!(poll_once(unrelated.as_mut()), std::task::Poll::Ready(Ok(()))),
         "unrelated anchor reload blocked target"
     );
     drop(anchor_hold);
@@ -1051,19 +1048,19 @@ async fn p0_cancel_waits_on_target_reload(method: &str, resource_field: &str, se
 }
 
 #[tokio::test]
-async fn p0_subagent_cancel_waits_for_target_host_reload() {
+async fn subagent_cancel_waits_for_target_host_reload() {
     tokio::task::LocalSet::new()
-        .run_until(p0_cancel_waits_on_target_reload("subagent.cancel", "subagent_id", "subagent"))
+        .run_until(cancel_waits_on_target_reload("subagent.cancel", "subagent_id", "subagent"))
         .await;
 }
 
 #[tokio::test]
-async fn p0_cells_cancel_waits_for_target_host_reload() {
-    tokio::task::LocalSet::new().run_until(p0_cancel_waits_on_target_reload("cells.cancel", "cell_id", "cells")).await;
+async fn cells_cancel_waits_for_target_host_reload() {
+    tokio::task::LocalSet::new().run_until(cancel_waits_on_target_reload("cells.cancel", "cell_id", "cells")).await;
 }
 
 #[tokio::test]
-async fn tdd_peer_omitted_scope_after_default_session_close_refuses_instead_of_all() {
+async fn peer_omitted_scope_after_default_session_close_refuses_instead_of_all() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc_with(
@@ -1149,7 +1146,7 @@ async fn tdd_peer_omitted_scope_after_default_session_close_refuses_instead_of_a
 }
 
 #[tokio::test]
-async fn tdd_session_create_load_fork_use_host_manager_and_support_close_and_subscribe() {
+async fn session_create_load_fork_use_host_manager_and_support_close_and_subscribe() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
@@ -1239,7 +1236,7 @@ async fn tdd_session_create_load_fork_use_host_manager_and_support_close_and_sub
 }
 
 #[tokio::test]
-async fn tdd_events_subscribe_status_changed_isolated_by_session_id() {
+async fn events_subscribe_status_changed_isolated_by_session_id() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
@@ -1352,7 +1349,7 @@ async fn tdd_events_subscribe_status_changed_isolated_by_session_id() {
 }
 
 #[tokio::test]
-async fn tdd_abort_on_other_session_does_not_cancel_in_flight_approval_request() {
+async fn abort_on_other_session_does_not_cancel_in_flight_approval_request() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let dir2 = tempfile::tempdir().unwrap();
@@ -1431,7 +1428,7 @@ async fn tdd_abort_on_other_session_does_not_cancel_in_flight_approval_request()
 }
 
 #[tokio::test]
-async fn tdd_fork_with_persisted_image_hydrates_verified_attachment_and_preserves_unbound_refusal() {
+async fn fork_with_persisted_image_hydrates_verified_attachment_and_preserves_unbound_refusal() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
@@ -1507,7 +1504,7 @@ async fn tdd_fork_with_persisted_image_hydrates_verified_attachment_and_preserve
 }
 
 #[tokio::test]
-async fn tdd_options_set_propagates_to_subsequent_session_create_and_fork() {
+async fn options_set_propagates_to_subsequent_session_create_and_fork() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
@@ -1569,7 +1566,7 @@ async fn tdd_options_set_propagates_to_subsequent_session_create_and_fork() {
 }
 
 #[tokio::test]
-async fn tdd_abort_on_other_session_does_not_cancel_in_flight_mcp_elicitation() {
+async fn abort_on_other_session_does_not_cancel_in_flight_mcp_elicitation() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
@@ -1631,7 +1628,7 @@ async fn tdd_abort_on_other_session_does_not_cancel_in_flight_mcp_elicitation() 
 }
 
 #[tokio::test]
-async fn tdd_apply_initialize_on_session_on_revoke_is_session_isolated() {
+async fn apply_initialize_on_session_on_revoke_is_session_isolated() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir1, _g, rpc, mut cr1, mut cw1, task1, s1) = setup_manager_rpc().await;
@@ -1679,7 +1676,7 @@ async fn tdd_apply_initialize_on_session_on_revoke_is_session_isolated() {
 }
 
 #[tokio::test]
-async fn tdd_options_set_runtime_effort_remains_overridable_on_created_and_forked_sessions() {
+async fn options_set_runtime_effort_remains_overridable_on_created_and_forked_sessions() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
@@ -1746,7 +1743,7 @@ async fn tdd_options_set_runtime_effort_remains_overridable_on_created_and_forke
 }
 
 #[tokio::test]
-async fn tdd_options_set_model_with_load_init_does_not_override_loaded_session_model() {
+async fn options_set_model_with_load_init_does_not_override_loaded_session_model() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;
@@ -1831,7 +1828,7 @@ async fn tdd_options_set_model_with_load_init_does_not_override_loaded_session_m
 }
 
 #[tokio::test]
-async fn tdd_peer_session_create_and_load_enforce_project_boundary() {
+async fn peer_session_create_and_load_enforce_project_boundary() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc_with(
@@ -1914,7 +1911,7 @@ async fn tdd_peer_session_create_and_load_enforce_project_boundary() {
 }
 
 #[tokio::test]
-async fn tdd_session_snapshot_carries_model_effort_and_fork_rejects_switch() {
+async fn session_snapshot_carries_model_effort_and_fork_rejects_switch() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
@@ -2019,7 +2016,7 @@ async fn tdd_session_snapshot_carries_model_effort_and_fork_rejects_switch() {
 }
 
 #[tokio::test]
-async fn tdd_terminal_routes_to_target_session_isolates_handles_and_cleans_up_on_close() {
+async fn terminal_routes_to_target_session_isolates_handles_and_cleans_up_on_close() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
@@ -2356,7 +2353,7 @@ async fn scope_host_snapshot_rechecks_epoch_across_await() {
 }
 
 #[tokio::test]
-async fn tdd_generic_contract_registration_scope_all_rollback_release_and_cancel() {
+async fn generic_contract_registration_scope_all_rollback_release_and_cancel() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _home_guard, _dir1, _guard, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
@@ -3166,7 +3163,7 @@ async fn multi_session_side_isolation_turn_cancel_idempotency_continue_and_missi
 }
 
 #[tokio::test]
-async fn tdd_peer_session_single_host_five_restrictions() {
+async fn peer_session_single_host_five_restrictions() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;
@@ -3392,7 +3389,7 @@ async fn tdd_peer_session_single_host_five_restrictions() {
 }
 
 #[tokio::test]
-async fn tdd_peer_session_multi_host_target_restrictions() {
+async fn peer_session_multi_host_target_restrictions() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc_with(
@@ -3490,7 +3487,7 @@ async fn tdd_peer_session_multi_host_target_restrictions() {
 }
 
 #[tokio::test]
-async fn tdd_remote_owner_runtime_remote_admin_toggle_updates_permitted_for_caller() {
+async fn remote_owner_runtime_remote_admin_toggle_updates_permitted_for_caller() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;

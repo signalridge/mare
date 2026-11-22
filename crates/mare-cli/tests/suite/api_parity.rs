@@ -249,7 +249,7 @@ const PROTOCOL_LAYER: &[&str] = &[
     "state.compare_exchange",
     "workspace.get",
     "workspace.set_trust",
-    // Connection-scoped UI lease/takeover primitives (SPEC §6.9 / C9-4..5).
+    // Connection-scoped UI lease/takeover primitives (SPEC §6.9).
     "ui.attach",
     "ui.detach",
 ];
@@ -282,7 +282,7 @@ fn rpc_has_no_domain_methods_outside_contracts() {
         let _ = contract;
     }
 
-    // P4c guards (api-unification §2.1 & §2.8): the generic callback and update are present.
+    // guards: the generic callback and update are present.
     let callbacks: BTreeSet<&str> = schema["callbacks"].as_object().unwrap().keys().map(String::as_str).collect();
     assert!(callbacks.contains("callback.call"), "callback.call must be in schema callbacks: {callbacks:?}");
     let client_notes: BTreeSet<&str> =
@@ -529,7 +529,7 @@ async fn a_full_contract_refuses_a_class_method_it_does_not_declare() {
         let prototype = taken(&host).join("\n");
         assert!(prototype.matches("method `reset` is not in its contract").count() >= 2, "{prototype}");
         // a full contract with no methods is still a full contract: nothing else is accepted,
-        // and the proxy refuses every key (API2c: it was treated as no contract at all)
+        // and the proxy refuses every key (it was treated as no contract at all)
         let empty: String = eval(
             &host,
             r#"pcall(PROVIDE, "empty-svc", { reset = function() end }, { contract = { methods = {} } })
@@ -986,7 +986,7 @@ fn generated_luals_are_current() {
             assert!(expected.contains(&path), "{} has no contract behind it", path.display());
         }
     }
-    // C6: generated event declarations (`types/mare/events.gen.lua`) stay byte-for-byte current.
+    // generated event declarations (`types/mare/events.gen.lua`) stay byte-for-byte current.
     let events_path = preset().join("types/mare/events.gen.lua");
     let events_text = mare_kernel::contracts::luals_events(&contracts());
     if std::env::var_os("UPDATE_GENERATED").is_some() {
@@ -1463,9 +1463,9 @@ fn spill_contract_is_full_and_derived() {
     assert!(!proto_methods.keys().any(|k| k.starts_with("output.")), "output.* must leave mare-protocol schema");
 }
 
-/// B13a (`web` non-callback methods): `web` has a full contract in `contracts/web.lua` with
+/// `web` has a full contract in `contracts/web.lua` with
 /// `web.{list_providers,search,fetch}` derived from it, `web.{providers,selection}` removed from
-/// both contracts and `mare-protocol`, and `register_{search,fetch}` kept Lua-only until B13b.
+/// both contracts and `mare-protocol`, and `register_{search,fetch}` kept Lua-only.
 #[test]
 fn web_contract_is_full_and_derived() {
     let all = contracts();
@@ -1938,7 +1938,7 @@ fn contract_vocabulary_and_shape_invariants() {
 }
 
 #[test]
-fn a1_access_unification_invariants() {
+fn access_unification_invariants() {
     use mare_kernel::contracts::Access;
     let all = contracts();
 

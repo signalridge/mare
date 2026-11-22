@@ -1,5 +1,5 @@
-# M8 concurrency & duration ratchet baseline (SPEC §3.6 seventh part, §3.7 M8).
-# Enforced by `scripts/check_m8_concurrency.py` in `scripts/accept.sh`.
+# Concurrency and duration ratchet baseline (SPEC §3.6 seventh part).
+# Enforced by `scripts/check_concurrency_ratchet.py` in `scripts/accept.sh`.
 # Categories track production `crates/*/src/**/*.rs` (excluding `#[cfg(test)]`
 # blocks, test files, comments, and `const` Duration definitions):
 #   [spawn]             - tokio::spawn / tokio::task::spawn* / std::thread::spawn

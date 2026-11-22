@@ -542,7 +542,7 @@ async fn lua_session_transition_does_not_self_cancel_on_session_changed() {
 }
 
 #[test]
-fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
+fn rpc_session_management_contract_and_no_implicit_switch() {
     use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     let work = home.path().join("work");
@@ -780,7 +780,7 @@ async fn tui_slash_archive_and_delete_explicitly_switch_without_implicit_service
 }
 
 #[test]
-fn b18d_session_lifecycle_create_get_load_fork_close_rewind_contract() {
+fn session_lifecycle_create_get_load_fork_close_rewind_contract() {
     use std::{io::BufReader, process::Stdio};
     let home = tempfile::tempdir().unwrap();
     let work = home.path().join("work");

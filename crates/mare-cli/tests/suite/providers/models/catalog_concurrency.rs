@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Self-authored (G29b audit #13): updating capabilities of an already-listed or static model
+/// Self-authored: updating capabilities of an already-listed or static model
 /// via `refresh_catalog` must emit `llm/providers-changed` even when model count does not change.
 #[tokio::test]
 async fn refresh_catalog_emits_providers_changed_on_capability_change() {
@@ -105,7 +105,7 @@ return m.max_output or 0
     })
     .await
 }
-/// Self-authored (G29b terra #1): a refresh that already passed the last `refresh_gen`/`scope` check
+/// Self-authored: a refresh that already passed the last `refresh_gen`/`scope` check
 /// before `write_catalog` must not overwrite a newer account's in-memory or on-disk catalog after
 /// yielding inside `mare.fs.read`/`write`.
 #[tokio::test]
@@ -210,7 +210,7 @@ return (mb ~= nil and mb.listed == true), (ma ~= nil and ma.listed == true)
     })
     .await
 }
-/// Self-authored (G29b terra #3): `mare.model` overrides may contain Lua mapping functions in
+/// Self-authored: `mare.model` overrides may contain Lua mapping functions in
 /// `params`; catalog refresh comparison must not fail with `encode_strict` function errors.
 #[tokio::test]
 async fn refresh_catalog_handles_builtin_model_with_function_param_override() {
@@ -277,7 +277,7 @@ return type(r1.openai) == "number", type(r2.openai) == "number", tostring(m.defa
     })
     .await
 }
-/// Self-authored (G29b audit #7): closing/aborting a refresh coroutine while it holds the
+/// Self-authored: closing/aborting a refresh coroutine while it holds the
 /// per-provider catalog lock during yieldable file I/O must release the lock via `<close>`
 /// so a subsequent refresh completes without hanging.
 #[tokio::test]
@@ -338,7 +338,7 @@ return ok == true, (m ~= nil and m.listed == true)
 }
 /// Ref: dsh `packages/llm/llm-deepseek/tests/listing-cache.spec.ts:133` (rescopes on another
 /// credential and discards the previous credential's result).
-/// Self-authored (G29b terra #1): if `catalog_scope` yields during the final generation check
+/// Self-authored: if `catalog_scope` yields during the final generation check
 /// (in both `refresh_models` and `invalidate`) after reading the old credential, a concurrent
 /// login/refresh must not allow the stale coroutine to re-publish old models.
 #[tokio::test]
@@ -454,7 +454,7 @@ return (a_after_refresh == nil or a_after_refresh.listed ~= true),
     .await
 }
 /// Ref: dsh/Codex/Kimi Code 三家均无同类测试.
-/// Self-authored (G29b terra #2): aborting a refresh coroutine while a background disk write is
+/// Self-authored: aborting a refresh coroutine while a background disk write is
 /// already in flight must not release the catalog lock before the in-flight write finishes, so a
 /// subsequent refresh cannot be overwritten on disk by the late write.
 #[tokio::test]

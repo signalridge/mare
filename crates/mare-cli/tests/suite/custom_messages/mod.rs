@@ -1,4 +1,4 @@
-//! C10 tests: custom message types (`validate` + `render`), delivery modes, display-only
+//! tests: custom message types (`validate` + `render`), delivery modes, display-only
 //! (`session:record` / `entry_renderer`) vs entering model context (`message:append`),
 //! Markdown transforms across surfaces, and RPC schema/events parity.
 

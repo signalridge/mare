@@ -1,4 +1,4 @@
-//! P3 restart durability: queued edits with attachments during failed switch prep survive process restart.
+//! restart durability: queued edits with attachments during failed switch prep survive process restart.
 
 use super::*;
 use std::process::Stdio;

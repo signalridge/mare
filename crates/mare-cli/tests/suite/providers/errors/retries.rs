@@ -382,7 +382,7 @@ data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"model_no
     .await
 }
 
-/// M10-S4 / V6: table-driven error classification across every built-in provider, `errors.map` /
+/// table-driven error classification across every built-in provider, `errors.map` /
 /// `errors.codes` overrides, generic fallback, and removal of `provider-openai` `M.classify` and
 /// hardcoded vendor rules from `llm/errors.lua`.
 /// Reference: pi `packages/ai/test/error-body.test.ts:23-99`; Codex `core/src/client_tests.rs:1872`.

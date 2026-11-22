@@ -532,7 +532,7 @@ async fn live_and_replayed_assistant_answers_display_sources_without_custom_rend
     .await
 }
 
-/// M9-U2 (fable-v2 §1.7): color depth and icon set share one resolution path between Rust and Lua
+/// color depth and icon set share one resolution path between Rust and Lua
 /// (`option > env > probe > default`), and `terminal.{color,probe.{enabled,background}}` are valid options.
 #[tokio::test]
 async fn color_depth_and_icons_follow_single_resolution_path_between_rust_and_lua() {
@@ -590,7 +590,7 @@ async fn color_depth_and_icons_follow_single_resolution_path_between_rust_and_lu
     .await
 }
 
-/// V5 (fable-v2 §2): degraded ASCII mode keeps ASCII glyphs in UI icons and notices without emoji/nerd chrome.
+/// degraded ASCII mode keeps ASCII glyphs in UI icons and notices without emoji/nerd chrome.
 #[tokio::test]
 async fn degraded_ascii_mode_uses_ascii_icons_without_emoji_or_nerd_chrome() {
     local(async {
@@ -613,7 +613,7 @@ async fn degraded_ascii_mode_uses_ascii_icons_without_emoji_or_nerd_chrome() {
     .await
 }
 
-/// V5 (fable-v2 §2): narrow terminal width keeps the editor prompt/cursor and `keep` status segment usable.
+/// narrow terminal width keeps the editor prompt/cursor and `keep` status segment usable.
 #[tokio::test]
 async fn degraded_narrow_width_preserves_editor_and_keep_status() {
     local(async {
@@ -634,9 +634,9 @@ async fn degraded_narrow_width_preserves_editor_and_keep_status() {
     .await
 }
 
-/// M9-U9: default working line renders through Lua (`combined`, `swell`), `stopping` routes
+/// default working line renders through Lua (`combined`, `swell`), `stopping` routes
 /// through `mare.ui.Working:render(info)`, unknown preset/glyph emits `did you mean` warnings,
-/// and `nil`/error falls back through U3 generic fallback with a single warning notice.
+/// and `nil`/error falls back through the generic fallback with a single warning notice.
 #[tokio::test]
 async fn working_line_defaults_to_combined_swell_stopping_via_lua_and_fallback() {
     local(async {
@@ -707,7 +707,7 @@ async fn working_line_defaults_to_combined_swell_stopping_via_lua_and_fallback()
             t.vt.shutdown().await;
         }
 
-        // 2b. Throwing in Working:render triggers U3 generic text fallback and logs at most one notice.
+        // 2b. Throwing in Working:render triggers generic text fallback and logs at most one notice.
         {
             let mut t_fb = Term::with(json!([{ "text": slow, "delay_ms": 30 }]), json!({}), 80, 16).await;
             let _: () = eval(&t_fb.vt.host, r#"mare.ui.Working.render = function() error("boom-working") end"#).await;

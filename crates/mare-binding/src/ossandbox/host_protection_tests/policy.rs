@@ -263,7 +263,7 @@ fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
     let out_req_bwrap = Command::new(&exe)
         .args([
             "--exact",
-            "ossandbox::s8_tests::bwrap_refuses_relative_symlink_dotdot_mare_home_before_token",
+            "ossandbox::host_protection_tests::bwrap_refuses_relative_symlink_dotdot_mare_home_before_token",
             "--nocapture",
         ])
         .env("MARE_SANDBOX_BACKEND", "none")
@@ -284,7 +284,7 @@ fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
     let out_skip_bwrap = Command::new(&exe)
         .args([
             "--exact",
-            "ossandbox::s8_tests::bwrap_refuses_relative_symlink_dotdot_mare_home_before_token",
+            "ossandbox::host_protection_tests::bwrap_refuses_relative_symlink_dotdot_mare_home_before_token",
             "--nocapture",
         ])
         .env("MARE_SANDBOX_BACKEND", "none")
@@ -313,7 +313,7 @@ fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
         let out_req_unshare = Command::new(&exe)
             .args([
                 "--exact",
-                "ossandbox::s8_tests::bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias",
+                "ossandbox::host_protection_tests::bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias",
                 "--nocapture",
             ])
             .env("PATH", fake_bin.path())
@@ -334,7 +334,7 @@ fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
         let out_skip_unshare = Command::new(&exe)
             .args([
                 "--exact",
-                "ossandbox::s8_tests::bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias",
+                "ossandbox::host_protection_tests::bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias",
                 "--nocapture",
             ])
             .env("PATH", fake_bin.path())
@@ -359,7 +359,7 @@ fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
     let out_child_no_bwrap = Command::new(&exe)
         .args([
             "--exact",
-            "ossandbox::s8_tests::bwrap_masks_host_token_dir_even_when_token_created_after_start",
+            "ossandbox::host_protection_tests::bwrap_masks_host_token_dir_even_when_token_created_after_start",
             "--nocapture",
         ])
         .env("MARE_TEST_BWRAP_CREATED_AFTER_START", child_ws.path())

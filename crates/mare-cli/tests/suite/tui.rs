@@ -417,7 +417,15 @@ fn mask_configured_tmp(line: &str) -> String {
     roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
 
     for root in roots {
-        let Some(start) = line.find(&root) else { continue };
+        // A box title can truncate the path before it reaches the end of the temp root.
+        // Match that visible prefix only when it ends in the truncation marker.
+        let truncated_start = || {
+            line.match_indices(root.chars().next()?).find_map(|(start, _)| {
+                let prefix = line[start..].split_once('…')?.0;
+                (prefix.len() > 1 && root.starts_with(prefix)).then_some(start)
+            })
+        };
+        let Some(start) = line.find(&root).or_else(truncated_start) else { continue };
         let tail = &line[start..];
         let end = tail.find([' ', '│', '─']).unwrap_or(tail.len());
         let mut masked = String::with_capacity(line.len());

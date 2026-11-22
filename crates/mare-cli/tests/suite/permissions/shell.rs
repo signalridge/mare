@@ -449,7 +449,7 @@ async fn a_shell_tool_declaring_one_escalation_parameter_gets_the_other() {
     .await
 }
 
-/// M6-4 (S-E): dangerous commands, rules, and "always allow" prefixes read command-tool
+/// dangerous commands, rules, and "always allow" prefixes read command-tool
 /// declarations (`command_tool`, `command = { shell, arg } | { argv, defaults }`) across real
 /// `bash`, `powershell`, template `T:command`, and unanalyzable command tools without name tables.
 #[tokio::test]

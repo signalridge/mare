@@ -208,7 +208,7 @@ async fn watchdog_inner() {
     assert_eq!(ok, 500500);
 }
 
-/// The former local channel is one channel now (ck2-interface §14.12 ②): a process-only event
+/// The former local channel is one channel now: a process-only event
 /// (extension/shared) reaches every listener once, whichever legacy name registered it, and no tap —
 /// not even one that wants every event — whatever is emitted (a function-valued table included).
 #[tokio::test]

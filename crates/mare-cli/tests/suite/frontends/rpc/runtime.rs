@@ -789,7 +789,7 @@ fn rpc_primary_approval_issues_human_credential_for_protected_arguments() {
     rpc.wait_exit();
 }
 
-/// M1: `/context` under `mare --rpc` without UI capability must not `print()` plain text to
+/// `/context` under `mare --rpc` without UI capability must not `print()` plain text to
 /// stdout (which corrupts the JSON-RPC stream); it must return only the structured breakdown.
 #[test]
 fn rpc_command_run_context_without_ui_does_not_pollute_stdout() {

@@ -219,7 +219,7 @@ impl Denial {
 mod tests;
 
 #[cfg(all(test, unix))]
-mod s8_tests;
+mod host_protection_tests;
 // Linux: the bwrap skip it drives exists only there
 #[cfg(all(test, target_os = "linux"))]
 mod skip_report_tests;

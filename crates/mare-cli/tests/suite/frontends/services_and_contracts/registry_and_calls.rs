@@ -609,7 +609,7 @@ fn contract_methods_session_addressing_and_indirect_peer_authorization() {
 
 /// Direct contract RPC on a mare.Service's typed JSON method: the bridge calls the method with its
 /// arguments after self (no caller argument), on the service as the connection reads it, so
-/// `self.ctx` is the connection's fiber, not the provider (CK-3).
+/// `self.ctx` is the connection's fiber, not the provider.
 #[test]
 fn services_call_reaches_a_mare_service_method_as_the_connection() {
     let root = tempfile::tempdir().unwrap();

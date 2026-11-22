@@ -1,5 +1,5 @@
 //! A peer's input keeps its peer classification when a trusted plugin registers the value
-//! "peer" for projection (b44-2340 A1-rebased #1; Fable batch 8 §1.2): the host attaches its
+//! "peer" for projection (Fable batch 8 §1.2): the host attaches its
 //! control fields after projecting the content, so file-ref still sees a peer and gives the
 //! peer's `@path` only a mention.
 //!

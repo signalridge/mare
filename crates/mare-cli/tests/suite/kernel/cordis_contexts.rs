@@ -1,6 +1,6 @@
-//! Batch-10 CK-0 T7: user callbacks handed to cordis run in the execution context of whoever
+//! user callbacks handed to cordis run in the execution context of whoever
 //! registered them, never in that of whoever triggered them, and a natively blocking cleanup does
-//! not hold up other fibers (decisions/batch-10 §2.7.1, the C2 / C6 acceptance).
+//! not hold up other fibers (decisions/batch-10 §2.7.1).
 //!
 //! Three execution contexts are mixed: the host (no context), a tool call confined to a read-only
 //! sandbox, and a peer request, also read-only (a temporary directory is writable under a
@@ -223,7 +223,7 @@ async fn cordis_contexts_peer_trigger_neither_restricts_nor_inherits_the_registr
     .await
 }
 
-/// A production host never registers the test module `mare_kernel.test` (audit B2): only test
+/// A production host never registers the test module `mare_kernel.test`: only test
 /// hosts (`mare test`, the kernel tests' `expose`) hand a test the booted host. The tree's own
 /// libraries stay requirable (`require("cordis")`).
 #[tokio::test]

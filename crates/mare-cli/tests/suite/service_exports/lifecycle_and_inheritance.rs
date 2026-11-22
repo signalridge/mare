@@ -322,7 +322,7 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
 
 /// llm.providers is a peer-readable operation: it gives each provider as data, never the
 /// provider's own functions (stream, login, credentials), which work done for a peer must not
-/// reach (API2c 2).
+/// reach.
 #[tokio::test]
 async fn llm_providers_are_data_without_the_providers_functions() {
     local(async {
@@ -352,7 +352,7 @@ async fn llm_providers_are_data_without_the_providers_functions() {
 
 /// A call bound to the session holds it across a session provider's replacement: a reload gives
 /// a new provider instance, and that instance must not switch sessions while the hold lasts
-/// (API2c 5; terra api2 r4 #6: holds were the old instance's private state).
+/// (holds were the old instance's private state).
 #[tokio::test]
 async fn a_session_hold_outlives_the_session_providers_replacement() {
     local(async {
@@ -379,8 +379,8 @@ async fn a_session_hold_outlives_the_session_providers_replacement() {
 }
 
 /// Releasing an owner's registrations can be cancelled midway (a shutdown deadline): every
-/// handle stays queued until released, so a later retry still releases it (API2c 6; terra api2
-/// r4 #8: handles taken out of the queue were dropped with the cancelled future).
+/// handle stays queued until released, so a later retry still releases it (
+/// handles taken out of the queue were dropped with the cancelled future).
 #[tokio::test]
 async fn a_cancelled_release_keeps_its_handles_for_the_retry() {
     local(async {
@@ -463,7 +463,7 @@ async fn a_cancelled_registration_export_releases_its_disposer_at_once() {
 }
 
 /// A contract declaring deleted `authorizes` or declaring `access` on a Lua-only method is
-/// refused at parse/admission time (A1 access unification: non-remote methods have no access
+/// refused at parse/admission time (access unification: non-remote methods have no access
 /// tier, and `authorizes` is removed).
 #[tokio::test]
 async fn contract_rejects_authorizes_and_non_remote_access() {
@@ -589,7 +589,7 @@ async fn inherited_class_methods_are_exposed_the_same_to_lua_and_json() {
 
 /// Whether a provider has an optional method is read once, at registration, and both Lua and
 /// JSON callers go by that: a method added to the implementation afterwards is absent for both,
-/// one present at registration is there for both (API2c 7; terra api2 r4).
+/// one present at registration is there for both.
 #[tokio::test]
 async fn optional_methods_exist_for_lua_and_json_alike() {
     local(async {
@@ -631,7 +631,7 @@ async fn optional_methods_exist_for_lua_and_json_alike() {
 }
 
 /// A registration's reference belongs to it: once withdrawn it stays refused, even when the same
-/// implementation is provided again (terra api2 r4 #4).
+/// implementation is provided again.
 #[tokio::test]
 async fn a_withdrawn_registrations_reference_stays_refused_when_the_impl_is_provided_again() {
     local(async {
@@ -661,7 +661,7 @@ async fn a_withdrawn_registrations_reference_stays_refused_when_the_impl_is_prov
 
 /// A plugin written against the public contracts checks a service's methods the way they were
 /// always documented: `type(ctx.agent.activity) == "function"` (mare-plugins session-search). A
-/// built-in published as a mare.Service (CK-3) keeps that, read through a native ctx (cordis-lua D2: a traced method that is a Lua function reads as one),
+/// built-in published as a mare.Service keeps that, read through a native ctx (cordis-lua D2: a traced method that is a Lua function reads as one),
 /// and calling the methods works.
 #[tokio::test]
 async fn a_plugin_checking_public_service_methods_sees_functions() {

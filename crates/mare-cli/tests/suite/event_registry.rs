@@ -1,4 +1,4 @@
-//! M4 event-registry sync checks (SPEC.md:872, 5.8.3):
+//! Event-registry sync checks (SPEC.md:872, 5.8.3):
 //! - Every literal kernel/bus emit site in Lua (`crates/mare-plugin/preset/**`) and Rust
 //!   (`crates/*/src/**`) must be declared in `protocol_events!` (or listed in the shrinking
 //!   in-process `INTERNAL_EMITTED_EVENTS` inventory until ServiceContract `events` lands).
@@ -235,7 +235,7 @@ fn scan_rust_emit_sites(root: &Path, out: &mut ScanResult) {
     }
 }
 
-/// Non-public internal events currently emitted in-process before M4 moves them to
+/// Non-public internal events currently emitted in-process before they move to
 /// `ServiceContract.events`. New emit sites must NOT be added casually; register public events in
 /// `crates/mare-protocol/src/event_registry.rs` (`protocol_events!`).
 const INTERNAL_EMITTED_EVENTS: &[&str] = &[
@@ -428,10 +428,10 @@ fn event_registry_docs_cover_every_declared_event() {
     }
 }
 
-/// C1 (A7-2a): `contracts.<root>.events` enforces metadata, naming, schema, `lossy`/`retain`,
+/// `contracts.<root>.events` enforces metadata, naming, schema, `lossy`/`retain`,
 /// `scope = "turn"`, `components` (no `$ref`), and example checks, rejecting every invalid variant.
 #[test]
-fn contract_events_c1_validation_rejects_invalid_declarations() {
+fn contract_events_validation_rejects_invalid_declarations() {
     let lua = mlua::Lua::new();
 
     // Valid event-only root + service root using expanded `components` and every retain/mode shape.
@@ -576,9 +576,9 @@ fn contract_events_c1_validation_rejects_invalid_declarations() {
     }
 }
 
-/// C2 (A7-2a): Conflict, reserved root, `owner`, and third-party unload/reload cleanup checks.
+/// Conflict, reserved root, `owner`, and third-party unload/reload cleanup checks.
 #[test]
-fn contract_events_c2_conflicts_reserved_roots_and_plugin_lifecycle() {
+fn contract_events_conflicts_reserved_roots_and_plugin_lifecycle() {
     let lua = mlua::Lua::new();
 
     // Missing owner on event-only root and protocol-reserved roots must fail.
@@ -667,7 +667,7 @@ fn contract_events_c2_conflicts_reserved_roots_and_plugin_lifecycle() {
     assert!(!kernel.list_events().iter().any(|e| e.name == "tpsvc/pulsed"));
 }
 
-/// C6 + `components` injection + live `events.list` RPC merge (A7-2a).
+/// `components` injection + live `events.list` RPC merge.
 #[test]
 fn contract_events_luals_components_and_live_events_list() {
     // 1. Protocol `components` have no `$ref`/`$schema` and are injected as `(S, C)` into built-in contracts.
@@ -690,7 +690,7 @@ fn contract_events_luals_components_and_live_events_list() {
     let comp_parsed = mare_kernel::contracts::parse_contracts(&lua, comp_contract).unwrap();
     assert!(comp_parsed["comp"].events["attached"].data["properties"]["file"]["properties"]["path"].is_object());
 
-    // 2. `luals_events` reflects changes immediately (C6 counter-test) and generates `mare.EventEnvelope` + overloads.
+    // 2. `luals_events` reflects changes immediately (counter-test) and generates `mare.EventEnvelope` + overloads.
     let render = |extra_field: &str| {
         let lua = mlua::Lua::new();
         let val: mlua::Value = lua
@@ -768,10 +768,10 @@ fn contract_events_luals_components_and_live_events_list() {
     client.shutdown_and_wait();
 }
 
-/// C3: runtime dispatch gate rejects undeclared events under a registered root, verb/mode
+/// runtime dispatch gate rejects undeclared events under a registered root, verb/mode
 /// mismatches, and Lua dispatches from non-owner plugins.
 #[tokio::test]
-async fn contract_events_c3_runtime_dispatch_gate() {
+async fn contract_events_runtime_dispatch_gate() {
     crate::common::local(async {
         let env = crate::common::TestEnv::new().await;
         std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
@@ -824,11 +824,11 @@ async fn contract_events_c3_runtime_dispatch_gate() {
     .await;
 }
 
-/// C8 (M4-R6): exhaustive match over every `ProtocolEvent` variant (no `_` wildcard)
+/// exhaustive match over every `ProtocolEvent` variant (no `_` wildcard)
 /// paired with a live headless `--json --stream-deltas` faux run asserting every protocol event decodes
 /// and validates against `schema.json`.
 #[test]
-fn c8_exhaustive_protocol_event_match_and_faux_roundtrip() {
+fn exhaustive_protocol_event_match_and_faux_roundtrip() {
     fn tag_of(ev: &mare_protocol::events::ProtocolEvent) -> &'static str {
         use mare_protocol::events::ProtocolEvent::*;
         match ev {

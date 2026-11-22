@@ -1,5 +1,5 @@
-//! Signatures and sealed reasoning go from the stream into the next request (provider corpus
-//! P0 #5): the request carrying a tool result replays, verbatim and before the call they belong
+//! Signatures and sealed reasoning go from the stream into the next request:
+//! the request carrying a tool result replays, verbatim and before the call they belong
 //! to, what the model sealed while making that call — Anthropic's thinking signature (assembled
 //! from `signature_delta` pieces) and `redacted_thinking` data, Google's `thoughtSignature` on
 //! the `functionCall`, a Responses reasoning item's `encrypted_content`. The existing checks

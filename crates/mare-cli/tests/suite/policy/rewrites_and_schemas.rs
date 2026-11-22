@@ -119,7 +119,7 @@ async fn a_preset_switch_while_an_approval_is_pending_voids_it() {
     .await
 }
 
-// The approver receives its own copy of the frozen call (A1): mutating it cannot change
+// The approver receives its own copy of the frozen call: mutating it cannot change
 // what runs, so there is nothing to void and no second rewrite.
 #[tokio::test]
 async fn an_approver_mutating_its_view_of_the_call_cannot_change_what_runs() {

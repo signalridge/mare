@@ -199,7 +199,7 @@ async fn deny_reasons_and_forbidden_outer_segment_hold_with_mid_word_hash() {
 }
 
 /// A program named by a path never borrows an allow rule written for a command name
-/// (permissions corpus P0 #3; Codex execpolicy/src/policy.rs:462 match_host_executable_rules,
+/// (permissions corpus; Codex execpolicy/src/policy.rs:462 match_host_executable_rules,
 /// execpolicy/tests/basic.rs:958, core/src/exec_policy_tests.rs:1102): the model can write an
 /// executable `./git` in the workspace, and `{argv = {"git","status"}, allow, scope = "all"}`
 /// must not run it outside the sandbox. Bare `git status` still matches; forbidden rules keep

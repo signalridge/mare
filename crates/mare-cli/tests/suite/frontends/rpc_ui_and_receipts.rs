@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
+fn rpc_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
@@ -315,7 +315,7 @@ fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
 /// Ported from dsh `packages/sdk/client/tests/user-questions.spec.ts:34,40` and
 /// Kimi Code `packages/node-sdk/test/session-question-handler.test.ts:33`.
 #[test]
-fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
+fn rpc_ui_select_close_cancel_and_missing_capability_fail_closed() {
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
@@ -447,10 +447,10 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
     c.shutdown_and_wait();
 }
 
-/// SPEC §5.8.1 & §6.9 (C9-1): `sel:close()` and Lua cancel tokens emit `ui.select.close` /
+/// SPEC §5.8.1 & §6.9: `sel:close()` and Lua cancel tokens emit `ui.select.close` /
 /// `$/cancelRequest` and resolve `ui.select` to `(nil, "cancelled")` without waiting for a reply.
 #[test]
-fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
+fn rpc_ui_select_close_and_cancel_token_send_cancel_request() {
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
@@ -616,12 +616,12 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
     c.shutdown_and_wait();
 }
 
-/// SPEC §5.8.1 & §6.9 (C9-1); adapted from dsh `user-questions.spec.ts:34`, Kimi Code
+/// SPEC §5.8.1 & §6.9; adapted from dsh `user-questions.spec.ts:34`, Kimi Code
 /// `session-question-handler.test.ts:33`, and Codex `request_user_input.rs:49`: missing
 /// `capabilities.ui`, mid-call capability withdrawal, and headless mode with no UI responder all
 /// return `(nil, "unavailable")` without hanging.
 #[test]
-fn rpc_c9_ui_unavailable_without_capability_when_withdrawn_and_headless() {
+fn rpc_ui_unavailable_without_capability_when_withdrawn_and_headless() {
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
@@ -778,11 +778,11 @@ end }}"#
     assert_eq!(std::fs::read_to_string(&headless_marker).unwrap(), "ok");
 }
 
-/// SPEC §5.8.1 & §6.9 (C9-1); adapted from dsh `packages/sdk/server/tests/user-questions.spec.ts:119-124`
+/// SPEC §5.8.1 & §6.9; adapted from dsh `packages/sdk/server/tests/user-questions.spec.ts:119-124`
 /// and Kimi Code `packages/node-sdk/test/session-question-handler.test.ts:48`: mid-call host EOF/disconnect
 /// and host JSON-RPC errors resolve pending UI calls to `(nil, "unavailable")`.
 #[test]
-fn rpc_c9_ui_mid_call_disconnect_and_rpc_error_return_unavailable() {
+fn rpc_ui_mid_call_disconnect_and_rpc_error_return_unavailable() {
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
@@ -854,11 +854,11 @@ end }}"#
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "nil:unavailable:unavailable");
 }
 
-/// SPEC §6.9 & §5.8.3 (C9-2): `interaction/requested` and `interaction/resolved` emit in 1:1
+/// SPEC §6.9 & §5.8.3: `interaction/requested` and `interaction/resolved` emit in 1:1
 /// pairs across answered (including nested confirm->select), cancelled, and unavailable outcomes;
 /// observers (peer subscribers and Lua listeners) see the events without being able to reply.
 #[test]
-fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
+fn rpc_interaction_events_paired_and_observer_cannot_reply() {
     let home = tempfile::tempdir().unwrap();
     let config_dir = home.path().join("config");
     let plugins = config_dir.join("plugins");
@@ -1043,11 +1043,11 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
     c.shutdown_and_wait();
 }
 
-/// SPEC §6.9 & fable-v2 §1.8 (C9-2): `ui.print` emits lossy/ignorable `ui/print` without
+/// SPEC §6.9 & fable-v2 §1.8: `ui.print` emits lossy/ignorable `ui/print` without
 /// touching session entries; `ui.card` emits `ui/card` with `persistent` flag, persisting only
 /// persistent cards; `events.list` exposes `interaction/*`, `ui/print`, and `ui/card`.
 #[test]
-fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
+fn rpc_ui_print_and_card_events_and_session_boundaries() {
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
@@ -1134,11 +1134,11 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
     c.shutdown_and_wait();
 }
 
-/// SPEC §6.9 & §5.8.3 (C9-2): interrupted/dropped waits still pair `interaction/requested` and
+/// SPEC §6.9 & §5.8.3: interrupted/dropped waits still pair `interaction/requested` and
 /// `interaction/resolved`, `resolved.session_id` matches `requested.session_id` even after a
 /// mid-wait session switch, and `ui/print` is projected at the event log boundary.
 #[tokio::test]
-async fn c9_interaction_interrupt_session_switch_and_tui_print_projection() {
+async fn interaction_interrupt_session_switch_and_tui_print_projection() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().user_plugins().no_session().build().await;
@@ -1223,20 +1223,20 @@ async fn c9_interaction_interrupt_session_switch_and_tui_print_projection() {
     .await
 }
 
-/// SPEC §6.6 & M9-U12: remote RPC responders cancelling with `reason = "interrupted"` must
+/// SPEC §6.6: remote RPC responders cancelling with `reason = "interrupted"` must
 /// propagate `"interrupted"` to `ui.select`, `ui.input`, `ui.editor`, `ui.confirm`, and
 /// `ui.questions` callers while pairing closed-enum `interaction/requested|resolved` events.
 #[test]
-fn rpc_c9_ui_remote_interrupted_reason_propagates() {
-    rpc_c9_ui_remote_reason_propagates("interrupted");
+fn rpc_ui_remote_interrupted_reason_propagates() {
+    rpc_ui_remote_reason_propagates("interrupted");
 }
 
 #[test]
-fn rpc_c9_ui_remote_cancelled_reason_and_local_cancel_propagate() {
-    rpc_c9_ui_remote_reason_propagates("cancelled");
+fn rpc_ui_remote_cancelled_reason_and_local_cancel_propagate() {
+    rpc_ui_remote_reason_propagates("cancelled");
 }
 
-fn rpc_c9_ui_remote_reason_propagates(reason: &str) {
+fn rpc_ui_remote_reason_propagates(reason: &str) {
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();

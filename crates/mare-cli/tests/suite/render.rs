@@ -576,11 +576,11 @@ async fn a_reload_drops_a_deleted_theme_file_and_its_choice() {
     .await;
 }
 
-/// V5 theme hierarchy & validation: `defaults < theme palette < cfg.colors < plugin layers < user
+/// theme hierarchy & validation: `defaults < theme palette < cfg.colors < plugin layers < user
 /// theme.colors / theme.styles.<name>.<field>` field-by-field merge, diagnostics for unknown
 /// names/fields/colors and `Mare*` namespace protection, live redraw + `terminal.ambiwidth`.
 #[tokio::test]
-async fn v5_theme_merge_order_diagnostics_namespace_and_live_ambiwidth() {
+async fn theme_merge_order_diagnostics_namespace_and_live_ambiwidth() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.config_dir()).unwrap();

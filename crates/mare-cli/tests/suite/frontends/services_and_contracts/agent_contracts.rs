@@ -259,7 +259,7 @@ async fn agent_cancel_interrupts_when_poisoned_or_reloading_via_direct_or_servic
 
         // Poison the session barrier AND hold the reload barrier concurrently:
         // direct agent.cancel must STILL cancel the active turn without waiting or failing
-        // (`services.call` is removed on the API7 wire).
+        // (`services.call` is removed on the wire).
         mare_binding::exec_gate::poison(&lua, "disk transaction failed");
         let _reload_hold = host.kernel.reload_hold();
         send(

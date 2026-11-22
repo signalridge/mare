@@ -1,7 +1,6 @@
 //! A plugin's tools follow its fiber across a reload: the old definition is withdrawn with the
-//! old fiber, the new one is what runs (flip report from the plugin repo's e2e-terminal, whose
-//! failure turned out to be its probe depending on the reloaded plugin — see
-//! review/ck/ck2-flip-checklist.md §7.4).
+//! old fiber, the new one is what runs. The plugin repository's e2e-terminal probe must not
+//! depend on the plugin it reloads.
 
 use crate::common::*;
 

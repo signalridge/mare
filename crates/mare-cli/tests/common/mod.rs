@@ -360,7 +360,7 @@ pub fn run_end(leaf: &str) -> Value {
     })
 }
 
-/// Known C2 permission-mode gaps for non-sensitive cache writers only (no user-content
+/// Known permission-mode gaps for non-sensitive cache writers only (no user-content
 /// exceptions remain).
 pub const C2_KNOWN_MODE_GAPS: &[(mare_shared::artifact::Root, &str, &str)] = &[
     (mare_shared::artifact::Root::Cache, "luac", "bytecode.rs:43 uses std::fs::create_dir_all (umask)"),
@@ -371,7 +371,7 @@ pub const C2_KNOWN_MODE_GAPS: &[(mare_shared::artifact::Root, &str, &str)] = &[
     ),
 ];
 
-/// C2 scenario closure helper: assert every file under `home/{state,cache}` matches a registered
+/// scenario closure helper: assert every file under `home/{state,cache}` matches a registered
 /// artifact row and expected mode bits.
 pub fn assert_registered(home: &Path) {
     mare_host::artifacts::assert_registered(home, C2_KNOWN_MODE_GAPS).unwrap_or_else(|e| panic!("{e}"));

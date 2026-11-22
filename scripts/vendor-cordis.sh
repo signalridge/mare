@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vendor cordis-lua into crates/mare-kernel/lua/cordis/ (batch-10 CK-0 T4).
+# Vendor cordis-lua into crates/mare-kernel/lua/cordis/.
 #
 #   scripts/vendor-cordis.sh <ref>     copy lua/cordis/ of cordis-lua at <ref>, its LICENSE and
 #                                      NOTICE, and record <ref> and its commit in VENDOR
