@@ -244,6 +244,10 @@ fn make_select_handle(
 
 const FORWARDED_UI_KEYS: &[&str] = &["select", "input", "confirm", "connected", "can_respond", "editor", "questions"];
 
+fn current_session_id(host: &Host, fallback: &str) -> String {
+    host.kernel.event_log().session_identity().0.filter(|s| !s.is_empty()).unwrap_or_else(|| fallback.to_owned())
+}
+
 /// Install RPC shell state mirroring and contract shell helpers once per `Host`.
 pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, host: &Arc<Host>) -> mlua::Result<()> {
     if !host.shell.try_mark_mirror_installed() {
@@ -274,10 +278,11 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
         "notify",
         lua.create_function(move |_, (text, level): (String, Option<String>)| {
             if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                let sid = current_session_id(&host, &n_sid);
                 rpc.broadcast_ui(
                     &host,
                     methods::UI_NOTIFY,
-                    serde_json::to_value(proto::UiNotifyParams { session_id: Some(n_sid.clone()), text, level })
+                    serde_json::to_value(proto::UiNotifyParams { session_id: Some(sid), text, level })
                         .unwrap_or(J::Null),
                 );
             }
@@ -292,6 +297,7 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
         "set_editor",
         lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
             if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                let sid = current_session_id(&host, &se_sid);
                 let (keep_draft, prepend) = match &opts {
                     Some(o) => (
                         o.get::<Option<bool>>("keep_draft")?.unwrap_or(false),
@@ -308,19 +314,19 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
                 super::ui_bridge::validate_editor_attachments(Some(&markers), None)
                     .map_err(|e| mlua::Error::runtime(e.message()))?;
                 let (_changed, state) =
-                    host.shell.apply_set_editor(Some(&se_sid), &text, keep_draft, prepend, markers, Vec::new());
+                    host.shell.apply_set_editor(Some(&sid), &text, keep_draft, prepend, markers, Vec::new());
                 rpc.broadcast_ui(
                     &host,
                     methods::UI_SET_EDITOR,
                     serde_json::to_value(proto::UiSetEditorParams {
-                        session_id: Some(se_sid.clone()),
+                        session_id: Some(sid.clone()),
                         text,
                         keep_draft,
                         prepend,
                     })
                     .unwrap_or(J::Null),
                 );
-                rpc.broadcast_editor_state(&se_sid, &host, &state);
+                rpc.broadcast_editor_state(&sid, &host, &state);
             }
             Ok(())
         })?,
@@ -333,12 +339,12 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
         "editor_hint",
         lua.create_function(move |_, text: String| {
             if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                let sid = current_session_id(&host, &eh_sid);
                 host.shell.set_editor_hint(&text);
                 rpc.broadcast_ui(
                     &host,
                     methods::UI_EDITOR_HINT,
-                    serde_json::to_value(proto::UiEditorHintParams { session_id: Some(eh_sid.clone()), text })
-                        .unwrap_or(J::Null),
+                    serde_json::to_value(proto::UiEditorHintParams { session_id: Some(sid), text }).unwrap_or(J::Null),
                 );
             }
             Ok(())
@@ -352,8 +358,9 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
         "editor_config",
         lua.create_function(move |_, t: Table| {
             if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                let sid = current_session_id(&host, &ec_sid);
                 let params = proto::UiEditorConfigParams {
-                    session_id: Some(ec_sid.clone()),
+                    session_id: Some(sid),
                     prompt: t.get("prompt")?,
                     placeholder: t.get("placeholder")?,
                     busy_placeholder: t.get("busy_placeholder")?,
@@ -377,9 +384,10 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
                 None => "above-editor",
             };
             if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                let sid = current_session_id(&host, &wid_sid);
                 let node = encode_node_or_string_json(lua, v)?;
                 let params = proto::UiWidgetParams {
-                    session_id: Some(wid_sid.clone()),
+                    session_id: Some(sid.clone()),
                     id: id.clone(),
                     slot: slot.into(),
                     order: order.unwrap_or(0),
@@ -387,7 +395,7 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
                 };
                 host.shell.set_widget(&params);
                 let payload = serde_json::to_value(&params).unwrap_or(J::Null);
-                rpc.broadcast_component(&wid_sid, &host, Some(methods::UI_WIDGET), &format!("widget:{id}"), payload);
+                rpc.broadcast_component(&sid, &host, Some(methods::UI_WIDGET), &format!("widget:{id}"), payload);
             }
             Ok(())
         })?,
@@ -407,9 +415,10 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
                     None => "left",
                 };
                 if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                    let sid = current_session_id(&host, &st_sid);
                     let node = encode_node_or_string_json(lua, v)?;
                     let params = proto::UiStatusParams {
-                        session_id: Some(st_sid.clone()),
+                        session_id: Some(sid.clone()),
                         id,
                         align: align.into(),
                         order: order.unwrap_or(0),
@@ -418,7 +427,7 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
                     };
                     host.shell.set_status(&params);
                     let payload = serde_json::to_value(&params).unwrap_or(J::Null);
-                    rpc.broadcast_component(&st_sid, &host, Some(methods::UI_STATUS), "status", payload);
+                    rpc.broadcast_component(&sid, &host, Some(methods::UI_STATUS), "status", payload);
                 }
                 Ok(())
             },
@@ -433,11 +442,12 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
         lua.create_function(move |_, (label, detail, opts): (Option<String>, Option<String>, Option<Table>)| {
             let background = opts.and_then(|o| o.get::<Option<bool>>("background").ok().flatten()).unwrap_or(false);
             if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                let sid = current_session_id(&host, &wk_sid);
                 let snap = host.shell.set_working(label, detail, background);
                 let payload = snap
                     .map(|s| serde_json::to_value(s).unwrap_or(J::Null))
                     .unwrap_or_else(|| json!({ "label": J::Null, "detail": J::Null, "background": false }));
-                rpc.broadcast_takeover(&wk_sid, &host, "working", payload);
+                rpc.broadcast_takeover(&sid, &host, "working", payload);
             }
             Ok(())
         })?,
@@ -450,13 +460,14 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
         "overlay",
         lua.create_function(move |lua, (title, v, opts): (String, Value, Option<Table>)| {
             if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
+                let sid = current_session_id(&host, &ov_sid);
                 let node = encode_node_or_string_json(lua, v)?;
                 let open = node.is_some();
                 let context = opts.and_then(|o| o.get::<Option<String>>("context").ok().flatten());
-                let params = proto::UiOverlayParams { session_id: Some(ov_sid.clone()), title, node, open, context };
+                let params = proto::UiOverlayParams { session_id: Some(sid.clone()), title, node, open, context };
                 host.shell.set_overlay(&params);
                 let payload = serde_json::to_value(&params).unwrap_or(J::Null);
-                rpc.broadcast_component(&ov_sid, &host, Some(methods::UI_OVERLAY), "overlay", payload);
+                rpc.broadcast_component(&sid, &host, Some(methods::UI_OVERLAY), "overlay", payload);
             }
             Ok(())
         })?,
@@ -674,8 +685,9 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                 }
                 let _guard = SelectGuard { conn: &conn, host: &host, select_id: select_id.clone(), open: open.clone() };
 
+                let live_sid = current_session_id(&host, &sid_cap);
                 let params = proto::UiSelectParams {
-                    session_id: Some(sid_cap.clone()),
+                    session_id: Some(live_sid.clone()),
                     select_id: select_id.clone(),
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
                     title_right,
@@ -698,7 +710,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                 let r = if let (Some(f), Some(sid)) = (on_open, select_id) {
                     let close_notify = Rc::new(tokio::sync::Notify::new());
                     let handle = make_select_handle(&lua, &conn, &host, sid, open.clone(), close_notify.clone())?;
-                    let call_fut = conn.call_with_timeout_for_session(methods::UI_SELECT, &sid_cap, payload, None);
+                    let call_fut = conn.call_with_timeout_for_session(methods::UI_SELECT, &live_sid, payload, None);
                     tokio::pin!(call_fut);
                     let open_fut = f.call_async::<()>(handle);
                     let res = tokio::select! {
@@ -721,7 +733,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     };
                     map_call_result(res)
                 } else {
-                    call_ui(Some(&conn), Some(&host), &sid_cap, methods::UI_SELECT, payload, cancel.as_ref()).await
+                    call_ui(Some(&conn), Some(&host), &live_sid, methods::UI_SELECT, payload, cancel.as_ref()).await
                 };
                 let v = match r {
                     Ok(v) => v,
@@ -748,8 +760,10 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
             let sid_cap = sid_cap.clone();
             async move {
                 let cancel = parse_cancel(&t)?;
+                let live_sid =
+                    wh.upgrade().map(|h| current_session_id(&h, &sid_cap)).unwrap_or_else(|| sid_cap.clone());
                 let params = proto::UiInputParams {
-                    session_id: Some(sid_cap.clone()),
+                    session_id: Some(live_sid.clone()),
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
                     placeholder: t.get::<Option<String>>("placeholder")?.unwrap_or_default(),
                     default: t.get("default")?,
@@ -758,7 +772,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                 Ok(rpc_text_prompt(
                     w.upgrade(),
                     wh.upgrade(),
-                    &sid_cap,
+                    &live_sid,
                     methods::UI_INPUT,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel,
@@ -779,30 +793,32 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
             let sid_cap = sid_cap.clone();
             async move {
                 let cancel = parse_cancel(&t)?;
+                let live_sid =
+                    wh.upgrade().map(|h| current_session_id(&h, &sid_cap)).unwrap_or_else(|| sid_cap.clone());
                 let params = proto::UiEditorParams {
-                    session_id: Some(sid_cap.clone()),
+                    session_id: Some(live_sid.clone()),
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
                     prefill: t.get::<Option<String>>("prefill")?.unwrap_or_default(),
                 };
                 if let (Some(c), Some(h)) = (w.upgrade(), wh.upgrade()) {
-                    match h.shell.set_callback_editor_active(Some(&sid_cap), true) {
-                        Ok(st) => c.rpc.broadcast_editor_state(&sid_cap, &h, &st),
+                    match h.shell.set_callback_editor_active(Some(&live_sid), true) {
+                        Ok(st) => c.rpc.broadcast_editor_state(&live_sid, &h, &st),
                         Err(msg) => return Ok((None, Some(msg.to_string()))),
                     }
                 }
                 let res = rpc_text_prompt(
                     w.upgrade(),
                     wh.upgrade(),
-                    &sid_cap,
+                    &live_sid,
                     methods::UI_EDITOR,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel,
                 )
                 .await;
                 if let (Some(c), Some(h)) = (w.upgrade(), wh.upgrade())
-                    && let Ok(st) = h.shell.set_callback_editor_active(Some(&sid_cap), false)
+                    && let Ok(st) = h.shell.set_callback_editor_active(Some(&live_sid), false)
                 {
-                    c.rpc.broadcast_editor_state(&sid_cap, &h, &st);
+                    c.rpc.broadcast_editor_state(&live_sid, &h, &st);
                 }
                 Ok(res)
             }
@@ -852,12 +868,13 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     }
                 }
                 let cancel = parse_cancel(&t)?;
+                let live_sid = current_session_id(&host, &sid_cap);
                 let params =
-                    proto::UiQuestionsParams { session_id: Some(sid_cap.clone()), title: t.get("title")?, questions };
+                    proto::UiQuestionsParams { session_id: Some(live_sid.clone()), title: t.get("title")?, questions };
                 let r = match call_ui(
                     Some(&conn),
                     Some(&host),
-                    &sid_cap,
+                    &live_sid,
                     methods::UI_QUESTIONS,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel.as_ref(),
@@ -911,11 +928,12 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     }
                     _ => return Ok((Value::Boolean(false), None)),
                 };
-                let params = proto::UiConfirmParams { session_id: Some(sid_cap.clone()), prompt, default };
+                let live_sid = current_session_id(&host, &sid_cap);
+                let params = proto::UiConfirmParams { session_id: Some(live_sid.clone()), prompt, default };
                 let v = match call_ui(
                     Some(&conn),
                     Some(&host),
-                    &sid_cap,
+                    &live_sid,
                     methods::UI_CONFIRM,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel.as_ref(),

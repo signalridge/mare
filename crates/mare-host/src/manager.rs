@@ -34,6 +34,7 @@ pub enum SessionError {
     ShuttingDown,
     MissingSessionId,
     SessionIdMismatch { expected: String, actual: Option<String> },
+    ResumeFailed(String),
     WorkspaceMismatch { session_id: String, workspace: String },
     ConfigWorkerClosed,
     HostFailed(anyhow::Error),
@@ -47,6 +48,7 @@ impl SessionError {
             Self::Loading(_) => "session_loading",
             Self::AlreadyLoaded(_) => "session_already_loaded",
             Self::ShuttingDown => "shutting_down",
+            Self::ResumeFailed(_) => "resume_failed",
             Self::WorkspaceMismatch { .. } => "permission_denied",
             Self::MissingSessionId | Self::SessionIdMismatch { .. } | Self::ConfigWorkerClosed => "internal",
             Self::HostFailed(_) => "internal",
@@ -66,6 +68,7 @@ impl std::fmt::Display for SessionError {
             Self::SessionIdMismatch { expected, actual } => {
                 write!(f, "resumed session id mismatch: expected `{expected}`, got `{actual:?}`")
             }
+            Self::ResumeFailed(msg) => write!(f, "{msg}"),
             Self::WorkspaceMismatch { session_id, workspace } => {
                 write!(f, "session `{session_id}` is not attached to workspace `{workspace}`")
             }
@@ -125,6 +128,18 @@ impl SessionRuntime {
             }
         });
         Self { session_id, session_epoch, workspace, ephemeral, host, cancel, config_tx }
+    }
+
+    fn with_rekeyed_identity(&self, session_id: String, session_epoch: String) -> Self {
+        Self {
+            session_id,
+            session_epoch,
+            workspace: self.workspace.clone(),
+            ephemeral: self.ephemeral,
+            host: Arc::clone(&self.host),
+            cancel: self.cancel.clone(),
+            config_tx: self.config_tx.clone(),
+        }
     }
 
     /// Enqueue a configuration mutation on this session's serialized FIFO config queue and return
@@ -268,8 +283,11 @@ impl ManagerShutdownReport {
     }
 }
 
+type RekeyHook = Box<dyn Fn(&str, &str, &Rc<SessionRuntime>)>;
+
 /// Process-level multi-session manager running on the single-threaded Tokio `LocalSet`.
 pub struct HostManager {
+    self_weak: Weak<Self>,
     sessions: RefCell<HashMap<String, Rc<SessionRuntime>>>,
     closing: RefCell<HashMap<String, ClosingEntry>>,
     loading: RefCell<HashSet<String>>,
@@ -279,17 +297,19 @@ pub struct HostManager {
     load_tracker: Rc<LoadTracker>,
     workspaces: WorkspaceRegistry,
     web: Rc<WebRegistry>,
+    rekey_hooks: RefCell<Vec<RekeyHook>>,
 }
 
 impl Default for HostManager {
     fn default() -> Self {
-        Self::new_inner()
+        Self::new_inner(Weak::new())
     }
 }
 
 impl HostManager {
-    fn new_inner() -> Self {
+    fn new_inner(self_weak: Weak<Self>) -> Self {
         Self {
+            self_weak,
             sessions: RefCell::new(HashMap::new()),
             closing: RefCell::new(HashMap::new()),
             loading: RefCell::new(HashSet::new()),
@@ -299,11 +319,18 @@ impl HostManager {
             load_tracker: Rc::new(LoadTracker::default()),
             workspaces: WorkspaceRegistry::new(),
             web: Rc::new(WebRegistry::new()),
+            rekey_hooks: RefCell::new(Vec::new()),
         }
     }
 
     pub fn new() -> Rc<Self> {
-        Rc::new(Self::new_inner())
+        Rc::new_cyclic(|weak| Self::new_inner(weak.clone()))
+    }
+
+    /// Register a callback invoked synchronously whenever an active [`Host`] transitions in-place
+    /// (`session/changed`) to a new `session_id`.
+    pub fn on_session_rekey(&self, hook: impl Fn(&str, &str, &Rc<SessionRuntime>) + 'static) {
+        self.rekey_hooks.borrow_mut().push(Box::new(hook));
     }
 
     /// Host-wide HTTP/WebSocket route and asset registry (`WEB2`, `WEB3`).
@@ -413,6 +440,12 @@ impl HostManager {
             host.shutdown().await;
             return Err(SessionError::ShuttingDown);
         }
+        if expected_session_id.is_some()
+            && let Some(err) = host_session_info_field(&host, "resume_error").await
+        {
+            host.shutdown().await;
+            return Err(SessionError::ResumeFailed(err));
+        }
         let actual = host_session_id(&host).await;
         let session_id = match (expected_session_id, actual) {
             (Some(expected), Some(actual_id)) if actual_id != expected => {
@@ -476,7 +509,69 @@ impl HostManager {
             guard.disarm();
         }
         self.sessions.borrow_mut().insert(session_id, Rc::clone(&runtime));
+        self.install_host_rekey_hook(&runtime.host);
         Ok(runtime)
+    }
+
+    fn install_host_rekey_hook(&self, host: &Arc<Host>) {
+        if self.self_weak.strong_count() == 0 {
+            return;
+        }
+        let mgr_weak = self.self_weak.clone();
+        let host_weak = Arc::downgrade(host);
+        let Ok(cb) = host.lua().create_function(move |_, event: mlua::Table| {
+            let (Some(mgr), Some(host)) = (mgr_weak.upgrade(), host_weak.upgrade()) else {
+                return Ok(());
+            };
+            let new_sid: Option<String> = event
+                .get::<Option<String>>("id")?
+                .filter(|s| !s.is_empty())
+                .or_else(|| host.kernel.event_log().session_identity().0.filter(|s| !s.is_empty()));
+            let Some(new_sid) = new_sid else {
+                return Ok(());
+            };
+            mgr.rekey_host_session(&host, &new_sid);
+            Ok(())
+        }) else {
+            return;
+        };
+        if let (Ok(ctx), Ok(owner)) = (host.kernel.host_ctx(), host.kernel.host_owner()) {
+            let _ = host.kernel.host_on(&ctx, owner, "session/changed", cb, mare_kernel::HostOn { prepend: true });
+        }
+    }
+
+    fn rekey_host_session(&self, host: &Arc<Host>, new_sid: &str) {
+        let rekeyed = {
+            let mut sessions = self.sessions.borrow_mut();
+            let Some(old_sid) = sessions.iter().find_map(|(sid, rt)| Arc::ptr_eq(&rt.host, host).then(|| sid.clone()))
+            else {
+                return;
+            };
+            if old_sid == new_sid {
+                return;
+            }
+            if sessions.contains_key(new_sid) || self.closing.borrow().contains_key(new_sid) {
+                tracing::warn!(
+                    old_sid = %old_sid,
+                    new_sid = %new_sid,
+                    "refusing in-place session rekey into already occupied session id"
+                );
+                return;
+            }
+            let Some(old_rt) = sessions.remove(&old_sid) else { return };
+            let (_, new_epoch) = host.kernel.event_log().session_identity();
+            let new_rt = Rc::new(old_rt.with_rekeyed_identity(new_sid.to_owned(), new_epoch));
+            sessions.insert(new_sid.to_owned(), Rc::clone(&new_rt));
+            self.workspaces.detach(&old_rt.workspace, &old_sid);
+            let _ = self.workspaces.attach(new_sid, &new_rt.host);
+            Some((old_sid, new_rt))
+        };
+        if let Some((old_sid, new_rt)) = rekeyed {
+            let hooks = self.rekey_hooks.borrow();
+            for hook in hooks.iter() {
+                hook(&old_sid, new_sid, &new_rt);
+            }
+        }
     }
 
     fn prepare_opts(&self, mut opts: HostOptions) -> HostOptions {
@@ -528,6 +623,22 @@ impl HostManager {
         session_id: Option<&str>,
         opts: HostOptions,
     ) -> Result<Rc<SessionRuntime>, SessionError> {
+        self.load_session_with_before_ready(session_id, opts, |_| async {}).await
+    }
+
+    /// Load/resume a session with a hook invoked on the newly constructed [`Host`] right before
+    /// `app/ready` runs, so RPC callers can wire UI/capability handlers before `ui.select` or
+    /// `session/loaded` listeners inspect `mare.ui.connected()`.
+    pub async fn load_session_with_before_ready<F, Fut>(
+        self: &Rc<Self>,
+        session_id: Option<&str>,
+        opts: HostOptions,
+        before_ready: F,
+    ) -> Result<Rc<SessionRuntime>, SessionError>
+    where
+        F: FnOnce(Arc<Host>) -> Fut,
+        Fut: Future<Output = ()>,
+    {
         if self.shutting_down.get() {
             return Err(SessionError::ShuttingDown);
         }
@@ -541,7 +652,13 @@ impl HostManager {
         };
         let opts = self.prepare_opts(opts);
         let ephemeral = opts.args.get("no_session").and_then(|v| v.as_bool()) == Some(true);
-        let host = Host::new_with_web(opts, self.web.clone()).await.map_err(SessionError::HostFailed)?;
+        let host = Host::new_with_web_deferred(opts, self.web.clone()).await.map_err(SessionError::HostFailed)?;
+        before_ready(Arc::clone(&host)).await;
+        host.emit_app_ready().await;
+        if let Some(err) = host_session_info_field(&host, "resume_error").await {
+            host.shutdown().await;
+            return Err(SessionError::ResumeFailed(err));
+        }
         self.register_host_inner(host, session_id, ephemeral, guard.as_mut()).await
     }
 

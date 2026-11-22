@@ -92,5 +92,9 @@ return function(prims)
 		return call_internal(self, "replace_workspace_dirs", "session", dirs)
 	end
 
+	function HostInternalService:check_sandbox_set(spec)
+		return call_internal(self, "check_sandbox_set", "session", spec)
+	end
+
 	return HostInternalService
 end

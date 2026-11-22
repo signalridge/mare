@@ -821,10 +821,23 @@ return function(D)
 	--- call, restored on resume. Errors on an invalid spec (e.g. a bad extra root) or persist failure.
 	function session.set_sandbox_mode(_, _, spec)
 		capture_sandbox_base()
+		if mare.exec.current() then
+			error("session write failed: session publication is unavailable inside a tool call", 0)
+		end
+		local err_reason = mare.task.session_error()
+		if err_reason then
+			error("session write failed: " .. tostring(err_reason), 0)
+		end
+		if S.readonly then
+			error("session write failed: cannot commit to a read-only session", 0)
+		end
 		local validated = mare.proc.sandbox.snapshot_policy(spec)
 		local mode_record = validated or { level = "danger-full-access" }
 		local _, prev_snap = mare.proc.sandbox.snapshot_current()
 		local prev_mode = S.sandbox_mode
+		if ctx.host_internal and ctx.host_internal.check_sandbox_set then
+			ctx.host_internal:check_sandbox_set(spec)
+		end
 		local applied_pol
 		local ok, err = add(
 			{

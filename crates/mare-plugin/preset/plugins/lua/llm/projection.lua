@@ -40,7 +40,15 @@ function M.sink()
 			return mare.projection.project(ev)
 		end
 		assert(type(ev.delta) == "string", "stream delta must be UTF-8 text")
-		local key = ev.type .. "\0" .. type(ev.tool_call_id) .. ":" .. tostring(ev.tool_call_id)
+		local key = ev.type
+			.. "\0"
+			.. type(ev.id)
+			.. ":"
+			.. tostring(ev.id)
+			.. "\0"
+			.. type(ev.tool_call_id)
+			.. ":"
+			.. tostring(ev.tool_call_id)
 		local entry = streams[key]
 		if not entry then
 			local metadata = table.copy(ev)

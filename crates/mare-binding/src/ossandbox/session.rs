@@ -164,12 +164,20 @@ pub fn enforce_ceiling(lua: &Lua, policy: Option<Policy>) -> Option<Policy> {
     effective
 }
 
-pub fn set_current(lua: &Lua, p: Option<Policy>) -> mlua::Result<Option<Policy>> {
+/// Validate `p` against active policy ceiling and persistent PTY fence without mutating state.
+pub fn check_set_current(lua: &Lua, p: Option<Policy>) -> mlua::Result<Option<Policy>> {
     let p = enforce_ceiling(lua, p);
+    if format!("{:?}", current(lua)) != format!("{:?}", p) {
+        crate::pty::lease::fence(lua)?;
+    }
+    Ok(p)
+}
+
+pub fn set_current(lua: &Lua, p: Option<Policy>) -> mlua::Result<Option<Policy>> {
+    let p = check_set_current(lua, p)?;
     if format!("{:?}", current(lua)) == format!("{:?}", p) {
         return Ok(p);
     }
-    crate::pty::lease::fence(lua)?;
     if let Some(state) = lua.app_data_ref::<PolicyState>() {
         let mut g = state.0.write().unwrap_or_else(|e| e.into_inner());
         g.current = p.clone();

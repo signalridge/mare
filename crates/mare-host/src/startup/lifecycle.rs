@@ -24,7 +24,13 @@ impl Host {
     }
 
     pub async fn new_with_web(opts: HostOptions, web: std::rc::Rc<crate::WebRegistry>) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, UiShared::new(), None, None, None, None, None, None, Some(web)).await
+        Self::with_ui_inherited_ready(opts, UiShared::new(), None, None, None, None, None, None, Some(web), true).await
+    }
+
+    /// Build a [`Host`] like [`Self::new_with_web`] without emitting `app/ready` yet, so the caller
+    /// can attach UI/capability bridges before plugins run startup/resume hooks.
+    pub async fn new_with_web_deferred(opts: HostOptions, web: std::rc::Rc<crate::WebRegistry>) -> Result<Arc<Self>> {
+        Self::with_ui_inherited_ready(opts, UiShared::new(), None, None, None, None, None, None, Some(web), false).await
     }
 
     pub(crate) async fn new_with_fork_images_and_web(
@@ -32,7 +38,8 @@ impl Host {
         fork_images: Option<std::collections::HashMap<String, String>>,
         web: std::rc::Rc<crate::WebRegistry>,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, UiShared::new(), None, None, None, None, None, fork_images, Some(web)).await
+        Self::with_ui_inherited_ready(opts, UiShared::new(), None, None, None, None, None, fork_images, Some(web), true)
+            .await
     }
 
     pub async fn with_ui(opts: HostOptions, ui: Arc<UiShared>) -> Result<Arc<Self>> {
@@ -85,6 +92,34 @@ impl Host {
         net_approver: Option<mare_binding::netauth::NetApprover>,
         fork_images: Option<std::collections::HashMap<String, String>>,
         web: Option<std::rc::Rc<crate::WebRegistry>>,
+    ) -> Result<Arc<Self>> {
+        Self::with_ui_inherited_ready(
+            opts,
+            ui,
+            ceiling,
+            before_install,
+            carried,
+            scope,
+            net_approver,
+            fork_images,
+            web,
+            true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn with_ui_inherited_ready(
+        opts: HostOptions,
+        ui: Arc<UiShared>,
+        ceiling: Option<Option<mare_binding::ossandbox::Policy>>,
+        before_install: Option<tokio::sync::oneshot::Sender<InstallStart>>,
+        carried: Option<mare_shared::carry::Carried>,
+        scope: Option<crate::agent_tree::Scope>,
+        net_approver: Option<mare_binding::netauth::NetApprover>,
+        fork_images: Option<std::collections::HashMap<String, String>>,
+        web: Option<std::rc::Rc<crate::WebRegistry>>,
+        emit_ready: bool,
     ) -> Result<Arc<Self>> {
         static NEXT_HOST_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let instance_id = NEXT_HOST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -409,12 +444,18 @@ impl Host {
         host.sync_web_assets();
         host.sync_net_origin();
         host.forward_child_events();
-        // The interactive TUI emits app/ready itself *after* its first frame, so session restore
-        // (-c / -r) and other app/ready work never delay the input box (SPEC §3.2.1).
-        if opts.mode != Mode::Tui {
+        // The interactive TUI (and deferred RPC session loaders) emit app/ready themselves after
+        // UI/capability hooks are ready, so session restore (-c / -r / ui.select / session/loaded)
+        // sees live UI connectivity without delaying the input box (SPEC §3.2.1).
+        if emit_ready && opts.mode != Mode::Tui {
             host.kernel.emit("app/ready", MultiValue::new()).await;
         }
         Ok(host)
+    }
+
+    /// Emit deferred `app/ready` once caller-side UI/capability bridges are installed.
+    pub async fn emit_app_ready(&self) {
+        self.kernel.emit("app/ready", MultiValue::new()).await;
     }
 }
 

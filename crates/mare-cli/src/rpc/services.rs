@@ -386,11 +386,48 @@ async fn call_session_lifecycle(
             if let Some(args) = opts.args.as_object_mut() {
                 args.insert("resume".into(), J::String(resolved_path));
             }
-            let rt = conn.rpc.manager.load_session(header_sid.as_deref(), opts).await.map_err(session_error_to_rpc)?;
+            let pre_sid = header_sid.clone();
+            type PreparedLoadHost = Rc<std::cell::RefCell<Option<(String, Arc<Host>)>>>;
+            let prepared: PreparedLoadHost = Rc::new(std::cell::RefCell::new(None));
+            let load_res = conn
+                .rpc
+                .manager
+                .load_session_with_before_ready(header_sid.as_deref(), opts, {
+                    let conn = Rc::clone(conn);
+                    let prepared = Rc::clone(&prepared);
+                    move |host| async move {
+                        if !conn.is_owner() || !conn.is_ready() || conn.closed.get() {
+                            return;
+                        }
+                        let Ok(_permit) = conn.cap_gate.acquire().await else {
+                            return;
+                        };
+                        if !conn.is_ready() || conn.closed.get() {
+                            return;
+                        }
+                        let caps = conn.caps.borrow().clone();
+                        let sid = pre_sid.or_else(|| host.kernel.event_log().session_identity().0).unwrap_or_default();
+                        if !sid.is_empty() {
+                            *prepared.borrow_mut() = Some((sid.clone(), Arc::clone(&host)));
+                            let _ = super::apply_capabilities_on_session(&conn, &sid, &host, &caps).await;
+                        }
+                    }
+                })
+                .await;
+            let rt = match load_res {
+                Ok(rt) => rt,
+                Err(err) => {
+                    if let Some((sid, failed_host)) = prepared.borrow_mut().take() {
+                        conn.remove_session_ctx_if_host(&sid, &failed_host);
+                    }
+                    return Err(session_error_to_rpc(err));
+                }
+            };
             if let Some(err) = crate::headless::resume_error(&rt.host).await {
                 let _ = conn.rpc.manager.close_session(&rt.session_id).await;
                 conn.rpc.on_session_closed(&rt.session_id);
-                return Err(failure("invalid_arguments", err));
+                let code = if err.contains("cancelled") { "cancelled" } else { "invalid_arguments" };
+                return Err(failure(code, err));
             }
             finish_opened_session(conn, &rt, true, subscribe).await
         }

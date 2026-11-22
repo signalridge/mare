@@ -111,9 +111,9 @@ pub use report::{capability_summary, net_proxy_line, temp_isolation_note};
 pub use roots::validate_root;
 pub(crate) use roots::{SYSTEM_READ_ROOTS, is_write_device, passthrough_dirs};
 pub use session::{
-    ceiling, check_current, current, enforce_ceiling, generation, lift_ceiling, lift_permission_ceiling, lifted,
-    revoke_permission_lifts, set_current, set_inherited_ceiling, set_permission_reads, stage_permission_reads,
-    take_permission_reads,
+    ceiling, check_current, check_set_current, current, enforce_ceiling, generation, lift_ceiling,
+    lift_permission_ceiling, lifted, revoke_permission_lifts, set_current, set_inherited_ceiling, set_permission_reads,
+    stage_permission_reads, take_permission_reads,
 };
 pub use spec::PolicyUd;
 

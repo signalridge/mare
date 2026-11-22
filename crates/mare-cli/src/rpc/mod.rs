@@ -201,7 +201,7 @@ impl RpcRuntime {
         shutdown_on_drop: bool,
     ) -> Rc<Self> {
         let (event_wake, _) = tokio::sync::watch::channel(0);
-        Rc::new(Self {
+        let rpc = Rc::new(Self {
             manager,
             base_opts: RefCell::new(base_opts),
             runtime_defaults: RefCell::new(RuntimeLlmDefaults::default()),
@@ -213,7 +213,24 @@ impl RpcRuntime {
             shutdown_on_drop,
             attached_host: None,
             peer_cleanup: RefCell::new(None),
-        })
+        });
+        Self::attach_rekey_hook(&rpc);
+        rpc
+    }
+
+    fn attach_rekey_hook(rpc: &Rc<Self>) {
+        let weak = Rc::downgrade(rpc);
+        rpc.manager.on_session_rekey(move |old_sid, new_sid, new_rt| {
+            let Some(rpc) = weak.upgrade() else { return };
+            if rpc.default_session_id.borrow().as_deref() == Some(old_sid) {
+                *rpc.default_session_id.borrow_mut() = Some(new_sid.to_owned());
+            }
+            let conns: Vec<Rc<Conn>> = rpc.connections.borrow().values().filter_map(Weak::upgrade).collect();
+            for conn in conns {
+                conn.rekey_session(old_sid, new_sid, &new_rt.host);
+            }
+            rpc.wake_events();
+        });
     }
 
     pub(crate) fn set_peer_cleanup(&self, cleanup: Box<dyn FnOnce()>) {
@@ -254,7 +271,7 @@ impl RpcRuntime {
             no_user_plugins: host.no_user_plugins(),
         };
         let (event_wake, _) = tokio::sync::watch::channel(0);
-        Rc::new(Self {
+        let rpc = Rc::new(Self {
             manager,
             base_opts: RefCell::new(base_opts),
             runtime_defaults: RefCell::new(RuntimeLlmDefaults::default()),
@@ -266,7 +283,9 @@ impl RpcRuntime {
             shutdown_on_drop: false,
             attached_host: Some(host.clone()),
             peer_cleanup: RefCell::new(None),
-        })
+        });
+        Self::attach_rekey_hook(&rpc);
+        rpc
     }
 
     pub(super) fn active_sessions(&self) -> Vec<Rc<SessionRuntime>> {
@@ -930,6 +949,73 @@ impl Conn {
         self.sub_wake.notify_one();
     }
 
+    pub(super) fn remove_session_ctx_if_host(&self, session_id: &str, host: &Arc<Host>) {
+        let matched = {
+            let mut ctxs = self.session_ctxs.borrow_mut();
+            let is_same =
+                ctxs.get(session_id).is_some_and(|(weak, _)| weak.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)));
+            if is_same {
+                ctxs.remove(session_id);
+            }
+            is_same
+        };
+        if matched {
+            self.cancel_answerer_pending_for_session(session_id, "session load failed");
+        }
+    }
+
+    fn rekey_session(&self, old_sid: &str, new_sid: &str, host: &Arc<Host>) {
+        if old_sid == new_sid {
+            return;
+        }
+        let mut matched_host = false;
+        {
+            let mut ctxs = self.session_ctxs.borrow_mut();
+            if ctxs.get(old_sid).is_some_and(|(w, _)| w.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)))
+                && let Some(entry) = ctxs.remove(old_sid)
+            {
+                ctxs.insert(new_sid.to_owned(), entry);
+                matched_host = true;
+            }
+        }
+        {
+            let mut subs = self.subscriptions.borrow_mut();
+            if subs.get(old_sid).is_some_and(|s| s.host.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)))
+                && let Some(slot) = subs.remove(old_sid)
+            {
+                subs.insert(new_sid.to_owned(), slot);
+                matched_host = true;
+            }
+        }
+        if matched_host {
+            {
+                let mut explicit = self.explicit_sessions.borrow_mut();
+                if explicit.remove(old_sid) {
+                    explicit.insert(new_sid.to_owned());
+                }
+            }
+            {
+                let mut suppressed = self.suppressed_subscriptions.borrow_mut();
+                if suppressed.remove(old_sid) {
+                    suppressed.insert(new_sid.to_owned());
+                }
+            }
+            {
+                let mut failures = self.tracking_failures.borrow_mut();
+                if let Some(fail) = failures.remove(old_sid) {
+                    failures.insert(new_sid.to_owned(), fail);
+                }
+            }
+            {
+                let mut keymaps = self.ui_keymap_regs.borrow_mut();
+                if let Some(regs) = keymaps.remove(old_sid) {
+                    keymaps.insert(new_sid.to_owned(), regs);
+                }
+            }
+            self.sub_wake.notify_one();
+        }
+    }
+
     pub(super) fn acquire_answerer(self: &Rc<Self>, host: &Arc<Host>, session_id: &str) {
         let sid_for_revoke = session_id.to_owned();
         let weak = Rc::downgrade(self);
@@ -1533,6 +1619,10 @@ pub(super) fn session_error_to_rpc(err: SessionError) -> proto::RpcError {
         }
         SessionError::AlreadyLoaded(sid) | SessionError::Loading(sid) => {
             proto::RpcError::coded("busy", format!("session `{sid}` is already loaded"))
+        }
+        SessionError::ResumeFailed(msg) => {
+            let code = if msg.contains("cancelled") { "cancelled" } else { "invalid_arguments" };
+            proto::RpcError::coded(code, msg)
         }
         SessionError::WorkspaceMismatch { .. }
         | SessionError::SessionIdMismatch { .. }
