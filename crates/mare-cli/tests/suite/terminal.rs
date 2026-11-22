@@ -859,7 +859,7 @@ fn session_set_sandbox_mode_pty_policy_busy_does_not_poison_session_and_keeps_te
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
         let env = TestEnv::new().await;
         ctx_probes(&env, &["a"]);
-        let host = env.host().user_plugins().build().await;
+        let host = env.host().builtins(&["terminal"]).user_plugins().build().await;
         let lua = host.lua();
 
         let proxy = terminal_of(&host, "a").await;
