@@ -35,13 +35,22 @@ return {
 		end
 		local turn = 0
 
+		local function first_text(m)
+			for _, b in ipairs(m.content) do
+				if b.type == "text" then
+					return b.text
+				end
+			end
+		end
+
 		local function last_user_text(messages)
-			for i = #messages, 1, -1 do
-				local m = messages[i]
-				if m.role == "user" then
-					for _, b in ipairs(m.content) do
-						if b.type == "text" then
-							return b.text
+			for _, skip_disclosures in ipairs({ true, false }) do
+				for i = #messages, 1, -1 do
+					local m = messages[i]
+					if m.role == "user" and (not skip_disclosures or not m.context_disclosure) then
+						local text = first_text(m)
+						if text then
+							return text
 						end
 					end
 				end
