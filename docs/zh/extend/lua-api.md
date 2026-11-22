@@ -926,7 +926,6 @@
 | `mare.keymap.list()` | The topmost binding of each unmasked key in each context. |
 | `mare.keymap.hint(action, context)` | The keys that trigger `action` with focus at `context` (default "editor"), ordered by source rank (project &gt; user &gt; runtime), then binding order. |
 | `mare.keymap.actions()` | Registered core and Lua actions (`core = true` for core actions). |
-| `mare.keymap.keys_for(action, context)` | Deprecated alias for `mare.keymap.hint(action, context or "editor")`. |
 | `mare.keymap.action(name, fn, opts)` | A named Lua action, bound by name: `mare.keymap.set("editor", "<M-c>", "copy.last")`. Built-in ones: "copy.last" (copy), "agents" (/agents; bound to ← with `when = "editor_empty"`), "agents.back" / "agents.prev" / "agents.next" (Esc, Alt+←/→ in a sub-agent's view; they decline in views the agents plugin didn't open). `fn(ev)` runs as the key is handled, up to its first yield: returning exactly `false` declines (the key goes on to the binding below, then the editor), anything else takes the key; decide before waiting on anything. An error takes the key and shows a notice. The handle removes it (`ctx.ui:action` does that when the plugin is disposed). |
 | `mare.keymap.remove(handle)` | Remove a specific binding returned by `set`. |
 | `mare.keymap.callback(id)` | The Lua function bound under an action id (from `set`), or nil. |
