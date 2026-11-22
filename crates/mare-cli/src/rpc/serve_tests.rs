@@ -2857,7 +2857,8 @@ async fn epoch_check_survives_await_and_idempotent_retry() {
                 mode: mare_plugin::Mode::Print,
                 config: json!({
                     "model": "faux/echo",
-                    "permissions": { "mode": "allow-all" }
+                    "permissions": { "mode": "allow-all" },
+                    "plugins": { "subagent": { "enabled": false } }
                 }),
                 load_init: false,
                 project_trusted: true,

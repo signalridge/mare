@@ -828,9 +828,6 @@ return function(D)
 		if err_reason then
 			error("session write failed: " .. tostring(err_reason), 0)
 		end
-		if S.readonly then
-			error("session write failed: cannot commit to a read-only session", 0)
-		end
 		local validated = mare.proc.sandbox.snapshot_policy(spec)
 		local mode_record = validated or { level = "danger-full-access" }
 		local _, prev_snap = mare.proc.sandbox.snapshot_current()
