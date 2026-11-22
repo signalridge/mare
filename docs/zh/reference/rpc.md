@@ -1469,7 +1469,7 @@ Strict JSON preserves null and empty containers; deletion requires `null` and re
 
 #### `state.snapshot`
 
-Read isolated durable application state (distinct from agent `state.get`).
+Read isolated durable application state (distinct from `agent.get`).
 Absent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1831,13 +1831,15 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `concurrency_safe` | `boolean` |  |  |
-| `description` | `string` |  |  |
+| `description` | `string` | 是 |  |
+| `exposure` | `"direct" \| "deferred" \| "nested"` |  |  |
+| `guidelines` | `string[]` |  |  |
 | `idempotent` | `boolean` |  |  |
 | `name` | `string` | 是 |  |
-| `parameters` | `object` |  |  |
-| `readonly` | `boolean` |  |  |
-| `side_effect` | `"none" \| "read" \| "write" \| "external"` |  |  |
+| `parameters` | `object` | 是 |  |
+| `side_effect` | `"read" \| "write" \| "external"` |  |  |
 | `snippet` | `string` |  |  |
+| `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"execute"[]` | 是 |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |

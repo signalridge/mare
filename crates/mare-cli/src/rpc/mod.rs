@@ -301,6 +301,23 @@ impl RpcRuntime {
         self.fallback_host.borrow().clone()
     }
 
+    async fn shutdown_detached_host(&self, host: Option<Arc<Host>>) {
+        if let Some(h) = host
+            && !self.active_sessions().iter().any(|rt| Arc::ptr_eq(&rt.host, &h))
+        {
+            h.shutdown().await;
+        }
+    }
+
+    pub(super) async fn shutdown_fallback_host(&self, skip: Option<&Arc<Host>>) {
+        let prev = self.fallback_host.borrow_mut().take();
+        if let Some(h) = prev
+            && skip.is_none_or(|s| !Arc::ptr_eq(&h, s))
+        {
+            self.shutdown_detached_host(Some(h)).await;
+        }
+    }
+
     pub(super) async fn ensure_live_anchor_host(&self) -> Result<Arc<Host>, proto::RpcError> {
         if let Some(h) = self.anchor_host()
             && !h.kernel.service_exports().is_empty()
@@ -309,7 +326,8 @@ impl RpcRuntime {
         }
         let opts = self.clone_clean_session_opts(None, Some(true))?;
         let host = Host::new_with_web(opts, self.manager.web().clone()).await.map_err(failure)?;
-        *self.fallback_host.borrow_mut() = Some(host.clone());
+        let prev = self.fallback_host.borrow_mut().replace(host.clone());
+        self.shutdown_detached_host(prev).await;
         Ok(host)
     }
 
@@ -462,7 +480,8 @@ impl RpcRuntime {
         if make_default || self.default_session_id.borrow().is_none() {
             *self.default_session_id.borrow_mut() = Some(rt.session_id.clone());
         }
-        *self.fallback_host.borrow_mut() = Some(rt.host.clone());
+        let prev = self.fallback_host.borrow_mut().replace(rt.host.clone());
+        self.shutdown_detached_host(prev).await;
         let conns: Vec<Rc<Conn>> = self.connections.borrow().values().filter_map(Weak::upgrade).collect();
         for conn in conns {
             let is_creator = creator.is_some_and(|c| c.id == conn.id);
@@ -536,9 +555,28 @@ impl GlobalRegistrations {
         self.by_id.remove(id)
     }
 
-    pub fn retain_non_service(&mut self) {
-        self.by_id.retain(|_, rec| !matches!(rec.kind, GlobalRegistrationKind::Service { .. }));
-        self.order.retain(|gid| self.by_id.contains_key(gid));
+    /// Remove registrations that rely on client `callbacks` (`services.register` and non-hook
+    /// contract registrations with declared callback names) and return their registration IDs so
+    /// active session kernels can release them immediately. `hooks.subscribe` stays registered and
+    /// fails closed when the callback channel is cleared.
+    pub fn take_withdrawn_callback_ids(&mut self) -> Vec<String> {
+        let removed: Vec<String> = self
+            .by_id
+            .iter()
+            .filter_map(|(id, rec)| match &rec.kind {
+                GlobalRegistrationKind::Service { .. } => Some(id.clone()),
+                GlobalRegistrationKind::Contract { service, method, callback_names, .. }
+                    if !callback_names.is_empty() && !(service == "hooks" && method == "subscribe") =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for id in &removed {
+            self.remove(id);
+        }
+        removed
     }
 
     pub fn all_scoped_entries(&self) -> Vec<(String, GlobalRegistrationRecord)> {
@@ -1651,13 +1689,16 @@ async fn apply_connection_capabilities(
     if withdraw_elicitation {
         conn.cancel_pending(Some(methods::MCP_ELICITATION), "elicitation capability withdrawn");
     }
-    if withdraw_callbacks {
+    let withdraw_reg_permit = if withdraw_callbacks { conn.reg_gate.acquire().await.ok() } else { None };
+    let withdrawn_callback_ids = if withdraw_callbacks {
         conn.cancel_pending_with(
             Some(methods::CALLBACK_CALL),
             proto::RpcError::coded("unsupported", "this connection no longer answers callback.call"),
         );
-        conn.global_registrations.borrow_mut().retain_non_service();
-    }
+        conn.global_registrations.borrow_mut().take_withdrawn_callback_ids()
+    } else {
+        Vec::new()
+    };
 
     let mut ctx_hosts: Vec<(Arc<Host>, u64)> = conn.all_host_ctxs();
     for rt in conn.rpc.active_sessions() {
@@ -1689,11 +1730,15 @@ async fn apply_connection_capabilities(
             for id in h.kernel.owner_registrations_matching(*cid, "service:") {
                 let _ = h.kernel.release_registration(*cid, &id).await;
             }
+            for id in &withdrawn_callback_ids {
+                let _ = h.kernel.release_registration(*cid, id).await;
+            }
         }
         if !desired.ui && !desired.approvals && !desired.elicitation {
             h.answerer.release(h.lua(), conn.id, "answerer capabilities withdrawn");
         }
     }
+    drop(withdraw_reg_permit);
 
     let mut applied: Vec<(String, Arc<Host>)> = Vec::new();
     let install_result: Result<(), proto::RpcError> = async {

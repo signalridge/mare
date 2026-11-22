@@ -22,19 +22,19 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
     ctx.tools:register("empty_table_tool", {{
       description = "returns an untagged empty content table",
       parameters = {{ type = "object", properties = {{}} }},
-      readonly = true,
+      side_effect = "read",
       execute = function() return {{ content = {{}} }} end,
     }})
     ctx.tools:register("nil_content_tool", {{
       description = "returns a table without content",
       parameters = {{ type = "object", properties = {{}} }},
-      readonly = true,
+      side_effect = "read",
       execute = function() return {{}} end,
     }})
     ctx.tools:register("image_only_tool", {{
       description = "returns an image-only content list",
       parameters = {{ type = "object", properties = {{}} }},
-      readonly = true,
+      side_effect = "read",
       execute = function()
         return {{ content = {{ {{ type = "image", data = "{PNG_1X1_B64}", mime = "image/png" }} }} }}
       end,

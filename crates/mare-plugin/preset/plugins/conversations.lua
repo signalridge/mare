@@ -551,13 +551,70 @@ return {
 				end
 				return
 			end
+			if op == "cancel" then
+				local opts = type(req.opts) == "table" and req.opts or {}
+				local tid = type(opts.turn_id) == "string" and opts.turn_id ~= "" and opts.turn_id or nil
+				if tid ~= nil then
+					local side = current
+					local matches_live = side ~= nil and side.turn_id == tid
+					local queued_idx
+					if side then
+						for i, item in ipairs(side.queue) do
+							if item.turn_id == tid then
+								queued_idx = i
+								break
+							end
+						end
+					end
+					if matches_live or queued_idx ~= nil or side_turns_live[tid] ~= nil then
+						local removed = {}
+						if queued_idx ~= nil then
+							local item = table.remove(side.queue, queued_idx)
+							removed[#removed + 1] = queue_item_view(item)
+							ctx.bus:emit("conversation/settled", {
+								id = side.id,
+								session_id = side.owner,
+								turn_id = item.turn_id,
+								prompt = project_value(item.text),
+								text = "",
+								error = "cancelled",
+							})
+							settle_side_turn(side, item.turn_id, { text = "", error = "cancelled" }, item.started_at)
+						elseif matches_live then
+							if side.turn_cancel then
+								side.turn_cancel:cancel()
+							end
+							if opts.clear_queue ~= false then
+								removed = drain_pending_queue(side, "cancelled")
+							end
+						elseif side_turns_live[tid] ~= nil then
+							settle_side_turn(side, tid, { text = "", error = "cancelled" })
+						end
+						return {
+							handled = true,
+							result = {
+								turn_id = tid,
+								removed = mare.json.array(removed),
+							},
+						}
+					end
+					return
+				end
+			end
 			if not active() then
 				return
 			end
 			if op == "prompt" then
-				return { handled = true, result = enqueue_side_turn(req.text, req.opts) }
+				local ok, res = pcall(enqueue_side_turn, req.text, req.opts)
+				if not ok then
+					return { handled = true, error = res }
+				end
+				return { handled = true, result = res }
 			elseif op == "steer" or op == "follow_up" then
-				local enq = enqueue_side_turn(req.text, req.opts)
+				local ok, enq = pcall(enqueue_side_turn, req.text, req.opts)
+				if not ok then
+					return { handled = true, error = enq }
+				end
 				return { handled = true, result = { input_id = enq.input_id or enq.turn_id } }
 			elseif op == "busy" then
 				return { handled = true, result = current.busy }
@@ -582,26 +639,12 @@ return {
 			elseif op == "continue" then
 				return {
 					handled = true,
-					result = { error = "Send a side question, or /side back to leave the side conversation" },
+					error = {
+						code = "agent.rejected",
+						message = "Send a side question, or /side back to leave the side conversation",
+					},
 				}
 			elseif op == "cancel" then
-				local opts = req.opts
-				if type(opts) == "table" and opts.turn_id ~= nil then
-					if type(opts.turn_id) == "string" and current.turn_id == opts.turn_id then
-						if current.turn_cancel then
-							current.turn_cancel:cancel()
-						end
-						local removed = opts.clear_queue ~= false and drain_pending_queue(current, "cancelled") or {}
-						return {
-							handled = true,
-							result = {
-								turn_id = opts.turn_id,
-								removed = mare.json.array(removed),
-							},
-						}
-					end
-					return
-				end
 				local cancelled_turn, removed = close()
 				local out = { removed = mare.json.array(removed or {}) }
 				if cancelled_turn ~= nil then

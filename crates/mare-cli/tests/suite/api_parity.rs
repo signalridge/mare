@@ -115,16 +115,11 @@ const PROTOCOL_LAYER: &[&str] = &[
     "ui.detach",
 ];
 
-/// Domain methods that still have their own RPC code. Each leaves this list when its domain
-/// moves to a contract: tools, commands, providers, web, message, markdown and entry with the
-/// unified registration model (API5); the rest with API6. Nothing may be added here.
-const AWAITING_CONTRACT: &[&str] = &[];
-
 #[test]
 fn rpc_has_no_domain_methods_outside_contracts() {
     let schema = rpc_schema();
     let derived = derived();
-    let protocol: BTreeSet<&str> = PROTOCOL_LAYER.iter().chain(AWAITING_CONTRACT).copied().collect();
+    let protocol: BTreeSet<&str> = PROTOCOL_LAYER.iter().copied().collect();
     let methods: BTreeSet<String> = schema["methods"].as_object().unwrap().keys().cloned().collect();
     for method in &methods {
         assert!(
@@ -1157,10 +1152,6 @@ fn jobs_contract_declares_derived_rpc_and_access_levels() {
         let spec = &jobs.methods[method];
         assert_eq!(spec.expose, Expose::Both, "jobs.{method} must be expose = both");
         assert_eq!(spec.access, expected_access, "jobs.{method} access mismatch");
-        assert!(
-            !AWAITING_CONTRACT.contains(&format!("jobs.{method}").as_str()),
-            "jobs.{method} must leave AWAITING_CONTRACT"
-        );
     }
 }
 
@@ -1265,18 +1256,6 @@ fn mcp_contract_declares_renamed_rpc_and_access_levels() {
         assert_eq!(spec.expose, Expose::Both, "mcp.{method} must be expose = both");
         assert_eq!(spec.access, expected_access, "mcp.{method} access mismatch");
     }
-    for legacy in [
-        "mcp.servers",
-        "mcp.list",
-        "mcp.connect",
-        "mcp.reconnect",
-        "mcp.resources",
-        "mcp.read",
-        "mcp.prompts",
-        "mcp.get",
-    ] {
-        assert!(!AWAITING_CONTRACT.contains(&legacy), "{legacy} must leave AWAITING_CONTRACT");
-    }
 }
 
 #[test]
@@ -1333,10 +1312,6 @@ fn fs_contract_is_full_and_derived() {
         let spec = fs.methods.get(method).unwrap_or_else(|| panic!("fs.{method} missing from contracts/fs.lua"));
         assert!(matches!(spec.expose, Expose::Both | Expose::Remote), "fs.{method} must be remotely exposed");
         assert_eq!(spec.access, expected_access, "fs.{method} access mismatch");
-        assert!(
-            !AWAITING_CONTRACT.contains(&format!("fs.{method}").as_str()),
-            "fs.{method} still in AWAITING_CONTRACT"
-        );
     }
     assert!(!mare_kernel::contracts::PROTOCOL_ROOTS.contains(&"fs"), "`fs` must be removed from PROTOCOL_ROOTS");
     let derived = derived();
@@ -2023,6 +1998,5 @@ fn agent_contract_is_full_and_derived() {
     let proto_methods = proto_schema["methods"].as_object().unwrap();
     for legacy in ["prompt", "prompt.try", "steer", "follow_up", "abort"] {
         assert!(!proto_methods.contains_key(legacy), "{legacy} must leave mare-protocol schema");
-        assert!(!AWAITING_CONTRACT.contains(&legacy), "{legacy} must leave AWAITING_CONTRACT");
     }
 }

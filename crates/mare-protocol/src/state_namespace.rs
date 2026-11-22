@@ -3,7 +3,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Read isolated durable application state (distinct from agent `state.get`).
+/// Read isolated durable application state (distinct from `agent.get`).
 /// Absent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

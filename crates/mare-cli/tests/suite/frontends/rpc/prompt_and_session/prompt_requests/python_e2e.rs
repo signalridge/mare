@@ -51,7 +51,10 @@ fn rpc_python_client_end_to_end() {
         ("agent.prompt", json!({ "session_id": "s1", "input": "blocked" })),
         ("options.get", json!({})),
         ("options.set", json!({ "values": { "effort": "low" } })),
-        ("tools.register", json!({ "tools": [] })),
+        (
+            "tools.register",
+            json!({ "name": "blocked", "description": "blocked", "parameters": { "type": "object" }, "callbacks": ["execute"] }),
+        ),
         ("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] })),
         ("llm.list_models", json!({})),
         ("commands.run", json!({ "line": "/help" })),
@@ -158,7 +161,7 @@ fn rpc_python_client_end_to_end() {
                 },
                 "required": ["q", "n", "a", "o"],
             },
-            "readonly": true,
+            "side_effect": "read",
             "callbacks": ["execute"],
         }),
     )["registration_id"]
@@ -659,11 +662,11 @@ fn rpc_python_client_end_to_end() {
         let sid = init["session_id"].as_str().unwrap().to_string();
         let empty_reg = c.call(
             "tools.register",
-            json!({ "name": "empty_tool", "description": "Returns an empty content array", "parameters": { "type": "object", "properties": {} }, "readonly": true, "callbacks": ["execute"] }),
+            json!({ "name": "empty_tool", "description": "Returns an empty content array", "parameters": { "type": "object", "properties": {} }, "side_effect": "read", "callbacks": ["execute"] }),
         )["registration_id"].as_str().unwrap().to_string();
         let _img_reg = c.call(
             "tools.register",
-            json!({ "name": "image_only_tool", "description": "Returns an image-only content array", "parameters": { "type": "object", "properties": {} }, "readonly": true, "callbacks": ["execute"] }),
+            json!({ "name": "image_only_tool", "description": "Returns an image-only content array", "parameters": { "type": "object", "properties": {} }, "side_effect": "read", "callbacks": ["execute"] }),
         )["registration_id"].as_str().unwrap().to_string();
         let empty_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         c.on_method = Some(Box::new(move |client, m| {
@@ -858,7 +861,7 @@ mare.config_sensitive("plugins.probe.private_value")
                 "name": "finish_tool",
                 "description": "Ends the run",
                 "parameters": { "type": "object", "properties": {} },
-                "readonly": true,
+                "side_effect": "read",
                 "callbacks": ["execute"],
             }),
         );

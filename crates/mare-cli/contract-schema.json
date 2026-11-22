@@ -7867,6 +7867,20 @@
           "minLength": 1,
           "type": "string"
         },
+        "exposure": {
+          "enum": [
+            "direct",
+            "deferred",
+            "nested"
+          ],
+          "type": "string"
+        },
+        "guidelines": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "idempotent": {
           "type": "boolean"
         },
@@ -7879,12 +7893,8 @@
           "additionalProperties": true,
           "type": "object"
         },
-        "readonly": {
-          "type": "boolean"
-        },
         "side_effect": {
           "enum": [
-            "none",
             "read",
             "write",
             "external"
@@ -7893,6 +7903,10 @@
         },
         "snippet": {
           "type": "string"
+        },
+        "timeout_ms": {
+          "minimum": 1,
+          "type": "integer"
         },
         "callbacks": {
           "type": "array",
@@ -7916,6 +7930,8 @@
       },
       "required": [
         "name",
+        "description",
+        "parameters",
         "callbacks"
       ],
       "type": "object"

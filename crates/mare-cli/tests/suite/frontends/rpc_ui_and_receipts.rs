@@ -1355,3 +1355,152 @@ fn rpc_c9_ui_remote_reason_propagates(reason: &str) {
 
     c.shutdown_and_wait();
 }
+
+#[test]
+fn rpc_ui_get_select_preview_cross_session_cross_conn_nil_and_structured_node() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("preview_probe.lua"),
+        r#"return { name = "preview-probe", inject = { "commands", "ui" }, apply = function(ctx)
+      ctx.commands:register("c9-preview-probe", { run = function()
+        local idx = ctx.ui:select({
+          title = "PreviewPick",
+          items = { "NilRow", "NodeRow" },
+          on_highlight = function(i)
+            if i == 1 then
+              return nil
+            end
+            return mare.ui.Lines({
+              mare.ui.Line({ mare.ui.Span("row-" .. tostring(i)) }),
+              mare.ui.Markdown("**structured**"),
+            })
+          end,
+        })
+        assert(idx == 2, "unexpected selected idx: " .. tostring(idx))
+        ctx.ui:notify("c9-preview:ok", "info")
+      end })
+    end }"#,
+    )
+    .unwrap();
+
+    let mut cmd = mare_cmd();
+    cmd.args([
+        "--rpc",
+        "--peer",
+        "--yolo",
+        "--model",
+        "faux/echo",
+        "--no-session",
+        "--set",
+        r#"peer.allow=["ui.get_select_preview"]"#,
+    ])
+    .env("MARE_HOME", home.path())
+    .current_dir(home.path())
+    .stderr(Stdio::null());
+    let mut primary = RpcClient::spawn_cmd(&mut cmd);
+    let init = primary
+        .call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |_| json!(null));
+    assert!(init.get("error").is_none(), "{init}");
+    let s1 = init["result"]["session_id"].as_str().unwrap().to_string();
+    let s2 = primary.call("session.create", json!({"cwd": home.path().to_string_lossy()}))["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    #[cfg(unix)]
+    let mut peer = {
+        let sock = home.path().join(format!("state/peers/{}.sock", primary.pid()));
+        let stream = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        let mut p = RpcClient::timed(BufReader::new(stream.try_clone().unwrap()), stream);
+        let p_init =
+            p.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |_| json!(null));
+        assert!(p_init.get("error").is_none(), "{p_init}");
+        p
+    };
+
+    let cmd_id = primary.request("commands.run", json!({"line": "/c9-preview-probe"}));
+    let mut select_req_id = None;
+    let mut nil_id = None;
+    let mut node_id = None;
+    let mut cross_sess_id = None;
+    let mut nil_res = None;
+    let mut node_res = None;
+    let mut saw_notify = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let cmd_res = loop {
+        let m = primary.read_deadline(deadline).unwrap();
+        if m.get("method").and_then(Value::as_str) == Some("ui.select") {
+            select_req_id = m.get("id").cloned();
+            let select_id = m["params"]["select_id"].as_str().unwrap().to_string();
+            let active_sid = m["params"]["session_id"].as_str().unwrap().to_string();
+            let other_sid = if active_sid == s1 { s2.clone() } else { s1.clone() };
+
+            #[cfg(unix)]
+            {
+                let peer_err = peer.call_err(
+                    "ui.get_select_preview",
+                    json!({"session_id": active_sid, "select_id": select_id, "index": 0}),
+                );
+                assert_eq!(
+                    peer_err["data"]["code"], "ui.unknown_select",
+                    "cross-connection ui.get_select_preview must fail ui.unknown_select: {peer_err}"
+                );
+            }
+
+            cross_sess_id = Some(primary.request(
+                "ui.get_select_preview",
+                json!({"session_id": other_sid, "select_id": select_id, "index": 0}),
+            ));
+            nil_id = Some(primary.request(
+                "ui.get_select_preview",
+                json!({"session_id": active_sid, "select_id": select_id, "index": 0}),
+            ));
+            node_id = Some(primary.request(
+                "ui.get_select_preview",
+                json!({"session_id": active_sid, "select_id": select_id, "index": 1}),
+            ));
+            continue;
+        }
+        if m.get("method").and_then(Value::as_str) == Some("ui.notify") && m["params"]["text"] == "c9-preview:ok" {
+            saw_notify = true;
+            continue;
+        }
+        if Some(&m["id"]) == cross_sess_id.as_ref().map(|id| json!(id)).as_ref() {
+            assert_eq!(
+                m["error"]["data"]["code"], "ui.unknown_select",
+                "cross-session ui.get_select_preview must fail ui.unknown_select: {m}"
+            );
+            continue;
+        }
+        if Some(&m["id"]) == nil_id.as_ref().map(|id| json!(id)).as_ref() {
+            assert!(m.get("error").is_none(), "nil preview failed: {m}");
+            nil_res = Some(m["result"].clone());
+        } else if Some(&m["id"]) == node_id.as_ref().map(|id| json!(id)).as_ref() {
+            assert!(m.get("error").is_none(), "node preview failed: {m}");
+            node_res = Some(m["result"].clone());
+        } else if m["id"] == cmd_id {
+            break m;
+        }
+        if nil_res.is_some()
+            && node_res.is_some()
+            && let Some(rid) = select_req_id.take()
+        {
+            primary.send(json!({"jsonrpc":"2.0","id":rid,"result":{"index":1}}));
+        }
+    };
+    assert!(cmd_res.get("error").is_none(), "{cmd_res}");
+    assert!(saw_notify, "preview probe did not finish");
+    assert_eq!(nil_res.unwrap(), json!({}), "nil callback must map to empty object");
+    let node_preview = &node_res.unwrap()["preview"];
+    assert_eq!(node_preview["type"], "lines", "{node_preview}");
+    assert_eq!(node_preview["items"][0]["type"], "line", "{node_preview}");
+    assert_eq!(node_preview["items"][0]["spans"][0]["text"], "row-2", "{node_preview}");
+    assert_eq!(node_preview["items"][1]["type"], "markdown", "{node_preview}");
+    assert_eq!(node_preview["items"][1]["text"], "**structured**", "{node_preview}");
+
+    #[cfg(unix)]
+    drop(peer);
+    primary.shutdown_and_wait();
+}

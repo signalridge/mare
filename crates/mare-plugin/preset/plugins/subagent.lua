@@ -284,7 +284,7 @@ return {
 				},
 				required = { "id" },
 			},
-			readonly = true,
+			side_effect = "read",
 			summary = function(a)
 				return ("SubagentWait(%s)"):format(tostring(a.id or "?"))
 			end,
@@ -360,7 +360,7 @@ return {
 			snippet = "List subagents",
 			description = "List subagents spawned in this session with their id, name, status, and task.",
 			parameters = { type = "object", properties = {} },
-			readonly = true,
+			side_effect = "read",
 			summary = function()
 				return "SubagentList"
 			end,

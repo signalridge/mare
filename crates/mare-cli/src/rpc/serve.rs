@@ -631,8 +631,10 @@ pub(crate) async fn serve_with_io<R>(
     if owns_process_lifecycle {
         if rpc.shutdown_on_drop {
             let _ = rpc.manager.shutdown_all_no_abort().await;
+            rpc.shutdown_fallback_host(None).await;
         } else {
             host.shutdown().await;
+            rpc.shutdown_fallback_host(Some(&host)).await;
         }
     }
     if let Some(code) = &ws_close_code

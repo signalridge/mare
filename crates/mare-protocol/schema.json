@@ -867,7 +867,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "StateSnapshotRequest",
-        "description": "Read isolated durable application state (distinct from agent `state.get`).\nAbsent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.",
+        "description": "Read isolated durable application state (distinct from `agent.get`).\nAbsent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.",
         "type": "object",
         "properties": {
           "namespace": {

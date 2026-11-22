@@ -140,7 +140,7 @@ async fn parallel_batch_fast_sibling_does_not_abort_slow_sibling() {
             T:register("fast_tool", {
                 description = "fast",
                 parameters = { type = "object", properties = {} },
-                readonly = true,
+                side_effect = "read",
                 execute = function()
                     FAST_DONE = true
                     return "fast result"
@@ -149,7 +149,7 @@ async fn parallel_batch_fast_sibling_does_not_abort_slow_sibling() {
             T:register("slow_tool", {
                 description = "slow",
                 parameters = { type = "object", properties = {} },
-                readonly = true,
+                side_effect = "read",
                 execute = function(_, tctx)
                     SLOW_STARTED = true
                     gate_rx:recv()

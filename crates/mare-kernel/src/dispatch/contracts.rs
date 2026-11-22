@@ -1116,7 +1116,15 @@ pub fn positional_object(lua: &Lua, spec: &MethodSpec, args: mlua::MultiValue) -
                 && !map.contains_key(name)
                 && matches!(options.get::<Value>(name.as_str())?, Value::Function(_))
             {
-                map.insert(name.clone(), json!({}));
+                let placeholder = match props.get(name).and_then(|s| s.get("type")).and_then(Json::as_str) {
+                    Some("string") => json!("_"),
+                    Some("array") => json!([]),
+                    Some("boolean") => json!(false),
+                    Some("integer") => json!(1),
+                    Some("number") => json!(0),
+                    _ => json!({}),
+                };
+                map.insert(name.clone(), placeholder);
             }
         }
     }

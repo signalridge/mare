@@ -15,7 +15,7 @@ fn spawn_rpc_with_probe(home: &std::path::Path) -> RpcClient {
   apply = function(ctx)
     ctx.tools:register("echo_tool", {
       description = "Echo probe tool for codemode host callback",
-      readonly = true,
+      side_effect = "read",
       parameters = {
         type = "object",
         additionalProperties = false,
@@ -592,7 +592,7 @@ fn cells_contract_methods_paginate_isolate_callers_and_raise_coded_errors() {
     local wc_token = mare.task.token()
     ctx.tools:register("hold_cell", {
       description = "Hold a cell deterministically until cancelled",
-      readonly = true,
+      side_effect = "read",
       parameters = {
         type = "object",
         additionalProperties = false,

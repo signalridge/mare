@@ -1469,7 +1469,7 @@ Strict JSON preserves null and empty containers; deletion requires `null` and re
 
 #### `state.snapshot`
 
-Read isolated durable application state (distinct from agent `state.get`).
+Read isolated durable application state (distinct from `agent.get`).
 Absent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.
 
 | フィールド | 型 | 必須 | 説明 |
@@ -1831,13 +1831,15 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `concurrency_safe` | `boolean` |  |  |
-| `description` | `string` |  |  |
+| `description` | `string` | はい |  |
+| `exposure` | `"direct" \| "deferred" \| "nested"` |  |  |
+| `guidelines` | `string[]` |  |  |
 | `idempotent` | `boolean` |  |  |
 | `name` | `string` | はい |  |
-| `parameters` | `object` |  |  |
-| `readonly` | `boolean` |  |  |
-| `side_effect` | `"none" \| "read" \| "write" \| "external"` |  |  |
+| `parameters` | `object` | はい |  |
+| `side_effect` | `"read" \| "write" \| "external"` |  |  |
 | `snippet` | `string` |  |  |
+| `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"execute"[]` | はい |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |

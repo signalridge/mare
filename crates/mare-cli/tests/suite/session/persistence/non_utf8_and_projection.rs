@@ -136,7 +136,7 @@ async fn nested_tool_returning_non_utf8_bytes_is_recorded_before_the_next_nested
                    tools:register(name, {
                        description = name,
                        parameters = { type = "object", properties = {} },
-                       readonly = true,
+                       side_effect = "read",
                        exposure = "nested",
                        execute = execute,
                    })
@@ -146,7 +146,7 @@ async fn nested_tool_returning_non_utf8_bytes_is_recorded_before_the_next_nested
                tools:register("nested_parent", {
                    description = "calls two nested tools",
                    parameters = { type = "object", properties = {} },
-                   readonly = true,
+                   side_effect = "read",
                    execute = function(_, tctx)
                        local decls = tools:definitions(tctx.model, { "raw_child", "after_child" }, { step_id = tctx.step_id })
                        local invoke = tctx.bind_tools(decls)

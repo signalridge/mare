@@ -4,7 +4,7 @@
 //! past the 30 ms callback timeout; the test then wakes the approval's own wait and waits until
 //! it was polled at the new time (`wait_probe`) — a wait bound by the callback timeout is over
 //! at that poll (tokio's `timeout` sees its deadline passed), the right one is still pending.
-//! Then no `$/cancelRequest` may have been sent, `state.get` must report the turn busy and not
+//! Then no `$/cancelRequest` may have been sent, `agent.get` must report the turn busy and not
 //! cancelled, and answering the original request must still run the command.
 
 use super::super::wait_probe::WAITS;

@@ -379,7 +379,7 @@ impl Host {
         self.kernel.bail_json(event, payload).await
     }
 
-    /// Snapshot of agent state for internal callers and `state.get`.
+    /// Snapshot of agent state for internal callers and `agent.get`.
     pub async fn state(&self) -> serde_json::Value {
         self.call_agent("get", serde_json::json!({}))
             .await

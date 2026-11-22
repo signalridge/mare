@@ -346,6 +346,7 @@ function M.provider_from_config(id, pc, opts)
 			return nil, ("provider %q config field `models` must be an array of model tables"):format(id)
 		end
 		models_copy = {}
+		-- Preserve `[providers.<id>]` mare.toml user-config compatibility where model entries still use `id`.
 		for i, m in ipairs(pc.models) do
 			if type(m) == "table" and m.model_id == nil and m.id ~= nil then
 				local copy = table.copy(m)

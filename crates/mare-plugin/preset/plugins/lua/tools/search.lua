@@ -48,7 +48,6 @@ return function(D)
 			},
 			required = { "query" },
 		},
-		readonly = true,
 		side_effect = "read",
 		enabled = function()
 			return next(sources) ~= nil or #catalog() > 0

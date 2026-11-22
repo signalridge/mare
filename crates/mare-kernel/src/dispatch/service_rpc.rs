@@ -1129,6 +1129,9 @@ impl Kernel {
                     let mut call_cancel: Option<CancellationToken> = None;
                     while raw_args.len() > spec.order.len() {
                         match raw_args.last() {
+                            Some(Value::Nil) => {
+                                raw_args.pop();
+                            }
                             Some(Value::Function(_)) if on_update.is_none() => {
                                 if let Some(Value::Function(f)) = raw_args.pop() {
                                     on_update = Some(f);
@@ -1197,49 +1200,34 @@ impl Kernel {
                     } else {
                         (None, AbortOnDrop(None))
                     };
-                    let reply = if let Some(cancel) = &call_cancel {
-                        tokio::select! {
-                            biased;
-                            _ = lifetime.cancelled() => {
-                                return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
-                            }
-                            _ = cancel.cancelled() => {
-                                return raise(ServiceCallError::Cancelled);
-                            }
-                            reply = channel.call(id, name, call_id, params, update_tx) => reply,
+                    async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
+                        match cancel {
+                            Some(token) => token.cancelled().await,
+                            None => std::future::pending().await,
                         }
-                    } else {
-                        tokio::select! {
-                            biased;
-                            _ = lifetime.cancelled() => {
-                                return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
-                            }
-                            reply = channel.call(id, name, call_id, params, update_tx) => reply,
+                    }
+                    let reply = tokio::select! {
+                        biased;
+                        _ = lifetime.cancelled() => {
+                            return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
                         }
+                        _ = cancelled_or_pending(call_cancel.as_ref()) => {
+                            return raise(ServiceCallError::Cancelled);
+                        }
+                        reply = channel.call(id, name, call_id, params, update_tx) => reply,
                     };
                     if let Some(mut handle) = worker.0.take() {
-                        if let Some(cancel) = &call_cancel {
-                            tokio::select! {
-                                biased;
-                                _ = lifetime.cancelled() => {
-                                    handle.abort();
-                                    return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
-                                }
-                                _ = cancel.cancelled() => {
-                                    handle.abort();
-                                    return raise(ServiceCallError::Cancelled);
-                                }
-                                _ = &mut handle => {}
+                        tokio::select! {
+                            biased;
+                            _ = lifetime.cancelled() => {
+                                handle.abort();
+                                return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
                             }
-                        } else {
-                            tokio::select! {
-                                biased;
-                                _ = lifetime.cancelled() => {
-                                    handle.abort();
-                                    return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
-                                }
-                                _ = &mut handle => {}
+                            _ = cancelled_or_pending(call_cancel.as_ref()) => {
+                                handle.abort();
+                                return raise(ServiceCallError::Cancelled);
                             }
+                            _ = &mut handle => {}
                         }
                     }
                     let value = match reply {
@@ -1625,8 +1613,8 @@ mod tests {
                 assert!(err.to_string().contains("cancelled"), "{err}");
                 assert!(ch.drop_hang.get(), "cancelled callback future must drop promptly");
 
-                // Registration remains alive for a subsequent call.
-                let res2: Table = cb.call_async("after").await.unwrap();
+                // Registration remains alive for a subsequent call (including trailing nil optional args).
+                let res2: Table = cb.call_async(("after", Value::Nil, Value::Nil)).await.unwrap();
                 assert!(res2.get::<bool>("ok").unwrap());
             })
             .await;

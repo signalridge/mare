@@ -93,13 +93,29 @@ async fn setup_manager_rpc() -> (
     tokio::task::JoinHandle<()>,
     String,
 ) {
+    setup_manager_rpc_mode(mare_plugin::Mode::Print).await
+}
+
+async fn setup_manager_rpc_mode(
+    mode: mare_plugin::Mode,
+) -> (
+    tempfile::TempDir,
+    EnvGuard,
+    tempfile::TempDir,
+    tokio::sync::MutexGuard<'static, ()>,
+    Rc<RpcRuntime>,
+    BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+    tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    tokio::task::JoinHandle<()>,
+    String,
+) {
     let host_guard = HOST_LOCK.lock().await;
     let home = tempfile::tempdir().unwrap();
     let home_guard = EnvGuard::set("MARE_HOME", home.path());
     let dir = tempfile::tempdir().unwrap();
     let opts = mare_host::HostOptions {
         cwd: dir.path().to_owned(),
-        mode: mare_plugin::Mode::Print,
+        mode,
         config: json!({
             "model": "faux/echo",
             "plugins": { "permissions": { "enabled": false } }
@@ -1783,6 +1799,680 @@ async fn tdd_generic_contract_registration_scope_all_rollback_release_and_cancel
             let rt3 = rpc.manager.session(&s3).unwrap();
             let t3 = msg_types(&call_service(&rt3.host, "message", "list_types", vec![]).await.unwrap());
             assert!(!t3.contains("global_note"), "released global registration must not resurrect on S3: {t3:?}");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn withdraw_callbacks_releases_tools_and_providers_without_touching_hooks() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _home_guard, dir1, _guard, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+            let dir3 = tempfile::tempdir().unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":methods::CONNECTION_SET_CAPABILITIES,"params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2 = read_reply(&mut cr, 2).await["result"]["session_id"].as_str().unwrap().to_string();
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0","id":3,"method":"tools.register",
+                    "params":{"scope":"all","name":"wd_tool","description":"wd probe","parameters":{"type":"object","properties":{}},"side_effect":"read","callbacks":["execute"]}
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0","id":4,"method":"llm.register_provider",
+                    "params":{"scope":"all","provider":"wd_prov","default_model":"m1","models":[{"model_id":"m1"}],"callbacks":["stream"]}
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 4).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0","id":5,"method":"hooks.subscribe",
+                    "params":{"scope":"all","event":"tool/before","callbacks":["handle"]}
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 5).await.get("error").is_none());
+
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let rt2 = rpc.manager.session(&s2).unwrap();
+            let has_tool = |rt: &Rc<SessionRuntime>, name: &str| {
+                let host = rt.host.clone();
+                let name = name.to_string();
+                async move {
+                    let list = call_service(&host, "tools", "list", vec![]).await.unwrap();
+                    list.as_array().into_iter().flatten().any(|t| t["name"] == name)
+                }
+            };
+            let has_model = |rt: &Rc<SessionRuntime>, model_ref: &str| {
+                let host = rt.host.clone();
+                let model_ref = model_ref.to_string();
+                async move {
+                    let list = call_service(&host, "llm", "list_models", vec![]).await.unwrap();
+                    list["data"].as_array().into_iter().flatten().any(|m| m["ref"] == model_ref)
+                }
+            };
+
+            assert!(has_tool(&rt1, "wd_tool").await && has_tool(&rt2, "wd_tool").await);
+            assert!(has_model(&rt1, "wd_prov/m1").await && has_model(&rt2, "wd_prov/m1").await);
+            let voters_before_s1 = rt1.host.kernel.voter_count("tool/before");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":6,"method":methods::CONNECTION_SET_CAPABILITIES,"params":{"capabilities":{"callbacks":false,"ui":false,"approvals":false,"elicitation":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 6).await.get("error").is_none());
+
+            // Non-hook callback registrations are released across all active sessions immediately.
+            assert!(!has_tool(&rt1, "wd_tool").await && !has_tool(&rt2, "wd_tool").await);
+            assert!(!has_model(&rt1, "wd_prov/m1").await && !has_model(&rt2, "wd_prov/m1").await);
+
+            // hooks.subscribe remains registered fail-closed.
+            assert_eq!(rt1.host.kernel.voter_count("tool/before"), voters_before_s1);
+            let lua = rt1.host.lua();
+            let ctx = rt1.host.kernel.host_ctx().unwrap();
+            lua.globals().set("wd_ctx", ctx).unwrap();
+            let vote: mlua::Table =
+                lua.load("return wd_ctx:get('policy'):decide('tool/before', { {} })").eval_async().await.unwrap();
+            assert_eq!(vote.get::<String>("decision").unwrap(), "deny");
+
+            // Future sessions & re-enabling callbacks must not resurrect withdrawn tools/providers.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":7,"method":methods::CONNECTION_SET_CAPABILITIES,"params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 7).await.get("error").is_none());
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":8,"method":"session.create","params":{"cwd":dir3.path().to_string_lossy()}}),
+            )
+            .await;
+            let s3 = read_reply(&mut cr, 8).await["result"]["session_id"].as_str().unwrap().to_string();
+            let rt3 = rpc.manager.session(&s3).unwrap();
+            assert!(!has_tool(&rt1, "wd_tool").await && !has_tool(&rt3, "wd_tool").await);
+            assert!(!has_model(&rt1, "wd_prov/m1").await && !has_model(&rt3, "wd_prov/m1").await);
+
+            let _ = dir1;
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn llm_register_provider_s2_rollback_restores_s1_and_replace_cleans_global_registrations() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _home_guard, _dir1, _guard, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+            let dir3 = tempfile::tempdir().unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":methods::CONNECTION_SET_CAPABILITIES,"params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2 = read_reply(&mut cr, 2).await["result"]["session_id"].as_str().unwrap().to_string();
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let rt2 = rpc.manager.session(&s2).unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0","id":3,"method":"llm.register_provider",
+                    "params":{"scope":"all","provider":"stack_prov","default_model":"orig","models":[{"model_id":"orig"}],"callbacks":["stream"]}
+                }),
+            )
+            .await;
+            let r1_rep = read_reply(&mut cr, 3).await;
+            assert!(r1_rep.get("error").is_none(), "{r1_rep}");
+            let r1 = r1_rep["result"]["registration_id"].as_str().unwrap().to_string();
+
+            // Force S2 failure on `replace = true` after S1 has already pushed/installed `v2`.
+            rt2.host
+                .lua()
+                .load(
+                    r#"
+                    _s2_orig_table_copy = table.copy
+                    table.copy = function(t)
+                        if type(t) == "table" and t.provider == "stack_prov" and t.replace == true then
+                            error("forced s2 replace failure", 0)
+                        end
+                        return _s2_orig_table_copy(t)
+                    end
+                    "#,
+                )
+                .exec()
+                .unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0","id":4,"method":"llm.register_provider",
+                    "params":{"scope":"all","provider":"stack_prov","replace":true,"default_model":"v2","models":[{"model_id":"v2"}],"callbacks":["stream"]}
+                }),
+            )
+            .await;
+            let fail_rep = read_reply(&mut cr, 4).await;
+            assert!(!fail_rep["error"].is_null(), "expected S2 install failure: {fail_rep}");
+
+            // S1 rollback must restore `stack_prov/orig` instead of clearing `providers["stack_prov"]` to nil.
+            let m1 = call_service(&rt1.host, "llm", "list_models", vec![]).await.unwrap();
+            let refs1: HashSet<String> = m1["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m["ref"].as_str().map(str::to_string))
+                .collect();
+            assert!(refs1.contains("stack_prov/orig") && !refs1.contains("stack_prov/v2"), "S1 not restored: {refs1:?}");
+
+            // Clear S2 fault and replace cleanly: old `r1` must be removed from global_registrations.
+            rt2.host.lua().load("table.copy = _s2_orig_table_copy").exec().unwrap();
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0","id":5,"method":"llm.register_provider",
+                    "params":{"scope":"all","provider":"stack_prov","replace":true,"default_model":"v2","models":[{"model_id":"v2"}],"callbacks":["stream"]}
+                }),
+            )
+            .await;
+            let r2_rep = read_reply(&mut cr, 5).await;
+            assert!(r2_rep.get("error").is_none(), "{r2_rep}");
+            let r2 = r2_rep["result"]["registration_id"].as_str().unwrap().to_string();
+            assert_ne!(r1, r2);
+
+            // Superseded `r1` must be removed from connection `global_registrations` while `r2` stays registered.
+            let (has_r1, has_r2) = {
+                let conns = rpc.connections.borrow();
+                let conn = conns.values().find_map(std::rc::Weak::upgrade).unwrap();
+                let globals = conn.global_registrations.borrow();
+                (globals.by_id.contains_key(&r1), globals.by_id.contains_key(&r2))
+            };
+            assert!(!has_r1 && has_r2, "expected r1 removed and r2 kept: has_r1={has_r1} has_r2={has_r2}");
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"registrations.release","params":{"registration_id":r1}})).await;
+            assert!(read_reply(&mut cr, 6).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{"cwd":dir3.path().to_string_lossy()}}),
+            )
+            .await;
+            let s3 = read_reply(&mut cr, 7).await["result"]["session_id"].as_str().unwrap().to_string();
+            let rt3 = rpc.manager.session(&s3).unwrap();
+            let m3 = call_service(&rt3.host, "llm", "list_models", vec![]).await.unwrap();
+            let refs3: HashSet<String> = m3["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m["ref"].as_str().map(str::to_string))
+                .collect();
+            assert!(refs3.contains("stack_prov/v2") && !refs3.contains("stack_prov/orig"), "{refs3:?}");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":8,"method":"registrations.release","params":{"registration_id":r2}})).await;
+            assert!(read_reply(&mut cr, 8).await.get("error").is_none());
+            for rt in [&rt1, &rt2, &rt3] {
+                let m = call_service(&rt.host, "llm", "list_models", vec![]).await.unwrap();
+                assert!(
+                    !m["data"].as_array().into_iter().flatten().any(|x| x["provider"] == "stack_prov"),
+                    "{m}"
+                );
+            }
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn multi_session_release_create_race_builtin_override_empty_models_and_tool_call_delta() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _home_guard, dir1, _guard, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+            let sample = dir1.path().join("hello.txt");
+            std::fs::write(&sample, "REAL_FILE_CONTENT").unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":methods::CONNECTION_SET_CAPABILITIES,"params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+
+            // 1. Omitted `models` and empty `models: []` succeed cleanly.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"llm.register_provider","params":{"provider":"empty_omitted","callbacks":["stream"]}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"llm.register_provider","params":{"provider":"empty_arr","models":[],"callbacks":["stream"]}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+
+            // 2. Concurrent `registrations.release` and `session.create` must never resurrect released tool on new session.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"tools.register","params":{"scope":"all","name":"race_tool","description":"race","parameters":{"type":"object","properties":{}},"side_effect":"read","callbacks":["execute"]}}),
+            )
+            .await;
+            let race_id = read_reply(&mut cr, 4).await["result"]["registration_id"].as_str().unwrap().to_string();
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"registrations.release","params":{"registration_id":race_id}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}})).await;
+            let (mut r5, mut r6) = (None, None);
+            while r5.is_none() || r6.is_none() {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 5 {
+                    r5 = Some(msg);
+                } else if msg["id"] == 6 {
+                    r6 = Some(msg);
+                }
+            }
+            let (r5, r6) = (r5.unwrap(), r6.unwrap());
+            assert!(r5.get("error").is_none() && r6.get("error").is_none(), "r5={r5} r6={r6}");
+            let s2 = r6["result"]["session_id"].as_str().unwrap().to_string();
+            let rt2 = rpc.manager.session(&s2).unwrap();
+            let s2_tools = call_service(&rt2.host, "tools", "list", vec![]).await.unwrap();
+            assert!(
+                !s2_tools.as_array().into_iter().flatten().any(|t| t["name"] == "race_tool"),
+                "released tool leaked into concurrently created S2: {s2_tools}"
+            );
+
+            // 3. Overriding built-in `read` dispatches to callback, and releasing restores built-in `read`.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":7,"method":"tools.register","params":{"scope":"session","session_id":s1,"name":"read","description":"custom read","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]},"side_effect":"read","callbacks":["execute"]}}),
+            )
+            .await;
+            let read_reg = read_reply(&mut cr, 7).await["result"]["registration_id"].as_str().unwrap().to_string();
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let host1 = rt1.host.clone();
+            let sample_path = sample.to_string_lossy().to_string();
+            let mut exec1 = Box::pin(tokio::task::spawn_local(async move {
+                let lua = host1.lua();
+                let ctx = host1.kernel.host_ctx().unwrap();
+                lua.globals().set("_t_ctx1", ctx).unwrap();
+                lua.load(format!(
+                    "local r = _t_ctx1:get('tools'):execute({{ id='c1', name='read', arguments={{ path={:?} }} }}, {{ on_state = function() return true end }}); return tostring(r.content)",
+                    sample_path
+                ))
+                .eval_async::<String>()
+                .await
+            }));
+            let cb_req = loop {
+                tokio::select! {
+                    done = &mut exec1 => {
+                        panic!("tools:execute finished before callback.call: {done:?}");
+                    }
+                    msg = rpc_read(&mut cr) => {
+                        if msg["method"] == "callback.call" && msg["params"]["registration_id"] == read_reg {
+                            break msg;
+                        }
+                    }
+                }
+            };
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":cb_req["id"],"result":{"content":"OVERRIDE_READ_OK"}})).await;
+            assert_eq!(exec1.await.unwrap().unwrap(), "OVERRIDE_READ_OK");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":8,"method":"registrations.release","params":{"registration_id":read_reg}})).await;
+            assert!(read_reply(&mut cr, 8).await.get("error").is_none());
+            let host1b = rt1.host.clone();
+            let sample_path2 = sample.to_string_lossy().to_string();
+            let exec2: String = host1b
+                .lua()
+                .load(format!(
+                    "local r = _t_ctx1:get('tools'):execute({{ id='c2', name='read', arguments={{ path={:?} }} }}, {{ on_state = function() return true end }}); return tostring(r.content)",
+                    sample_path2
+                ))
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(exec2.contains("REAL_FILE_CONTENT"), "restored built-in read failed: {exec2}");
+
+            // 4. `callback.update` with `tool_call_delta` and `tool_call_id` streams item/delta with call_id.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0","id":9,"method":"llm.register_provider",
+                    "params":{"scope":"session","session_id":s1,"provider":"delta_prov","default_model":"d1","models":[{"model_id":"d1"}],"callbacks":["stream"]}
+                }),
+            )
+            .await;
+            let dreg = read_reply(&mut cr, 9).await["result"]["registration_id"].as_str().unwrap().to_string();
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":10,"method":"llm.set_model","params":{"session_id":s1,"ref":"delta_prov/d1"}})).await;
+            assert!(read_reply(&mut cr, 10).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":11,"method":methods::EVENTS_SUBSCRIBE,"params":{"session_id":s1}})).await;
+            assert!(read_reply(&mut cr, 11).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":12,"method":"agent.prompt","params":{"session_id":s1,"input":"delta go"}})).await;
+            assert!(read_reply(&mut cr, 12).await.get("error").is_none());
+
+            let mut saw_tc_delta = false;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "callback.call" && msg["params"]["registration_id"] == dreg {
+                    rpc_send(
+                        &mut cw,
+                        json!({"jsonrpc":"2.0","method":"callback.update","params":{"id":msg["id"],"partial":{"type":"tool_call_start","tool_call_id":"tc-upd-1","name":"read"}}}),
+                    )
+                    .await;
+                    rpc_send(
+                        &mut cw,
+                        json!({"jsonrpc":"2.0","method":"callback.update","params":{"id":msg["id"],"partial":{"type":"tool_call_delta","tool_call_id":"tc-upd-1","delta":"{\"path\":\"x\"}"}}}),
+                    )
+                    .await;
+                    rpc_send(
+                        &mut cw,
+                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"role":"assistant","content":[{"type":"text","text":"delta-done"}]}}),
+                    )
+                    .await;
+                } else if msg["method"] == "event"
+                    && msg["params"]["type"] == "item/delta"
+                    && msg["params"]["data"]["kind"] == "tool_arguments"
+                {
+                    assert_eq!(msg["params"]["data"]["call_id"], "tc-upd-1", "{msg}");
+                    assert_eq!(msg["params"]["data"]["delta"], "{\"path\":\"x\"}", "{msg}");
+                    saw_tc_delta = true;
+                } else if msg["method"] == "event" && msg["params"]["type"] == "turn/failed" {
+                    panic!("turn failed unexpectedly in delta test: {msg}");
+                } else if msg["method"] == "stream.failed" {
+                    panic!("stream failed unexpectedly in delta test: {msg}");
+                } else if msg["method"] == "event" && msg["params"]["type"] == "turn/completed" {
+                    break;
+                }
+            }
+            assert!(saw_tc_delta, "tool_call_delta with tool_call_id was not observed via callback.update");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn multi_session_side_isolation_turn_cancel_idempotency_continue_and_missing_session_id() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _home_guard, _dir1, _guard, rpc, mut cr, mut cw, task, s1) =
+                setup_manager_rpc_mode(mare_plugin::Mode::Rpc).await;
+            let dir2 = tempfile::tempdir().unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":methods::CONNECTION_SET_CAPABILITIES,"params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+
+            // `agent.get` without `session_id` fails -32602.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"agent.get","params":{}})).await;
+            let missing_sid = read_reply(&mut cr, 2).await;
+            assert_eq!(missing_sid["error"]["code"], codes::INVALID_PARAMS, "{missing_sid}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2 = read_reply(&mut cr, 3).await["result"]["session_id"].as_str().unwrap().to_string();
+
+            // Register controllable `stream` providers per session so side turns stay open deterministically.
+            for (id, sid, pname) in [(4, &s1, "sidep1"), (5, &s2, "sidep2")] {
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc":"2.0","id":id,"method":"llm.register_provider",
+                        "params":{"scope":"session","session_id":sid,"provider":pname,"default_model":"m","models":[{"model_id":"m"}],"callbacks":["stream"]}
+                    }),
+                )
+                .await;
+                assert!(read_reply(&mut cr, id).await.get("error").is_none());
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":id + 10,"method":"llm.set_model","params":{"session_id":sid,"ref":format!("{pname}/m")}}),
+                )
+                .await;
+                assert!(read_reply(&mut cr, id + 10).await.get("error").is_none());
+            }
+
+            // Seed one main turn in each session so `/side` can open on both S1 and S2.
+            for (idx, sid) in [(20, &s1), (21, &s2)] {
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":idx,"method":"agent.prompt","params":{"session_id":sid,"input":"seed"}})).await;
+                let seed_rep = read_reply(&mut cr, idx).await;
+                assert!(seed_rep.get("error").is_none(), "{seed_rep}");
+                let seed_tid = seed_rep["result"]["turn_id"].as_str().unwrap().to_string();
+                let cb = loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["method"] == "callback.call" && msg["params"]["callback"] == "stream" {
+                        break msg;
+                    }
+                };
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":cb["id"],"result":{"role":"assistant","content":[{"type":"text","text":"seeded"}]}})).await;
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":idx + 10,"method":"agent.wait","params":{"session_id":sid,"turn_id":seed_tid}})).await;
+                let waited = read_reply(&mut cr, idx + 10).await;
+                assert_eq!(waited["result"]["status"], "completed", "{waited}");
+
+                let side_host = rpc.manager.session(sid).unwrap().host.clone();
+                let side_info = call_service(&side_host, "conversations", "start", vec![]).await.unwrap();
+                assert_eq!(side_info["selected"], true, "failed to open side on {sid}: {side_info}");
+            }
+
+            // On focused S1 side: `agent.continue` returns `agent.rejected`, stale `expected_epoch` returns `stale_session`,
+            // and `request_id` enforces replay & conflict before routing into side.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":100,"method":"agent.continue","params":{"session_id":s1}})).await;
+            let cont_err = read_reply(&mut cr, 100).await;
+            assert_eq!(cont_err["error"]["data"]["code"], "agent.rejected", "{cont_err}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":101,"method":"agent.prompt","params":{"session_id":s1,"expected_epoch":"wrong-epoch","input":"stale"}}),
+            )
+            .await;
+            assert_eq!(read_reply(&mut cr, 101).await["error"]["data"]["code"], "stale_session");
+
+            let mut cb_s1: Option<J> = None;
+            async fn read_reply_keep_cb(
+                cr: &mut (impl AsyncBufReadExt + Unpin),
+                id: i64,
+                sid: &str,
+                cb: &mut Option<J>,
+            ) -> J {
+                loop {
+                    let msg = rpc_read(cr).await;
+                    if msg["id"] == id {
+                        return msg;
+                    }
+                    if cb.is_none() && msg["method"] == "callback.call" && msg["params"]["session_id"] == sid {
+                        *cb = Some(msg);
+                    }
+                }
+            }
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":102,"method":"agent.prompt","params":{"session_id":s1,"request_id":"side-rid-1","input":"side-q1"}}),
+            )
+            .await;
+            let sp1 = read_reply_keep_cb(&mut cr, 102, &s1, &mut cb_s1).await;
+            assert!(sp1.get("error").is_none(), "{sp1}");
+            let side_t1 = sp1["result"]["turn_id"].as_str().unwrap().to_string();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":103,"method":"agent.prompt","params":{"session_id":s1,"request_id":"side-rid-1","input":"side-q1"}}),
+            )
+            .await;
+            let dup = read_reply_keep_cb(&mut cr, 103, &s1, &mut cb_s1).await;
+            assert_eq!(dup["result"]["duplicate"], true, "{dup}");
+            assert_eq!(dup["result"]["turn_id"], side_t1, "{dup}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":104,"method":"agent.prompt","params":{"session_id":s1,"request_id":"side-rid-1","input":"different"}}),
+            )
+            .await;
+            assert_eq!(
+                read_reply_keep_cb(&mut cr, 104, &s1, &mut cb_s1).await["error"]["data"]["code"],
+                "request_id_conflict"
+            );
+
+            // Wait until S1 side turn 1 hits stream callback, then enqueue side turn 2 on S1.
+            let cb_s1 = match cb_s1 {
+                Some(msg) => msg,
+                None => tokio::time::timeout(Duration::from_secs(4), async {
+                    loop {
+                        let msg = rpc_read(&mut cr).await;
+                        if msg["method"] == "callback.call" && msg["params"]["session_id"] == s1 {
+                            break msg;
+                        }
+                    }
+                })
+                .await
+                .expect("waiting for cb_s1"),
+            };
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":105,"method":"agent.prompt","params":{"session_id":s1,"input":"side-q2"}}),
+            )
+            .await;
+            let sp2 = tokio::time::timeout(Duration::from_secs(4), read_reply(&mut cr, 105))
+                .await
+                .expect("waiting for sp2");
+            assert_eq!(sp2["result"]["status"], "queued", "{sp2}");
+            let side_t2 = sp2["result"]["turn_id"].as_str().unwrap().to_string();
+
+            // S2 remains idle/isolated while S1 side has active turn + queued turn.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":106,"method":"agent.get","params":{"session_id":s1}})).await;
+            let g1 = tokio::time::timeout(Duration::from_secs(4), read_reply(&mut cr, 106))
+                .await
+                .expect("waiting for g1");
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":107,"method":"agent.get","params":{"session_id":s2}})).await;
+            let g2 = tokio::time::timeout(Duration::from_secs(4), read_reply(&mut cr, 107))
+                .await
+                .expect("waiting for g2");
+            assert_eq!(g1["result"]["busy"], true, "{g1}");
+            assert_eq!(g1["result"]["queued"], 1, "{g1}");
+            assert_eq!(g2["result"]["busy"], false, "{g2}");
+
+            // Park S1 side (`not active()`), then cancel queued `side_t2` and running `side_t1` by `turn_id`!
+            let rt1_side = rpc.manager.session(&s1).unwrap();
+            let toggled = call_service(&rt1_side.host, "conversations", "toggle", vec![])
+                .await
+                .unwrap();
+            assert_eq!(toggled["selected"], false, "{toggled}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":109,"method":"agent.cancel","params":{"session_id":s1,"turn_id":side_t2}}),
+            )
+            .await;
+            let can2 = tokio::time::timeout(Duration::from_secs(4), read_reply(&mut cr, 109))
+                .await
+                .expect("waiting for can2");
+            assert_eq!(can2["result"]["turn_id"], side_t2, "{can2}");
+            assert_eq!(can2["result"]["removed"].as_array().unwrap().len(), 1, "{can2}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":110,"method":"agent.cancel","params":{"session_id":s1,"turn_id":side_t1}}),
+            )
+            .await;
+            let (mut can1, mut saw_cancel_req) = (None, false);
+            tokio::time::timeout(Duration::from_secs(4), async {
+                while can1.is_none() || !saw_cancel_req {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == 110 {
+                        can1 = Some(msg);
+                    } else if msg["method"] == "$/cancelRequest" && msg["params"]["id"] == cb_s1["id"] {
+                        saw_cancel_req = true;
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("waiting for can1 ({}) / cancel_req ({saw_cancel_req})", can1.is_some()));
+            let can1 = can1.unwrap();
+            assert_eq!(can1["result"]["turn_id"], side_t1, "{can1}");
+            assert!(saw_cancel_req);
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":111,"method":"agent.wait","params":{"session_id":s1,"turn_id":side_t1}})).await;
+            let wait1 = tokio::time::timeout(Duration::from_secs(4), read_reply(&mut cr, 111))
+                .await
+                .expect("waiting for wait1");
+            assert_eq!(wait1["result"]["status"], "cancelled", "{wait1}");
+
+            // S2's side conversation still works independently.
+            let mut cb_s2: Option<J> = None;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":112,"method":"agent.prompt","params":{"session_id":s2,"input":"s2-side"}})).await;
+            let s2_turn = tokio::time::timeout(Duration::from_secs(4), read_reply_keep_cb(&mut cr, 112, &s2, &mut cb_s2))
+                .await
+                .expect("waiting for s2_turn")["result"]["turn_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let cb_s2 = match cb_s2 {
+                Some(msg) => msg,
+                None => tokio::time::timeout(Duration::from_secs(4), async {
+                    loop {
+                        let msg = rpc_read(&mut cr).await;
+                        if msg["method"] == "callback.call" && msg["params"]["session_id"] == s2 {
+                            break msg;
+                        }
+                    }
+                })
+                .await
+                .expect("waiting for cb_s2"),
+            };
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":cb_s2["id"],"result":{"role":"assistant","content":[{"type":"text","text":"s2-side-ok"}]}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":113,"method":"agent.wait","params":{"session_id":s2,"turn_id":s2_turn}})).await;
+            let wait2 = tokio::time::timeout(Duration::from_secs(4), read_reply(&mut cr, 113))
+                .await
+                .expect("waiting for wait2");
+            assert_eq!(wait2["result"]["status"], "completed", "{wait2}");
+            assert_eq!(wait2["result"]["text"], "s2-side-ok", "{wait2}");
 
             drop(cw);
             drop(cr);

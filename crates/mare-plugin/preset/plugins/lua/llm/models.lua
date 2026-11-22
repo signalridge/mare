@@ -56,6 +56,47 @@ return function(D)
 		return out
 	end
 
+	local provider_stacks = {}
+
+	local function clear_provider_models(pname)
+		D.catalog.clear_provider(pname)
+		for ref, m in pairs(models) do
+			if m.provider == pname then
+				models[ref] = nil
+			end
+		end
+	end
+
+	local function populate_provider(pname, entry)
+		providers[pname] = entry
+		for _, m in ipairs(entry.models or {}) do
+			m.provider = pname
+			m.ref = pname .. "/" .. m.id
+			D.catalog.register_static(m.ref, m)
+			models[m.ref] = apply_overrides(m)
+		end
+		-- user-defined models for this provider: [models."provider/id"]
+		for ref, o in pairs(overrides) do
+			local prov, id = string.match(ref, "^([^/]+)/(.+)$")
+			if prov == pname and not models[ref] then
+				local m = {
+					id = id,
+					name = o.name or id,
+					provider = prov,
+					ref = ref,
+					context_window = 128000,
+					max_output = 16384,
+					max_output_default = true,
+				}
+				models[ref] = apply_overrides(m)
+			end
+		end
+		if entry.catalog or entry.list_models then
+			local c = read_catalog(pname, D.catalog.catalog_scope(entry))
+			add_listed(entry, c and c.models)
+		end
+	end
+
 	function llm.register_provider(self, caller, p)
 		local is_rpc = lib.rpc_caller_id(caller) ~= nil
 		local caller_plugin = not is_rpc and validate.plugin_caller(caller, ctx, lib.caller_name(caller)) or nil
@@ -124,50 +165,57 @@ return function(D)
 				end
 			end
 		end
+		local stack = provider_stacks[pname]
+		if not stack then
+			stack = {}
+			provider_stacks[pname] = stack
+		end
+		if #stack == 0 and providers[pname] ~= nil then
+			stack[1] = providers[pname]
+		end
+		table.insert(stack, entry)
 		if providers[pname] ~= nil then
-			for ref, m in pairs(models) do
-				if m.provider == pname then
-					models[ref] = nil
-				end
-			end
+			clear_provider_models(pname)
 		end
-		providers[pname] = entry
-		for _, m in ipairs(entry.models or {}) do
-			m.provider = pname
-			m.ref = pname .. "/" .. m.id
-			D.catalog.register_static(m.ref, m)
-			models[m.ref] = apply_overrides(m)
-		end
-		-- user-defined models for this provider: [models."provider/id"]
-		for ref, o in pairs(overrides) do
-			local prov, id = string.match(ref, "^([^/]+)/(.+)$")
-			if prov == pname and not models[ref] then
-				local m = {
-					id = id,
-					name = o.name or id,
-					provider = prov,
-					ref = ref,
-					context_window = 128000,
-					max_output = 16384,
-					max_output_default = true,
-				}
-				models[ref] = apply_overrides(m)
-			end
-		end
-		if entry.catalog or entry.list_models then
-			local c = read_catalog(pname, D.catalog.catalog_scope(entry))
-			add_listed(entry, c and c.models)
-		end
+		populate_provider(pname, entry)
+		local removed = false
 		local function remove()
-			if providers[pname] ~= entry then
+			if removed then
 				return false
 			end
-			providers[pname] = nil
-			D.catalog.clear_provider(pname)
-			for ref, m in pairs(models) do
-				if m.provider == pname then
-					models[ref] = nil
+			removed = true
+			local st = provider_stacks[pname]
+			if not st then
+				if providers[pname] ~= entry then
+					return false
 				end
+				providers[pname] = nil
+				clear_provider_models(pname)
+				ctx.bus:emit("llm/providers-changed")
+				return true
+			end
+			local idx
+			for i = #st, 1, -1 do
+				if st[i] == entry then
+					idx = i
+					break
+				end
+			end
+			if not idx then
+				return false
+			end
+			local was_top = (idx == #st)
+			table.remove(st, idx)
+			if not was_top then
+				return true
+			end
+			clear_provider_models(pname)
+			local prev = st[#st]
+			if prev then
+				populate_provider(pname, prev)
+			else
+				provider_stacks[pname] = nil
+				providers[pname] = nil
 			end
 			ctx.bus:emit("llm/providers-changed")
 			return true

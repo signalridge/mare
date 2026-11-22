@@ -744,7 +744,7 @@ async fn tool_result_with_non_utf8_bytes_saves_resumes_and_emits_warning() {
                tools:register("raw_bytes_tool", {
                    description = "test tool returning non-UTF-8 bytes",
                    parameters = { type = "object", properties = {} },
-                   readonly = true,
+                   side_effect = "read",
                    execute = function()
                        return { content = "ok" }
                    end,

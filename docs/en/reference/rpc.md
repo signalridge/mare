@@ -1469,7 +1469,7 @@ Result: `StateCompareExchangeResult`
 
 #### `state.snapshot`
 
-Read isolated durable application state (distinct from agent `state.get`).
+Read isolated durable application state (distinct from `agent.get`).
 Absent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.
 
 | Field | Type | Required | Description |
@@ -1831,13 +1831,15 @@ Result: `mare.ThemeSnapshot`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `concurrency_safe` | `boolean` |  |  |
-| `description` | `string` |  |  |
+| `description` | `string` | yes |  |
+| `exposure` | `"direct" \| "deferred" \| "nested"` |  |  |
+| `guidelines` | `string[]` |  |  |
 | `idempotent` | `boolean` |  |  |
 | `name` | `string` | yes |  |
-| `parameters` | `object` |  |  |
-| `readonly` | `boolean` |  |  |
-| `side_effect` | `"none" \| "read" \| "write" \| "external"` |  |  |
+| `parameters` | `object` | yes |  |
+| `side_effect` | `"read" \| "write" \| "external"` |  |  |
 | `snippet` | `string` |  |  |
+| `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"execute"[]` | yes |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |

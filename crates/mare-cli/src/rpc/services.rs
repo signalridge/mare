@@ -459,6 +459,12 @@ async fn call_session_lifecycle(
     }
 }
 
+async fn rollback_installed(installed: &[(String, Arc<Host>, u64)], id: &str) {
+    for (_, prev_host, prev_ctx) in installed {
+        let _ = prev_host.kernel.release_registration(*prev_ctx, id).await;
+    }
+}
+
 /// Call one contract method for a JSON caller.
 pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut arguments: J) -> Result<J, proto::RpcError> {
     let invalid = |message: &str| failure("invalid_arguments", message);
@@ -474,7 +480,8 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         .and_then(|rt| rt.host.kernel.service_method(service, method))
         .or_else(|| anchor.kernel.service_method(service, method))
         .ok_or_else(|| failure("method_not_found", format!("unknown method `{service}.{method}`")))?;
-    let perm_host = named_rt.as_ref().map_or(&anchor, |r| &r.host);
+    let default_rt = if named_rt.is_none() { conn.rpc.default_session().ok() } else { None };
+    let perm_host = named_rt.as_ref().or(default_rt.as_ref()).map_or(&anchor, |r| &r.host);
     if !allowed_on(conn, perm_host, service, method, spec.access_name()) {
         if conn.is_remote_transport() {
             tracing::warn!(
@@ -557,17 +564,13 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 .service_method(service, method)
                 .ok_or_else(|| failure("method_not_found", format!("unknown method `{service}.{method}`")))?;
             if !allowed_on(conn, &rt.host, service, method, target_spec.access_name()) {
-                for (_, prev_host, prev_ctx) in &installed {
-                    let _ = prev_host.kernel.release_registration(*prev_ctx, &logical_id).await;
-                }
+                rollback_installed(&installed, &logical_id).await;
                 return Err(failure("denied", format!("`{service}.{method}` is not allowed on this connection")));
             }
             let ctx_id = match conn.ensure_session_ctx(&rt.session_id, &rt.host).await {
                 Ok(id) => id,
                 Err(err) => {
-                    for (_, prev_host, prev_ctx) in &installed {
-                        let _ = prev_host.kernel.release_registration(*prev_ctx, &logical_id).await;
-                    }
+                    rollback_installed(&installed, &logical_id).await;
                     return Err(err);
                 }
             };
@@ -590,19 +593,61 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 )
                 .await;
             if let Err(err) = res {
-                for (_, prev_host, prev_ctx) in &installed {
-                    let _ = prev_host.kernel.release_registration(*prev_ctx, &logical_id).await;
-                }
+                rollback_installed(&installed, &logical_id).await;
                 return Err(error(err));
             }
             installed.push((rt.session_id.clone(), rt.host.clone(), ctx_id));
         }
 
         if conn.closed.get() {
-            for (_, prev_host, prev_ctx) in &installed {
-                let _ = prev_host.kernel.release_registration(*prev_ctx, &logical_id).await;
-            }
+            rollback_installed(&installed, &logical_id).await;
             return Err(error(mare_kernel::ServiceCallError::CallbackDisconnected));
+        }
+
+        if service == "llm"
+            && method == "register_provider"
+            && arguments.get("replace") == Some(&J::Bool(true))
+            && let Some(pname) = arguments.get("provider").and_then(J::as_str)
+        {
+            let installed_sids: std::collections::BTreeSet<String> =
+                installed.iter().map(|(sid, _, _)| sid.clone()).collect();
+            let superseded: Vec<(String, bool)> = {
+                let globals = conn.global_registrations.borrow();
+                globals
+                    .by_id
+                    .iter()
+                    .filter_map(|(gid, rec)| match &rec.kind {
+                        GlobalRegistrationKind::Contract {
+                            service: s, method: m, validated_arguments: args, ..
+                        } if s == "llm"
+                            && m == "register_provider"
+                            && args.get("provider").and_then(J::as_str) == Some(pname) =>
+                        {
+                            let fully_replaced =
+                                matches!(resolved_scope, ResolvedRegistrationScope::All) || rec.scope == resolved_scope;
+                            Some((gid.clone(), fully_replaced))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            for (old_id, fully_replaced) in superseded {
+                if fully_replaced {
+                    for (host, cid) in conn.all_host_ctxs() {
+                        let _ = host.kernel.release_registration(cid, &old_id).await;
+                    }
+                    conn.global_registrations.borrow_mut().remove(&old_id);
+                } else {
+                    for (_, host, cid) in &installed {
+                        let _ = host.kernel.release_registration(*cid, &old_id).await;
+                    }
+                    if let Some(rec) = conn.global_registrations.borrow_mut().by_id.get_mut(&old_id) {
+                        for sid in &installed_sids {
+                            rec.active_session_instances.remove(sid);
+                        }
+                    }
+                }
+            }
         }
 
         let active_session_instances = installed.into_iter().map(|(sid, _, _)| sid).collect();
@@ -661,9 +706,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             let default_rt = (service == "session" && method == "rewind" && named_rt.is_none())
                 .then(|| conn.rpc.default_session().ok())
                 .flatten();
-            let target_host = if (service == "session" && matches!(method, "get" | "rewind" | "snapshot"))
-                || (service == "hooks" && method == "subscribe")
-            {
+            let target_host = if service == "session" && matches!(method, "get" | "rewind" | "snapshot") {
                 named_rt.as_ref().or(default_rt.as_ref()).map(|rt| &rt.host).unwrap_or(&anchor)
             } else {
                 &anchor

@@ -34,7 +34,6 @@ return function(D)
 		{ png = "image/png", jpg = "image/jpeg", jpeg = "image/jpeg", gif = "image/gif", webp = "image/webp" }
 
 	tools.register(tools, ctx, "read", {
-		readonly = true,
 		side_effect = "read",
 		idempotent = true,
 		snippet = "Read file contents",
@@ -328,7 +327,7 @@ return function(D)
 
 	local function register_ls()
 		tools.register(tools, ctx, "ls", {
-			readonly = true,
+			side_effect = "read",
 			snippet = "List directory contents",
 			description = "List a directory (dirs end with /). Includes dotfiles; up to "
 				.. cfg.ls_limit
