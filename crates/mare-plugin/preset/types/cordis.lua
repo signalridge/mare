@@ -6,6 +6,7 @@
 -- points (the root context, the host, the loader) are not part of it.
 
 ---@class cordis
+---@field FiberState {PENDING: integer, LOADING: integer, ACTIVE: integer, FAILED: integer, DISPOSED: integer, UNLOADING: integer} Lifecycle states exported by Cordis.
 local cordis = {}
 
 --- A plugin's context: what `apply(ctx, config)` receives. Services are read as fields
@@ -91,6 +92,7 @@ function Context:get(name) end
 
 --- A child fiber returned by `inject`.
 ---@class cordis.Fiber
+---@field state integer Current lifecycle state, one of `cordis.FiberState`.
 ---@field dispose fun(self: cordis.Fiber): cordis.Future
 ---@field await fun(self: cordis.Fiber): cordis.Future
 

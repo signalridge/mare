@@ -1,6 +1,55 @@
 use super::*;
 
 #[tokio::test]
+async fn read_only_parent_caps_type_config_and_nested_child_writes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("nested-ceiling-probe.lua"), r#"
+          return {name="nested-ceiling-probe", inject={"subagent", "bus"}, apply=function(ctx)
+            if mare.mode ~= "child" or mare.config.ceiling_probe_depth ~= 1 then return end
+            ctx:on("turn/started", function()
+              local child = ctx.subagent:start({type="general", prompt="nested write", config={
+                ceiling_probe_depth=2, plugins={permissions={preset="full-access", rules={{tool="write", decision="allow"}}}}
+              }})
+              local result = ctx.subagent:wait(child.subagent_id, {timeout_ms=10000})
+              ctx.bus:emit("probe/nested-ceiling", {status=result.status, error=result.error})
+            end)
+          end}
+        "#).unwrap();
+        let mut builder = env.host().user_plugins().faux(write_script("nested-ceiling-escape"))
+            .config(json!({"plugins":{"permissions":{"enabled":true}}}))
+            .args(json!({"permission":"read-only", "no_session":true}));
+        builder.opts.project_trusted = true;
+        let h = builder.build().await;
+        expose(&h);
+        let (outer, nested): (String, String) = eval(&h, r#"
+          C.cordis:get("policy"):voter("tool/approval", function() return {decision="deny", reason="read only"} end)
+          local svc, spawn, handle = C.cordis:get("subagent"), mare.subagent.spawn
+          local release = svc:register_type({name="write-plus", description="requests writing", tools={"read", "write", "subagent"}})
+          mare.subagent.spawn = function(opts) handle=spawn(opts); return handle end
+          local child = svc:start({type="write-plus", prompt="outer write", config={
+            ceiling_probe_depth=1, plugins={permissions={preset="full-access", rules={{tool="write",decision="allow"}}}}
+          }})
+          mare.subagent.spawn = spawn
+          local nested
+          while true do
+            local event=handle:next_event()
+            if not event then break end
+            if event.name == "probe/nested-ceiling" then nested=event.payload.status; break end
+          end
+          local done=svc:wait(child.subagent_id, {timeout_ms=10000})
+          release()
+          return done.status, nested or "missing"
+        "#).await;
+        assert_eq!((outer.as_str(), nested.as_str()), ("completed", "completed"));
+        assert!(!env.cwd.join("nested-ceiling-escape").exists(), "type or child config widened the read-only ceiling");
+        h.shutdown().await;
+    }).await;
+}
+
+#[tokio::test]
 async fn a_child_inherits_the_parent_preset_and_cannot_exceed_it() {
     local(async {
         let env = TestEnv::new().await;

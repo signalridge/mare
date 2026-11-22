@@ -8,14 +8,32 @@ use serde_json::{Value as Json, json};
 
 pub struct Transcript {
     pub id: String,
+    path: std::path::PathBuf,
     file: Option<mare_store::SessionFile>,
     last: Option<String>,
     seen_ids: HashSet<String>,
+    wrote_new_message: bool,
 }
 
 impl Transcript {
     pub fn create(children_dir: &str, parent: &str, cwd: &Path, spec: &Json) -> mlua::Result<Self> {
         let id = uuid::Uuid::new_v4().to_string();
+        let origin = spec
+            .get("_fork_origin")
+            .map(|value| {
+                let source = value
+                    .get("source_session_id")
+                    .and_then(Json::as_str)
+                    .filter(|s| *s == parent)
+                    .ok_or_else(|| rt_err("fork origin does not match the parent session"))?;
+                let leaf = value
+                    .get("source_leaf_id")
+                    .and_then(Json::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| rt_err("fork origin requires a source leaf"))?;
+                Ok::<_, mlua::Error>((source.to_string(), leaf.to_string()))
+            })
+            .transpose()?;
         let run = spec.get("run_id").and_then(Json::as_str).unwrap_or(&id);
         if run.is_empty() || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Err(rt_err("child run_id must be a single safe name"));
@@ -27,24 +45,60 @@ impl Transcript {
             }
         };
         let path = Path::new(children_dir).join("agents").join(run).join(format!("{seq:03}-{id}.jsonl"));
+        let messages = spec.get("messages").and_then(Json::as_array);
+        let mut turn_ends = Vec::new();
+        if let Some(indices) = spec.get("_history_turn_ends") {
+            if origin.is_none() {
+                return Err(rt_err("completed history boundaries require a fork origin"));
+            }
+            let indices = indices.as_array().ok_or_else(|| rt_err("invalid completed history boundaries"))?;
+            let count = messages.map_or(0, Vec::len);
+            for value in indices {
+                let index = value
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n > 0 && *n <= count)
+                    .ok_or_else(|| rt_err("invalid completed history boundary"))?;
+                if turn_ends.last().is_some_and(|last| *last >= index) {
+                    return Err(rt_err("completed history boundaries must be ordered and unique"));
+                }
+                turn_ends.push(index);
+            }
+        }
         // The UUID makes paths independent of labels and repeated run/seq metadata.
         if path.exists() {
             return Err(rt_err("child transcript identity collision"));
         }
         let mut file = mare_store::SessionFile::create_new(&path).map_err(rt_err)?;
         let now = mare_binding::task::now_ms();
-        let messages = spec.get("messages").and_then(Json::as_array);
-        let mut entries = Vec::with_capacity(2 + messages.map_or(0, Vec::len));
+        let seed_ids: Vec<_> = messages.into_iter().flatten().map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let completed_ids: Vec<_> = turn_ends.iter().map(|index| seed_ids[index - 1].clone()).collect();
+        let mut entries = Vec::with_capacity(3 + seed_ids.len());
         entries.push(json!({"type": mare_store::record::CoreRecordType::Session.as_str(), "version":mare_store::CURRENT_VERSION, "id":id,
             "cwd":cwd, "created":now, "parent_session":parent, "run_id":run, "seq":seq,
             "label":spec.get("label").or_else(|| spec.get("name")),
             "meta":{"phase":spec.get("phase"), "task":spec.get("task").or_else(|| spec.get("description"))}}));
         entries.push(json!({"type":"state", "state":"running", "timestamp":now}));
+        if let Some((source_session_id, source_leaf_id)) = origin {
+            let mut data = json!({"source_session_id":source_session_id, "source_leaf_id":source_leaf_id});
+            if let Some(last) = seed_ids.last() {
+                data["inherited_through_id"] = last.clone().into();
+            }
+            entries
+                .push(json!({"type":"custom", "kind":"session/fork-origin", "provenance":"session-host", "data":data}));
+        }
+        if let Some(model) = spec.get("_history_model").and_then(Json::as_str).filter(|model| !model.is_empty()) {
+            let mut record = json!({"type":"model", "model":model, "at":false});
+            if let Some(effort) = spec.get("_history_effort").and_then(Json::as_str).filter(|effort| !effort.is_empty())
+            {
+                record["effort"] = effort.into();
+            }
+            entries.push(record);
+        }
         let mut last = None;
         let mut seen_ids = HashSet::new();
         if let Some(messages) = messages {
-            for message in messages {
-                let msg_id = uuid::Uuid::new_v4().to_string();
+            for (message, msg_id) in messages.iter().zip(seed_ids) {
                 seen_ids.insert(msg_id.clone());
                 entries.push(json!({
                     "type": "message",
@@ -56,8 +110,23 @@ impl Transcript {
                 last = Some(msg_id);
             }
         }
-        file.append_batch(&entries, true).map_err(rt_err)?;
-        Ok(Self { id, file: Some(file), last, seen_ids })
+        for (i, leaf) in completed_ids.iter().enumerate() {
+            entries.push(json!({"type":"custom", "kind":"agent/run-end", "data":{
+                "session_id":id, "run_id":format!("inherited-{i}"), "leaf":leaf
+            }}));
+        }
+        if let Err(err) = file.append_batch(&entries, true) {
+            drop(file);
+            return match mare_store::delete_session(&path) {
+                Ok(()) => Err(rt_err(err)),
+                Err(cleanup) => Err(rt_err(format!("{err}; incomplete child {} could not be removed: {cleanup}", id))),
+            };
+        }
+        Ok(Self { id, path, file: Some(file), last, seen_ids, wrote_new_message: false })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     fn append(&mut self, message: Json, external_id: Option<String>) -> anyhow::Result<String> {
@@ -85,10 +154,26 @@ impl Transcript {
         )?;
         self.seen_ids.insert(id.clone());
         self.last = Some(id.clone());
+        self.wrote_new_message = true;
         Ok(id)
     }
 
+    fn finish_run(&mut self) -> anyhow::Result<()> {
+        if self.wrote_new_message
+            && let Some(leaf) = &self.last
+        {
+            self.file.as_mut().ok_or_else(|| anyhow::anyhow!("child transcript is closed"))?.append(
+                &json!({"type":"custom", "kind":"agent/run-end", "data":{
+                    "session_id":self.id, "run_id":"child", "leaf":leaf
+                }}),
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn close(&mut self, ok: bool) -> anyhow::Result<()> {
+        self.finish_run()?;
         let mut file = self.file.take().ok_or_else(|| anyhow::anyhow!("child transcript is closed"))?;
         file.append(
             &json!({"type":"state", "state":"closed", "ok":ok,
@@ -161,6 +246,27 @@ mod tests {
     }
 
     #[test]
+    fn forked_transcript_persists_the_snapshot_model_and_effort_before_messages() {
+        let dir = TempDir::new();
+        let spec = json!({
+            "_fork_origin":{"source_session_id":"parent", "source_leaf_id":"leaf"},
+            "_history_model":"faux/echo", "_history_effort":"high",
+            "messages":[{"role":"user", "content":"inherited"}]
+        });
+        let mut transcript = Transcript::create(dir.path().to_str().unwrap(), "parent", dir.path(), &spec).unwrap();
+        let entries = transcript.file.as_mut().unwrap().read_snapshot(None).unwrap();
+        let (model_index, model) = entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry["type"] == "model")
+            .expect("forked child must persist the snapshot model before its first response");
+        assert_eq!(model["model"], "faux/echo");
+        assert_eq!(model["effort"], "high");
+        assert_eq!(model["at"], false);
+        assert!(model_index < entries.iter().position(|entry| entry["type"] == "message").unwrap());
+    }
+
+    #[test]
     fn create_batches_header_state_and_forked_messages_with_parent_chain() {
         let dir = TempDir::new();
         let spec = json!({
@@ -198,10 +304,12 @@ mod tests {
         transcript.close(true).unwrap();
 
         let reopened = mare_store::read_fork_snapshot(&path, Some(&transcript.id)).unwrap();
-        assert_eq!(reopened.len(), 6);
+        assert_eq!(reopened.len(), 7);
         assert_eq!(reopened[4]["id"], "ext-3");
         assert_eq!(reopened[4]["parent"], entries[3]["id"]);
-        assert_eq!(reopened[5]["type"], "state");
-        assert_eq!(reopened[5]["state"], "closed");
+        assert_eq!(reopened[5]["kind"], "agent/run-end");
+        assert_eq!(reopened[5]["data"]["leaf"], "ext-3");
+        assert_eq!(reopened[6]["type"], "state");
+        assert_eq!(reopened[6]["state"], "closed");
     }
 }

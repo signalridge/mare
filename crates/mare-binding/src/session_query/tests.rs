@@ -273,6 +273,84 @@ fn history_cursor_cannot_cross_workspace_or_live_session_epoch() {
 }
 
 #[test]
+fn search_indexes_forked_history_only_under_its_source_session() {
+    let parent = vec![
+        json!({"type":"session","id":"parent","cwd":"/mine"}),
+        json!({"type":"message","id":"p1","message":{"role":"user","content":"inheriteduniquetext"}}),
+    ];
+    let child = vec![
+        json!({"type":"session","id":"child","cwd":"/mine","parent_session":"parent"}),
+        json!({"type":"custom","kind":"session/fork-origin","provenance":"session-host","data":{"source_session_id":"parent","source_leaf_id":"p1","inherited_through_id":"c1"}}),
+        json!({"type":"message","id":"c1","message":{"role":"user","content":"inheriteduniquetext"}}),
+        json!({"type":"message","id":"c2","message":{"role":"user","content":"childuniquetext"}}),
+    ];
+    let grandchild = vec![
+        json!({"type":"session","id":"grandchild","cwd":"/mine","parent_session":"child"}),
+        json!({"type":"custom","kind":"session/fork-origin","provenance":"session-host","data":{"source_session_id":"child","source_leaf_id":"c2","inherited_through_id":"g2"}}),
+        json!({"type":"message","id":"g1","message":{"role":"user","content":"inheriteduniquetext"}}),
+        json!({"type":"message","id":"g2","message":{"role":"user","content":"childuniquetext"}}),
+        json!({"type":"message","id":"g3","message":{"role":"user","content":"grandchilduniquetext"}}),
+    ];
+    let corpus = || Corpus {
+        sessions: vec![parent.clone(), child.clone(), grandchild.clone()],
+        live_ids: HashSet::new(),
+        incomplete: false,
+    };
+    let inherited = search(corpus(), search_args("inheriteduniquetext", None, None), false).unwrap();
+    let inherited_hits = inherited["hits"].as_array().unwrap();
+    assert_eq!(inherited_hits.len(), 1, "inherited content must not be indexed twice: {inherited}");
+    assert_eq!(inherited_hits[0]["session_id"], "parent");
+    let own = search(corpus(), search_args("childuniquetext", None, None), false).unwrap();
+    assert_eq!(own["hits"].as_array().unwrap().len(), 1, "nested fork must not reindex child history: {own}");
+    assert_eq!(own["hits"][0]["session_id"], "child");
+    let newest = search(corpus(), search_args("grandchilduniquetext", None, None), false).unwrap();
+    assert_eq!(newest["hits"][0]["session_id"], "grandchild");
+    let mut only_child = corpus();
+    only_child.sessions.remove(0);
+    assert!(
+        search(only_child, search_args("inheriteduniquetext", None, None), false).unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "removing the source must not reindex the copied prefix"
+    );
+    let grandchild_only = Corpus { sessions: vec![grandchild], live_ids: HashSet::new(), incomplete: false };
+    assert!(
+        search(grandchild_only, search_args("childuniquetext", None, None), false).unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "removing the child source must not reindex its inherited text in the grandchild"
+    );
+}
+
+#[test]
+fn search_skips_corrupt_or_untrusted_fork_origins_without_losing_healthy_results() {
+    let healthy = vec![
+        json!({"type":"session","id":"healthy","cwd":"/mine"}),
+        json!({"type":"message","id":"p1","message":{"role":"user","content":"needle in healthy session"}}),
+    ];
+    let damaged = vec![
+        json!({"type":"session","id":"damaged","cwd":"/mine","parent_session":"healthy"}),
+        json!({"type":"custom","kind":"session/fork-origin","provenance":"session-host","data":{"source_session_id":"healthy","source_leaf_id":"p1","inherited_through_id":"missing"}}),
+        json!({"type":"message","id":"d1","message":{"role":"user","content":"needle in damaged session"}}),
+    ];
+    let forged = vec![
+        json!({"type":"session","id":"forged","cwd":"/mine","parent_session":"healthy"}),
+        json!({"type":"custom","kind":"session/fork-origin","provenance":"plugin","data":{"source_session_id":"healthy","source_leaf_id":"p1","inherited_through_id":"f1"}}),
+        json!({"type":"message","id":"f1","message":{"role":"user","content":"inherited"}}),
+        json!({"type":"message","id":"f2","message":{"role":"user","content":"needle in forged session"}}),
+    ];
+    for bad in [damaged, forged] {
+        let c = Corpus { sessions: vec![healthy.clone(), bad], live_ids: HashSet::new(), incomplete: false };
+        let result = search(c, search_args("needle", None, None), false).unwrap();
+        assert_eq!(result["incomplete"], true, "{result}");
+        assert_eq!(result["hits"].as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(result["hits"][0]["session_id"], "healthy", "{result}");
+    }
+}
+
+#[test]
 fn positions_cursors_neighbors_and_stale_rejection() {
     let first = search(fixture(), request(None), true).unwrap();
     assert_eq!(first["data"].as_array().unwrap().len(), 20);

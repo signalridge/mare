@@ -90,11 +90,11 @@ return function(D)
 			id = S.id,
 			generation = S.generation,
 			session_epoch = ctx.kernel:session_epoch(),
-			path = S.path,
+			path = S.path or D.recorded_path,
 			-- where the file is (or will be, from the first message on): fixed per session,
 			-- so files kept next to it (snapshot journal) can be placed before it exists
-			planned = (not disabled) and (S.path or S.planned) or nil,
-			children_dir = (not disabled) and D.child_dir() or nil,
+			planned = (not disabled or D.recorded_path) and (S.path or D.recorded_path or S.planned) or nil,
+			children_dir = (not disabled or D.recorded_path) and D.child_dir() or nil,
 			name = S.name,
 			leaf = S.leaf,
 			count = #S.list,
@@ -222,6 +222,9 @@ return function(D)
 		end
 		if type(opts.parent_session_id) == "string" and opts.parent_session_id ~= "" then
 			snap.parent_session_id = opts.parent_session_id
+		end
+		if type(opts.source_leaf_id) == "string" and opts.source_leaf_id ~= "" then
+			snap.source_leaf_id = opts.source_leaf_id
 		end
 		if type(opts.leaf_id) == "string" and opts.leaf_id ~= "" then
 			snap.leaf_id = opts.leaf_id

@@ -3,6 +3,7 @@
 -- part of the `tools` plugin (plugins/tools.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
+	local tool_allowed = mare.subagent and mare.subagent.tool_allowed
 
 	-- name -> stack of definitions: a later registration shadows an earlier one and, when
 	-- its owner is disposed, the previous definition comes back (Cordis-style).
@@ -330,6 +331,9 @@ return function(D)
 		return copy
 	end
 	function tools.get(_, _, name)
+		if tool_allowed and not tool_allowed(name) then
+			return nil
+		end
 		local d = registry[name]
 		if d and d.exposure == "deferred" then
 			local llm_svc = D.svc.llm
@@ -377,7 +381,9 @@ return function(D)
 	function tools.list(_, _)
 		local out = {}
 		for _, n in ipairs(order) do
-			out[#out + 1] = public_definition(registry[n])
+			if not tool_allowed or tool_allowed(n) then
+				out[#out + 1] = public_definition(registry[n])
+			end
 		end
 		return out
 	end
@@ -451,6 +457,7 @@ return function(D)
 			local d = registry[n]
 			if
 				d.snippet
+				and (not tool_allowed or tool_allowed(n))
 				and (not d.enabled or d.enabled(model, mode))
 				and not (tools.is_disabled and tools.is_disabled(tools, ctx, n))
 				and is_admitted(d, model, mode, opts, admit_ctx)
@@ -481,7 +488,7 @@ return function(D)
 		local out = {}
 		for _, n in ipairs(order) do
 			local d = registry[n]
-			local ok = not excluded(n)
+			local ok = not excluded(n) and (not tool_allowed or tool_allowed(n))
 			if d.exposure == "nested" and not names then
 				ok = false
 			elseif not names and deferred_hidden(d, n, model) then

@@ -243,9 +243,30 @@ Subagent run started.
 
 ```json
 {
-  "id": 1,
-  "child_session_id": "child-1",
+  "subagent_id": "child-1",
   "parent_session_id": "parent-1"
+}
+```
+
+### `subagent/progress`
+
+Latest coalesced progress snapshot for a subagent.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | はい | いいえ | `continue` |
+
+オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
+
+**例**
+
+```json
+{
+  "subagent_id": "child-1",
+  "parent_session_id": "parent-1",
+  "progress": {
+    "state": "working"
+  }
 }
 ```
 
@@ -263,9 +284,8 @@ Subagent run completed.
 
 ```json
 {
-  "id": 1,
+  "subagent_id": "child-1",
   "status": "completed",
-  "child_session_id": "child-1",
   "parent_session_id": "parent-1"
 }
 ```

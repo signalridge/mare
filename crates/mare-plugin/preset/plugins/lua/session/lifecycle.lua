@@ -503,6 +503,7 @@ return function(D)
 				stable
 			)
 		D.authorize_settings()
+		D.store.drain_subagents()
 		D.store.publish(lease, snap, revision, msgs)
 		return load_helpers.run_finish_switch(D, ctx, active, critical_call, changed, lease, {
 			preparation_warnings = preparation_warnings,
@@ -676,6 +677,7 @@ return function(D)
 			end
 			require("mare_lib").fail("busy", drain_err)
 		end
+		D.store.drain_subagents()
 		if type(opts) == "table" and opts.close_entries then
 			lease.close_entries = opts.close_entries
 		end

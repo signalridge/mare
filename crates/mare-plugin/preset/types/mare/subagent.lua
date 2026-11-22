@@ -27,15 +27,22 @@ mare.subagent = {}
 ---@param opts {prompt: string, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table}
 ---@return mare.SubagentHandle
 function mare.subagent.spawn(opts) end
+--- Close admission for the current session and wait for its children and lifecycle events.
+---@async
+function mare.subagent.drain_session() end
+--- Whether the host's inherited tool ceiling permits this tool name.
+---@param name string
+---@return boolean
+function mare.subagent.tool_allowed(name) end
 ---@class mare.SubagentHandle
----@field session_id fun(self: mare.SubagentHandle): string
+---@field subagent_id fun(self: mare.SubagentHandle): string
 ---@field info fun(self: mare.SubagentHandle): mare.SubagentInfo
 ---@field next_event async fun(self: mare.SubagentHandle): {name: string, payload: any}|nil
 ---@field wait async fun(self: mare.SubagentHandle): {text: string, structured?: any, messages: table[], usage: table, error?: string, error_kind?: string}
 ---@field cancel fun(self: mare.SubagentHandle)
 ---@field steer fun(self: mare.SubagentHandle, text: string): boolean
 ---@class mare.SubagentInfo
----@field session_id string
+---@field subagent_id string
 ---@field name? string
 ---@field label? string
 ---@field run_id? string
@@ -48,7 +55,7 @@ function mare.subagent.spawn(opts) end
 ---@field error? string
 
 ---@class mare.SubagentWaitResult
----@field session_id string
+---@field subagent_id string
 ---@field status "running"|"completed"|"failed"|"cancelled"
 ---@field timed_out boolean
 ---@field text? string
@@ -56,10 +63,10 @@ function mare.subagent.spawn(opts) end
 ---@field usage? table
 ---@field error? string
 
---- List all subagents spawned in this host.
+--- List subagents spawned by the current parent session.
 ---@return mare.SubagentInfo[]
 function mare.subagent.list() end
---- Get a subagent by child session_id or unique name.
+--- Get a subagent by subagent_id or unique name in the current parent session.
 ---@param id string
 ---@return mare.SubagentInfo|nil
 function mare.subagent.get(id) end
@@ -74,13 +81,13 @@ function mare.subagent.wait(id, opts) end
 ---@param text string
 ---@return boolean
 function mare.subagent.steer(id, text) end
---- Cancel a subagent by session_id or name.
+--- Cancel a subagent by subagent_id or name.
 ---@param id string
 ---@return boolean
 function mare.subagent.cancel(id) end
---- A host-owned binding, if the child has a transcript. For display association only.
----@param id string|integer
----@return {child_session_id: string, parent_session: string, parent_generation: string}|nil
+--- A host-owned binding in the current parent session. For display association only.
+---@param id string
+---@return {subagent_id: string, parent_session_id: string, parent_generation: string}|nil
 function mare.subagent.identity(id) end
 --- What of a config value would not reach a sub-agent's VM: "<function site>: <reason>" for each
 --- function inside it that can't be carried (it captures a userdata, a thread or a built-in the

@@ -285,6 +285,7 @@ local function claim_prompt(s, opts)
 	s.A.busy = true
 	s.A.run_id = s.A.run_id + 1
 	s.A.token = mare.task.token()
+	s.A.cancel_reason = nil
 	-- turn id; every event of the run is tagged with it
 	s.A.turn_id = (opts and opts.turn_id) or mare.crypto.random_hex(8)
 	register_turn_live(s, s.A.turn_id)
@@ -647,6 +648,9 @@ local function agent_prompt(s, _, _, raw_input, opts)
 			local ok, err = pcall(function()
 				local spi = s.ctx.llm --[[@as mare.LlmSpi]]
 				spi:select_model(run_opts.history_model, { save = false, restoring = true, checked = true })
+				if run_opts.history_effort then
+					spi:select_effort(run_opts.history_effort, { save = false, checked = true })
+				end
 				spi:select_model(target.ref, { save = false, checked = true })
 			end)
 			if not ok then
@@ -986,6 +990,23 @@ local function agent_cancel(s, _, _, opts)
 				res_turn_id = s.A.turn_id
 				-- Cancelling active work is independent of whether the session barrier or reload gate is open.
 				if s.A.token then
+					if not s.A.token:is_cancelled() then
+						local reason = { source = "user" }
+						local prefix = "mare.cancel-cause:"
+						if
+							mare.mode == "child"
+							and type(opts.reason) == "string"
+							and opts.reason:sub(1, #prefix) == prefix
+						then
+							local ok, cause = pcall(mare.json.decode, opts.reason:sub(#prefix + 1))
+							if ok and type(cause) == "table" and type(cause.source) == "string" then
+								reason = cause
+							end
+						elseif opts.reason then
+							reason.detail = opts.reason
+						end
+						s.A.cancel_reason = reason
+					end
 					if not clear_queue and not s.A.token:is_cancelled() then
 						-- A retained pre-cancel inbox is visible but does not itself restart work.
 						-- Inputs accepted after cancellation remain wakeable.

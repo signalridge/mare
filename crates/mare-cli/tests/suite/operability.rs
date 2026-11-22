@@ -352,8 +352,8 @@ async fn status_is_working_while_sub_agents_and_workflows_run() {
             &h,
             r#"local seen = {}
                C.cordis:on("status/changed", function(s) seen[#seen + 1] = s.state .. "|" .. s.message end)
-               C.cordis:get("bus"):emit("subagent/started", { id = 7, label = "explorer" })
-               C.cordis:get("bus"):emit("subagent/completed", { id = 7, status = "completed" })
+               C.cordis:get("bus"):emit("subagent/started", { subagent_id = "worker-7", label = "explorer" })
+               C.cordis:get("bus"):emit("subagent/completed", { subagent_id = "worker-7", status = "completed" })
                C.cordis:get("bus"):emit("workflow/started", { run_id = "r1", total = 3, name = "review" })
                C.cordis:get("bus"):emit("workflow/agent-completed", { run_id = "r1" })
                C.cordis:get("bus"):emit("workflow/completed", { run_id = "r1" })

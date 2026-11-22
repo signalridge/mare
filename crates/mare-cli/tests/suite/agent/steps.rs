@@ -11,6 +11,34 @@ use crate::common::*;
 use serde_json::{Value, json};
 
 #[tokio::test]
+async fn transaction_step_sees_detached_requested_tool_names_without_raw_definitions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text":"done" }])).build().await;
+        expose(&h);
+        let (result, observed): (String, String) = eval(
+            &h,
+            r#"
+          local observed
+          local remove = A:step_participant("test.tool-names", function(_, step)
+            observed = mare.json.encode(step.tools)
+            return {state={ok=true}, disclosures={{source="test", text="ok"}}}
+          end, {output="transaction"})
+          local turn = A:prompt("inspect", {tools={"read", {name="write"}}})
+          local result = A:wait(turn.turn_id)
+          remove()
+          return result.text or "", observed or "missing"
+        "#,
+        )
+        .await;
+        assert_eq!(result, "done");
+        assert_eq!(serde_json::from_str::<Value>(&observed).unwrap(), json!(["read"]), "{observed}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn step_participants_preview_and_commit_atomically() {
     local(async {
         let env = TestEnv::new().await;

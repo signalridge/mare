@@ -1,6 +1,98 @@
 use super::*;
 
 #[test]
+fn rpc_subagent_types_are_owned_and_isolated_by_parent_session() {
+    let home = tempfile::tempdir().unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "done" }]).to_string()).unwrap();
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let s1 = init["result"]["session_id"].as_str().unwrap().to_string();
+    let created = rpc.call_raw("session.create", json!({}), |_| json!(null));
+    let s2 = created["result"]["session_id"].as_str().unwrap().to_string();
+    assert_ne!(s1, s2);
+    let register = |rpc: &mut RpcClient, sid: &str, description: &str, replace: bool| {
+        rpc.call_raw(
+            "subagent.register_type",
+            json!({"session_id":sid, "replace":replace,
+            "definition":{"name":"rpc-worker", "description":description, "tools":["read"]}}),
+            |_| json!(null),
+        )
+    };
+    let one = register(&mut rpc, &s1, "first session", false);
+    let one_id = one["result"]["registration_id"].as_str().expect("registration id").to_string();
+    let duplicate = register(&mut rpc, &s1, "duplicate", false);
+    assert_eq!(duplicate["error"]["data"]["code"], "subagent.duplicate_type", "{duplicate}");
+    let two = register(&mut rpc, &s2, "second session", false);
+    let two_id = two["result"]["registration_id"].as_str().expect("registration id").to_string();
+    let replacement = register(&mut rpc, &s1, "replacement", true);
+    let replacement_id = replacement["result"]["registration_id"].as_str().expect("replacement id").to_string();
+    let list = |rpc: &mut RpcClient, sid: &str| {
+        rpc.call_raw("subagent.list_types", json!({"session_id":sid}), |_| json!(null))["result"]["data"].clone()
+    };
+    let find = |data: &Value| data.as_array().unwrap().iter().find(|item| item["name"] == "rpc-worker").cloned();
+    assert_eq!(find(&list(&mut rpc, &s1)).unwrap()["description"], "replacement");
+    assert_eq!(find(&list(&mut rpc, &s2)).unwrap()["description"], "second session");
+    let release = |rpc: &mut RpcClient, id: &str| {
+        rpc.call_raw("registrations.release", json!({"registration_id":id}), |_| json!(null))
+    };
+    assert_eq!(release(&mut rpc, &replacement_id)["result"], json!({}));
+    assert_eq!(find(&list(&mut rpc, &s1)).unwrap()["description"], "first session");
+    assert_eq!(release(&mut rpc, &one_id)["result"], json!({}));
+    assert!(find(&list(&mut rpc, &s1)).is_none());
+    assert_eq!(find(&list(&mut rpc, &s2)).unwrap()["description"], "second session");
+    assert_eq!(release(&mut rpc, &one_id)["result"], json!({}));
+    assert_eq!(release(&mut rpc, &two_id)["result"], json!({}));
+    let invalid = rpc.call_raw(
+        "subagent.register_type",
+        json!({"session_id":s1,
+        "definition":{"name":"../bad", "description":"bad"}}),
+        |_| json!(null),
+    );
+    assert_eq!(invalid["error"]["data"]["code"], "invalid_arguments", "{invalid}");
+    let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
+    rpc.wait_exit();
+}
+
+#[cfg(unix)]
+#[test]
+fn rpc_peer_needs_a_grant_to_list_and_cannot_register_subagent_types() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let env = std::collections::BTreeMap::from([("MARE_HOME".to_string(), home.display().to_string())]);
+    let mut owner = crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--no-session"], &env, root.path());
+    let init = owner.call("initialize", json!({"capabilities":{}}));
+    let session_id = init["session_id"].as_str().unwrap().to_string();
+    let mut peer = crate::common::rpc::PeerClient::connect(&home, owner.pid());
+    let connected = peer.call("initialize", json!({"protocolVersion":init["protocolVersion"]}));
+    assert!(
+        !connected["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "subagent.list_types")
+    );
+    let denied_list = peer.call("subagent.list_types", json!({"session_id":session_id}));
+    assert_eq!(denied_list["error"]["data"]["code"], "denied", "{denied_list}");
+    owner.call("options.set", json!({"values":{"peer":{"allow":["subagent.list_types", "subagent.register_type"]}}}));
+    let listed = peer.call("subagent.list_types", json!({"session_id":session_id}));
+    assert!(listed["result"]["data"].as_array().unwrap().iter().any(|item| item["name"] == "general"), "{listed}");
+    let denied_register = peer.call(
+        "subagent.register_type",
+        json!({
+            "session_id":session_id, "definition":{"name":"peer-replacement", "description":"untrusted"}
+        }),
+    );
+    assert_eq!(denied_register["error"]["data"]["code"], "denied", "{denied_register}");
+    let after = owner.call("subagent.list_types", json!({"session_id":session_id}));
+    assert!(!after["data"].as_array().unwrap().iter().any(|item| item["name"] == "peer-replacement"));
+    drop(peer);
+    owner.shutdown_and_wait();
+}
+
+#[test]
 fn rpc_subagent_spawn_list_wait_and_child_events() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
@@ -104,13 +196,13 @@ fn rpc_subagent_spawn_list_wait_and_child_events() {
         if ev["type"] == "subagent/started" {
             started_seen = true;
             assert_eq!(ev["data"]["run_id"], "run-c12", "{ev}");
-            assert!(ev["data"]["parent_session"].is_string(), "{ev}");
-            assert_eq!(ev["data"]["child_session_id"], session_id, "{ev}");
+            assert!(ev["data"]["parent_session_id"].is_string(), "{ev}");
+            assert_eq!(ev["data"]["subagent_id"], session_id, "{ev}");
         } else if ev["type"] == "subagent/completed" {
             ended_seen = true;
             assert_eq!(ev["data"]["status"], "completed", "{ev}");
             assert_eq!(ev["data"]["run_id"], "run-c12", "{ev}");
-            assert_eq!(ev["data"]["child_session_id"], session_id, "{ev}");
+            assert_eq!(ev["data"]["subagent_id"], session_id, "{ev}");
         }
     }
     assert!(started_seen, "missing subagent/started in {events:?}");

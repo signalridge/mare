@@ -71,13 +71,20 @@ impl Schema {
     }
 
     pub fn validate(&self, value: &Value) -> Result<(), String> {
+        self.validate_with_node_limit(value, MAX_NODES)
+    }
+
+    /// Validate an in-process result with an explicit finite JSON-node budget.
+    /// The validation-step budget scales with it; the default wire limit is unchanged.
+    pub fn validate_with_node_limit(&self, value: &Value, max_nodes: usize) -> Result<(), String> {
         if self.1 && !value.is_object() {
             return Err("$: arguments must be an object".into());
         }
-        let mut val_budget = MAX_NODES;
+        let mut val_budget = max_nodes;
         check_value(value, "$", 0, &mut val_budget)?;
-        let instance_nodes = MAX_NODES - val_budget;
-        validate_with_budget(&self.0, value, self.2, instance_nodes)
+        let instance_nodes = max_nodes - val_budget;
+        let steps = max_nodes.saturating_mul(MAX_VALIDATION_STEPS / MAX_NODES);
+        validate_with_budget(&self.0, value, self.2, instance_nodes, steps)
     }
 }
 
@@ -110,7 +117,7 @@ impl OutputSchema {
         let mut val_budget = MAX_NODES;
         check_value(value, "$", 0, &mut val_budget)?;
         let instance_nodes = MAX_NODES - val_budget;
-        validate_with_budget(&self.validator, value, self.schema_nodes, instance_nodes)
+        validate_with_budget(&self.validator, value, self.schema_nodes, instance_nodes, MAX_VALIDATION_STEPS)
     }
 
     pub fn validate_json_text(&self, text: &str) -> Result<Value, String> {

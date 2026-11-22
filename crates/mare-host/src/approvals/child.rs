@@ -10,6 +10,8 @@ use mlua::{MultiValue, Value};
 use crate::Host;
 use crate::approvals::{approval_queue, child_events, proposed_rule, shared_rule};
 
+const PROGRESS_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ApprovalSource {
     Rule,
@@ -84,11 +86,62 @@ impl Host {
         });
         let weak = Arc::downgrade(self);
         tokio::task::spawn_local(async move {
-            while let Some(ev) = rx.recv().await {
+            let mut deferred = None;
+            loop {
+                let ev = match deferred.take() {
+                    Some(ev) => ev,
+                    None => match rx.recv().await {
+                        Some(ev) => ev,
+                        None => break,
+                    },
+                };
                 let Some(h) = weak.upgrade() else { break };
                 match ev {
+                    child_events::ChildEvent::Progress { subagent_id, parent_session, progress } => {
+                        // Only progress snapshots are replaceable. Flush before any lifecycle,
+                        // approval, rule or barrier event so their ordering and delivery remain intact.
+                        let mut latest = std::collections::BTreeMap::new();
+                        latest.insert(subagent_id, (parent_session, progress));
+                        let deadline = tokio::time::Instant::now() + PROGRESS_FLUSH_INTERVAL;
+                        loop {
+                            if tokio::time::Instant::now() >= deadline {
+                                break;
+                            }
+                            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                                Ok(Some(child_events::ChildEvent::Progress {
+                                    subagent_id,
+                                    parent_session,
+                                    progress,
+                                })) => {
+                                    latest.insert(subagent_id, (parent_session, progress));
+                                }
+                                Ok(Some(other)) => {
+                                    deferred = Some(other);
+                                    break;
+                                }
+                                Ok(None) | Err(_) => break,
+                            }
+                        }
+                        for (subagent_id, (parent_session, progress)) in latest {
+                            let (session, generation) = parent_session.unzip();
+                            h.kernel
+                                .emit_json(
+                                    "subagent/progress",
+                                    serde_json::json!({
+                                        "subagent_id": subagent_id,
+                                        "parent_session_id": session,
+                                        "parent_generation": generation,
+                                        "progress": progress,
+                                    }),
+                                )
+                                .await;
+                        }
+                    }
+                    child_events::ChildEvent::Barrier(reply) => {
+                        let _ = reply.send(());
+                    }
                     child_events::ChildEvent::Start {
-                        id,
+                        subagent_id,
                         agent_id,
                         name,
                         label,
@@ -96,14 +149,13 @@ impl Host {
                         seq,
                         task,
                         parent_session,
-                        child_session_id,
                     } => {
                         let (session, generation) = parent_session.unzip();
                         h.kernel
                             .emit_json(
                                 "subagent/started",
                                 serde_json::json!({
-                                    "id": id,
+                                    "subagent_id": subagent_id,
                                     "agent_id": agent_id,
                                     "name": name,
                                     "label": label,
@@ -111,15 +163,13 @@ impl Host {
                                     "seq": seq,
                                     "task": task,
                                     "parent_session_id": session,
-                                    "parent_session": session,
                                     "parent_generation": generation,
-                                    "child_session_id": child_session_id,
                                 }),
                             )
                             .await
                     }
                     child_events::ChildEvent::End {
-                        id,
+                        subagent_id,
                         agent_id,
                         name,
                         label,
@@ -128,7 +178,6 @@ impl Host {
                         run_id,
                         seq,
                         parent_session,
-                        child_session_id,
                         text,
                         error,
                         usage,
@@ -143,7 +192,7 @@ impl Host {
                             .emit_json(
                                 "subagent/completed",
                                 serde_json::json!({
-                                    "id": id,
+                                    "subagent_id": subagent_id,
                                     "agent_id": agent_id,
                                     "name": name,
                                     "label": label,
@@ -151,9 +200,7 @@ impl Host {
                                     "run_id": run_id,
                                     "seq": seq,
                                     "parent_session_id": session,
-                                    "parent_session": session,
                                     "parent_generation": generation,
-                                    "child_session_id": child_session_id,
                                     "text": text,
                                     "error": error,
                                     "usage": usage,

@@ -357,10 +357,10 @@ return function(D)
 
 	-- Open and durably stage a new fork without selecting its journal.
 	local function prepare_file(snapshot, lease, opts)
-		if disabled then
+		local auxiliary = type(opts) == "table" and opts.auxiliary == true
+		if disabled and not (auxiliary and D.recorded_path) then
 			return
 		end
-		local auxiliary = type(opts) == "table" and opts.auxiliary == true
 		snapshot.path = snapshot.planned
 		local stage = snapshot.planned:gsub("%.jsonl$", "") .. ".u1-" .. mare.crypto.uuid() .. ".jsonl"
 		local has_images = false
@@ -750,6 +750,7 @@ return function(D)
 		warn_lossy_utf8 = warn_lossy_utf8,
 		is_reserved_record_kind = is_reserved_record_kind,
 		drain_side = sw.drain_side,
+		drain_subagents = sw.drain_subagents,
 		require_idle = sw.require_idle,
 		turn_active = sw.turn_active,
 		switching = sw.switching,

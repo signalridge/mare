@@ -80,6 +80,7 @@ return function(S)
 		A.tool_states = snapshot.tool_states
 		A.resume_request = nil
 		A.steer, A.follow = {}, follow
+		A.notes, A.wake = {}, false
 		A.next_turn, A.pending_custom = {}, {}
 		if S.on_restore then
 			S.on_restore()

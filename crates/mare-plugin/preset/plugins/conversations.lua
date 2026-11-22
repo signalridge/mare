@@ -277,8 +277,7 @@ return {
 			local owner_id = session_id()
 			local agent_spi = ctx.agent --[[@as mare.AgentSpi]]
 			local agent_msgs = agent_spi:messages() or {}
-			local sess_spi = sess --[[@as mare.SessionSpi]]
-			local snap_ctx = sess_spi:snapshot_context({
+			local snap_ctx = sess:snapshot_context({
 				session_id = owner_id,
 				before_item_id = opts and opts.before_item_id or nil,
 				model = opts and opts.model or nil,

@@ -57,9 +57,11 @@
 --   Return {choice = "allow"|"allow_session"|"allow_amend"|"deny"|"abort", reason?} — no choice =
 --   dismissed (a declined request); nil = pass. Nobody answering, an error or any other answer is
 --   `unavailable` (denied). The agent-approvals plugin draws it; a higher priority replaces it),
--- subagent/started / subagent/completed {id, agent_id, name?, label?, status?, run_id?,
---   seq?, task?, child_session_id?, parent_session_id?, parent_session?, parent_generation?, text?, error?, usage?}:
+-- subagent/started / subagent/completed {subagent_id, agent_id, name?, label?, status?, run_id?,
+--   seq?, task?, parent_session_id?, parent_generation?, text?, error?, usage?}:
 --   the host-generated child session identity and terminal outcome, where recorded;
+-- subagent/progress {subagent_id, parent_session_id?, parent_generation?, progress}:
+--   the latest coalesced status snapshot for that child;
 -- agent/child-approval {origin, request_id, ...}, approval/requested|resolved {approval_id, ..., result: {child_approval_id, ...}}:
 --   request_id pairs the open child approval with its completion independently of model call ids;
 -- agent/approval-queue {pending = [origin, …]} (sub-agent approval requests waiting behind the

@@ -56,6 +56,7 @@ pub(super) fn withheld_for_non_admin_contract(service: &str, method: &str) -> bo
             | ("proc" | "process", "spawn")
             | ("terminal", "create")
             | ("cells" | "sandbox", "run" | "start")
+            | ("subagent", "register_type")
             | ("webserver", "register_route" | "register_assets")
             | ("permissions" | "approvals", _)
     )
@@ -159,6 +160,12 @@ impl Conn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_admin_owner_cannot_register_subagent_types() {
+        assert!(withheld_for_non_admin_contract("subagent", "register_type"));
+        assert!(!withheld_for_non_admin_contract("subagent", "list_types"));
+    }
 
     #[test]
     fn undeclared_and_omitted_protocol_methods_default_closed() {

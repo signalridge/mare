@@ -25,6 +25,7 @@
 ---@field cwd string
 ---@field path? string
 ---@field parent_session_id? string
+---@field source_leaf_id? string
 ---@field leaf_id? string
 ---@field loaded boolean
 ---@field status? "idle"|"busy"

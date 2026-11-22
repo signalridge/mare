@@ -167,6 +167,14 @@ return function(D)
 		if mare.subagent and mare.subagent.permission_lift then
 			mare.subagent.permission_lift(frozen)
 		end
+		local declared_tools
+		if opts.declarations then
+			declared_tools = mare.json.array()
+			for name in pairs(opts.declarations) do
+				declared_tools[#declared_tools + 1] = name
+			end
+			table.sort(declared_tools)
+		end
 		local tctx = {
 			cancel = tok,
 			run_cancel = run_cancel,
@@ -179,6 +187,7 @@ return function(D)
 			permission_scope = permission_scope,
 			model = admit_model,
 			step_id = admit_opts.step_id,
+			declared_tools = declared_tools,
 		}
 		local close_nested = D.nested.attach(tctx, call, {
 			declarations = opts.declarations,

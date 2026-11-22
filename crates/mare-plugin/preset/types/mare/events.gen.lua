@@ -828,7 +828,7 @@
 --- Subagent run completed.
 --- `subagent/completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.subagent__completed
----@field id integer
+---@field subagent_id string
 ---@field agent_id? string|nil
 ---@field name? string|nil
 ---@field label? string|nil
@@ -836,17 +836,23 @@
 ---@field run_id? string|nil
 ---@field seq? integer|nil
 ---@field parent_session_id? string|nil
----@field parent_session? string|nil
 ---@field parent_generation? string|nil
----@field child_session_id? string|nil
 ---@field text? string|nil
 ---@field error? string|nil
 ---@field usage? any
 
+--- Latest coalesced progress snapshot for a subagent.
+--- `subagent/progress` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
+---@class mare.event.subagent__progress
+---@field subagent_id string
+---@field parent_session_id? string|nil
+---@field parent_generation? string|nil
+---@field progress table<string, any>
+
 --- Subagent run started.
 --- `subagent/started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.subagent__started
----@field id integer
+---@field subagent_id string
 ---@field agent_id? string|nil
 ---@field name? string|nil
 ---@field label? string|nil
@@ -854,9 +860,7 @@
 ---@field seq? integer|nil
 ---@field task? string|nil
 ---@field parent_session_id? string|nil
----@field parent_session? string|nil
 ---@field parent_generation? string|nil
----@field child_session_id? string|nil
 
 --- Active theme or style layers changed.
 --- `theme/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -1257,6 +1261,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "step/completed", listener: (fun(data: mare.event.step__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "step/started", listener: (fun(data: mare.event.step__started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "subagent/completed", listener: (fun(data: mare.event.subagent__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "subagent/progress", listener: (fun(data: mare.event.subagent__progress, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "subagent/started", listener: (fun(data: mare.event.subagent__started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "theme/changed", listener: (fun(data: mare.event.theme__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "theme/palette", listener: (fun(data: mare.event.theme__palette, ev: mare.EventEnvelope): ({palette?: table<string, any>, [string]: any}|nil)), options?: boolean|mare.OnOptions): fun()

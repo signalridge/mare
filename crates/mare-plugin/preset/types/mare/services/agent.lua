@@ -34,6 +34,8 @@ function ToolsService:command(def) end
 function ToolsService:get(name) end
 ---@return mare.ToolDef[]
 function ToolsService:list() end
+---@return integer
+function ToolsService:generation() end
 --- Prompt snippets for tools enabled for the given model, in registration order.
 ---@param model? mare.Model
 ---@return {name: string, snippet: string, guidelines?: string[]}[]
@@ -226,7 +228,7 @@ function AgentService:activity() end
 --- `failure_policy` "required" (default) fails the step on an error; "defer" logs and continues.
 --- Removed with the returned function or when the caller is disposed.
 ---@param name string
----@param prepare fun(previous: any, step: {id: string, turn_id: string, step: integer, cancel: mare.Token, messages: mare.Message[]}): any
+---@param prepare fun(previous: any, step: {id: string, turn_id: string, step: integer, cancel: mare.Token, messages: mare.Message[], tools?: string[]}): any
 ---@param opts? {failure_policy?: "required"|"defer", output?: "state"|"transaction"}
 ---@return fun() remove
 function AgentService:step_participant(name, prepare, opts) end

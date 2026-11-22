@@ -2,6 +2,18 @@
 -- The `subagent` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
 local object, string, integer, boolean, page_of = S.object, S.string, S.integer, S.boolean, S.page_of
+local nonempty = { type = "string", minLength = 1 }
+local string_list = { type = "array", items = nonempty }
+local type_definition = object({
+	name = nonempty,
+	description = nonempty,
+	when_to_use = nonempty,
+	system = string,
+	tools = string_list,
+	disallowed_tools = string_list,
+	model = nonempty,
+	effort = nonempty,
+}, { "name", "description" })
 local subagent_status = { type = "string", enum = { "running", "completed", "failed", "cancelled" } }
 local subagent_info = object({
 	subagent_id = { type = "string", description = "Unique identifier (child session id) of the subagent." },
@@ -29,6 +41,8 @@ return {
 	["subagent"] = {
 		doc = "Isolated child subagents running in host-managed VMs and tasks.",
 		errors = {
+			duplicate_type = { doc = "a subagent type with that name is already registered" },
+			unknown_type = { doc = "no subagent type with that name is registered" },
 			unknown_subagent = { doc = "no subagent with that subagent_id or name in this host" },
 			duplicate_name = { doc = "another subagent already has that name" },
 			spawn_rejected = { doc = "subagent could not be started (limit reached, tree closed, or invalid options)" },
@@ -42,6 +56,7 @@ return {
 				scope = "session",
 				params = object({
 					prompt = string,
+					type = nonempty,
 					name = string,
 					label = string,
 					run_id = string,
@@ -56,13 +71,43 @@ return {
 					cwd = string,
 					tools = { type = "array", items = string },
 					messages = { type = "array", items = { type = "object" } },
+					fork = {
+						oneOf = { { type = "string", enum = { "none", "all" } }, { type = "integer", minimum = 1 } },
+					},
 					config = { type = "object" },
 					params = { type = "object" },
 					output_schema = { type = "object" },
 				}, { "prompt" }),
 				order = { "..." },
 				result = subagent_info,
-				errors = { "duplicate_name", "spawn_rejected" },
+				errors = { "duplicate_name", "spawn_rejected", "unknown_type" },
+			},
+			register_type = {
+				doc = "Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool lists are dense, nonempty-string arrays without duplicates.",
+				expose = "both",
+				access = "primary",
+				scope = "session",
+				registration = true,
+				params = object({ definition = type_definition, replace = boolean }, { "definition" }),
+				order = { "definition", "..." },
+				errors = { "duplicate_type" },
+			},
+			list_types = {
+				doc = "List current subagent type definitions in bytewise name order.",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				params = object({}),
+				order = {},
+				result = S.list_of(type_definition),
+			},
+			drain = {
+				doc = "Close admission and wait for the current session's subagents and completion notices.",
+				expose = "lua",
+				scope = "session",
+				params = object({}),
+				order = {},
+				result = object({}),
 			},
 			list = {
 				doc = "List subagents started in this host (optionally paginated by cursor and limit).",

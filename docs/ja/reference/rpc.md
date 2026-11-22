@@ -1,6 +1,6 @@
 # RPC リファレンス
 
-`mare --rpc` のすべてのメソッド、通知、コールバック。`mare rpc schema` から抽出しています。プロトコル全体のフィールド名は `snake_case` に統一されています。RPC でのセッションの流れと例は [JSON-RPC](../integrate/rpc.md) を参照してください。
+`mare --rpc` のすべてのメソッド、通知、コールバック。`mare rpc schema` から抽出しています。フィールド名は各スキーマに従います（エンベロープやハンドシェイクのフィールドは camelCase、`session_id`・`registration_id`・コントラクトサービスメソッドは snake_case です）。RPC でのセッションの流れと例は [JSON-RPC](../integrate/rpc.md) を参照してください。
 
 > このページは `scripts/gen_docs.py` がコードから生成します。手で編集しないでください。説明文はコード由来のため英語のままです。
 
@@ -20,7 +20,6 @@
 | `request_id` | `string` |  |  |
 | `turn_id` | `string` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -35,12 +34,12 @@
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `effort` | `string` |  |  |
-| `tools` | `string \| object[]` |  |  |
+| `expected_session` | `{ session_epoch: string, session_id: string }` |  |  |
 | `output_schema` | `object` |  |  |
 | `source` | `string` |  |  |
 | `system` | `string` |  |  |
+| `tools` | `string \| object[]` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -54,7 +53,6 @@
 |---|---|---|---|
 | `input_id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -63,7 +61,6 @@
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -87,7 +84,6 @@
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -101,7 +97,6 @@
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -114,15 +109,15 @@
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `effort` | `string` |  |  |
-| `when_busy` | `"queue" \| "reject"` |  |  |
+| `expected_session` | `{ session_epoch: string, session_id: string }` |  |  |
 | `input` | `string \| object[]` | はい |  |
 | `output_schema` | `object` |  |  |
 | `request_id` | `string` |  |  |
 | `source` | `string` |  |  |
 | `system` | `string` |  |  |
 | `tools` | `string \| object[]` |  |  |
+| `when_busy` | `"queue" \| "reject"` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -142,7 +137,6 @@
 | `request_id` | `string` |  |  |
 | `source` | `string` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -159,7 +153,6 @@
 | `input_id` | `string` | はい |  |
 | `lane` | `"steer" \| "follow_up"` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -178,7 +171,6 @@
 | `timeout_ms` | `integer` |  |  |
 | `turn_id` | `string` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -219,7 +211,6 @@
 |---|---|---|---|
 | `cell_id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -230,7 +221,6 @@
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -246,7 +236,6 @@
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -260,7 +249,6 @@
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -276,7 +264,6 @@
 | `timeout_ms` | `integer \| false` |  |  |
 | `yield_time_ms` | `integer` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `mare.CellResult`
 
@@ -285,7 +272,6 @@
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -305,7 +291,6 @@
 | `terminate` | `boolean` |  |  |
 | `yield_time_ms` | `integer` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `mare.CellResult`
 
@@ -342,8 +327,6 @@
 | `name` | `string` | はい |  |
 | `replace` | `boolean` |  |  |
 | `callbacks` | `"complete" \| "run"[]` |  |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 
 結果:
 
@@ -375,7 +358,6 @@
 | `reason` | `"manual"` |  |  |
 | `summarize_only` | `boolean` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -398,16 +380,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
 
 結果: `ConfigDescribeResult`
-
-### connection
-
-#### `connection.set_capabilities`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `capabilities` | `StrictClientCapabilities` | はい |  |
-
-結果: `SetCapabilitiesResult`
 
 ### events
 
@@ -526,10 +498,10 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `event` | `string` | はい |  |
 | `prepend` | `boolean` |  |  |
-| `timeout_ms` | `integer` |  |  |
-| `callbacks` | `"handle"[]` | はい |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |
+| `timeout_ms` | `integer` |  |  |
+| `callbacks` | `"handle"[]` | はい |  |
 
 結果:
 
@@ -541,11 +513,11 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `protocol_version` | `string` | はい | Protocol version the host speaks (`major.minor`); the major version must match. |
+| `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
 | `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"callbacks": false, "ui": false, "approvals": false, "elicitation": false}`) |
-| `callback_timeout_ms` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
-| `approval_timeout_ms` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
+| `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
+| `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
 結果: `InitializeResult`
 
@@ -557,7 +529,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `job_id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -569,7 +540,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `reason` | `string` |  |  |
 | `silent` | `boolean` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -581,7 +551,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `limit` | `integer` |  |  |
 | `owner` | `string` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -598,7 +567,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `max_bytes` | `integer` |  |  |
 | `offset` | `integer` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -617,7 +585,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `ref` | `string` |  | describe this model instead (hidden or unlisted ones too); the selection is unchanged |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -689,24 +656,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `removed` | `string[]` | はい |  |
 | `warnings` | `string[]` | はい |  |
 
-#### `llm.register_provider`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `default_model` | `string` |  |  |
-| `models` | `object[]` |  |  |
-| `provider` | `string` | はい |  |
-| `replace` | `boolean` |  |  |
-| `callbacks` | `"stream"[]` |  |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
-
-結果:
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `registration_id` | `string` | はい |  |
-
 #### `llm.set_effort`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -717,7 +666,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `scope_name` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -729,7 +677,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `save` | `boolean` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -868,7 +815,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `timestamp` | `number` |  |  |
 | `type` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -895,14 +841,20 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `type` | `string` | はい |  |
 | `callbacks` | `"render" \| "validate"[]` |  |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 
 結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `registration_id` | `string` | はい |  |
+
+### models
+
+#### `models.list`
+
+パラメーターなし。
+
+結果: `ModelsListResult`
 
 ### options
 
@@ -946,9 +898,9 @@ take it over via the `peer/inbound` event. Never an approval.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "session_id": null}`) |
+| `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "sessionId": null}`) |
 | `text` | `string` | はい |  |
-| `queue_only` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
+| `queueOnly` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
 | `policy` | `any` |  | the sender's policy as it reports it (display only until identities can be verified) |
 
 結果: `PeerMessageResult`
@@ -1009,6 +961,21 @@ take it over via the `peer/inbound` event. Never an approval.
 |---|---|---|---|
 | `log` | `string[]` | はい |  |
 | `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
+
+### providers
+
+#### `providers.register`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` | はい |  |
+| `defaultModel` | `string \| null` |  |  |
+| `models` | `ProviderModelSpec[]` | はい |  |
+| `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
+
+結果: `ProviderRegistration`
 
 ### query
 
@@ -1080,7 +1047,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `persist` | `boolean` |  |  |
 | `sync` | `boolean` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1101,7 +1067,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `expected_epoch` | `string` |  |  |
 | `session_id` | `string` | はい |  |
 
 結果: `object`
@@ -1115,7 +1080,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `request_id` | `string` |  |  |
 | `subscribe` | `boolean` |  |  |
 
-結果: `mare.LiveSession`
+結果: `mare.Session`
 
 #### `session.delete`
 
@@ -1130,13 +1095,15 @@ Release one registration this connection holds; answered once it is withdrawn.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
-| `expected_epoch` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `model` | `string` |  |  |
 | `name` | `string` |  |  |
 | `request_id` | `string` |  |  |
 | `session_id` | `string` | はい |  |
 | `subscribe` | `boolean` |  |  |
+| `switch` | `boolean` |  |  |
 
-結果: `mare.LiveSession`
+結果: `mare.Session`
 
 #### `session.get`
 
@@ -1178,7 +1145,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `item_id` | `string` |  |  |
 | `label` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1213,7 +1179,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `limit` | `integer` |  |  |
 | `types` | `string[]` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1229,7 +1194,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `branch` | `"current" \| "all"` |  |  |
 | `kind` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1245,19 +1209,18 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `session_id` | `string` |  |  |
 | `subscribe` | `boolean` |  |  |
 
-結果: `mare.LiveSession`
+結果: `mare.Session`
 
 #### `session.rewind`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
-| `expected_epoch` | `string` |  |  |
 | `restore_files` | `boolean` |  |  |
 | `session_id` | `string` |  |  |
 | `summarize` | `boolean` |  |  |
 
-結果: `mare.LiveSession`
+結果: `mare.Session`
 
 #### `session.search`
 
@@ -1310,7 +1273,8 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
 | `effort` | `string` |  |  |
-| `expected_epoch` | `string` |  |  |
+| `initiating_call_id` | `string` |  |  |
+| `last_completed_turns` | `integer` |  |  |
 | `model` | `string` |  |  |
 | `name` | `string` |  |  |
 | `request_id` | `string` |  |  |
@@ -1382,9 +1346,8 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `expected_revision` | `integer` |  |  |
 | `name` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
-結果: `mare.LiveSession`
+結果: `mare.Session`
 
 ### `shutdown`
 
@@ -1400,7 +1363,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `spill_id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -1423,7 +1385,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `offset` | `integer` |  |  |
 | `spill_id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1442,7 +1403,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `content` | `string` |  |  |
 | `data_base64` | `string` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1467,9 +1427,19 @@ Strict JSON preserves null and empty containers; deletion requires `null` and re
 
 結果: `StateCompareExchangeResult`
 
+#### `state.get`
+
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+
+結果: `object`
+
 #### `state.snapshot`
 
-Read isolated durable application state (distinct from `agent.get`).
+Read isolated durable application state (distinct from agent `state.get`).
 Absent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.
 
 | フィールド | 型 | 必須 | 説明 |
@@ -1494,7 +1464,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `subagent_id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -1504,7 +1473,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `subagent_id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1529,7 +1497,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1538,6 +1505,32 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `data` | `object[]` | はい |  |
 | `next_cursor` | `string` |  |  |
 
+#### `subagent.list_types`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `object[]` | はい |  |
+
+#### `subagent.register_type`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `definition` | `object` | はい |  |
+| `replace` | `boolean` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
+
 #### `subagent.start`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -1545,6 +1538,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `config` | `object` |  |  |
 | `cwd` | `string` |  |  |
 | `effort` | `string` |  |  |
+| `fork` | `"none" \| "all" \| integer` |  |  |
 | `label` | `string` |  |  |
 | `messages` | `object[]` |  |  |
 | `model` | `string` |  |  |
@@ -1560,8 +1554,8 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `system` | `string` |  |  |
 | `task` | `string` |  |  |
 | `tools` | `string[]` |  |  |
+| `type` | `string` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1586,7 +1580,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `subagent_id` | `string` | はい |  |
 | `text` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -1597,7 +1590,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `subagent_id` | `string` | はい |  |
 | `timeout_ms` | `integer` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1620,7 +1612,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). |
 | `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.create`. |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `mare.TerminalSessionSnapshot`
 
@@ -1639,7 +1630,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `rows` | `integer` |  | Terminal rows (1..200, default 24). |
 | `scrollback_lines` | `integer` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `mare.TerminalSessionSnapshot`
 
@@ -1648,7 +1638,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1668,7 +1657,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.create`. |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1703,7 +1691,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `rows` | `integer` | はい | Terminal rows (1..200, default 24). |
 | `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.create`. |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -1718,7 +1705,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `text` | `string` |  |  |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1750,7 +1736,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | はい |  |
 | `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.create`. |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -1791,8 +1776,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `definition` | `object` | はい |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 
 結果:
 
@@ -1806,8 +1789,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `layer_id` | `string` | はい |  |
 | `styles` | `map&lt;string, object&gt;` | はい |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 
 結果:
 
@@ -1828,27 +1809,15 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 #### `tools.register`
 
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `concurrency_safe` | `boolean` |  |  |
-| `description` | `string` | はい |  |
-| `exposure` | `"direct" \| "deferred" \| "nested"` |  |  |
-| `guidelines` | `string[]` |  |  |
-| `idempotent` | `boolean` |  |  |
-| `name` | `string` | はい |  |
-| `parameters` | `object` | はい |  |
-| `side_effect` | `"read" \| "write" \| "external"` |  |  |
-| `snippet` | `string` |  |  |
-| `timeout_ms` | `integer` |  |  |
-| `callbacks` | `"execute"[]` | はい |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
-
-結果:
+Atomically register a batch of host tools alongside built-ins (removed on disconnect).
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `registration_id` | `string` | はい |  |
+| `tools` | `ToolSpec[]` | はい |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
+
+結果: `ToolsRegisterResult`
 
 ### ui
 
@@ -1871,7 +1840,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `context` | `string` |  |  |
 | `key` | `string` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1890,7 +1858,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `document_id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -1901,7 +1868,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `context` | `string` | はい |  |
 | `key` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1916,7 +1882,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `document_id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -1934,7 +1899,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `context` | `string` |  | Optional context name to filter by. |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -1951,25 +1915,8 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `document_id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `mare.MarkdownSnapshot`
-
-#### `ui.get_select_preview`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `index` | `integer` | はい |  |
-| `select_id` | `string` | はい |  |
-| `tab` | `integer` |  |  |
-| `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
-
-結果:
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `preview` | `string \| mare.Node` |  |  |
 
 #### `ui.invalidate`
 
@@ -1978,7 +1925,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `component` | `string` |  | Widget (`widget:<id>` or widget id) or status segment id to redraw. |
 | `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `object`
 
@@ -1998,8 +1944,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `kind` | `string` | はい |  |
 | `callbacks` | `"render"[]` | はい |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 
 結果:
 
@@ -2013,8 +1957,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `message_types` | `"user" \| "assistant" \| "assistant-thinking" \| "custom" \| "summary" \| "changelog"[]` |  |  |
 | `callbacks` | `"transform"[]` | はい |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 
 結果:
 
@@ -2032,9 +1974,19 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `source` | `string` | はい |  |
 | `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果: `mare.MarkdownSnapshot`
+
+#### `ui.select.highlight`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `selectId` | `string` | はい |  |
+| `index` | `integer ≥ 0` | はい | 0-based item index |
+| `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
+
+結果: `UiSelectHighlightResult`
 
 #### `ui.send_editor`
 
@@ -2044,7 +1996,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `mode` | `"prompt" \| "steer" \| "follow_up"` |  |  |
 | `text` | `string` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -2061,7 +2012,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `action` | `"start" \| "commit" \| "cancel"` | はい |  |
 | `text` | `string` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -2083,7 +2033,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `unique` | `boolean` |  |  |
 | `when` | `string[]` |  |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -2118,7 +2067,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `shell_mode` | `boolean` |  |  |
 | `text` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -2139,7 +2087,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `session_id` | `string` | はい |  |
-| `expected_epoch` | `string` |  |  |
 
 結果:
 
@@ -2180,8 +2127,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `provider_id` | `string` | はい |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"fetch"[]` | はい |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 
 結果:
 
@@ -2196,8 +2141,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `provider_id` | `string` | はい |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"search"[]` | はい |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 
 結果:
 
@@ -2341,8 +2284,8 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `watch_id` | `string` | はい |  |
-| `changed_paths` | `string[]` | はい |  |
+| `watchId` | `string` | はい |  |
+| `changedPaths` | `string[]` | はい |  |
 | `truncated` | `boolean` |  |  |
 
 ### `lagged`
@@ -2403,7 +2346,7 @@ An event stream is incomplete and this connection will close.
 | `session_id` | `string \| null` |  |  |
 | `prompt` | `string \| null` |  |  |
 | `placeholder` | `string \| null` |  |  |
-| `busy_placeholder` | `string \| null` |  |  |
+| `busyPlaceholder` | `string \| null` |  |  |
 | `border` | `string \| null` |  |  |
 
 ### `ui.editor_hint`
@@ -2420,28 +2363,28 @@ An event stream is incomplete and this connection will close.
 | `session_id` | `string \| null` |  |  |
 | `text` | `string` | はい |  |
 | `cursor` | `integer ≥ 0` | はい |  |
-| `shell_mode` | `boolean` |  | (default `false`) |
-| `image_markers` | `string[]` |  |  |
+| `shellMode` | `boolean` |  | (default `false`) |
+| `imageMarkers` | `string[]` |  |  |
 | `attachments` | `UiEditorAttachment[]` |  |  |
-| `external_editor_running` | `boolean` |  | (default `false`) |
+| `externalEditorRunning` | `boolean` |  | (default `false`) |
 | `revision` | `integer ≥ 0` | はい |  |
 
 ### `ui.markdown_changed`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `document_id` | `string` | はい |  |
+| `documentId` | `string` | はい |  |
 | `source` | `string` | はい |  |
 | `revision` | `integer ≥ 0` | はい |  |
 | `generation` | `integer ≥ 0` | はい |  |
-| `session_id` | `string \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
 | `session_epoch` | `string \| null` |  |  |
 | `pending` | `integer ≥ 0` | はい |  |
 | `enhanced` | `boolean` | はい |  |
-| `supports_artifact_images` | `boolean` | はい |  |
+| `supportsArtifactImages` | `boolean` | はい |  |
 | `diagnostic` | `string \| null` |  |  |
 | `node` | `any` | はい | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
-| `expanded_node` | `any` | はい | Same Markdown document with each enhanced fence followed by its complete source. |
+| `expandedNode` | `any` | はい | Same Markdown document with each enhanced fence followed by its complete source. |
 
 ### `ui.notify`
 
@@ -2465,13 +2408,13 @@ An event stream is incomplete and this connection will close.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `select_id` | `string` | はい |  |
+| `selectId` | `string` | はい |  |
 
 ### `ui.select.update`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `select_id` | `string` | はい |  |
+| `selectId` | `string` | はい |  |
 | `items` | `UiSelectItem[]` |  |  |
 | `tabs` | `UiSelectTab[]` |  |  |
 
@@ -2481,7 +2424,7 @@ An event stream is incomplete and this connection will close.
 |---|---|---|---|
 | `session_id` | `string \| null` |  |  |
 | `text` | `string` | はい |  |
-| `keep_draft` | `boolean` |  | (default `false`) |
+| `keepDraft` | `boolean` |  | (default `false`) |
 | `prepend` | `boolean` |  | (default `false`) |
 
 ### `ui.status`
@@ -2527,8 +2470,8 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `kind` | `string` | はい | "tool" or "network" |
-| `approval_id` | `string \| null` |  | unique approval lifecycle id (pairs with `approval/requested` and `approval/resolved`) |
-| `call_id` | `string \| null` |  | tool call id (kind = tool) |
+| `approvalId` | `string \| null` |  | unique approval lifecycle id (pairs with `approval/requested` and `approval/resolved`) |
+| `callId` | `string \| null` |  | tool call id (kind = tool) |
 | `tool` | `string \| null` |  | tool name (kind = tool) |
 | `arguments` | `any` |  | the call's arguments (kind = tool) |
 | `command` | `string \| null` |  | shell command, when the tool runs one |
@@ -2536,10 +2479,10 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `host` | `string \| null` |  | host:port (kind = network) |
 | `cwd` | `string` | はい |  |
 | `reason` | `string \| null` |  | why approval is needed (from the policy vote) |
-| `side_effect` | `string \| null` |  | "read" \| "write" \| "external" |
+| `sideEffect` | `string \| null` |  | "read" \| "write" \| "external" |
 | `unconfined` | `boolean` |  | runs outside the local sandbox (MCP / RPC-host tools) (default `false`) |
-| `proposed_amendment` | `any` |  | a rule the policy proposes for `allow_amend` (opaque to core) |
-| `requested_permissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
+| `proposedAmendment` | `any` |  | a rule the policy proposes for `allowAmend` (opaque to core) |
+| `requestedPermissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
 | `scope` | `PermissionGrantScope \| null` |  | Requested maximum lifetime, when this is a structured permission request. |
 
 結果: `ApprovalRequestResult`
@@ -2569,12 +2512,12 @@ checked against its result schema.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `server` | `string` | はい |  |
-| `request_id` | `any` |  |  |
+| `requestId` | `any` |  |  |
 | `mode` | `string \| null` |  |  |
 | `message` | `string` |  | (default `""`) |
-| `requested_schema` | `any` |  |  |
+| `requestedSchema` | `any` |  |  |
 | `url` | `string \| null` |  |  |
-| `elicitation_id` | `string \| null` |  |  |
+| `elicitationId` | `string \| null` |  |  |
 | `_meta` | `any` |  |  |
 
 結果: `McpElicitationResult`
@@ -2597,7 +2540,7 @@ checked against its result schema.
 | `title` | `string` |  | (default `""`) |
 | `prefill` | `string` |  | (default `""`) |
 
-結果: `UiTextPromptResult`
+結果: `UiEditorResult`
 
 ### `ui.input`
 
@@ -2609,7 +2552,7 @@ checked against its result schema.
 | `default` | `string \| null` |  |  |
 | `secret` | `boolean` |  | (default `false`) |
 
-結果: `UiTextPromptResult`
+結果: `UiInputResult`
 
 ### `ui.questions`
 
@@ -2626,9 +2569,9 @@ checked against its result schema.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `session_id` | `string \| null` |  |  |
-| `select_id` | `string \| null` |  |  |
+| `selectId` | `string \| null` |  |  |
 | `title` | `string` |  | (default `""`) |
-| `title_right` | `any` |  |  |
+| `titleRight` | `any` |  |  |
 | `body` | `any[]` |  | Explanatory lines shown above the options (strings or wire `Node` objects). |
 | `items` | `UiSelectItem[]` | はい |  |
 | `selected` | `integer ≥ 0` |  | 0-based preselected index (default `0`) |
@@ -2638,7 +2581,7 @@ checked against its result schema.
 | `kind` | `string \| null` |  | "list" \| "confirm" |
 | `keys` | `UiSelectKey[]` |  |  |
 | `vim` | `boolean \| null` |  |  |
-| `has_highlight` | `boolean \| null` |  |  |
+| `hasHighlight` | `boolean \| null` |  |  |
 
 結果: `UiSelectResult`
 

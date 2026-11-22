@@ -97,10 +97,12 @@ return function(D)
 		end
 		local source_history =
 			require("session.history")({ ctx = ctx, S = source, disabled = D.disabled, store = D.store })
-		local path = source_history.path_to(
-			keep_all and source.leaf or (source.entries[before_id] and source.entries[before_id].parent)
-		)
+		local path = opts.selected_path
+			or source_history.path_to(
+				keep_all and source.leaf or (source.entries[before_id] and source.entries[before_id].parent)
+			)
 		local on_path = {}
+		local copied_parent
 		for _, e in ipairs(path) do
 			on_path[e.id] = true
 		end
@@ -150,6 +152,13 @@ return function(D)
 				end
 			end
 			local c = table.copy(e)
+			if opts.selected_path then
+				c.parent = copied_parent
+				copied_parent = c.id
+				if c.type == "compaction" and c.first_kept and not on_path[c.first_kept] then
+					c.first_kept = nil
+				end
+			end
 			entries[#entries + 1] = c
 			for _, p in ipairs(prunes_after[e.id] or {}) do
 				entries[#entries + 1] = p
@@ -168,6 +177,17 @@ return function(D)
 			end
 		end
 		for _, e in ipairs(source.list) do
+			-- A fork keeps completed-turn boundaries for every copied message, not just
+			-- its last leaf, so another snapshot can still select the latest N turns.
+			if e.type == "custom" and e.kind == "agent/run-end" and type(e.data) == "table" then
+				local d = e.data
+				if d.session_id == source.id and on_path[d.leaf] then
+					local copy = table.copy(e)
+					copy.data = table.copy(d)
+					copy.data.session_id = snapshot.id
+					entries[#entries + 1] = copy
+				end
+			end
 			if e.type == "custom" and e.kind == "usage/side-v1" and type(e.data) == "table" then
 				local at = e.data.at
 				if at == nil or at == mare.json.null or on_path[at] then
@@ -202,8 +222,20 @@ return function(D)
 		end
 		-- Copy the entire settings history, including explicit root anchors: forks
 		-- can navigate back through their own inherited turns after a restart.
-		for _, event in ipairs(source_history.settings_events(path[#path] and path[#path].id)) do
-			entries[#entries + 1] = event
+		if opts.selected_path then
+			local settings = source_history.settings_for(path[#path] and path[#path].id)
+			if settings.model then
+				entries[#entries + 1] = {
+					type = "model",
+					model = settings.model.model,
+					effort = settings.model.effort,
+					at = false,
+				}
+			end
+		else
+			for _, event in ipairs(source_history.settings_events(path[#path] and path[#path].id)) do
+				entries[#entries + 1] = event
+			end
 		end
 		local name = opts.name or (source.name and (source.name .. " (fork)"))
 		if name then
@@ -451,6 +483,7 @@ return function(D)
 		if not drained then
 			error(err, 0)
 		end
+		D.store.drain_subagents()
 		-- Draining can append side-request usage after the last semantic sync.
 		-- Make those records durable before observing the prefix that the fork copies.
 		if S.file and S.file:matches_path(S.path) then

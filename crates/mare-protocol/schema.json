@@ -2332,6 +2332,22 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "subagent/progress"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/SubagentProgress"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "subagent/completed"
                 },
                 "data": {
@@ -2440,6 +2456,7 @@
                       "queue/changed",
                       "notice",
                       "subagent/started",
+                      "subagent/progress",
                       "subagent/completed",
                       "approval/requested",
                       "approval/resolved",
@@ -3275,10 +3292,8 @@
         "SubagentStarted": {
           "type": "object",
           "properties": {
-            "id": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
+            "subagent_id": {
+              "type": "string"
             },
             "agent_id": {
               "type": [
@@ -3324,7 +3339,25 @@
                 "null"
               ]
             },
-            "parent_session": {
+            "parent_generation": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "subagent_id"
+          ],
+          "additionalProperties": true
+        },
+        "SubagentProgress": {
+          "type": "object",
+          "properties": {
+            "subagent_id": {
+              "type": "string"
+            },
+            "parent_session_id": {
               "type": [
                 "string",
                 "null"
@@ -3336,25 +3369,22 @@
                 "null"
               ]
             },
-            "child_session_id": {
-              "type": [
-                "string",
-                "null"
-              ]
+            "progress": {
+              "type": "object",
+              "additionalProperties": true
             }
           },
           "required": [
-            "id"
+            "subagent_id",
+            "progress"
           ],
           "additionalProperties": true
         },
         "SubagentCompleted": {
           "type": "object",
           "properties": {
-            "id": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
+            "subagent_id": {
+              "type": "string"
             },
             "agent_id": {
               "type": [
@@ -3397,19 +3427,7 @@
                 "null"
               ]
             },
-            "parent_session": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "parent_generation": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "child_session_id": {
               "type": [
                 "string",
                 "null"
@@ -3430,7 +3448,7 @@
             "usage": true
           },
           "required": [
-            "id",
+            "subagent_id",
             "status"
           ],
           "additionalProperties": true
@@ -5492,6 +5510,22 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "subagent/progress"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/SubagentProgress"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "subagent/completed"
             },
             "data": {
@@ -5766,7 +5800,7 @@
                   "description": "structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)",
                   "anyOf": [
                     {
-                      "$ref": "#/headless/line/oneOf/20/properties/data/$defs/AgentTerminationReason"
+                      "$ref": "#/headless/line/oneOf/21/properties/data/$defs/AgentTerminationReason"
                     },
                     {
                       "type": "null"
@@ -5811,6 +5845,7 @@
                   "queue/changed",
                   "notice",
                   "subagent/started",
+                  "subagent/progress",
                   "subagent/completed",
                   "approval/requested",
                   "approval/resolved",
@@ -6649,10 +6684,8 @@
         "SubagentStarted": {
           "type": "object",
           "properties": {
-            "id": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
+            "subagent_id": {
+              "type": "string"
             },
             "agent_id": {
               "type": [
@@ -6698,7 +6731,25 @@
                 "null"
               ]
             },
-            "parent_session": {
+            "parent_generation": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "subagent_id"
+          ],
+          "additionalProperties": true
+        },
+        "SubagentProgress": {
+          "type": "object",
+          "properties": {
+            "subagent_id": {
+              "type": "string"
+            },
+            "parent_session_id": {
               "type": [
                 "string",
                 "null"
@@ -6710,25 +6761,22 @@
                 "null"
               ]
             },
-            "child_session_id": {
-              "type": [
-                "string",
-                "null"
-              ]
+            "progress": {
+              "type": "object",
+              "additionalProperties": true
             }
           },
           "required": [
-            "id"
+            "subagent_id",
+            "progress"
           ],
           "additionalProperties": true
         },
         "SubagentCompleted": {
           "type": "object",
           "properties": {
-            "id": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
+            "subagent_id": {
+              "type": "string"
             },
             "agent_id": {
               "type": [
@@ -6771,19 +6819,7 @@
                 "null"
               ]
             },
-            "parent_session": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "parent_generation": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "child_session_id": {
               "type": [
                 "string",
                 "null"
@@ -6804,7 +6840,7 @@
             "usage": true
           },
           "required": [
-            "id",
+            "subagent_id",
             "status"
           ],
           "additionalProperties": true
@@ -7243,6 +7279,22 @@
             },
             "data": {
               "$ref": "#/headless/protocolEvent/$defs/SubagentStarted"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "subagent/progress"
+            },
+            "data": {
+              "$ref": "#/headless/protocolEvent/$defs/SubagentProgress"
             }
           },
           "required": [
@@ -8163,10 +8215,8 @@
         "SubagentStarted": {
           "type": "object",
           "properties": {
-            "id": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
+            "subagent_id": {
+              "type": "string"
             },
             "agent_id": {
               "type": [
@@ -8212,7 +8262,25 @@
                 "null"
               ]
             },
-            "parent_session": {
+            "parent_generation": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "subagent_id"
+          ],
+          "additionalProperties": true
+        },
+        "SubagentProgress": {
+          "type": "object",
+          "properties": {
+            "subagent_id": {
+              "type": "string"
+            },
+            "parent_session_id": {
               "type": [
                 "string",
                 "null"
@@ -8224,25 +8292,22 @@
                 "null"
               ]
             },
-            "child_session_id": {
-              "type": [
-                "string",
-                "null"
-              ]
+            "progress": {
+              "type": "object",
+              "additionalProperties": true
             }
           },
           "required": [
-            "id"
+            "subagent_id",
+            "progress"
           ],
           "additionalProperties": true
         },
         "SubagentCompleted": {
           "type": "object",
           "properties": {
-            "id": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
+            "subagent_id": {
+              "type": "string"
             },
             "agent_id": {
               "type": [
@@ -8285,19 +8350,7 @@
                 "null"
               ]
             },
-            "parent_session": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "parent_generation": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "child_session_id": {
               "type": [
                 "string",
                 "null"
@@ -8318,7 +8371,7 @@
             "usage": true
           },
           "required": [
-            "id",
+            "subagent_id",
             "status"
           ],
           "additionalProperties": true
@@ -8761,6 +8814,7 @@
       "queue/changed",
       "notice",
       "subagent/started",
+      "subagent/progress",
       "subagent/completed",
       "approval/requested",
       "approval/resolved",

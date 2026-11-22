@@ -8,12 +8,24 @@ struct Budget {
     max_active: usize,
     max_depth: usize,
 }
+struct CancelNode {
+    reason: Mutex<Option<serde_json::Value>>,
+    parent: Option<Arc<Self>>,
+}
+
+impl CancelNode {
+    fn child(parent: &Arc<Self>) -> Arc<Self> {
+        Arc::new(Self { reason: Mutex::new(None), parent: Some(parent.clone()) })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Scope {
     budget: Arc<Mutex<Budget>>,
     state: Arc<Mutex<usize>>,
     changed: Arc<Notify>,
     pub(crate) cancel: CancellationToken,
+    reason: Arc<CancelNode>,
     depth: usize,
 }
 pub(crate) struct Reservation {
@@ -40,6 +52,7 @@ impl Scope {
             state: Arc::new(Mutex::new(0)),
             changed: Arc::new(Notify::new()),
             cancel: CancellationToken::new(),
+            reason: Arc::new(CancelNode { reason: Mutex::new(None), parent: None }),
             depth: 0,
         })
     }
@@ -52,6 +65,18 @@ impl Scope {
             budget.max_depth = configured.max_depth;
         }
         Ok(())
+    }
+
+    /// A replaceable session lifetime sharing this host's depth and capacity accounting.
+    pub(crate) fn session_scope(&self) -> Self {
+        Self {
+            budget: self.budget.clone(),
+            state: self.state.clone(),
+            changed: self.changed.clone(),
+            cancel: self.cancel.child_token(),
+            reason: CancelNode::child(&self.reason),
+            depth: self.depth,
+        }
     }
     pub(crate) fn reserve(&self) -> Result<(Self, Reservation), &'static str> {
         let mut budget = self.budget.lock().unwrap();
@@ -72,6 +97,7 @@ impl Scope {
                 state: Arc::new(Mutex::new(0)),
                 changed: Arc::new(Notify::new()),
                 cancel: self.cancel.child_token(),
+                reason: CancelNode::child(&self.reason),
                 depth: self.depth + 1,
             },
             Reservation { parent: self.clone() },
@@ -81,12 +107,34 @@ impl Scope {
         *self.state.lock().unwrap()
     }
 
-    pub(crate) async fn drain(&self) {
-        // Serialize cancellation against admission before observing pending children.
-        {
-            let _budget = self.budget.lock().unwrap();
+    /// Record the origin before cancelling, serialized with admission and other cancellations.
+    pub(crate) fn cancel_as(&self, source: &'static str) {
+        let _budget = self.budget.lock().unwrap();
+        if !self.cancel.is_cancelled() {
+            *self.reason.reason.lock().unwrap() = Some(serde_json::json!({ "source": source }));
             self.cancel.cancel();
         }
+    }
+
+    /// Preserve the causal path through ancestor scopes when cancellation propagates.
+    pub(crate) fn cancel_reason(&self) -> serde_json::Value {
+        let mut current = Some(self.reason.clone());
+        let mut hops = 0;
+        while let Some(node) = current {
+            if let Some(mut reason) = node.reason.lock().unwrap().clone() {
+                for _ in 0..hops {
+                    reason = serde_json::json!({ "source": "parent", "cause": reason });
+                }
+                return reason;
+            }
+            hops += 1;
+            current = node.parent.clone();
+        }
+        serde_json::json!({ "source": "parent" })
+    }
+
+    pub(crate) async fn drain_as(&self, source: &'static str) {
+        self.cancel_as(source);
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
@@ -96,6 +144,10 @@ impl Scope {
             }
             changed.await;
         }
+    }
+
+    pub(crate) async fn drain(&self) {
+        self.drain_as("host").await;
     }
 }
 impl Drop for Reservation {

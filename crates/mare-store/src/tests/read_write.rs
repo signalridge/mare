@@ -3,6 +3,28 @@ use crate::files::backup_path;
 use crate::session_file::FAIL_NEXT_SYNC;
 use serde_json::json;
 
+#[test]
+fn fork_origin_record_round_trips_and_rejects_invalid_boundaries() {
+    let record = json!({
+        "type": "custom", "kind": "session/fork-origin", "data": {
+            "source_session_id": "parent", "source_leaf_id": "leaf", "inherited_through_id": "seed"
+        }
+    });
+    crate::record::validate(&record).unwrap();
+    let typed: crate::record::Record = serde_json::from_value(record.clone()).unwrap();
+    assert_eq!(serde_json::to_value(typed).unwrap(), record);
+    for data in [
+        json!({}),
+        json!({"source_session_id":"", "source_leaf_id":"leaf"}),
+        json!({"source_session_id":"parent", "source_leaf_id":""}),
+        json!({"source_session_id":"parent", "source_leaf_id":"leaf", "inherited_through_id":""}),
+        json!({"source_session_id":"parent", "source_leaf_id":"leaf", "inherited_through_id":42}),
+    ] {
+        let invalid = json!({"type":"custom", "kind":"session/fork-origin", "data":data});
+        assert!(crate::record::validate(&invalid).is_err(), "invalid fork origin accepted: {invalid}");
+    }
+}
+
 /// The M5 R2 decision's measurement (validation stays always on if it adds at most 5 % to an
 /// append; measured ~32–35 % in release, so release builds gate it behind `MARE_VALIDATE_RECORDS=1`
 /// while debug/test builds keep it on): the median append of a 1 MiB message record, which

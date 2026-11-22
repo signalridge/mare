@@ -8,7 +8,7 @@ return function(D)
 	local lib = require("mare_lib")
 
 	local INTERRUPT_MARKER =
-		"<turn_aborted>The user interrupted the previous turn. Anything not reported as done above did not complete.</turn_aborted>"
+		"<turn_aborted>The snapshot ended during an unfinished turn; the source session may continue independently.</turn_aborted>"
 
 	local function build_model_override(source, source_history, boundary_id, opts)
 		if opts.model == nil and opts.effort == nil then
@@ -101,7 +101,7 @@ return function(D)
 		return "interrupted: this call did not finish; it is safe to run it again."
 	end
 
-	local function build_mid_turn_closure(source, path, boundary_id)
+	local function collect_run_ends(source)
 		local run_ends = {}
 		for _, entry in ipairs(source.list or {}) do
 			local d = entry.type == "custom" and entry.kind == "agent/run-end" and entry.data
@@ -109,6 +109,11 @@ return function(D)
 				run_ends[d.leaf] = true
 			end
 		end
+		return run_ends
+	end
+
+	local function build_mid_turn_closure(source, path, boundary_id, initiating_call_id)
+		local run_ends = collect_run_ends(source)
 		local have = {}
 		for _, entry in ipairs(path) do
 			local m = entry.type == "message" and entry.message
@@ -124,21 +129,29 @@ return function(D)
 			end
 			k = k - 1
 		end
-		local synthesized = {}
+		local synthesized, found_initiator = {}, false
 		local tail_entry = k >= 1 and path[k] or nil
 		local tail_msg = tail_entry and tail_entry.type == "message" and tail_entry.message
 		if tail_msg and tail_msg.role == "assistant" then
 			for _, b in ipairs(tail_msg.content or {}) do
 				if type(b) == "table" and b.type == "tool_call" and b.id and not have[b.id] then
 					local st, se = tool_side_effect(source, b)
+					local initiating = initiating_call_id ~= nil and b.id == initiating_call_id
+					found_initiator = found_initiator or initiating
 					synthesized[#synthesized + 1] = {
 						call = b,
 						state = st and st.state or "started",
 						side_effect = se,
-						text = synthetic_result_text(st, se),
+						text = initiating
+								and "The parent is still executing this tool call; its result is pending in the parent session."
+							or synthetic_result_text(st, se),
+						initiating = initiating,
 					}
 				end
 			end
+		end
+		if initiating_call_id and not found_initiator then
+			lib.fail("invalid_arguments", "initiating_call_id must name a pending tool call at the snapshot boundary")
 		end
 		local last_entry = path[#path]
 		local last_msg = last_entry and last_entry.type == "message" and last_entry.message
@@ -152,6 +165,48 @@ return function(D)
 				)
 			)
 		return synthesized, is_mid_turn
+	end
+
+	-- Completed turns are marked by durable run-end records on the selected ancestry.
+	local function select_completed_turns(source, path, count, include_current)
+		if not count then
+			return path
+		end
+		local ends = collect_run_ends(source)
+		local turns, first = {}, nil
+		for i, entry in ipairs(path) do
+			local message = entry.type == "message" and entry.message
+			if message and message.turn_aborted then
+				first = nil
+			elseif
+				message
+				and message.role == "user"
+				and not message.notification
+				and not message.compaction
+				and not first
+			then
+				first = i
+			end
+			if first and ends[entry.id] then
+				turns[#turns + 1] = { first, i }
+				first = nil
+			end
+		end
+		local selected = {}
+		for i = math.max(1, #turns - count + 1), #turns do
+			for j = turns[i][1], turns[i][2] do
+				selected[#selected + 1] = path[j]
+			end
+		end
+		if include_current then
+			if not first then
+				lib.fail("invalid_arguments", "initiating_call_id requires an unfinished parent turn")
+			end
+			for i = first, #path do
+				selected[#selected + 1] = path[i]
+			end
+		end
+		return selected
 	end
 
 	local function load_source(opts)
@@ -195,6 +250,10 @@ return function(D)
 				source_path = S.path
 				expected_id = S.id
 				entries = mare.store.read_fork_snapshot(S.path, S.id)
+			elseif D.recorded_path then
+				source_path = D.recorded_path
+				expected_id = S.id
+				entries = mare.store.read_fork_snapshot(source_path, S.id)
 			elseif opts.allow_memory then
 				local msgs = ctx.agent and ctx.agent:messages() or {}
 				if #msgs == 0 then
@@ -270,13 +329,23 @@ return function(D)
 				source_count = #msgs,
 			}
 		end
-		local boundary_id = resolve_boundary(source, opts.before_item_id)
+		-- A persistent fork can validly contain no selected turns.  Its parent link
+		-- distinguishes that published empty snapshot from an unsaved source.
+		local boundary_id
+		if source.leaf or opts.before_item_id or not source.parent_session then
+			boundary_id = resolve_boundary(source, opts.before_item_id)
+		end
 		local path = source_history.path_to(boundary_id)
 		hydrate_fork_attachments(source, path)
 		local synthesized, is_mid_turn = build_mid_turn_closure(source, path, boundary_id)
 		local inherited = source_history.settings_for(boundary_id)
 		local msgs = source_history.context_for(boundary_id)
+		local completed = collect_run_ends(source)
+		local completed_turn_indices = mare.json.array()
 		for i = 1, #msgs do
+			if completed[source.ids[msgs[i]]] then
+				completed_turn_indices[#completed_turn_indices + 1] = i
+			end
 			msgs[i] = lib.copy_deep(msgs[i])
 		end
 		local now = mare.task.now()
@@ -286,7 +355,7 @@ return function(D)
 				tool_call_id = s.call.id,
 				tool_name = s.call.name,
 				content = mare.json.array({ { type = "text", text = s.text } }),
-				is_error = true,
+				is_error = not s.initiating,
 				timestamp = now,
 			}
 		end
@@ -318,6 +387,7 @@ return function(D)
 			path = source.path,
 			leaf_id = boundary_id,
 			messages = msgs,
+			completed_turn_indices = completed_turn_indices,
 			model = model_ref,
 			effort = effort,
 			persisted = true,
@@ -343,13 +413,17 @@ return function(D)
 		local source, source_history = load_source(opts)
 		local boundary_id = resolve_boundary(source, opts.before_item_id)
 		local path = source_history.path_to(boundary_id)
+		local source_leaf_id = boundary_id
+		path = select_completed_turns(source, path, opts.last_completed_turns, opts.initiating_call_id ~= nil)
+		local selected_leaf = path[#path] and path[#path].id or nil
 		local override = build_model_override(source, source_history, boundary_id, opts)
 		hydrate_fork_attachments(source, path)
-		local synthesized, is_mid_turn = build_mid_turn_closure(source, path, boundary_id)
+		local synthesized, is_mid_turn = build_mid_turn_closure(source, path, selected_leaf, opts.initiating_call_id)
 
 		local snapshot = D.fork.build_snapshot_state(source, opts.before_item_id, opts.before_item_id == nil, {
 			id = opts.id,
 			name = opts.name ~= "" and opts.name or nil,
+			selected_path = opts.last_completed_turns and path or nil,
 		})
 		local extra = {}
 		local now = mare.task.now()
@@ -367,7 +441,7 @@ return function(D)
 					tool_call_id = s.call.id,
 					tool_name = s.call.name,
 					content = mare.json.array({ { type = "text", text = s.text } }),
-					is_error = true,
+					is_error = not s.initiating,
 					timestamp = now,
 				},
 			}
@@ -449,7 +523,7 @@ return function(D)
 		snapshot.planned = require("mare_lib").session_file_path(mare.store.dir(snapshot.cwd), snapshot.id)
 		D.store.prepare_file(snapshot, lease, { auxiliary = true })
 		local f = lease.target
-		if D.disabled or not f then
+		if not f then
 			lib.fail("unsupported", "session snapshot requires persistence")
 		end
 		local cok, cerr = pcall(
@@ -472,6 +546,7 @@ return function(D)
 			cwd = snapshot.cwd,
 			path = snapshot.path,
 			parent_session_id = snapshot.parent_session,
+			source_leaf_id = source_leaf_id,
 			leaf_id = snapshot.leaf,
 			loaded = false,
 			ephemeral = false,
@@ -499,6 +574,18 @@ return function(D)
 			lib.fail("invalid_arguments", "effort must be a non-empty string")
 		end
 		D.check_expected_epoch(opts.expected_epoch, opts.session_id)
+		if
+			opts.last_completed_turns ~= nil
+			and (math.type(opts.last_completed_turns) ~= "integer" or opts.last_completed_turns < 1)
+		then
+			lib.fail("invalid_arguments", "last_completed_turns must be a positive integer")
+		end
+		if
+			opts.initiating_call_id ~= nil
+			and (type(opts.initiating_call_id) ~= "string" or opts.initiating_call_id == "")
+		then
+			lib.fail("invalid_arguments", "initiating_call_id must be a non-empty string")
+		end
 		local req_id = opts.request_id
 		local req_fp
 		if req_id ~= nil then
@@ -511,6 +598,8 @@ return function(D)
 				name = opts.name or false,
 				model = opts.model or false,
 				effort = opts.effort or false,
+				last_completed_turns = opts.last_completed_turns or false,
+				initiating_call_id = opts.initiating_call_id or false,
 			})
 			local prev = snapshot_receipts[req_id]
 			if prev then

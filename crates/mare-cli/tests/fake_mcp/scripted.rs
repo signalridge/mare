@@ -67,6 +67,9 @@ pub fn run(cfg_text: &str) {
     let cfg: Value = serde_json::from_str(cfg_text).unwrap_or_else(|e| die(&format!("config: {e}")));
     let log = cfg["log"].as_str().unwrap_or_else(|| die("config without a log")).to_string();
     append(&log, "start");
+    if let Some(pids) = cfg.get("pid_log").and_then(Value::as_str) {
+        append(pids, &std::process::id().to_string());
+    }
     for l in cfg.get("stderr").and_then(Value::as_array).into_iter().flatten() {
         eprintln!("{}", l.as_str().unwrap_or_else(|| die("stderr line")));
     }
