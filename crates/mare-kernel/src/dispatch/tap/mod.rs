@@ -171,7 +171,7 @@ pub struct HeadlessSelection {
 pub enum HeadlessRecord {
     Event(TapEvent),
     Lagged { from_seq: u64, to_seq: u64 },
-    Dropped { count: u64 },
+    Dropped { count: u64, session_id: Option<String>, session_epoch: String },
 }
 
 #[derive(Clone, Debug)]
@@ -187,7 +187,9 @@ impl From<CursorRecord> for HeadlessEvent {
             CursorRecord::Lagged { from_seq, to_seq } => {
                 Self { record: HeadlessRecord::Lagged { from_seq, to_seq }, selected: true }
             }
-            CursorRecord::Dropped { count } => Self { record: HeadlessRecord::Dropped { count }, selected: true },
+            CursorRecord::Dropped { count, session_id, session_epoch } => {
+                Self { record: HeadlessRecord::Dropped { count, session_id, session_epoch }, selected: true }
+            }
         }
     }
 }
@@ -197,7 +199,7 @@ impl From<CursorRecord> for HeadlessEvent {
 pub enum CursorRecord {
     Event { event: TapEvent, selected: bool },
     Lagged { from_seq: u64, to_seq: u64 },
-    Dropped { count: u64 },
+    Dropped { count: u64, session_id: Option<String>, session_epoch: String },
 }
 
 pub type ReliableFilter = Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>;
@@ -469,7 +471,7 @@ impl Kernel {
         let payload = match project_tap_arg(self.lua(), args) {
             Ok(payload) => payload,
             Err(err) => {
-                self.0.event_log.record_refusal_drop(event);
+                self.0.event_log.record_refusal_drop(event, &identity);
                 self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err.to_string());
                 return EventEnvelope {
                     event: event.to_owned(),

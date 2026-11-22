@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A method of a registered service. For a service that already has a contract, omit
-/// parameters, result and param_order: the remote implements the declared interface.
+/// parameters, result and order: the remote implements the declared interface.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MethodSpec {
@@ -16,7 +16,7 @@ pub struct MethodSpec {
     pub result: Option<Value>,
     /// Positional Lua arguments, in order, mapped to keys of the JSON parameters object.
     #[serde(default)]
-    pub param_order: Vec<String>,
+    pub order: Vec<String>,
     #[serde(default)]
     pub optional: bool,
     #[serde(default)]
@@ -80,8 +80,6 @@ pub struct ReleaseResult {}
 pub struct RegisterParams {
     pub name: String,
     pub methods: BTreeMap<String, MethodSpec>,
-    #[serde(default)]
-    pub replace: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<crate::RegistrationScopeKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

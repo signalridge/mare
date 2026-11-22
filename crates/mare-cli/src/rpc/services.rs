@@ -1134,7 +1134,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
                     }
                 }
             }
-            register(conn, &scope, definition).await.map_err(|error| invalid(error.to_string()))
+            register(conn, &scope, definition).await.map_err(|err| {
+                if err.downcast_ref::<mare_kernel::ServiceCallError>().is_some() {
+                    super::failure(err)
+                } else {
+                    invalid(err.to_string())
+                }
+            })
         }
         methods::REGISTRATIONS_RELEASE => {
             let _reg_permit =
@@ -1268,7 +1274,7 @@ fn remote_spec(
                 None => Ok(true),
             }
         };
-        let order_matches = spec.param_order.is_empty() || spec.param_order == method.order;
+        let order_matches = spec.order.is_empty() || spec.order == method.order;
         // expose, access and scope belong to the declared contract: given, they must repeat it
         let named = |given: &Option<String>, declared: &str| given.as_deref().is_none_or(|given| given == declared);
         let model_matches = named(&spec.expose, method.expose_name())
@@ -1280,7 +1286,7 @@ fn remote_spec(
             || !model_matches
         {
             return Err(invalid(format!(
-                "`{service}.{name}` differs from the declared contract (omit parameters, result, param_order, expose, access and scope, or repeat them exactly)"
+                "`{service}.{name}` differs from the declared contract (omit parameters, result, order, expose, access and scope, or repeat them exactly)"
             )));
         }
         return Ok(RemoteSpec {
@@ -1295,14 +1301,14 @@ fn remote_spec(
     let parameters =
         spec.parameters.clone().ok_or_else(|| invalid("parameters are required for a new service".into()))?;
     let result = spec.result.clone().ok_or_else(|| invalid("result is required for a new service".into()))?;
-    if spec.param_order.len() > 64 {
+    if spec.order.len() > 64 {
         return Err(invalid("invalid service method".into()));
     }
     // Parameters the order does not place travel in the trailing opts table.
     let properties = parameters.get("properties").and_then(J::as_object);
-    let rest = !(properties.is_none_or(|properties| properties.keys().all(|key| spec.param_order.contains(key)))
+    let rest = !(properties.is_none_or(|properties| properties.keys().all(|key| spec.order.contains(key)))
         && parameters.get("additionalProperties") == Some(&J::Bool(false)));
-    let mut order = spec.param_order.clone();
+    let mut order = spec.order.clone();
     if rest {
         order.push(mare_kernel::contracts::REST.into());
     }
@@ -1327,7 +1333,7 @@ fn remote_spec(
         session_scoped: spec.scope.as_deref() == Some("session"),
         params: parameters,
         result,
-        order: spec.param_order.clone(),
+        order: spec.order.clone(),
         rest,
         entry: Some(entry),
     })
@@ -1370,17 +1376,9 @@ async fn install_service_on(
     ctx_id: u64,
     id: &str,
     cancel: CancellationToken,
-    own: &[String],
     definition: &proto::services::RegisterParams,
 ) -> mlua::Result<()> {
-    if host.kernel.service(&definition.name).is_some() && !definition.replace {
-        return Err(mlua::Error::runtime("service already has a provider; replacement must be explicit"));
-    }
-    let declared = if own.is_empty() {
-        host.kernel.declared_contract(&definition.name)
-    } else {
-        host.kernel.static_contract(&definition.name)
-    };
+    let declared = host.kernel.declared_contract(&definition.name);
     if let Some(contract) = &declared {
         remotely_implementable(&definition.name, contract).map_err(mlua::Error::runtime)?;
     }
@@ -1460,11 +1458,8 @@ async fn install_service_on(
         &definition.name,
         &mlua::Value::Table(implementation.clone()),
         Some(options.clone()),
-        !own.is_empty(),
+        false,
     )?;
-    for old_id in own {
-        host.kernel.release_registration(ctx_id, old_id).await.map_err(mlua::Error::external)?;
-    }
     let remove =
         super::tree_hooks::provide_on(host, ctx_id, &definition.name, mlua::Value::Table(implementation), options)
             .await?;
@@ -1478,8 +1473,8 @@ async fn register(
     conn: &Rc<Conn>,
     scope: &ResolvedRegistrationScope,
     definition: proto::services::RegisterParams,
-) -> mlua::Result<J> {
-    let invalid = mlua::Error::runtime;
+) -> anyhow::Result<J> {
+    let invalid = |message: &str| anyhow::anyhow!(message.to_owned());
     if !conn.caps.borrow().callbacks {
         return Err(invalid("callbacks capability is required"));
     }
@@ -1490,7 +1485,6 @@ async fn register(
         return Err(invalid("invalid service name or method count"));
     }
     let targets = resolve_registration_targets(conn, scope).map_err(|e| mlua::Error::runtime(e.message()))?;
-    let service_prefix = format!("service:{}:", definition.name);
     let mut target_ctxs = Vec::with_capacity(targets.len());
     for rt in &targets {
         let ctx_id =
@@ -1499,42 +1493,24 @@ async fn register(
         if existing.len() >= 64 {
             return Err(invalid("service registration limit exceeded"));
         }
-        let own: Vec<String> = if definition.replace {
-            existing.into_iter().filter(|id| id.starts_with(&service_prefix)).collect()
-        } else {
-            vec![]
-        };
-        target_ctxs.push((rt.session_id.clone(), rt.host.clone(), ctx_id, own));
+        target_ctxs.push((rt.session_id.clone(), rt.host.clone(), ctx_id));
     }
     let n = conn.next_id.get();
     conn.next_id.set(n + 1);
     let id = format!("service:{}:{n}", definition.name);
     let mut installed_sids = std::collections::BTreeSet::new();
-    for (idx, (sid, host, ctx_id, own)) in target_ctxs.iter().enumerate() {
+    for (idx, (sid, host, ctx_id)) in target_ctxs.iter().enumerate() {
         let cancel = tokio_util::sync::CancellationToken::new();
-        if let Err(err) = install_service_on(conn, sid, host, *ctx_id, &id, cancel, own, &definition).await {
-            for (_, prev_host, prev_ctx, _) in &target_ctxs[..idx] {
+        if let Err(err) = install_service_on(conn, sid, host, *ctx_id, &id, cancel, &definition).await {
+            for (_, prev_host, prev_ctx) in &target_ctxs[..idx] {
                 let _ = prev_host.kernel.release_registration(*prev_ctx, &id).await;
             }
-            return Err(err);
+            return Err(super::coded(host.lua(), err.into()));
         }
         installed_sids.insert(sid.clone());
     }
     {
         let mut globals = conn.global_registrations.borrow_mut();
-        if definition.replace {
-            let replaced: Vec<String> = globals
-                .by_id
-                .iter()
-                .filter_map(|(gid, rec)| match &rec.kind {
-                    GlobalRegistrationKind::Service { definition: s } if s.name == definition.name => Some(gid.clone()),
-                    _ => None,
-                })
-                .collect();
-            for gid in replaced {
-                globals.remove(&gid);
-            }
-        }
         globals.insert(
             id.clone(),
             GlobalRegistrationRecord {
@@ -1594,18 +1570,7 @@ pub(super) async fn inject_global_service_on(
     def: &proto::services::RegisterParams,
 ) -> Result<(), String> {
     let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await.map_err(|e| e.message().to_owned())?;
-    let own: Vec<String> = if def.replace {
-        let prefix = format!("service:{}:", def.name);
-        rt.host
-            .kernel
-            .owner_registrations_matching(ctx_id, "service:")
-            .into_iter()
-            .filter(|eid| eid.starts_with(&prefix))
-            .collect()
-    } else {
-        vec![]
-    };
-    install_service_on(conn, &rt.session_id, &rt.host, ctx_id, id, CancellationToken::new(), &own, def)
+    install_service_on(conn, &rt.session_id, &rt.host, ctx_id, id, CancellationToken::new(), def)
         .await
         .map_err(|e| e.to_string())
 }

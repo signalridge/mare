@@ -38,6 +38,8 @@ fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
         let line = c.read();
         assert_ne!(line["method"], "stream.failed", "unencodable event must not fail stream: {line}");
         if line["method"] == "dropped" {
+            assert_eq!(line["params"]["session_id"], init["result"]["session_id"], "{line}");
+            assert_eq!(line["params"]["session_epoch"], init["result"]["session_epoch"], "{line}");
             dropped_count += line["params"]["count"].as_u64().unwrap_or(0);
         }
         if line.get("id").and_then(Value::as_u64) == Some(prompt) {
@@ -50,6 +52,8 @@ fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
         let line = c.read();
         assert_ne!(line["method"], "stream.failed", "unencodable event must not fail stream: {line}");
         if line["method"] == "dropped" {
+            assert_eq!(line["params"]["session_id"], init["result"]["session_id"], "{line}");
+            assert_eq!(line["params"]["session_epoch"], init["result"]["session_epoch"], "{line}");
             dropped_count += line["params"]["count"].as_u64().unwrap_or(0);
         }
         if line.get("id").and_then(Value::as_u64) == Some(wait) {

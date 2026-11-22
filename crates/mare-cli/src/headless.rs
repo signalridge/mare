@@ -279,13 +279,32 @@ impl HeadlessRunState {
         let ev = match record.record {
             mare_kernel::HeadlessRecord::Lagged { from_seq, to_seq } => {
                 if self.json {
-                    write_line(output, "lagged", serde_json::to_value(headless::Lagged { from_seq, to_seq })?).await;
+                    write_line(
+                        output,
+                        "lagged",
+                        serde_json::to_value(headless::Lagged {
+                            from_seq,
+                            to_seq,
+                            session_id: None,
+                            session_epoch: None,
+                        })?,
+                    )
+                    .await;
                 }
                 return Ok(());
             }
-            mare_kernel::HeadlessRecord::Dropped { count } => {
+            mare_kernel::HeadlessRecord::Dropped { count, session_id, session_epoch } => {
                 if self.json {
-                    write_line(output, "dropped", serde_json::to_value(headless::Dropped { count })?).await;
+                    write_line(
+                        output,
+                        "dropped",
+                        serde_json::to_value(headless::Dropped {
+                            count,
+                            session_id,
+                            session_epoch: Some(session_epoch),
+                        })?,
+                    )
+                    .await;
                 }
                 return Ok(());
             }

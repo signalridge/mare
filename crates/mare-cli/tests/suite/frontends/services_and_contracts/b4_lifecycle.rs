@@ -84,15 +84,13 @@ fn rpc_service_unregister_awaits_the_cleanup_and_answers_whether_it_existed() {
     client.shutdown_and_wait();
 }
 
-/// CK-2 audit B4 #7: an explicit replacement whose new contract is invalid is refused before the
-/// old provision is withdrawn: the old service keeps answering and its dependents keep running.
+/// An invalid duplicate registration leaves the existing service and its dependents running.
 #[test]
 fn rpc_service_invalid_replacement_keeps_the_old_service() {
     let (mut client, _root) = b4_client();
     client.call("services.register", b4_service(json!({})));
     assert_eq!(b4_probe(&mut client, 1)["started"], 1);
-    let mut bad = b4_service(json!({ "expose": "nowhere" }));
-    bad["replace"] = json!(true);
+    let bad = b4_service(json!({ "expose": "nowhere" }));
     let err = client.call_err("services.register", bad);
     assert!(err.to_string().contains("expose"), "{err}");
     let answer = client.call("b4-svc.echo", json!({}));
@@ -109,7 +107,7 @@ fn rpc_service_can_publish_an_inject_method() {
     service["methods"]["inject"] = json!({
         "parameters": { "type": "object", "properties": { "message": { "type": "string" } },
             "required": ["message"], "additionalProperties": false },
-        "param_order": ["message"],
+        "order": ["message"],
         "result": { "type": "string" }
     });
     client.call("services.register", service);
@@ -124,7 +122,6 @@ fn reserved_method_replacement_keeps_the_old_service(method: &str) {
     client.call("services.register", b4_service(json!({})));
     assert_eq!(b4_probe(&mut client, 1)["started"], 1);
     let mut bad = b4_service(json!({}));
-    bad["replace"] = json!(true);
     bad["methods"][method] = bad["methods"]["echo"].clone();
     let err = client.call_err("services.register", bad);
     assert!(err.to_string().contains(method), "{err}");
@@ -184,7 +181,7 @@ fn rpc_declared_contract_replacement_missing_a_required_method_keeps_the_old_ser
 
     let mut short = full.clone();
     short.remove("totals");
-    let err = client.call_err("services.register", json!({ "name": "usage", "replace": true, "methods": short }));
+    let err = client.call_err("services.register", json!({ "name": "usage", "methods": short }));
     assert!(err.to_string().contains("totals"), "refused for the missing required method: {err}");
     assert_eq!(get(&mut client)["context_tokens"], 7, "the old usage provider was withdrawn before the refusal");
     client.shutdown_and_wait();

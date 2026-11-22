@@ -1063,7 +1063,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `name` | `string` | 是 |  |
 | `methods` | `map&lt;string, MethodSpec&gt;` | 是 |  |
-| `replace` | `boolean` |  | (default `false`) |
 | `scope` | `RegistrationScopeKind \| null` |  |  |
 | `session_id` | `string \| null` |  |  |
 
@@ -2364,6 +2363,8 @@ Drop count for unretained `lossy` or refused events omitted from external stream
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `session_epoch` | `string \| null` |  |  |
 | `count` | `integer ≥ 0` | 是 |  |
 
 ### `event`
@@ -2394,6 +2395,8 @@ Sequence range omitted when an ordinary consumer cursor fell behind the bounded 
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `session_epoch` | `string \| null` |  |  |
 | `from_seq` | `integer ≥ 0` | 是 |  |
 | `to_seq` | `integer ≥ 0` | 是 |  |
 
@@ -2695,6 +2698,7 @@ checked against its result schema.
 | `invalid_request` | `-32600` | the message is not a valid request |
 | `method_not_found` | `-32601` | no such method, or it is not exported to this caller |
 | `invalid_arguments` | `-32602` | the arguments do not match the method's schema |
+| `already_provided` | `-32000` | the service already has a provider |
 | `invalid_result` | `-32000` | the provider's result does not match the method's schema |
 | `internal` | `-32603` | an unexpected failure; the message is bounded and carries no raw error value |
 | `cancelled` | `-32800` | cancelled by the caller, an owner release or a shutdown |

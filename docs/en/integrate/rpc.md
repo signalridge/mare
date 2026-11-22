@@ -73,8 +73,11 @@ call("initialize", {
     "client": {"name": "demo", "version": "0.1"},
     "capabilities": {"approvals": True},
 })
-result = call("prompt", {"text": "Summarize this repository", "wait": True})
-print(result["result"]["text"])
+session = call("session.create")
+sid = session["session_id"]
+started = call("agent.prompt", {"session_id": sid, "input": "Summarize this repository"})
+result = call("agent.wait", {"session_id": sid, "turn_id": started["turn_id"]})
+print(result.get("text", ""))
 call("shutdown")
 proc.wait()
 ```
@@ -116,11 +119,11 @@ Minor versions add optional fields, methods and events. Removing or renaming som
 
 | Group | Methods |
 |---|---|
-| Sessions | `session.create`, `session.load` `{session_id}`, `session.get` `{session_id}`, `session.fork` `{session_id, before_item_id?}`, `session.list`, `session.list_items` `{session_id}`, `session.add_record`, `session.list_records`, `session.archive`, `session.unarchive`, `session.delete`, `session.rewind`, `session.search`, `session.snapshot`, `session.close` |
+| Sessions | `session.create`, `session.load` `{session_id?, path?}`, `session.get` `{session_id}`, `session.fork` `{session_id, before_item_id?}`, `session.list`, `session.list_items` `{session_id}`, `session.add_record`, `session.list_records`, `session.archive`, `session.unarchive`, `session.delete`, `session.rewind`, `session.search`, `session.snapshot`, `session.close` |
 | Prompting | `agent.prompt` `{session_id, input}`, `agent.wait` `{session_id, turn_id?}`, `agent.steer` `{session_id, input}`, `agent.cancel` `{session_id}`, `agent.continue` `{session_id}`, `agent.get` `{session_id}`, `agent.list_messages` `{session_id}`, `agent.list_queue` / `agent.update_queued` / `agent.delete_queued`, `compact.run` `{session_id, instructions?}` |
-| State | `state.get`, `state.snapshot`, `state.compare_exchange`, `status.get`, `models.list`, `flags.list`, `flags.get`, `workspace.get` `{cwd}`, `workspace.set_trust` `{cwd, trusted, save?}`, `commands.run` `{line}` |
+| State | `state.snapshot`, `state.compare_exchange`, `status.get`, `llm.list_models`, `flags.list`, `flags.get`, `workspace.get` `{cwd}`, `workspace.set_trust` `{cwd, trusted, save?}`, `commands.run` `{line}` |
 | Options | `options.get` `{keys?, describe?}`, `options.set` `{values}`, `config.describe` `{keys?}` |
-| Extension | `events.list`, `events.subscribe` `{session_id?, session_epoch?, last_seq?, include?, exclude?}`, `baseline.read`, `tools.register` `{tools, scope?, session_id?}`, `hooks.subscribe` `{event, callbacks: ["handle"], ...}`, `providers.register` |
+| Extension | `events.list`, `events.subscribe` `{session_id?, session_epoch?, last_seq?, include?, exclude?}`, `baseline.read`, `tools.register` `{tools, scope?, session_id?}`, `hooks.subscribe` `{event, callbacks: ["handle"], ...}` |
 | Services | `services.list`, `services.register`, `registrations.release` `{registration_id}`; every remote contract method directly as `service.method` (`theme.*`, `llm.*`, `usage.get`, `web.*`, `ui.*`; see `mare rpc schema`) |
 | Output recovery | `spill.list_backends`, `spill.save`, `spill.read`, `spill.delete` |
 | Lifecycle | `initialize`, `shutdown` |
@@ -128,14 +131,7 @@ Minor versions add optional fields, methods and events. Removing or renaming som
 
 ### Prompting
 
-`prompt` takes `{session_id?, text, attachments?, content?, wait?, requestId?, outputSchema?}` and returns `{started, queued, turnId?, result?}`.
-
-- Without `wait`, the response arrives at once and you follow progress through `event` notifications. With `wait: true`, it arrives after the turn and `result` holds `{text, messages, usage, structured?, error?}`.
-- If the agent is busy, the prompt is queued as a follow-up: `queued: true` and no `turnId`.
-- `attachments` items are `{kind?, path?, data?, mime?, url?, name?}` with `kind` one of `file`, `image`, `video`, `audio`. Video or audio input fails with `unsupported`.
-- `requestId` makes the call idempotent per session. Repeating it with the same content returns the first `turnId` with `duplicate: true` and starts no turn. The same id with different content fails with `request_id_conflict`. An empty id, or one longer than 1024 UTF-8 bytes, is rejected with `-32602` before anything runs.
-
-`steer` injects text into the running turn. `follow_up` queues it for after the turn. `abort` interrupts the turn and cancels any pending `callback.call`.
+`agent.prompt` takes `{session_id, input, when_busy?, request_id?, output_schema?}` and returns `{status, turn_id?, input_id?, duplicate?}`. `input` is text or an array of content parts. When busy, the default is to queue; set `when_busy: "reject"` to reject instead. Call `agent.wait` with `{session_id, turn_id}` for the turn snapshot, or follow `event` notifications. Use `agent.steer` to supply input to a running turn and `agent.cancel` to cancel it. A `request_id` allows idempotent retries within a session.
 
 ### Options
 
@@ -205,7 +201,7 @@ mare sends `$/cancelRequest {id}` when a callback is no longer active. Dismiss i
 
 | Notification | Params | Notes |
 |---|---|---|
-| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` matches the `prompt` result. `seq` increments contiguously per `(session_id, session_epoch)`. |
+| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` matches the `agent.prompt` result. `seq` increments contiguously per `(session_id, session_epoch)`. |
 | `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | Sent immediately after `events.subscribe` when `mode = "baseline"`, and immediately after `lagged` for an evicted cursor. |
 | `lagged` | `{from_seq, to_seq}` | Evicted cursor gap before the host cuts and sends a fresh `snapshot`. |
 | `dropped` | `{count}` | Count of unretained `lossy` or refused events omitted from the stream. |
@@ -240,7 +236,7 @@ Every error has `error.data.code`, a name from one vocabulary shared with Lua er
 | `overloaded` | `-32000` | More than 256 requests in flight. |
 | `busy` | `-32000` | A per-connection limit or the peer inbound queue is full. |
 | `unsupported_version` | `-32000` | Unsupported protocol version. |
-| `request_id_conflict` | `-32000` | A `prompt` `request_id` was reused with different content. |
+| `request_id_conflict` | `-32000` | A `agent.prompt` `request_id` was reused with different content. |
 | `unsupported` | `-32000` | Unsupported capability or media input; `data.data.capability` names it. |
 | `timed_out`, `disconnected`, `denied` | `-32000` | Service call timeout, callback disconnect, refusal for this connection. A remote implementation's error without a structured code is `internal`. |
 
@@ -265,7 +261,7 @@ An interactive session also listens on `<state>/peers/<pid>.sock`, and `--rpc` o
 
 ```lua
 mare.setup {
-  peer = { name = "main", allow = { "prompt", "tools.register", "events" } },
+  peer = { name = "main", allow = { "agent.prompt", "tools.register", "events" } },
 }
 ```
 

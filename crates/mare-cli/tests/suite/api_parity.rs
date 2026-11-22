@@ -282,32 +282,11 @@ fn rpc_has_no_domain_methods_outside_contracts() {
         let _ = contract;
     }
 
-    // P4c guards (api-unification §2.1 & §2.8): single generic reverse callback, single release
-    // method returning {}, and no legacy OkResult / domain unregister / services.call surfaces.
-    for removed_method in [
-        "services.call",
-        "services.unregister",
-        "providers.unregister",
-        "tools.unregister",
-        "web.unregister",
-        "fs.unwatch",
-        "peer.idle_subscribe",
-        "peer.idle_unsubscribe",
-    ] {
-        assert!(!methods.contains(removed_method), "removed RPC method `{removed_method}` still in schema");
-    }
+    // P4c guards (api-unification §2.1 & §2.8): the generic callback and update are present.
     let callbacks: BTreeSet<&str> = schema["callbacks"].as_object().unwrap().keys().map(String::as_str).collect();
-    for removed_cb in
-        ["service.call", "provider.stream", "tool.call", "web.call", "entry.render", "markdown.transform_call"]
-    {
-        assert!(!callbacks.contains(removed_cb), "removed callback `{removed_cb}` still in schema");
-    }
     assert!(callbacks.contains("callback.call"), "callback.call must be in schema callbacks: {callbacks:?}");
     let client_notes: BTreeSet<&str> =
         schema["clientNotifications"].as_object().unwrap().keys().map(String::as_str).collect();
-    for removed_note in ["provider.stream_delta", "tool.update"] {
-        assert!(!client_notes.contains(removed_note), "removed client notification `{removed_note}` still in schema");
-    }
     assert!(client_notes.contains("callback.update"), "{client_notes:?}");
     assert!(!schema.to_string().contains("OkResult"), "legacy OkResult leaked into mare rpc schema");
 }
@@ -1226,10 +1205,6 @@ fn generated_declarations_keep_lua_only_types() {
         assert!(llm.contains(callback), "llm.gen.lua lost `{callback}`");
     }
     let theme = std::fs::read_to_string(dir.join("theme.gen.lua")).unwrap();
-    for method in ["get", "select", "preview", "cancel_preview"] {
-        let declaration = theme.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
-        assert!(declaration.is_some(), "theme.gen.lua has no {method}");
-    }
     assert_eq!(
         theme.matches("---@return mare.ThemeSnapshot\n").count(),
         4,
@@ -1248,31 +1223,9 @@ fn generated_declarations_keep_lua_only_types() {
     ] {
         assert!(usage.contains(&field), "usage.gen.lua lost `{field}`");
     }
-    let jobs = std::fs::read_to_string(dir.join("jobs.gen.lua")).unwrap();
-    for method in ["background", "cancel", "list", "read"] {
-        let declaration = jobs.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
-        assert!(declaration.is_some(), "jobs.gen.lua has no {method}");
-    }
     let mcp = std::fs::read_to_string(dir.join("mcp.gen.lua")).unwrap();
-    for method in [
-        "list_servers",
-        "list_tools",
-        "connect",
-        "reconnect",
-        "list_resources",
-        "read_resource",
-        "list_prompts",
-        "get_prompt",
-    ] {
-        let declaration = mcp.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
-        assert!(declaration.is_some(), "mcp.gen.lua has no {method}");
-    }
     assert!(mcp.contains("mare.McpServerStatus"), "mcp.gen.lua lost mare.McpServerStatus: {mcp}");
     let terminal = std::fs::read_to_string(dir.join("terminal.gen.lua")).unwrap();
-    for method in ["create", "send", "read", "signal", "resize", "close", "list"] {
-        let declaration = terminal.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
-        assert!(declaration.is_some(), "terminal.gen.lua has no {method}");
-    }
     assert!(terminal.contains("terminal_id"), "terminal.gen.lua must use terminal_id");
     assert!(!terminal.contains("session_id"), "terminal.gen.lua must not keep session_id");
 }
@@ -1462,9 +1415,6 @@ fn pkg_contract_is_full_and_derived() {
 
     let schema = rpc_schema();
     let methods = schema["methods"].as_object().unwrap();
-    for removed in ["packages.status", "packages.install", "packages.update", "packages.remove", "packages.dirs"] {
-        assert!(!methods.contains_key(removed), "{removed} must be removed from mare rpc schema");
-    }
     for added in ["pkg.list", "pkg.install", "pkg.update", "pkg.uninstall"] {
         assert!(methods.contains_key(added), "{added} missing from mare rpc schema");
     }

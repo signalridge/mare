@@ -35,23 +35,27 @@ async fn a_refused_service_registration_leaves_nothing_on_the_connection() {
             let forward = json!({
                 "parameters": {"type":"object","properties":{},"additionalProperties":false},
                 "result": {"type":"object"},
-                "param_order": [],
+                "order": [],
             });
             let provided =
                 a.call_id(2, "services.register", json!({"name":"forward-probe","methods":{"forward":forward}})).await;
             assert!(provided.get("error").is_none(), "a provides forward-probe: {provided}");
+            let obsolete = b
+                .call_id(
+                    8,
+                    "services.register",
+                    json!({"name":"forward-probe","methods":{"forward":{}},"replace":true}),
+                )
+                .await;
+            assert_eq!(obsolete["error"]["data"]["code"], "invalid_arguments", "{obsolete}");
 
             let held = || async { lua.load(HELD).eval_async::<i64>().await.unwrap() };
             let before = held().await;
             for id in 2..5 {
-                let reply = b
-                    .call_id(
-                        id,
-                        "services.register",
-                        json!({"name":"forward-probe","methods":{"forward":{}},"replace":true}),
-                    )
-                    .await;
+                let reply =
+                    b.call_id(id, "services.register", json!({"name":"forward-probe","methods":{"forward":{}}})).await;
                 assert!(reply.to_string().contains("already_provided"), "attempt {id}: {reply}");
+                assert_eq!(reply["error"]["data"]["code"], "already_provided", "attempt {id}: {reply}");
             }
             assert_eq!(held().await, before, "a refused registration left its failed service on the connection");
 

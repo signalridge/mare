@@ -383,7 +383,7 @@ async fn ordinary_tap_reports_conversion_error_instead_of_emitting_null() {
         args.push_back(mlua::Value::String(bad));
         k.emit("test/bad-tap", args).await;
         assert!(
-            matches!(cursor.try_recv().unwrap(), Some(mare_kernel::CursorRecord::Dropped { count: 1 })),
+            matches!(cursor.try_recv().unwrap(), Some(mare_kernel::CursorRecord::Dropped { count: 1, .. })),
             "unencodable event must emit Dropped instead of null payload"
         );
         assert!(cursor.try_recv().unwrap().is_none());
@@ -417,7 +417,7 @@ async fn ordinary_tap_rejects_function_userdata_and_cyclic_tables() {
             args.push_back(v);
             k.emit(event, args).await;
             assert!(
-                matches!(cursor.try_recv().unwrap(), Some(mare_kernel::CursorRecord::Dropped { count: 1 })),
+                matches!(cursor.try_recv().unwrap(), Some(mare_kernel::CursorRecord::Dropped { count: 1, .. })),
                 "{event} must emit Dropped instead of degraded payload"
             );
             assert!(cursor.try_recv().unwrap().is_none(), "{event} must not emit event payload");
@@ -460,7 +460,7 @@ async fn ordinary_tap_projects_request_prepare_cancel_token_and_real_prompt_has_
         bad_args.push_back(invalid);
         k.emit_checked("request/prepare", bad_args).await.unwrap();
         assert!(
-            matches!(cursor.try_recv().unwrap(), Some(mare_kernel::CursorRecord::Dropped { count: 1 })),
+            matches!(cursor.try_recv().unwrap(), Some(mare_kernel::CursorRecord::Dropped { count: 1, .. })),
             "non-token cancel must drop without emitting degraded payload"
         );
         assert!(cursor.try_recv().unwrap().is_none());

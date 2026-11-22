@@ -1063,7 +1063,6 @@ Result: `Array_of_ServiceInfo`
 |---|---|---|---|
 | `name` | `string` | yes |  |
 | `methods` | `map&lt;string, MethodSpec&gt;` | yes |  |
-| `replace` | `boolean` |  | (default `false`) |
 | `scope` | `RegistrationScopeKind \| null` |  |  |
 | `session_id` | `string \| null` |  |  |
 
@@ -2364,6 +2363,8 @@ Drop count for unretained `lossy` or refused events omitted from external stream
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `session_epoch` | `string \| null` |  |  |
 | `count` | `integer ≥ 0` | yes |  |
 
 ### `event`
@@ -2394,6 +2395,8 @@ Sequence range omitted when an ordinary consumer cursor fell behind the bounded 
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `session_epoch` | `string \| null` |  |  |
 | `from_seq` | `integer ≥ 0` | yes |  |
 | `to_seq` | `integer ≥ 0` | yes |  |
 
@@ -2695,6 +2698,7 @@ An error's `data.code` says what failed and `data.data` carries its additional d
 | `invalid_request` | `-32600` | the message is not a valid request |
 | `method_not_found` | `-32601` | no such method, or it is not exported to this caller |
 | `invalid_arguments` | `-32602` | the arguments do not match the method's schema |
+| `already_provided` | `-32000` | the service already has a provider |
 | `invalid_result` | `-32000` | the provider's result does not match the method's schema |
 | `internal` | `-32603` | an unexpected failure; the message is bounded and carries no raw error value |
 | `cancelled` | `-32800` | cancelled by the caller, an owner release or a shutdown |

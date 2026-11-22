@@ -328,6 +328,7 @@ async fn a_slow_peer_gets_lagged_then_a_new_baseline_without_disconnect_inproc()
             host.kernel.event_log().admit_json("notice", json!({"level": "info", "text": "after-lag"})).await.unwrap();
 
             let mut saw_lagged = false;
+            let mut lag_identity = None;
             let mut saw_snapshot_after_lagged = false;
             let mut snap_seq = 0u64;
             let mut bid = String::new();
@@ -337,8 +338,16 @@ async fn a_slow_peer_gets_lagged_then_a_new_baseline_without_disconnect_inproc()
                     .await
                     .expect("timed out waiting for lagged -> snapshot");
                 if m["method"] == "lagged" {
+                    assert_eq!(m["params"]["session_id"], first["params"]["session_id"], "{m}");
+                    assert_eq!(m["params"]["session_epoch"], first["params"]["session_epoch"], "{m}");
+                    lag_identity = Some((m["params"]["session_id"].clone(), m["params"]["session_epoch"].clone()));
                     saw_lagged = true;
                 } else if saw_lagged && m["method"] == "snapshot" {
+                    assert_eq!(
+                        lag_identity.as_ref(),
+                        Some(&(m["params"]["session_id"].clone(), m["params"]["session_epoch"].clone())),
+                        "{m}"
+                    );
                     saw_snapshot_after_lagged = true;
                     snap_seq = m["params"]["seq"].as_u64().unwrap();
                     bid = m["params"]["baseline_id"].as_str().unwrap().to_string();

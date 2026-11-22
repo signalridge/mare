@@ -740,7 +740,7 @@ async fn explicit_peer_allow_cannot_grant_primary_mutations() {
             let ws = tempfile::tempdir().unwrap();
             for (method, params, contract) in [
                 ("state.compare_exchange", json!({"namespace":"approval.probe","expected_revision":0,"value":{"n":1}}), false),
-                ("services.register", json!({"name":"peer-probe","methods":{"forward":{"parameters":{"type":"object"},"result":{"type":"object"},"param_order":[]}}}), false),
+                ("services.register", json!({"name":"peer-probe","methods":{"forward":{"parameters":{"type":"object"},"result":{"type":"object"},"order":[]}}}), false),
                 ("fs.write", json!({"path":"peer-probe.txt","data_base64":"d3JpdHRlbg=="}), true),
             ] {
                 let host = Host::new(mare_host::HostOptions {

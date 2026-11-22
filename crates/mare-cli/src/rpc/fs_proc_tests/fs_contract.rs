@@ -478,7 +478,6 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
                 "services.register",
                 json!({
                     "name": "fs",
-                    "replace": true,
                     "methods": { "read": {}, "write": {}, "list": {}, "stat": {} }
                 }),
             )

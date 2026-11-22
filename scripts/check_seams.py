@@ -680,6 +680,10 @@ def rpc_exchange(
     return responses
 
 
+def rpc_initialize() -> dict:
+    return {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocol_version": "3.0"}}
+
+
 def _probe_pipe_first_name(
     binary: pathlib.Path,
     mare_home: pathlib.Path,
@@ -701,10 +705,7 @@ def _probe_pipe_first_name(
     )
     try:
         assert proc.stdin is not None
-        proc.stdin.write(
-            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-            + "\n"
-        )
+        proc.stdin.write(json.dumps(rpc_initialize()) + "\n")
         proc.stdin.flush()
         sock_path = mare_home / "state" / "peers" / f"{proc.pid}.sock"
         import time
@@ -719,10 +720,7 @@ def _probe_pipe_first_name(
             if proc.poll() is not None:
                 break
             time.sleep(0.05)
-        proc.stdin.write(
-            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {}})
-            + "\n"
-        )
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {}}) + "\n")
         proc.stdin.close()
         proc.stdin = None
         out, err = proc.communicate(timeout=15)
@@ -775,7 +773,7 @@ def _run_seams_probe(binary: pathlib.Path, *, expect_active: bool) -> None:
         resps = rpc_exchange(
             binary,
             [
-                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                rpc_initialize(),
                 {
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -828,12 +826,12 @@ def _run_seams_probe(binary: pathlib.Path, *, expect_active: bool) -> None:
         resps = rpc_exchange(
             binary,
             [
-                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                rpc_initialize(),
                 {
                     "jsonrpc": "2.0",
                     "id": 2,
-                    "method": "session.resume",
-                    "params": {"session": str(busy_path)},
+                    "method": "session.load",
+                    "params": {"path": str(busy_path)},
                 },
                 {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": {}},
             ],
@@ -843,9 +841,7 @@ def _run_seams_probe(binary: pathlib.Path, *, expect_active: bool) -> None:
         )
         resume_resp = next((r for r in resps if r.get("id") == 2), None)
         if not resume_resp:
-            raise RuntimeError(
-                f"MARE_TEST_UNSTABLE_READ ({mode_label}): missing session.resume reply"
-            )
+            raise RuntimeError(f"MARE_TEST_UNSTABLE_READ ({mode_label}): missing session.load reply")
         if expect_active:
             err_msg = str(resume_resp.get("error", ""))
             if "error" not in resume_resp or "changed" not in err_msg.lower() and "changing" not in err_msg.lower():
@@ -865,7 +861,7 @@ def _run_seams_probe(binary: pathlib.Path, *, expect_active: bool) -> None:
         config_dir.mkdir(parents=True, exist_ok=True)
         probe_out = root / "clipboard_probe.txt"
         (config_dir / "init.lua").write_text(
-            'mare.on("session/start", function()\n'
+            'mare.on("session/started", function()\n'
             '  local r = mare.clipboard.copy("probe")\n'
             '  local line = string.format("ok=%s;method=%s;error=%s\\n",\n'
             '    tostring(r.ok), tostring(r.method or ""), tostring(r.error or ""))\n'
@@ -881,7 +877,7 @@ def _run_seams_probe(binary: pathlib.Path, *, expect_active: bool) -> None:
         resps = rpc_exchange(
             binary,
             [
-                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                rpc_initialize(),
                 {"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {}},
             ],
             env=clip_env,
@@ -968,7 +964,7 @@ def _probe_offline_seams(
         config_dir = mare_home / "config"
         config_dir.mkdir(parents=True, exist_ok=True)
         (config_dir / "init.lua").write_text(
-            'mare.on("session/start", function()\n'
+            'mare.on("session/started", function()\n'
             "  local ok, res = pcall(function()\n"
             '    return mare.http.request({ url = "http://example.com/", timeout_ms = 5000 })\n'
             "  end)\n"
@@ -1008,7 +1004,7 @@ def _probe_offline_seams(
             resps = rpc_exchange(
                 binary,
                 [
-                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                    rpc_initialize(),
                     {"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {}},
                 ],
                 env=env,
@@ -1096,16 +1092,14 @@ def verify_faux_absent(binary: pathlib.Path) -> None:
     raw = binary.read_bytes()
     found_markers = [m.decode("ascii") for m in FAUX_ARTIFACT_MARKERS if m in raw]
     if found_markers:
-        raise RuntimeError(
-            f"release binary unexpectedly contains packaged faux artifact markers: {found_markers}"
-        )
+        raise RuntimeError(f"release binary unexpectedly contains packaged faux artifact markers: {found_markers}")
     with tempfile.TemporaryDirectory(prefix="mare-faux-absent-") as tmp:
         env = dict(os.environ, MARE_HOME=tmp)
         resps = rpc_exchange(
             binary,
             [
-                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-                {"jsonrpc": "2.0", "id": 2, "method": "models.list", "params": {}},
+                rpc_initialize(),
+                {"jsonrpc": "2.0", "id": 2, "method": "llm.list_models", "params": {}},
                 {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": {}},
             ],
             env=env,
@@ -1113,10 +1107,10 @@ def verify_faux_absent(binary: pathlib.Path) -> None:
         )
         models_resp = next((r for r in resps if r.get("id") == 2), None)
         if not models_resp or "error" in models_resp or "result" not in models_resp:
-            raise RuntimeError(f"models.list failed on release binary: {models_resp}")
-        models = models_resp["result"].get("models")
+            raise RuntimeError(f"llm.list_models failed on release binary: {models_resp}")
+        models = models_resp["result"].get("data")
         if not isinstance(models, list) or not models:
-            raise RuntimeError(f"models.list returned empty/invalid models: {models_resp}")
+            raise RuntimeError(f"llm.list_models returned empty/invalid models: {models_resp}")
         faux_models = [
             m for m in models
             if m.get("provider") == "faux" or str(m.get("ref", "")).startswith("faux/")
@@ -1431,7 +1425,7 @@ class SeamSelfTests(unittest.TestCase):
         if os.name == "nt":
             self.skipTest("executable python shebang mock is POSIX-only")
         common_imports = "import base64, json, os, pathlib, sys\n"
-        # 1. Missing session.resume reply
+        # 1. Missing session.load reply
         with tempfile.TemporaryDirectory() as tmp:
             mock = self._write_mock_bin(
                 pathlib.Path(tmp) / "mare-mock",
@@ -1447,16 +1441,16 @@ if "--rpc" in sys.argv:
             p = pathlib.Path(req["params"]["path"])
             p.write_bytes(base64.b64decode(req["params"]["data_base64"]))
             print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
-        elif m == "session.resume":
+        elif m == "session.load":
             pass  # drop reply!
         elif m == "shutdown":
             print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
 """,
             )
-            with self.assertRaisesRegex(RuntimeError, "missing session.resume reply"):
+            with self.assertRaisesRegex(RuntimeError, "missing session.load reply"):
                 verify_release_seams_inert(mock)
 
-        # 2. Unrelated error on session.resume
+        # 2. Unrelated error on session.load
         with tempfile.TemporaryDirectory() as tmp:
             mock = self._write_mock_bin(
                 pathlib.Path(tmp) / "mare-mock",
@@ -1472,7 +1466,7 @@ if "--rpc" in sys.argv:
             p = pathlib.Path(req["params"]["path"])
             p.write_bytes(base64.b64decode(req["params"]["data_base64"]))
             print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
-        elif m == "session.resume":
+        elif m == "session.load":
             print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": {"message": "bad params"}}), flush=True)
         elif m == "shutdown":
             print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
@@ -1509,8 +1503,9 @@ if "--rpc" in sys.argv:
                 'import json, sys\n'
                 'for line in sys.stdin:\n'
                 '    req = json.loads(line)\n'
-                '    if req.get("method") == "models.list":\n'
-                '        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"models": [{"provider": "faux", "ref": "faux/echo"}]}}), flush=True)\n'
+                '    assert req.get("method") != "initialize" or req.get("params") == {"protocol_version": "3.0"}, req\n'
+                '    if req.get("method") == "llm.list_models":\n'
+                '        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"data": [{"provider": "faux", "ref": "faux/echo"}]}}), flush=True)\n'
                 '    else:\n'
                 '        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)\n',
             )
@@ -1528,15 +1523,15 @@ if "--rpc" in sys.argv:
         if os.name == "nt":
             self.skipTest("executable python shebang mock is POSIX-only")
         with tempfile.TemporaryDirectory() as tmp:
-            # Simulates faux bytecode packaged in the binary even when models.list hides it.
+            # Simulates faux bytecode packaged in the binary even when llm.list_models hides it.
             packaged_hidden = self._write_mock_bin(
                 pathlib.Path(tmp) / "mare-packaged-hidden",
                 'import json, sys\n'
                 '# Embedded faux artifact marker: MARE_FAUX_SCRIPT / Faux Echo\n'
                 'for line in sys.stdin:\n'
                 '    req = json.loads(line)\n'
-                '    if req.get("method") == "models.list":\n'
-                '        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"models": [{"provider": "openai", "ref": "openai/gpt-6.1-terra"}]}}), flush=True)\n'
+                '    if req.get("method") == "llm.list_models":\n'
+                '        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"data": [{"provider": "openai", "ref": "openai/gpt-6.1-terra"}]}}), flush=True)\n'
                 '    else:\n'
                 '        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)\n',
             )
@@ -1558,6 +1553,7 @@ if "--peer" in sys.argv:
     sock.write_text(chosen, encoding="utf-8")
     for line in sys.stdin:
         req = json.loads(line)
+        assert req.get("method") != "initialize" or req.get("params") == {"protocol_version": "3.0"}, req
         if req.get("method") == "shutdown":
             sock.unlink(missing_ok=True)
         print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
@@ -1586,6 +1582,8 @@ if "--rpc" in sys.argv:
     for line in sys.stdin:
         req = json.loads(line)
         m = req.get("method")
+        assert m != "initialize" or req.get("params") == {"protocol_version": "3.0"}, req
+        assert m != "session.load" or set(req.get("params", {})) == {"path"}, req
         if m == "fs.write":
             raw = base64.b64decode(req["params"]["data_base64"])
             p = pathlib.Path(req["params"]["path"])
@@ -1595,8 +1593,8 @@ if "--rpc" in sys.argv:
             else:
                 p.write_bytes(raw)
                 print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
-        elif m == "session.resume":
-            sess = pathlib.Path(req["params"]["session"]).name
+        elif m == "session.load":
+            sess = pathlib.Path(req["params"]["path"]).name
             if mode == "debug" and os.environ.get("MARE_TEST_UNSTABLE_READ") == sess:
                 print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": {"message": "session file keeps changing while it is opened"}}), flush=True)
             else:
@@ -1674,8 +1672,8 @@ if "--rpc" in sys.argv:
             else:
                 p.write_bytes(raw)
                 print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
-        elif m == "session.resume":
-            sess = pathlib.Path(req["params"]["session"]).name
+        elif m == "session.load":
+            sess = pathlib.Path(req["params"]["path"]).name
             if mode.startswith("debug") and os.environ.get("MARE_TEST_UNSTABLE_READ") == sess:
                 print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": {"message": "session file keeps changing while it is opened"}}), flush=True)
             else:
@@ -1726,7 +1724,7 @@ if "--rpc" in sys.argv:
             env = dict(os.environ, MARE_HOME=str(mare_home))
             resps = rpc_exchange(
                 stub,
-                [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}],
+                [rpc_initialize()],
                 env=env,
                 cwd=tmp_path,
             )

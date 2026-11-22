@@ -10,6 +10,7 @@ pub enum CoreErrorCode {
     InvalidRequest,
     MethodNotFound,
     InvalidArguments,
+    AlreadyProvided,
     InvalidResult,
     Internal,
     Cancelled,
@@ -43,6 +44,7 @@ impl CoreErrorCode {
         Self::InvalidRequest,
         Self::MethodNotFound,
         Self::InvalidArguments,
+        Self::AlreadyProvided,
         Self::InvalidResult,
         Self::Internal,
         Self::Cancelled,
@@ -76,6 +78,7 @@ impl CoreErrorCode {
             Self::InvalidRequest => "invalid_request",
             Self::MethodNotFound => "method_not_found",
             Self::InvalidArguments => "invalid_arguments",
+            Self::AlreadyProvided => "already_provided",
             Self::InvalidResult => "invalid_result",
             Self::Internal => "internal",
             Self::Cancelled => "cancelled",
@@ -118,6 +121,7 @@ impl CoreErrorCode {
             Self::Internal => -32603,
             Self::Cancelled => -32800,
             Self::InvalidResult
+            | Self::AlreadyProvided
             | Self::InactiveCtx
             | Self::TimedOut
             | Self::Disconnected
@@ -157,6 +161,7 @@ pub const CORE: &[(&str, &str)] = &[
     ("invalid_request", "the message is not a valid request"),
     ("method_not_found", "no such method, or it is not exported to this caller"),
     ("invalid_arguments", "the arguments do not match the method's schema"),
+    ("already_provided", "the service already has a provider"),
     ("invalid_result", "the provider's result does not match the method's schema"),
     ("internal", "an unexpected failure; the message is bounded and carries no raw error value"),
     ("cancelled", "cancelled by the caller, an owner release or a shutdown"),

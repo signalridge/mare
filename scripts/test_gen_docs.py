@@ -43,7 +43,6 @@ class LuaApiPageTests(unittest.TestCase):
             page,
         )
         self.assertIn("## ctx.theme", page)
-        # ctx's own methods are documented under `ctx`
         self.assertIn("| `ctx:get(name)` |", page)
         self.assertEqual(gen_docs.stale_pages({PAGE: page}), [])
 
@@ -70,18 +69,20 @@ class EventReferencePageTests(unittest.TestCase):
         self.catalog = json.loads(
             (Path(__file__).resolve().parent.parent / "crates/mare-protocol/schema.json").read_text(encoding="utf-8")
         )
+        self.events = gen_docs.contract_event_catalog(str(gen_docs.ROOT / "target/debug/mare"))
 
     def tearDown(self):
         gen_docs.EVENT_REGISTRY = self.registry
         self.tmp.cleanup()
 
     def test_generated_events_page_documents_registry_and_detects_staleness(self):
-        page = gen_docs.gen_events(self.catalog, "en")
+        self.assertIn("turn/started", gen_docs.event_payload_schemas(self.catalog))
+        page = gen_docs.gen_events(self.catalog, "en", self.events)
+        self.assertIn("| `revision` |", page.split("### `approval/changed`", 1)[1].split("###", 1)[0])
         self.assertIn("### `turn/started`", page)
         self.assertIn("`emit`", page)
         self.assertIn("`required`", page)
         self.assertIn('"turn_id": "t-1"', page)
-        # If the generated page exists and matches, stale_pages is empty; mutating content flags stale.
         events_page = "docs/en/reference/events.md"
         if (gen_docs.ROOT / events_page).exists():
             self.assertEqual(gen_docs.stale_pages({events_page: page}), [])
@@ -93,11 +94,10 @@ class EventReferencePageTests(unittest.TestCase):
             src.replace('doc: "Agent turn started.",', 'doc: "Agent turn started (changed).",', 1),
             encoding="utf-8",
         )
-        updated = gen_docs.gen_events(self.catalog, "en")
+        updated = gen_docs.gen_events(self.catalog, "en", self.events)
         self.assertIn("Agent turn started (changed).", updated)
         if (gen_docs.ROOT / events_page).exists():
             self.assertEqual(gen_docs.stale_pages({events_page: updated}), [events_page])
-
 
 if __name__ == "__main__":
     unittest.main()

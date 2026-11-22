@@ -190,6 +190,51 @@ async fn single_log_assigns_contiguous_seq_and_rotates_epoch_on_session_switch()
 }
 
 #[tokio::test]
+async fn dropped_records_keep_the_identity_of_each_session_across_rotation() {
+    let log = EventLog::new();
+    let old_epoch = log.switch_session(Some("old".into()));
+    let old_identity = log.emission_identity();
+    let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
+    assert!(
+        log.admit_json_scoped("probe/drop", serde_json::json!({}), Some(mare_protocol::EventScope::Turn))
+            .await
+            .is_err()
+    );
+    let new_epoch = log.switch_session(Some("new".into()));
+    assert!(
+        log.admit_json_scoped("probe/drop", serde_json::json!({}), Some(mare_protocol::EventScope::Turn))
+            .await
+            .is_err()
+    );
+    assert!(
+        log.admit_json_scoped_seq(
+            "probe/drop",
+            serde_json::json!({}),
+            Some(mare_protocol::EventScope::Turn),
+            Some(old_identity)
+        )
+        .await
+        .is_err()
+    );
+    let old = cursor.try_recv().unwrap().expect("old drop");
+    let new = cursor.try_recv().unwrap().expect("new drop");
+    let delayed = cursor.try_recv().unwrap().expect("delayed old drop");
+    assert!(
+        matches!(&old, CursorRecord::Dropped { count: 1, session_id: Some(id), session_epoch } if id == "old" && session_epoch == &old_epoch),
+        "{old:?}"
+    );
+    assert!(
+        matches!(&new, CursorRecord::Dropped { count: 1, session_id: Some(id), session_epoch } if id == "new" && session_epoch == &new_epoch),
+        "{new:?}"
+    );
+    assert!(
+        matches!(&delayed, CursorRecord::Dropped { count: 1, session_id: Some(id), session_epoch } if id == "old" && session_epoch == &old_epoch),
+        "{delayed:?}"
+    );
+    assert!(cursor.try_recv().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn headless_dropped_counts_only_events_selected_for_that_stream() {
     let log = EventLog::with_limits(EventLogLimits { capacity: 1, ..EventLogLimits::default() });
     let (_handle, mut headless) = log.open_headless_cursor(Arc::new(|name| match name {
@@ -208,9 +253,9 @@ async fn headless_dropped_counts_only_events_selected_for_that_stream() {
 
     assert!(matches!(headless.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "agent/start"));
     let dropped = headless.try_recv().unwrap().record;
-    assert!(matches!(&dropped, HeadlessRecord::Dropped { count: 2 }), "headless drops: {dropped:?}");
+    assert!(matches!(&dropped, HeadlessRecord::Dropped { count: 2, .. }), "headless drops: {dropped:?}");
     assert!(headless.try_recv().is_none());
-    assert!(matches!(hooks.try_recv().unwrap(), Some(CursorRecord::Dropped { count: 2 })));
+    assert!(matches!(hooks.try_recv().unwrap(), Some(CursorRecord::Dropped { count: 2, .. })));
 }
 
 #[tokio::test]
@@ -246,7 +291,7 @@ async fn lossy_retain_coalesces_while_blocked_and_unretained_counts_dropped() {
     assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "turn/started"));
     req_fut.await.unwrap();
     assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "step/started"));
-    assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Dropped { count: 3 }));
+    assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Dropped { count: 3, .. }));
     handle.flush_lagged().await.unwrap();
     assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "turn/completed"));
     let last = hcursor.try_recv().unwrap();
@@ -721,7 +766,7 @@ async fn turn_scoped_event_requires_non_empty_turn_id_and_preserves_contiguous_s
         .admit_json_scoped("probe/turn-ev", serde_json::json!({"ok_flag": true}), Some(mare_protocol::EventScope::Turn))
         .await;
     assert!(missing.is_err(), "turn-scoped event without turn_id must fail");
-    assert!(matches!(cursor.try_recv().unwrap(), Some(CursorRecord::Dropped { count: 1 })));
+    assert!(matches!(cursor.try_recv().unwrap(), Some(CursorRecord::Dropped { count: 1, .. })));
 
     let empty = log
         .admit_json_scoped(
@@ -731,7 +776,7 @@ async fn turn_scoped_event_requires_non_empty_turn_id_and_preserves_contiguous_s
         )
         .await;
     assert!(empty.is_err(), "turn-scoped event with blank turn_id must fail");
-    assert!(matches!(cursor.try_recv().unwrap(), Some(CursorRecord::Dropped { count: 1 })));
+    assert!(matches!(cursor.try_recv().unwrap(), Some(CursorRecord::Dropped { count: 1, .. })));
 
     // Valid turn-scoped event must still start cleanly at seq = 1 (rejected calls did not burn seq).
     log.admit_json_scoped(

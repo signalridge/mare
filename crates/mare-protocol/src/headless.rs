@@ -91,6 +91,10 @@ pub struct TurnFailed {
 /// Sequence range omitted when an ordinary consumer cursor fell behind the bounded event log.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Lagged {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_epoch: Option<String>,
     pub from_seq: u64,
     pub to_seq: u64,
 }
@@ -98,6 +102,10 @@ pub struct Lagged {
 /// Drop count for unretained `lossy` or refused events omitted from external stream consumers.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Dropped {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_epoch: Option<String>,
     pub count: u64,
 }
 

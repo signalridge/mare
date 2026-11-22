@@ -19,7 +19,7 @@ async fn tap_inner() {
     assert!(matches!(hcursor.try_recv().unwrap().record, mare_kernel::HeadlessRecord::Event(_)));
     let marker = hcursor.try_recv().unwrap();
     assert!(
-        matches!(marker.record, mare_kernel::HeadlessRecord::Dropped { count: 3 }),
+        matches!(marker.record, mare_kernel::HeadlessRecord::Dropped { count: 3, .. }),
         "expected Dropped {{ count: 3 }}, got {:?}",
         marker.record
     );
@@ -249,13 +249,13 @@ async fn headless_tap_flushes_trailing_dropped_and_respects_event_max_bytes() {
             let mare_kernel::HeadlessRecord::Event(first_ev) = first.record else { panic!("expected event") };
             tap.flush_lagged().await.unwrap();
             let marker = rx.recv().await.unwrap();
-            let mare_kernel::HeadlessRecord::Dropped { count } = marker.record else { panic!("expected dropped") };
+            let mare_kernel::HeadlessRecord::Dropped { count, .. } = marker.record else { panic!("expected dropped") };
             assert_eq!(count, 1);
 
             let too_large = "x".repeat(mare_kernel::EVENT_MAX_BYTES + 1);
             k.emit_json("step/completed", serde_json::json!({"turn_id": "t-1", "text": too_large})).await;
             let drop_marker = rx.try_recv().expect("oversized event must record Dropped");
-            assert!(matches!(drop_marker.record, mare_kernel::HeadlessRecord::Dropped { count: 1 }));
+            assert!(matches!(drop_marker.record, mare_kernel::HeadlessRecord::Dropped { count: 1, .. }));
             k.emit_json("step/completed", serde_json::json!({"turn_id": "t-1", "text": "ok"})).await;
             let next = rx.try_recv().expect("healthy event after oversized");
             let mare_kernel::HeadlessRecord::Event(next_ev) = next.record else { panic!("expected event") };
@@ -441,7 +441,7 @@ async fn oversized_or_unencodable_events_are_refused_without_a_seq_gap() {
         let mare_kernel::CursorRecord::Event { event: first, .. } = cursor.try_recv().unwrap().unwrap() else {
             panic!("expected first notice")
         };
-        let mare_kernel::CursorRecord::Dropped { count: dropped } = cursor.try_recv().unwrap().unwrap() else {
+        let mare_kernel::CursorRecord::Dropped { count: dropped, .. } = cursor.try_recv().unwrap().unwrap() else {
             panic!("expected Dropped {{ count: 2 }} for refused events")
         };
         assert_eq!(dropped, 2);
@@ -635,7 +635,7 @@ async fn large_png_read_turn_succeeds_with_and_without_stream_consumers() {
             let mut saw_tool_result = false;
             while let Ok(Some(rec)) = cursor.try_recv() {
                 match rec {
-                    mare_kernel::CursorRecord::Dropped { count } => drops += count,
+                    mare_kernel::CursorRecord::Dropped { count, .. } => drops += count,
                     mare_kernel::CursorRecord::Event { event, selected } => {
                         seqs.push(event.seq);
                         if selected && event.name == "item/completed" && event.payload["item"]["type"] == "tool_call" {

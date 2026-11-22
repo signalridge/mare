@@ -74,7 +74,7 @@ pub(super) fn spawn_prompt_forwarder(
                     tracing::warn!(from_seq, to_seq, "acp cursor lagged behind event log");
                     None
                 }
-                mare_kernel::CursorRecord::Dropped { count } => {
+                mare_kernel::CursorRecord::Dropped { count, .. } => {
                     tracing::warn!(count, "acp cursor dropped events under backpressure");
                     None
                 }
