@@ -153,12 +153,21 @@ return function(D)
 		reserved = event
 		return event
 	end
-	function M.accept(step, cancel, turn_id, visible_messages, event, on_commit)
+	function M.accept(step, cancel, turn_id, visible_messages, event, on_commit, requested_tools)
 		if not event then
 			return nil, "model step reservation is missing"
 		end
 		if cancel:is_cancelled() then
 			return nil, "aborted"
+		end
+		local tool_names
+		if requested_tools ~= nil then
+			tool_names = mare.json.array()
+			for _, tool in ipairs(requested_tools) do
+				if type(tool) == "string" then
+					tool_names[#tool_names + 1] = tool
+				end
+			end
 		end
 		local states, names, changed, required = copy(snapshot()), {}, false, false
 		local disclosures = {}
@@ -192,6 +201,7 @@ return function(D)
 							step = step,
 							cancel = cancel,
 							messages = copy(visible_messages or D.A.messages),
+							tools = tool_names and copy(tool_names) or nil,
 						})
 					end)
 				end

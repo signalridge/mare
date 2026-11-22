@@ -110,19 +110,127 @@ async fn startup_type_registrations_follow_an_explicit_session_id() {
         let h =
             env.host().user_plugins().faux(json!([])).args(json!({"session_id":"explicit-session-id"})).build().await;
         expose(&h);
-        let (session, found): (String, bool) = eval(
+        let (session, found, next_session, still_found): (String, bool, String, bool) = eval(
             &h,
             r#"
           local found = false
           for _, def in ipairs(C.cordis:get("subagent"):list_types().data) do
             if def.name == "startup-type" then found = true end
           end
-          return S:info().id, found
+          local id = S:info().id
+          S:create()
+          local after = false
+          for _, def in ipairs(C.cordis:get("subagent"):list_types().data) do
+            if def.name == "startup-type" then after = true end
+          end
+          return id, found, S:info().id, after
         "#,
         )
         .await;
         assert_eq!(session, "explicit-session-id");
         assert!(found, "the initial session's explicit identity must retain startup registrations");
+        assert_ne!(session, next_session);
+        assert!(still_found, "plugin apply registrations must survive a same-host session switch");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dynamic_type_after_reload_stays_scoped_to_the_current_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text":"done" }])).build().await;
+        expose(&h);
+        h.prompt("persist before reload", json!({})).await.unwrap();
+        exec(&h, "mare.reload(); C.cordis:get('kernel'):reload_barrier()").await;
+        expose(&h);
+        let (before, after): (bool, bool) = eval(
+            &h,
+            r#"
+          local svc = C.cordis:get("subagent")
+          local function has()
+            for _, def in ipairs(svc:list_types().data) do if def.name == "after-reload" then return true end end
+            return false
+          end
+          local release = svc:register_type({name="after-reload", description="session-scoped"})
+          local before = has()
+          S:create()
+          local after = has()
+          release()
+          return before, after
+        "#,
+        )
+        .await;
+        assert!(before && !after, "dynamic registration crossed a session after reload: {before}/{after}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn late_plugin_apply_types_follow_their_owner_but_dynamic_types_follow_the_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        let (before, after, dynamic_gone, disposed, override_restored): (bool, bool, bool, bool, bool) = eval(&h, r#"
+          local tx, rx = mare.task.channel()
+          local plugin_ctx
+          local fiber = C.cordis:plugin({name="late-type-owner", inject={"subagent"}, apply=function(ctx)
+            plugin_ctx = ctx
+            ctx.subagent:register_type({name="late-default", description="plugin default"})
+            ctx.subagent:register_type({name="explore", description="plugin override"}, {replace=true})
+            tx:send(true)
+          end})
+          assert(mare.task.timeout(5000, function() return rx:recv() end), "late plugin did not load")
+          local svc = C.cordis:get("subagent")
+          local function has(name)
+            for _, def in ipairs(svc:list_types().data) do if def.name == name then return true end end
+            return false
+          end
+          local function description(name)
+            for _, def in ipairs(svc:list_types().data) do if def.name == name then return def.description end end
+          end
+          local before = has("late-default")
+          S:create()
+          local after = has("late-default")
+          plugin_ctx.subagent:register_type({name="session-dynamic", description="only this session"})
+          assert(has("session-dynamic"))
+          S:create()
+          local dynamic_gone = not has("session-dynamic") and has("late-default") and description("explore") == "plugin override"
+          local done = fiber:dispose()
+          if done then require("cordis").await(done) end
+          return before, after, dynamic_gone, not has("late-default"), description("explore") == "Inspect code and report findings."
+        "#).await;
+        assert!(before && after && dynamic_gone && disposed, "late apply={before}/{after}, session scope={dynamic_gone}, owner disposal={disposed}");
+        assert!(override_restored, "disposing the plugin must restore the built-in type");
+        h.shutdown().await;
+    }).await;
+}
+
+#[tokio::test]
+async fn absent_project_agents_directory_does_not_report_an_escape() {
+    local(async {
+        let env = TestEnv::new().await;
+        assert!(!env.cwd.join(".mare/agents").exists());
+        let h = env.host().project_trusted(true).faux(json!([])).build().await;
+        expose(&h);
+        let warnings: String = eval(
+            &h,
+            r#"
+          local old, warnings = mare.log, {}
+          mare.log = function(level, text)
+            if level == "warn" then warnings[#warnings+1] = tostring(text) end
+          end
+          mare.trusted = true
+          C.cordis:get("bus"):emit("trust/changed", {trusted=true})
+          mare.log = old
+          return table.concat(warnings, "\n")
+        "#,
+        )
+        .await;
+        assert!(!warnings.contains("directory escapes"), "nonexistent project directory is not an escape: {warnings}");
         h.shutdown().await;
     })
     .await;
@@ -264,6 +372,37 @@ async fn subagent_model_catalog_changes_disclose_once_without_changing_tool_sche
 }
 
 #[tokio::test]
+async fn model_catalog_is_not_disclosed_when_the_subagent_tool_is_excluded() {
+    for cli in [true, false] {
+        local(async {
+            let env = TestEnv::new().await;
+            let args = if cli { json!({"agent":"explore"}) } else { json!({}) };
+            let h = env.host().faux(json!([{ "text":"prime" }, { "text":"done" }])).args(args).build().await;
+            expose(&h);
+            exec(
+                &h,
+                r#"
+              C.cordis:get("llm").list_models = function()
+                return {data=mare.json.array({{ref="known/model", available=true, ready=true}})}
+              end
+            "#,
+            )
+            .await;
+            let opts = if cli { json!({}) } else { json!({"tools":["read"]}) };
+            let first = h.prompt("prime", opts.clone()).await.unwrap();
+            assert_eq!(first["text"], "prime", "{first}");
+            let response = h.prompt("inspect", opts).await.unwrap();
+            assert_eq!(response["text"], "done", "{response}");
+            let history: String = eval(&h, "return mare.json.encode(A:messages())").await;
+            assert!(history.contains("inspect"), "prompt missing: {history}");
+            assert!(!history.contains("Available subagent models"), "excluded tool disclosed a catalog: {history}");
+            h.shutdown().await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn agent_files_obey_layer_precedence_trust_and_frontmatter_validation() {
     local(async {
         let env = TestEnv::new().await;
@@ -368,6 +507,49 @@ async fn main_agent_uses_the_same_discovered_type_as_subagents() {
         "#).await;
         assert!(refused, "the selected main-agent type must also constrain direct tool execution");
         assert!(!env.cwd.join("cli-ceiling-escape").exists());
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cli_agent_type_remains_active_after_reloading_the_same_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([{ "text":"before" }, { "text":"after" }]))
+            .args(json!({"agent":"explore"}))
+            .build()
+            .await;
+        expose(&h);
+        let first = h.prompt("before reload", json!({})).await.unwrap();
+        assert!(first["error"].is_null(), "{first}");
+        let old: String = eval(&h, "return S:info().id").await;
+        exec(&h, "mare.reload(); C.cordis:get('kernel'):reload_barrier()").await;
+        expose(&h);
+        let current: String = eval(&h, "return S:info().id").await;
+        assert_eq!(old, current, "reload must restore the original session");
+        exec(
+            &h,
+            r#"
+          C.cordis:on("request/build", function(req, next)
+            RELOADED_REQUEST = mare.json.encode({system=req.system, tools=req.tools})
+            return next()
+          end)
+        "#,
+        )
+        .await;
+        let second = h.prompt("after reload", json!({})).await.unwrap();
+        assert!(second["error"].is_null(), "{second}");
+        let encoded: String = eval(&h, "return RELOADED_REQUEST").await;
+        let request: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(
+            request["system"],
+            "Inspect the repository without modifying it. Return the relevant evidence and file locations."
+        );
+        let names: Vec<_> = request["tools"].as_array().unwrap().iter().filter_map(|d| d["name"].as_str()).collect();
+        assert_eq!(names, vec!["read", "ls"]);
         h.shutdown().await;
     })
     .await;
@@ -585,6 +767,141 @@ async fn child_type_and_explicit_tools_cannot_widen_parent_tool_constraints() {
 }
 
 #[tokio::test]
+async fn running_child_keeps_the_type_snapshot_after_registration_is_released() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("type-snapshot-probe.lua"), r#"
+          return {name="type-snapshot-probe", inject={"bus"}, apply=function(ctx)
+            if mare.mode == "child" then
+              ctx:on("request/build", function(req, next)
+                ctx.bus:emit("probe/type-snapshot", {system=req.system, tools=req.tools})
+                return next()
+              end)
+            end
+          end}
+        "#).unwrap();
+        let h = env.host().user_plugins().faux(json!([{ "text":"done" }])).build().await;
+        expose(&h);
+        let (missing, captured, status): (bool, String, String) = eval(&h, r#"
+          local svc, spawn, handle = C.cordis:get("subagent"), mare.subagent.spawn
+          local release = svc:register_type({name="snapshot-type", description="owned", system="IMMUTABLE-TYPE", tools={"read"}})
+          mare.subagent.spawn = function(opts) handle=spawn(opts); return handle end
+          local child = svc:start({type="snapshot-type", prompt="work"})
+          mare.subagent.spawn = spawn
+          assert(svc:get(child.subagent_id).status == "running", "child must be running before type withdrawal")
+          release()
+          local missing = true
+          for _, def in ipairs(svc:list_types().data) do if def.name == "snapshot-type" then missing=false end end
+          local captured
+          while true do
+            local event=handle:next_event()
+            if not event then break end
+            if event.name == "probe/type-snapshot" then captured=event.payload; break end
+          end
+          local result = svc:wait(child.subagent_id, {timeout_ms=10000})
+          return missing, mare.json.encode(captured), result.status
+        "#).await;
+        assert!(missing, "released type must disappear from the registry");
+        assert_eq!(status, "completed");
+        let request: Value = serde_json::from_str(&captured).unwrap();
+        assert_eq!(request["system"], "IMMUTABLE-TYPE", "{request}");
+        let names: Vec<_> = request["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert_eq!(names, ["read"], "{request}");
+        h.shutdown().await;
+    }).await;
+}
+
+#[tokio::test]
+async fn fork_one_keeps_the_start_of_a_turn_that_received_steer() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                {"tool_calls":[{"name":"hold_for_steer", "arguments":{}}]},
+                {"text":"STEERED-ANSWER"}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let messages: String = eval(
+            &h,
+            r#"
+          local entered_tx, entered_rx = mare.task.channel()
+          local release_tx, release_rx = mare.task.channel()
+          T:register("hold_for_steer", {description="hold for steer", side_effect="read", parameters={type="object"},
+            execute=function() entered_tx:send(true); release_rx:recv(); return {content="STEER-TOOL-RESULT"} end})
+          local turn = A:prompt("STEER-ORIGINAL-REQUEST")
+          assert(mare.task.timeout(5000, function() return entered_rx:recv() end), "tool did not start")
+          A:steer_input("STEER-ADDITIONAL-INSTRUCTION")
+          A:submit("QUEUED-FOLLOW-UP", {when_busy="queue"})
+          release_tx:send(true)
+          A:wait(turn.turn_id)
+          local snapshot = S:snapshot({session_id=S:info().id, last_completed_turns=1})
+          local context = S:snapshot_context({session_id=snapshot.session_id, allow_memory=false})
+          S:delete(snapshot.session_id)
+          return mare.json.encode(context.messages)
+        "#,
+        )
+        .await;
+        for value in [
+            "STEER-ORIGINAL-REQUEST",
+            "hold_for_steer",
+            "STEER-TOOL-RESULT",
+            "STEER-ADDITIONAL-INSTRUCTION",
+            "STEERED-ANSWER",
+            "QUEUED-FOLLOW-UP",
+        ] {
+            assert!(messages.contains(value), "missing {value} from selected turn: {messages}");
+        }
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fork_one_does_not_join_an_aborted_turn_to_the_next_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                {"text":"slow first", "delay_ms":60000}, {"text":"new completed answer"}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let history: String = eval(
+            &h,
+            r#"
+          local tx, rx = mare.task.channel()
+          local remove = C.cordis:on("item/started", function(ev)
+            if ev.item and ev.item.type == "assistant_message" then tx:send(true) end
+          end)
+          local first = A:prompt("ABORTED-OLD-REQUEST")
+          assert(mare.task.timeout(5000, function() return rx:recv() end), "first turn did not start")
+          A:cancel()
+          A:wait(first.turn_id)
+          remove()
+          local second = A:prompt("AFTER-ABORT-REQUEST")
+          A:wait(second.turn_id)
+          local snap = S:snapshot({session_id=S:info().id, last_completed_turns=1})
+          local context = S:snapshot_context({session_id=snap.session_id, allow_memory=false})
+          S:delete(snap.session_id)
+          return mare.json.encode(context.messages)
+        "#,
+        )
+        .await;
+        assert!(history.contains("AFTER-ABORT-REQUEST"), "{history}");
+        assert!(!history.contains("ABORTED-OLD-REQUEST"), "cancelled turn leaked: {history}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn fork_one_inherits_only_the_latest_completed_parent_turn() {
     local(async {
         let env = TestEnv::new().await;
@@ -674,9 +991,13 @@ async fn nested_fork_from_a_recorded_child_uses_its_own_completed_history() {
               if depth == 2 then
                 ctx.bus:emit("probe/nested-grandchild", {messages=req.messages})
               elseif depth == 1 then
-                local ok, result, grandchild_id = pcall(function()
+                local ok, result, grandchild_id, history_model, history_effort = pcall(function()
                   local spawn, handle = mare.subagent.spawn
-                  mare.subagent.spawn = function(opts) handle = spawn(opts); return handle end
+                  local model, effort
+                  mare.subagent.spawn = function(opts)
+                    model, effort = opts._history_model, opts._history_effort
+                    handle = spawn(opts); return handle
+                  end
                   local child = ctx.subagent:start({prompt="NESTED-GRANDCHILD", fork=1, config={nested_probe_depth=2}})
                   mare.subagent.spawn = spawn
                   local messages
@@ -687,9 +1008,10 @@ async fn nested_fork_from_a_recorded_child_uses_its_own_completed_history() {
                   end
                   local done = ctx.subagent:wait(child.subagent_id, {timeout_ms=10000})
                   assert(done.status == "completed" and messages, mare.json.encode(done))
-                  return mare.json.encode(messages), child.subagent_id
+                  return mare.json.encode(messages), child.subagent_id, model, effort
                 end)
-                ctx.bus:emit("probe/nested-result", {ok=ok, result=tostring(result), grandchild_id=grandchild_id})
+                ctx.bus:emit("probe/nested-result", {ok=ok, result=tostring(result), grandchild_id=grandchild_id,
+                  history_model=history_model, history_effort=history_effort})
               end
               return next()
             end)
@@ -699,11 +1021,13 @@ async fn nested_fork_from_a_recorded_child_uses_its_own_completed_history() {
         .unwrap();
         let h = env.host().user_plugins().faux(json!([{ "text":"done" }])).build().await;
         expose(&h);
+        exec(&h, "C.cordis:get('llm'):set_effort('high', {target='session', save=false})").await;
         h.prompt("NESTED-OLDER-PARENT", json!({})).await.unwrap();
         h.prompt("NESTED-RECENT-PARENT", json!({})).await.unwrap();
-        let (ok, result, child_id, grandchild_id): (bool, String, String, String) = eval(
-            &h,
-            r#"
+        let (ok, result, child_id, grandchild_id, model, effort): (bool, String, String, String, String, String) =
+            eval(
+                &h,
+                r#"
           local svc, spawn, handle = C.cordis:get("subagent"), mare.subagent.spawn
           mare.subagent.spawn = function(opts) handle=spawn(opts); return handle end
           local child = svc:start({prompt="NESTED-CHILD", fork="all"})
@@ -716,11 +1040,17 @@ async fn nested_fork_from_a_recorded_child_uses_its_own_completed_history() {
           end
           svc:wait(child.subagent_id, {timeout_ms=10000})
           assert(observed, "nested request was not observed")
-          return observed.ok, observed.result, child.subagent_id, observed.grandchild_id or ""
+          return observed.ok, observed.result, child.subagent_id, observed.grandchild_id or "",
+            observed.history_model or "", observed.history_effort or ""
         "#,
-        )
-        .await;
+            )
+            .await;
         assert!(ok, "nested fork failed: {result}");
+        assert_eq!(
+            (model.as_str(), effort.as_str()),
+            ("faux/echo", "high"),
+            "nested fork must use the source snapshot settings"
+        );
         assert!(result.contains("NESTED-RECENT-PARENT") && result.contains("NESTED-GRANDCHILD"), "{result}");
         assert!(!result.contains("NESTED-OLDER-PARENT") && !result.contains("NESTED-CHILD"), "{result}");
         let files = mare_store::index::session_files(&env.home.path().join("state/sessions"));
@@ -923,10 +1253,10 @@ async fn fork_rejects_ephemeral_history_and_explicit_messages() {
 async fn snapshot_preparation_failure_reports_undeleted_temporary_id() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).config(json!({"agents":{"max_active":1}})).build().await;
         expose(&h);
         h.prompt("parent", json!({})).await.unwrap();
-        let (code, message, snapshot, child_count): (String, String, String, usize) = eval(
+        let (code, message, snapshot, child_count, retry): (String, String, String, usize, String) = eval(
             &h,
             r#"
           local svc = C.cordis:get("subagent")
@@ -942,12 +1272,14 @@ async fn snapshot_preparation_failure_reports_undeleted_temporary_id() {
             if id == snapshot_id then error("injected deletion failure") end
             return old_delete(self, id)
           end
-          local ok, err = pcall(svc.start, svc, {prompt="child", fork="all"})
+          local ok, err = pcall(svc.start, svc, {prompt="child", fork="all", name="reusable-name"})
           assert(not ok)
           local count = #svc:list().data
           S.snapshot, S.snapshot_context, S.delete = old_snapshot, old_context, old_delete
           S:delete(snapshot_id)
-          return err.code, err.message, snapshot_id, count
+          local retried = svc:start({prompt="retry child", fork="all", name="reusable-name"})
+          local done = svc:wait(retried.subagent_id, {timeout_ms=10000})
+          return err.code, err.message, snapshot_id, count, done.status
         "#,
         )
         .await;
@@ -955,6 +1287,7 @@ async fn snapshot_preparation_failure_reports_undeleted_temporary_id() {
         assert!(message.contains(&snapshot), "{message}");
         assert!(message.contains("injected context failure"), "{message}");
         assert_eq!(child_count, 0);
+        assert_eq!(retry, "completed", "failure must release both the name and the only child slot");
         h.shutdown().await;
     })
     .await;
@@ -1202,13 +1535,14 @@ async fn cancelling_model_fork_during_snapshot_cleans_the_temporary_session() {
         let h = env
             .host()
             .faux(json!([
-                {"tool_calls":[{"name":"subagent", "arguments":{"prompt":"child", "fork":1, "wait":true}}]},
+                {"tool_calls":[{"name":"subagent", "arguments":{"prompt":"child", "name":"cancel-retry", "fork":1, "wait":true}}]},
                 {"text":"should not be needed"}
             ]))
+            .config(json!({"agents":{"max_active":1,"max_depth":1}}))
             .build()
             .await;
         expose(&h);
-        let (cleaned, child_count): (bool, usize) = eval(
+        let (cleaned, child_count, retry): (bool, usize, String) = eval(
             &h,
             r#"
           local entered_tx, entered_rx = mare.task.channel()
@@ -1229,12 +1563,17 @@ async fn cancelling_model_fork_during_snapshot_cleans_the_temporary_session() {
             while pcall(S.get, S, snapshot_id) do mare.task.yield() end
           end)
           S.snapshot_context = original
-          return gone, #C.cordis:get("subagent"):list().data
+          local svc = C.cordis:get("subagent")
+          local count = #svc:list().data
+          local child = svc:start({prompt="retry", name="cancel-retry", fork="all"})
+          local result = svc:wait(child.subagent_id, {timeout_ms=10000})
+          return gone, count, result.status
         "#,
         )
         .await;
         assert!(cleaned, "the temporary snapshot must be removed after cancellation");
         assert_eq!(child_count, 0, "cancellation during preparation must not start a child");
+        assert_eq!(retry, "completed", "cancelled preparation must release its name and capacity");
         h.shutdown().await;
     })
     .await;

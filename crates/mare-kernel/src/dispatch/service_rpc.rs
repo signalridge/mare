@@ -12,6 +12,24 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Kernel, ServiceContract};
 
+fn validate_service_result(
+    lua: &Lua,
+    value: Value,
+    response: &mare_shared::schema::Schema,
+    result_schema: &Json,
+    history_result: bool,
+) -> Result<Json, String> {
+    let node_limit = if history_result {
+        mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES
+    } else {
+        mare_shared::lua::STRICT_JSON_MAX_NODES
+    };
+    let mut json = mare_shared::lua::strict_lua_to_json_bounded(lua, value, node_limit).map_err(|e| e.to_string())?;
+    mare_shared::schema::shape_empty(&mut json, result_schema);
+    response.validate_with_node_limit(&json!({"value": json}), node_limit)?;
+    Ok(json)
+}
+
 // A connection may hold registrations in several independent Host kernels, and release is
 // routed to all of them. Per-kernel counters would let one release remove another Host's entry.
 fn next_registration_id() -> String {
@@ -396,20 +414,8 @@ fn guard(
                         )),
                     };
                 }
-                let node_limit = if history_result {
-                    mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES
-                } else {
-                    mare_shared::lua::STRICT_JSON_MAX_NODES
-                };
-                let checked = mare_shared::lua::strict_lua_to_json_bounded(lua, value.clone(), node_limit)
-                    .map_err(|e| e.to_string())
-                    .and_then(|mut json| {
-                        // an empty table is the container the result schema declares, and the
-                        // caller gets the tables so marked
-                        mare_shared::schema::shape_empty(&mut json, &result_schema);
-                        response.validate_with_node_limit(&json!({"value": json}), node_limit)?;
-                        mare_shared::lua::apply_shape(lua, &value, &json).map_err(|e| e.to_string())
-                    });
+                let checked = validate_service_result(lua, value.clone(), &response, &result_schema, history_result)
+                    .and_then(|json| mare_shared::lua::apply_shape(lua, &value, &json).map_err(|e| e.to_string()));
                 match checked {
                     Ok(()) => Ok((value, Value::Nil)),
                     Err(error) => Ok((
@@ -761,16 +767,8 @@ impl Kernel {
             (definition.response.clone(), definition.spec.result.clone(), definition.spec.history_result)
         };
         let (response, result_schema, history_result) = response;
-        let node_limit = if history_result {
-            mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES
-        } else {
-            mare_shared::lua::STRICT_JSON_MAX_NODES
-        };
-        let mut json = mare_shared::lua::strict_lua_to_json_bounded(self.lua(), value, node_limit)
-            .map_err(|e| format!("invalid_result: {name}.{method}: {e}"))?;
-        mare_shared::schema::shape_empty(&mut json, &result_schema);
-        response
-            .validate_with_node_limit(&json!({"value": json}), node_limit)
+        validate_service_result(self.lua(), value, &response, &result_schema, history_result)
+            .map(|_| ())
             .map_err(|e| format!("invalid_result: {name}.{method}: {e}"))
     }
 

@@ -19,15 +19,19 @@ return function(ctx, lib)
 		lib.fail("invalid_arguments", message)
 	end
 
-	local function validate(def)
+	local function validate_fields(def, frontmatter)
 		if type(def) ~= "table" then
 			invalid("subagent type must be an object")
 		end
 		for key in pairs(def) do
-			if not allowed[key] then
+			if not allowed[key] or (frontmatter and key == "system") then
 				invalid("unknown subagent type field: " .. tostring(key))
 			end
 		end
+	end
+
+	local function validate(def)
+		validate_fields(def, false)
 		if type(def.name) ~= "string" or not def.name:match("^[A-Za-z0-9_.%-]+$") then
 			invalid("subagent type name must contain only ASCII letters, digits, underscore, hyphen or dot")
 		end
@@ -168,7 +172,7 @@ return function(ctx, lib)
 				stacks[name] = stack
 			end
 			local i = 1
-			while stack[i] and stack[i].scope == base do
+			while stack[i] and stack[i].builtin do
 				i = i + 1
 			end
 			table.insert(stack, i, { definition = def, scope = base, discovered = true })
@@ -178,8 +182,19 @@ return function(ctx, lib)
 		end
 	end
 
+	local reloaded = false
 	ctx:on("session/started", start_scope)
-	ctx:on("session/changed", scope)
+	ctx:on("session/changed", function()
+		if reloaded then
+			start_scope()
+		else
+			scope()
+		end
+	end)
+	ctx:on("kernel/reloaded", function()
+		reloaded = true
+		start_scope()
+	end)
 
 	local function push(def, replace, notify, owner_scope)
 		def = validate(def)
@@ -192,7 +207,7 @@ return function(ctx, lib)
 			stack = {}
 			stacks[def.name] = stack
 		end
-		local item = { definition = def, scope = owner_scope or current }
+		local item = { definition = def, scope = owner_scope or current, builtin = owner_scope == base and not notify }
 		stack[#stack + 1] = item
 		if notify then
 			changed()
@@ -265,10 +280,21 @@ return function(ctx, lib)
 			return { data = data }
 		end,
 		register = function(caller, def, opts)
-			local remove = push(def, opts and opts.replace == true, true)
+			local fiber = type(caller) == "table" and caller.fiber or nil
+			local state = fiber and fiber.state
+			local fiber_state = require("cordis").FiberState
+			-- A plugin's apply owns its defaults across session changes. Registrations
+			-- made later, including connection registrations, belong to this session.
+			local applying = fiber
+				and (state == fiber_state.LOADING or state == fiber_state.PENDING)
+				and not lib.rpc_caller_id(caller)
+			local remove = push(def, opts and opts.replace == true, true, applying and base or nil)
 			return lib.owned(caller, remove, "subagent type " .. def.name)
 		end,
 		validate = validate,
+		validate_frontmatter = function(def)
+			return validate_fields(def, true)
+		end,
 		replace_discovered = replace_discovered,
 	}
 end

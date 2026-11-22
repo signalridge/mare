@@ -15,6 +15,9 @@ pub(super) fn inherited_prefix(entries: &[Value]) -> mlua::Result<Option<(usize,
     let mut origin = None;
     for (index, entry) in entries.iter().enumerate() {
         if entry["type"] == "custom" && entry["kind"] == "session/fork-origin" {
+            if entry["provenance"] != "session-host" {
+                return Err(super::coded_err("invalid_arguments", "untrusted session fork-origin record"));
+            }
             if origin.is_some() {
                 return Err(super::coded_err("invalid_arguments", "duplicate session fork-origin record"));
             }

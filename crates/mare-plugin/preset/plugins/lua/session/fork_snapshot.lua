@@ -101,7 +101,7 @@ return function(D)
 		return "interrupted: this call did not finish; it is safe to run it again."
 	end
 
-	local function build_mid_turn_closure(source, path, boundary_id, initiating_call_id)
+	local function collect_run_ends(source)
 		local run_ends = {}
 		for _, entry in ipairs(source.list or {}) do
 			local d = entry.type == "custom" and entry.kind == "agent/run-end" and entry.data
@@ -109,6 +109,11 @@ return function(D)
 				run_ends[d.leaf] = true
 			end
 		end
+		return run_ends
+	end
+
+	local function build_mid_turn_closure(source, path, boundary_id, initiating_call_id)
+		local run_ends = collect_run_ends(source)
 		local have = {}
 		for _, entry in ipairs(path) do
 			local m = entry.type == "message" and entry.message
@@ -167,17 +172,19 @@ return function(D)
 		if not count then
 			return path
 		end
-		local ends = {}
-		for _, entry in ipairs(source.list or {}) do
-			local data = entry.type == "custom" and entry.kind == "agent/run-end" and entry.data
-			if type(data) == "table" and data.session_id == source.id and type(data.leaf) == "string" then
-				ends[data.leaf] = true
-			end
-		end
+		local ends = collect_run_ends(source)
 		local turns, first = {}, nil
 		for i, entry in ipairs(path) do
 			local message = entry.type == "message" and entry.message
-			if message and message.role == "user" and not message.notification and not message.compaction then
+			if message and message.turn_aborted then
+				first = nil
+			elseif
+				message
+				and message.role == "user"
+				and not message.notification
+				and not message.compaction
+				and not first
+			then
 				first = i
 			end
 			if first and ends[entry.id] then
@@ -333,13 +340,7 @@ return function(D)
 		local synthesized, is_mid_turn = build_mid_turn_closure(source, path, boundary_id)
 		local inherited = source_history.settings_for(boundary_id)
 		local msgs = source_history.context_for(boundary_id)
-		local completed = {}
-		for _, entry in ipairs(source.list or {}) do
-			local data = entry.type == "custom" and entry.kind == "agent/run-end" and entry.data
-			if type(data) == "table" and data.session_id == source.id and type(data.leaf) == "string" then
-				completed[data.leaf] = true
-			end
-		end
+		local completed = collect_run_ends(source)
 		local completed_turn_indices = mare.json.array()
 		for i = 1, #msgs do
 			if completed[source.ids[msgs[i]]] then

@@ -109,7 +109,8 @@ return function(D)
 					end
 					history[#history + 1] = message
 				end
-			end
+			end,
+			opts.tools
 		)
 		if not accepted then
 			fail_step(S, step_error)

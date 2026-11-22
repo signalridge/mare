@@ -376,7 +376,13 @@ fn collect_search_batch(
         if !record_logical_generation(&mut seen_logical, src.id.clone(), session_digest.clone())? {
             continue;
         }
-        let inherited = super::reader::inherited_prefix(&entries)?;
+        let inherited = match super::reader::inherited_prefix(&entries) {
+            Ok(inherited) => inherited,
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
+        };
         for entry in &mut entries {
             projector.project_json(entry);
         }

@@ -1,11 +1,11 @@
 -- subagent: model-callable subagent delegation/control tools and the `subagent` service (gap#11 / C12).
--- Calls the host's shared AgentRegistry via `mare.subagent.*`, returns child `session_id`,
+-- Calls the host's shared AgentRegistry via `mare.subagent.*`, returns `subagent_id`,
 -- and delivers completion notices to the parent agent via `ctx.agent:notify`.
 
 return {
 	name = "subagent",
 	provide = { "subagent" },
-	inject = { "tools", "task", "bus" },
+	inject = { "tools", "task", "bus", "kernel" },
 	config_schema = {
 		extra_agent_dirs = {
 			type = "list",
@@ -23,9 +23,31 @@ return {
 		local lib = require("mare_lib")
 		local types = require("subagent.types")(ctx, lib)
 		require("subagent.discovery")(ctx, cfg, types, lib)
-		local notices = {}
+		local notices, draining = {}, false
 		-- the optional agent service, read on each call (ck2-interface §14.4)
 		local svc = lib.followers(ctx, { "agent", "session", "llm" })
+		local cli_name = mare.mode ~= "child" and mare.args and mare.args.agent or nil
+		local cli_owner, cli_error
+		local function cli_type()
+			local session = svc.session and svc.session:info()
+			if
+				not cli_name
+				or not cli_owner
+				or not session
+				or cli_owner.id ~= session.id
+				or cli_owner.generation ~= session.generation
+			then
+				return nil, nil, false
+			end
+			if cli_error then
+				return nil, cli_error, true
+			end
+			local def = types.get(cli_name)
+			if not def then
+				return nil, "unknown subagent type: " .. tostring(cli_name), true
+			end
+			return def, nil, true
+		end
 		-- Session files are host-only. This private worker is started in the plugin's
 		-- host context at apply time, like the jobs completion worker; only snapshot
 		-- preparation and cleanup run here. Child spawning stays in the caller's
@@ -68,7 +90,24 @@ return {
 		-- The visible disclosure state survives normal history replay and prevents
 		-- repeated reminders until the available catalog actually changes.
 		ctx:inject({ "agent", "llm" }, function(sub)
-			sub.agent:step_participant("subagent.models", function(previous)
+			sub.agent:step_participant("subagent.models", function(previous, step)
+				local selected, reason, active = cli_type()
+				if
+					active
+					and (
+						reason
+						or (selected.tools and not table.find(selected.tools, "subagent"))
+						or table.find(selected.disallowed_tools or {}, "subagent")
+					)
+				then
+					return nil
+				end
+				if (step.tools and not table.find(step.tools, "subagent")) or not ctx.tools:get("subagent") then
+					return nil
+				end
+				if #ctx.tools:definitions(sub.llm:current(), { "subagent" }) == 0 then
+					return nil
+				end
 				local refs = mare.json.array()
 				for _, model in ipairs(sub.llm:list_models().data) do
 					if model.available and model.ready and type(model.ref) == "string" then
@@ -91,28 +130,47 @@ return {
 				}
 			end, { output = "transaction", failure_policy = "defer" })
 		end)
-		local cli_name = mare.mode ~= "child" and mare.args and mare.args.agent or nil
-		local cli_owner, cli_error
 		if cli_name ~= nil then
-			local function cli_type()
+			local carry_key = "subagent.cli_type"
+			local kernel = ctx.kernel
+			local carried = mare.g[carry_key]
+			mare.g[carry_key] = nil
+			ctx:effect(function()
+				return function()
+					if cli_owner then
+						mare.g[carry_key] = {
+							id = cli_owner.id,
+							name = cli_name,
+							error = cli_error,
+							generation = kernel:reload_generation(),
+						}
+					end
+				end
+			end)
+			local function restore_cli()
 				local session = svc.session and svc.session:info()
 				if
-					not cli_owner
-					or not session
-					or cli_owner.id ~= session.id
-					or cli_owner.generation ~= session.generation
+					type(carried) == "table"
+					and carried.name == cli_name
+					and carried.generation == kernel:reload_generation()
+					and session
+					and session.id == carried.id
 				then
-					return nil, nil, false
+					cli_owner, cli_error = { id = session.id, generation = session.generation }, carried.error
+					carried = nil
 				end
-				if cli_error then
-					return nil, cli_error, true
-				end
-				local def = types.get(cli_name)
-				if not def then
-					return nil, "unknown subagent type: " .. tostring(cli_name), true
-				end
-				return def, nil, true
 			end
+			ctx:on("session/changed", function(event)
+				restore_cli()
+				if
+					carried
+					and event
+					and (event.reason == "new" or event.reason == "resume" or event.reason == "fork")
+				then
+					carried = nil
+				end
+			end)
+			ctx:on("kernel/reloaded", restore_cli)
 			ctx:inject({ "policy" }, function(sub)
 				sub.policy:voter("request/ready", function()
 					local _, reason = cli_type()
@@ -162,21 +220,12 @@ return {
 				cli_error = not ok and tostring(err) or nil
 			end)
 			ctx:on("request/build", function(req, next)
-				local session = svc.session and svc.session:info()
-				if
-					not cli_owner
-					or not session
-					or cli_owner.id ~= session.id
-					or cli_owner.generation ~= session.generation
-				then
+				local def, reason, active = cli_type()
+				if not active then
 					return next()
 				end
-				if cli_error then
-					lib.fail("invalid_arguments", cli_error)
-				end
-				local def = types.get(cli_name)
-				if not def then
-					lib.fail("subagent.unknown_type", "unknown subagent type: " .. tostring(cli_name))
+				if reason then
+					lib.fail(cli_error and "invalid_arguments" or "subagent.unknown_type", reason)
 				end
 				if def.system ~= nil then
 					req.system = def.system
@@ -262,18 +311,9 @@ return {
 					parent_names[#parent_names + 1] = tool.name
 				end
 			end
-			local parent_type
-			if cli_name and cli_owner then
-				local current = svc.session and svc.session:info()
-				if current and current.id == cli_owner.id and current.generation == cli_owner.generation then
-					if cli_error then
-						lib.fail("invalid_arguments", cli_error)
-					end
-					parent_type = types.get(cli_name)
-					if not parent_type then
-						lib.fail("subagent.unknown_type", "unknown subagent type: " .. tostring(cli_name))
-					end
-				end
+			local parent_type, cli_reason = cli_type()
+			if cli_reason then
+				lib.fail(cli_error and "invalid_arguments" or "subagent.unknown_type", cli_reason)
 			end
 			local denied, allow = {}, mare.json.array()
 			for _, name in ipairs(def.disallowed_tools or {}) do
@@ -433,6 +473,12 @@ return {
 				return types.list()
 			end,
 			drain = function()
+				draining = true
+				local guard <close> = setmetatable({}, {
+					__close = function()
+						draining = false
+					end,
+				})
 				mare.subagent.drain_session()
 				local pending = {}
 				for _, rx in pairs(notices) do
@@ -644,6 +690,7 @@ return {
 						},
 					}
 				end
+				local owner = svc.session and svc.session:info()
 				local notice_tx, notice_rx = mare.task.channel()
 				notices[session_id] = notice_rx
 				local spawned, spawn_err = pcall(ctx.spawn, ctx, function()
@@ -654,10 +701,21 @@ return {
 						end,
 					})
 					local wok, res = pcall(mare.subagent.wait, session_id)
-					if wok then
-						notify_completion(session_id, a.description or a.name, res, nil)
-					else
-						notify_completion(session_id, a.description or a.name, nil, res)
+					local session = svc.session
+					local current = session and session:info()
+					if
+						not draining
+						and owner
+						and current
+						and owner.id == current.id
+						and owner.generation == current.generation
+						and not session:switching()
+					then
+						if wok then
+							notify_completion(session_id, a.description or a.name, res, nil)
+						else
+							notify_completion(session_id, a.description or a.name, nil, res)
+						end
 					end
 				end)
 				if not spawned then

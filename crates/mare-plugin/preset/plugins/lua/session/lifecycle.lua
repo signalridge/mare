@@ -363,7 +363,6 @@ return function(D)
 			end
 			require("mare_lib").fail("busy", drain_err)
 		end
-		D.store.drain_subagents()
 		-- one writer per session (SPEC §3.6): take the lock first — `open` validates the file,
 		-- checks its format under the lock — and only then read. A file
 		-- locked elsewhere or damaged (a bad line that isn't a torn tail) is left untouched; the
@@ -444,6 +443,7 @@ return function(D)
 				stable
 			)
 		D.authorize_settings()
+		D.store.drain_subagents()
 		D.store.publish(lease, snap, revision, msgs)
 		return load_helpers.run_finish_switch(D, ctx, active, critical_call, changed, lease, {
 			preparation_warnings = preparation_warnings,

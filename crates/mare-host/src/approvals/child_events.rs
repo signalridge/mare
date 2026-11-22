@@ -3,8 +3,8 @@
 
 use tokio::sync::{mpsc, oneshot};
 
-/// Lifecycle of child agents, sent to the parent host, which emits them as `agent/child-start`
-/// and `agent/child-end` (the status plugin reports `working` while any runs, SPEC §5.10).
+/// Lifecycle of child agents, sent to the parent host as `subagent/started` and
+/// `subagent/completed` (the status plugin reports `working` while any runs, SPEC §5.10).
 pub enum ChildEvent {
     /// Confirms that all earlier child lifecycle notifications have reached the parent bus.
     Barrier(oneshot::Sender<()>),

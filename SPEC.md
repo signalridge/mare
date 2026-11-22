@@ -3113,3 +3113,5 @@ Codex `core/src/session/world_state.rs:138-155` and dsh
 ### Model-step participants（agent:step_participant）
 
 `ctx.agent:step_participant(name, prepare, opts?)` 登记一个按名字隔离的模型步参与者，返回 remove，调用者卸载时自动移除。每次模型请求前：先发 `agent/step-ready` 策略事件（`{id, step, cancel, turn_id}`，deny 即结束本次运行、不发请求），再发 `agent/turn-start {turn, step_id, turn_id}`；`output = "state"`（默认）的参与者在 turn-start 之前预备状态，`output = "transaction"` 的参与者在 `context/transform` 之后、基于本次请求可见历史预备 `{state, disclosures}`。一个步的全部状态与 1..16 条 disclosure 由 `session:commit_step` 一批原子写入：disclosure 是 `notification = true` 的 user 消息，带 `context_disclosure = {namespace, source, metadata?, state, step_id}`，进入会话与本次请求；`agent/step-state` 记录保存各参与者状态，`step_state(name)` 读最后一次提交（transaction 参与者读可见历史里最近的 disclosure）。`failure_policy = "required"`（默认）时预备或提交失败即本步失败，`"defer"` 记日志后继续；取消时不提交。disclosure 内容只收文本块。来源：fix/fr1-batch2@ad93342b（agent/step.lua），参考 dsh plan-mode 的 pre-step 写入（`packages/plan/plan-mode/src/index.ts:213-230`）。RPC 暴露（如 `agent.step_state`）按服务契约随 API6 登记。
+
+Transaction 参与者的 `step.tools` 是调用方本次显式请求的字符串工具名列表；未指定时为 nil，不传入原始工具定义对象。它用于预备阶段判断调用方限制，最终工具集合仍在后续请求 hook 和约束之后绑定。

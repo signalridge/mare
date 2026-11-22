@@ -87,6 +87,14 @@ impl Transcript {
             entries
                 .push(json!({"type":"custom", "kind":"session/fork-origin", "provenance":"session-host", "data":data}));
         }
+        if let Some(model) = spec.get("_history_model").and_then(Json::as_str).filter(|model| !model.is_empty()) {
+            let mut record = json!({"type":"model", "model":model, "at":false});
+            if let Some(effort) = spec.get("_history_effort").and_then(Json::as_str).filter(|effort| !effort.is_empty())
+            {
+                record["effort"] = effort.into();
+            }
+            entries.push(record);
+        }
         let mut last = None;
         let mut seen_ids = HashSet::new();
         if let Some(messages) = messages {
@@ -235,6 +243,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn forked_transcript_persists_the_snapshot_model_and_effort_before_messages() {
+        let dir = TempDir::new();
+        let spec = json!({
+            "_fork_origin":{"source_session_id":"parent", "source_leaf_id":"leaf"},
+            "_history_model":"faux/echo", "_history_effort":"high",
+            "messages":[{"role":"user", "content":"inherited"}]
+        });
+        let mut transcript = Transcript::create(dir.path().to_str().unwrap(), "parent", dir.path(), &spec).unwrap();
+        let entries = transcript.file.as_mut().unwrap().read_snapshot(None).unwrap();
+        let (model_index, model) = entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry["type"] == "model")
+            .expect("forked child must persist the snapshot model before its first response");
+        assert_eq!(model["model"], "faux/echo");
+        assert_eq!(model["effort"], "high");
+        assert_eq!(model["at"], false);
+        assert!(model_index < entries.iter().position(|entry| entry["type"] == "message").unwrap());
     }
 
     #[test]

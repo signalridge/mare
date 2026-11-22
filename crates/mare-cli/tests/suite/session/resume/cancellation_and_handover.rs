@@ -157,7 +157,7 @@ async fn prompt_during_interactive_resume_is_rejected_and_can_be_retried() {
 }
 
 #[tokio::test]
-async fn notification_wake_waits_until_session_resume_finishes() {
+async fn old_notification_does_not_cross_resume_and_new_notification_wakes() {
     local(async {
         let env = TestEnv::new().await;
         let elsewhere = tempfile::tempdir().unwrap();
@@ -193,14 +193,18 @@ async fn notification_wake_waits_until_session_resume_finishes() {
         let busy: bool = eval(&h, "return A:get().busy").await;
         assert!(!busy, "notification must not start a turn during a switch");
         assert!(loading.await.unwrap());
-        wait_until(5, "deferred notification", || {
+        let restored: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
+        assert!(!restored.contains("DEFERRED-NOTE"), "old-session notification leaked on resume: {restored}");
+        exec(&h, r#"A:notify("NEW-SESSION-NOTE", {wake=true})"#).await;
+        wait_until(5, "new-session notification", || {
             let h = h.clone();
             async move { eval::<String>(&h, "return mare.json.encode(A:list_messages().data)").await.contains("WAKE-REPLY") }
         })
         .await;
         h.shutdown().await;
         let text = std::fs::read_to_string(path).unwrap();
-        assert!(text.contains("DEFERRED-NOTE") && text.contains("WAKE-REPLY"), "{text}");
+        assert!(text.contains("NEW-SESSION-NOTE") && text.contains("WAKE-REPLY"), "{text}");
+        assert!(!text.contains("DEFERRED-NOTE"), "old-session note was persisted in the resumed session: {text}");
     })
     .await
 }

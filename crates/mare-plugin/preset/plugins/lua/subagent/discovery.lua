@@ -1,15 +1,6 @@
 -- Load agent files into the same session-local registry as explicit registrations.
 return function(ctx, cfg, types, lib)
 	local collected
-	local fields = {
-		name = true,
-		description = true,
-		when_to_use = true,
-		tools = true,
-		disallowed_tools = true,
-		model = true,
-		effort = true,
-	}
 	local function warn(path, reason)
 		mare.log("warn", "subagent type " .. tostring(path) .. ": " .. tostring(reason))
 	end
@@ -32,15 +23,21 @@ return function(ctx, cfg, types, lib)
 			return
 		end
 		local resolved = project and lib.resolve_project_dir(directory) or mare.fs.resolve(directory)
+		if not resolved or not mare.fs.exists(resolved) then
+			return
+		end
 		local root = resolved and canonical(resolved)
 		local project_root = project and mare.project and canonical(mare.project.root) or nil
-		if project and not inside(root, project_root) then
-			if resolved then
+		if not root then
+			if project and resolved and mare.fs.exists(resolved) then
 				warn(resolved, "directory escapes the trusted project root")
 			end
 			return
 		end
-		if not root then
+		if project and not inside(root, project_root) then
+			if resolved then
+				warn(resolved, "directory escapes the trusted project root")
+			end
 			return
 		end
 		local entries = mare.fs.list(root, { no_follow = true }) or {}
@@ -72,16 +69,10 @@ return function(ctx, cfg, types, lib)
 								if not ok or warning or type(fm) ~= "table" then
 									warn(path, warning or fm or "invalid YAML frontmatter")
 								else
-									local bad
-									for key in pairs(fm) do
-										if not fields[key] then
-											bad = "unknown frontmatter field: " .. tostring(key)
-											break
-										end
-									end
+									local valid, bad = pcall(types.validate_frontmatter, fm)
 									fm.name, fm.system = fm.name or basename, body
-									if bad then
-										warn(path, bad)
+									if not valid then
+										warn(path, type(bad) == "table" and bad.message or bad)
 									elseif seen[fm.name] then
 										warn(path, "duplicate name already loaded from " .. seen[fm.name])
 									else

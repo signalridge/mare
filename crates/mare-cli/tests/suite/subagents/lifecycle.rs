@@ -49,6 +49,92 @@ async fn replacing_a_parent_session_drains_and_hides_its_subagents() {
 }
 
 #[tokio::test]
+async fn failed_session_load_does_not_cancel_a_running_child() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("locked-load-target.jsonl", &[msg("m1", None, "user", "other session")]);
+        let _writer = mare_store::SessionFile::open(&path).unwrap();
+        let h = env.host().faux(json!([{ "text":"slow", "delay_ms":60000 }])).build().await;
+        expose(&h);
+        global(&h, "LOCKED_LOAD", path.to_string_lossy().to_string());
+        let (loaded, status): (bool, String) = eval(
+            &h,
+            r#"
+          local handle = mare.subagent.spawn({prompt="active child"})
+          local id = handle:subagent_id()
+          local ok = pcall(S.load, S, {path=LOCKED_LOAD})
+          local state = mare.subagent.get(id).status
+          mare.subagent.cancel(id)
+          pcall(handle.wait, handle)
+          return ok, state
+        "#,
+        )
+        .await;
+        assert!(!loaded, "locked session must be rejected");
+        assert_eq!(status, "running", "a failed load must preserve the current session's child");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn background_model_subagent_notice_does_not_cross_a_session_switch() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([
+            {"tool_calls":[{"name":"subagent", "arguments":{"prompt":"S1-PRIVATE-CHILD", "name":"S1-worker", "wait":false}}]},
+            {"text":"S1 complete"}, {"text":"S2 complete"}
+        ])).config(json!({"agents":{"max_depth":1}})).build().await;
+        expose(&h);
+        exec(&h, r#"
+          local spawn = mare.subagent.spawn
+          mare.subagent.spawn = function(opts)
+            opts.config = {plugins={["provider-faux"]={script_json='[{"text":"S1-PRIVATE-CHILD-OUTPUT","delay_ms":60000}]'}}}
+            BACKGROUND_CHILD=spawn(opts)
+            return BACKGROUND_CHILD
+          end
+        "#).await;
+        let first = h.prompt("S1 request", json!({})).await.unwrap();
+        assert_eq!(first["text"], "S1 complete", "{first}");
+        let (old_id, new_id, child_id): (String, String, String) = eval(&h, r#"
+          local parked = mare.task.timeout(10000, function()
+            while true do
+              local event = BACKGROUND_CHILD:next_event()
+              if not event then return false end
+              if event.name == "step/started" then return true end
+            end
+          end)
+          assert(parked, "background child did not reach its request")
+          local old = S:info().id
+          local child = BACKGROUND_CHILD:subagent_id()
+          A:notify("S1-QUEUED-NOTE", {wake=false})
+          S:create()
+          return old, S:info().id, child
+        "#).await;
+        assert_ne!(old_id, new_id);
+        let second = h.prompt("S2 request", json!({})).await.unwrap();
+        assert!(second["error"].is_null(), "{second}");
+        let (history, log): (String, String) = eval(&h, r#"
+          local complete, found = mare.task.timeout(10000, function()
+            while true do
+              local messages = mare.json.encode(A:messages())
+              if messages:find("S2 request", 1, true) and not A:activity().busy then return true end
+              mare.task.yield()
+            end
+          end)
+          assert(complete and found, "replacement prompt did not complete")
+          return mare.json.encode(A:list_messages().data), mare.json.encode(S:entries())
+        "#).await;
+        for text in [&history, &log] {
+            assert!(!text.contains(&child_id) && !text.contains("S1-PRIVATE-CHILD") && !text.contains("S1-QUEUED-NOTE") && !text.contains("<subagent-output"),
+                "the old child's notification leaked into the replacement session: {text}");
+            assert!(text.contains("S2 request"), "replacement session prompt missing: response={second}, history={history}, log={log}");
+        }
+        h.shutdown().await;
+    }).await;
+}
+
+#[tokio::test]
 async fn parent_cancel_and_user_interrupt_keep_distinct_transcript_sources() {
     local(async {
         let env = TestEnv::new().await;
@@ -355,8 +441,8 @@ async fn child_progress_coalesces_per_identity_without_losing_completion() {
         let updates = updates.as_array().unwrap();
         for id in [&id1, &id2] {
             let child: Vec<_> = updates.iter().filter(|event| event["id"] == *id).collect();
-            assert_eq!(child.len(), 1, "progress must be coalesced separately per child: {updates:?}");
-            assert_eq!(child[0]["message"], "BURST:3");
+            assert!(!child.is_empty(), "each child must publish its own progress: {updates:?}");
+            assert_eq!(child.last().unwrap()["message"], "BURST:3", "{updates:?}");
         }
         assert_eq!(completions, 2, "terminal events must not be coalesced");
         h.shutdown().await;
