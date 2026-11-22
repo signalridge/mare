@@ -26,7 +26,7 @@ async fn next_hook_call(cr: &mut Reader) -> J {
     }
 }
 
-/// `providers.register` is `primary`-only (never grantable to a peer); the primary connection
+/// `llm.register_provider` is `primary`-only (never grantable to a peer); the primary connection
 /// registers and replaces a provider under its own fiber without retaining the table across disconnect.
 async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
     let _host_guard = HOST_LOCK.lock().await;
@@ -36,7 +36,7 @@ async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
         &mut cw,
         "allow-providers",
         methods::OPTIONS_SET,
-        json!({"values": {"peer": {"allow": ["*", "providers.register"]}}}),
+        json!({"values": {"peer": {"allow": ["*", "llm.register_provider"]}}}),
     )
     .await;
     assert!(allowed["error"].is_null(), "{allowed}");
@@ -58,15 +58,14 @@ async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
         &mut pr,
         &mut pw,
         "peer-register",
-        methods::PROVIDERS_REGISTER,
-        json!({"name":"hostprov", "default_model":"m1", "replace":replace_first,
-            "models":[{"id":"m1","name":"Host Model 1","context_window":128000,"max_output":4096}]}),
+        "llm.register_provider",
+        json!({"provider":"hostprov", "default_model":"m1", "replace":replace_first, "callbacks":["stream"],
+            "models":[{"model_id":"m1","name":"Host Model 1","context_window":128000,"max_output":4096,"images":true}]}),
     )
     .await;
     assert_eq!(
-        peer_denied["error"]["code"],
-        codes::METHOD_NOT_FOUND,
-        "providers.register must be primary-only even when listed in peer.allow: {peer_denied}"
+        peer_denied["error"]["data"]["code"], "denied",
+        "llm.register_provider must be primary-only even when listed in peer.allow: {peer_denied}"
     );
     drop((pr, pw));
     tokio::time::timeout(Duration::from_secs(10), peer_task).await.unwrap().unwrap();
@@ -80,22 +79,49 @@ async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
     )
     .await;
     assert!(p_init["error"].is_null(), "{p_init}");
+
+    // Old providers.register endpoint and legacy field names (name/id/vision) must be rejected cleanly.
+    let old_ep = request(
+        &mut cr,
+        &mut cw,
+        "old-prov-ep",
+        "providers.register",
+        json!({"name":"hostprov","models":[{"id":"m1"}]}),
+    )
+    .await;
+    assert_eq!(old_ep["error"]["code"], codes::METHOD_NOT_FOUND, "{old_ep}");
+
+    let legacy_fields = request(
+        &mut cr,
+        &mut cw,
+        "legacy-prov-fields",
+        "llm.register_provider",
+        json!({"name":"hostprov","models":[{"id":"m1","vision":true}],"callbacks":["stream"]}),
+    )
+    .await;
+    assert_eq!(legacy_fields["error"]["data"]["code"], "invalid_arguments", "{legacy_fields}");
+
     host.lua().load("WEAK_PROVIDERS = setmetatable({}, {__mode='v'})").exec().unwrap();
     for (index, model) in ["m1", "m2"].into_iter().enumerate() {
         let reg = request(
             &mut cr,
             &mut cw,
             if index == 0 { "register" } else { "replace" },
-            methods::PROVIDERS_REGISTER,
-            json!({"name":"hostprov", "default_model":model, "replace":replace_first || index != 0,
-                "models":[{"id":model,"name":"Host Model 1","context_window":128000,"max_output":4096}]}),
+            "llm.register_provider",
+            json!({"provider":"hostprov", "default_model":model, "replace":replace_first || index != 0, "callbacks":["stream"],
+                "models":[{"model_id":model,"name":"Host Model 1","context_window":128000,"max_output":4096,"images":true}]}),
         )
         .await;
         assert!(reg["error"].is_null(), "primary provider registration: {reg}");
-        let models = request(&mut cr, &mut cw, "models", methods::MODELS_LIST, json!({})).await;
+        assert!(reg["result"]["registration_id"].as_str().is_some(), "{reg}");
+        let models = request(&mut cr, &mut cw, "models", "llm.list_models", json!({})).await;
         assert!(
-            models["result"]["models"].as_array().unwrap().iter().any(|m| m["ref"] == format!("hostprov/{model}")),
-            "provider model missing: {models}"
+            models["result"]["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["ref"] == format!("hostprov/{model}") && m["model_id"] == model && m["images"] == true),
+            "provider model missing or mismatched: {models}"
         );
         host.lua().load(format!("WEAK_PROVIDERS[{}] = rb_llm:provider('hostprov')", index + 1)).exec().unwrap();
     }
@@ -119,6 +145,143 @@ async fn rpc_granted_peer_can_register_a_provider_with_replace_true() {
 }
 
 #[tokio::test]
+async fn rpc_llm_register_provider_streams_deltas_cancels_and_replaces() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            let sid = host.kernel.event_log().session_identity().0.unwrap();
+            let caps = request(
+                &mut cr,
+                &mut cw,
+                "caps",
+                methods::CONNECTION_SET_CAPABILITIES,
+                json!({"capabilities": {"callbacks": true, "ui": false, "approvals": false, "elicitation": false}}),
+            )
+            .await;
+            assert!(caps["error"].is_null(), "{caps}");
+
+            let reg = request(
+                &mut cr,
+                &mut cw,
+                "reg-stream",
+                "llm.register_provider",
+                json!({
+                    "provider": "streamprov",
+                    "default_model": "s1",
+                    "models": [{ "model_id": "s1", "name": "Stream 1", "context_window": 32768, "max_output": 2048, "images": false }],
+                    "callbacks": ["stream"]
+                }),
+            )
+            .await;
+            assert!(reg["error"].is_null(), "{reg}");
+            let reg_id = reg["result"]["registration_id"].as_str().unwrap().to_owned();
+
+            // Select custom provider's model via contract `llm.set_model`.
+            let sel = request(
+                &mut cr,
+                &mut cw,
+                "set-model",
+                "llm.set_model",
+                json!({ "session_id": sid, "ref": "streamprov/s1" }),
+            )
+            .await;
+            assert!(sel["error"].is_null(), "{sel}");
+
+            // Invalid replace preserves original provider intact.
+            let bad_replace = request(
+                &mut cr,
+                &mut cw,
+                "bad-replace",
+                "llm.register_provider",
+                json!({
+                    "provider": "streamprov",
+                    "replace": true,
+                    "models": [{ "model_id": "" }],
+                    "callbacks": ["stream"]
+                }),
+            )
+            .await;
+            assert!(!bad_replace["error"].is_null(), "{bad_replace}");
+
+            // Subscribe events & start prompt -> verify callback.call + ordered callback.update with tool_call_id + cancel.
+            let sub_ev = request(&mut cr, &mut cw, "sub-ev", methods::EVENTS_SUBSCRIBE, json!({ "session_id": sid })).await;
+            assert!(sub_ev["error"].is_null(), "{sub_ev}");
+
+            let p1 = request(&mut cr, &mut cw, "p1", "agent.prompt", json!({ "session_id": sid, "input": "hello" })).await;
+            assert!(p1["error"].is_null(), "{p1}");
+            let turn_id = p1["result"]["turn_id"].as_str().unwrap().to_owned();
+
+            let mut saw_text_delta = false;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "callback.call" && msg["params"]["callback"] == "handle" {
+                    let arg0 = msg["params"]["arguments"]["args"][0].clone();
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":arg0}})).await;
+                } else if msg["method"] == "callback.call" && msg["params"]["callback"] == "stream" {
+                    assert_eq!(msg["params"]["registration_id"], reg_id, "{msg}");
+                    assert_eq!(msg["params"]["session_id"], sid, "{msg}");
+                    assert_eq!(msg["params"]["turn_id"], turn_id, "{msg}");
+                    assert!(msg["params"]["arguments"]["request"]["messages"].is_array(), "{msg}");
+                    rpc_send(
+                        &mut cw,
+                        json!({"jsonrpc":"2.0","method":"callback.update","params":{"id":msg["id"],"partial":{"type":"text_delta","delta":"hello "}}}),
+                    )
+                    .await;
+                    rpc_send(
+                        &mut cw,
+                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"role":"assistant","content":[{"type":"text","text":"hello world"}]}}),
+                    )
+                    .await;
+                } else if msg["method"] == "event" && msg["params"]["type"] == "item/delta" {
+                    if msg["params"]["data"]["delta"] == "hello " {
+                        saw_text_delta = true;
+                    }
+                } else if msg["method"] == "event" && msg["params"]["type"] == "turn/failed" {
+                    panic!("turn failed unexpectedly: {msg}");
+                } else if msg["method"] == "stream.failed" {
+                    panic!("stream failed unexpectedly: {msg}");
+                } else if msg["method"] == "event" && msg["params"]["type"] == "turn/completed" {
+                    break;
+                }
+            }
+            assert!(saw_text_delta, "must receive live streamed text delta before turn/completed");
+
+            // Cancelling a second in-flight turn cancels its stream callback via `$/cancelRequest`.
+            let p2 = request(&mut cr, &mut cw, "p2", "agent.prompt", json!({ "session_id": sid, "input": "hang" })).await;
+            assert!(p2["error"].is_null(), "{p2}");
+            let cb2_id = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "callback.call" && msg["params"]["callback"] == "handle" {
+                    let arg0 = msg["params"]["arguments"]["args"][0].clone();
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":arg0}})).await;
+                } else if msg["method"] == "callback.call" && msg["params"]["callback"] == "stream" {
+                    break msg["id"].clone();
+                }
+            };
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":"cancel-p2","method":"agent.cancel","params":{"session_id":sid}})).await;
+            let (mut saw_cancel_req, mut saw_cancel_reply) = (false, false);
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "$/cancelRequest" && msg["params"]["id"] == cb2_id {
+                    saw_cancel_req = true;
+                } else if msg["id"] == "cancel-p2" {
+                    assert!(msg["error"].is_null(), "{msg}");
+                    saw_cancel_reply = true;
+                }
+                if saw_cancel_req && saw_cancel_reply {
+                    break;
+                }
+            }
+
+            drop((cr, cw));
+            tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap();
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn rpc_primary_provider_disconnect_does_not_retain_its_table() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -137,9 +300,10 @@ async fn rpc_primary_provider_disconnect_does_not_retain_its_table() {
                 host.lua().load("local rpc = rb_ctx:get('rpc'); for _, c in pairs(rpc.contexts) do return #c.fiber._disposables:values() end").eval().unwrap()
             };
             let before = effect_count();
-            let reg = request(&mut cr, &mut cw, "register", methods::PROVIDERS_REGISTER,
-                json!({"name":"hostprov", "default_model":"m1", "models":[{"id":"m1", "name":"Host Model 1",
-                    "context_window":128000, "max_output":4096}]})).await;
+            let reg = request(&mut cr, &mut cw, "register", "llm.register_provider",
+                json!({"provider":"hostprov", "default_model":"m1", "callbacks":["stream"],
+                    "models":[{"model_id":"m1", "name":"Host Model 1",
+                        "context_window":128000, "max_output":4096}]})).await;
             assert!(reg["error"].is_null(), "{reg}");
             host.lua().load("WEAK_PROVIDER = setmetatable({rb_llm:provider('hostprov')}, {__mode='v'}); assert(WEAK_PROVIDER[1] ~= nil, 'provider was not captured')").exec().unwrap();
             assert_eq!(effect_count(), before + 1, "provider effect does not belong to the connection");

@@ -25,13 +25,19 @@ local bus_owners = setmetatable({}, { __mode = "k" })
 
 local function resolve_bus_owner(bus_self)
 	if type(bus_self) ~= "table" then
-		return nil
+		return nil, false
 	end
 	local cached = bus_owners[bus_self]
 	if cached ~= nil then
-		return cached ~= false and cached or nil
+		if cached == false then
+			return nil, true
+		end
+		return cached, true
 	end
 	local ctx = bus_self.ctx
+	if type(ctx) ~= "table" or not cordis.Context.is(ctx) then
+		return nil, false
+	end
 	local fiber = calls.caller_fiber(ctx)
 	local resolved = false
 	for f in calls.fibers_up(fiber) do
@@ -42,7 +48,10 @@ local function resolve_bus_owner(bus_self)
 		end
 	end
 	bus_owners[bus_self] = resolved
-	return resolved ~= false and resolved or nil
+	if resolved == false then
+		return nil, true
+	end
+	return resolved, true
 end
 
 -- The modes whose dispatch to nobody is a plain no-op: nothing listens on the tree and no tap
@@ -70,7 +79,8 @@ function BusService:constructor(ctx, config)
 				error(("bus:%s: the event name must be a string"):format(mode), 2)
 			end
 			if check_dispatch then
-				check_dispatch(mode, event, resolve_bus_owner(proxy))
+				local owner, known = resolve_bus_owner(proxy)
+				check_dispatch(mode, event, owner, known)
 			end
 			if fast and quiet(event) then
 				emitter_live()

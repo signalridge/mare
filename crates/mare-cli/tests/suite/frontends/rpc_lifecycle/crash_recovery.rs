@@ -60,9 +60,9 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
         let mut rpc = spawn(Some(&path));
         let init_r = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
         let sid_r = init_r["result"]["session_id"].as_str().expect("session_id").to_string();
-        let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
+        let state = rpc.call_raw("agent.get", json!({"session_id":sid_r}), |_| json!(null));
         assert_eq!(state["result"]["queued"], expected, "{state}");
-        let sid = state["result"]["session_id"].as_str().unwrap().to_string();
+        let sid = sid_r.clone();
         if expected == 1 {
             let result =
                 rpc.call_raw("agent.prompt", json!({"session_id":sid_r,"input":"retry after crash"}), |_| json!(null));
@@ -247,7 +247,7 @@ return {{
     assert_eq!(replay["result"]["removed"][0]["text"], "abort receipt image", "{replay}");
     assert_eq!(replay["result"]["removed"][0]["images"][0]["data"], "AQIDBA==", "{replay}");
 
-    let state = rpc.call_raw("state.get", json!({}), allow);
+    let state = rpc.call_raw("agent.get", json!({"session_id":sid2}), allow);
     assert_eq!(state["result"]["queued"], 1, "replay must not clear newer queue items: {state}");
     assert_eq!(state["result"]["busy"], true, "replay must not cancel a newer turn: {state}");
 
@@ -322,9 +322,9 @@ return {{
     let mut rpc = spawn(Some(&path), false);
     let init_r = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid_r = init_r["result"]["session_id"].as_str().expect("session_id").to_string();
-    let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
+    let state = rpc.call_raw("agent.get", json!({"session_id":sid_r}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 0, "{state}");
-    let sid = state["result"]["session_id"].as_str().unwrap().to_string();
+    let sid = sid_r.clone();
     let messages = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
     assert!(
         !messages.to_string().contains("attachment crash"),
@@ -412,7 +412,7 @@ return {{
     let mut rpc = spawn(Some(&path));
     let init_r = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid_r = init_r["result"]["session_id"].as_str().expect("session_id").to_string();
-    let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
+    let state = rpc.call_raw("agent.get", json!({"session_id":sid_r}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 1, "{state}");
     let delivered =
         rpc.call_raw("agent.prompt", json!({"session_id":sid_r,"input":"deliver after publish crash"}), |_| {
@@ -517,7 +517,7 @@ return {{
     let mut rpc = spawn(Some(&path), false);
     let init_r = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid_r = init_r["result"]["session_id"].as_str().expect("session_id").to_string();
-    let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
+    let state = rpc.call_raw("agent.get", json!({"session_id":sid_r}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 1, "rolled-back abort must keep queued input: {state}");
     let retry =
         rpc.call_raw("agent.cancel", json!({"session_id":sid_r,"request_id":"abort-rollback-1"}), |_| json!(null));
@@ -525,7 +525,7 @@ return {{
     assert!(retry["result"]["removed"].is_array(), "{retry}");
     assert_eq!(retry["result"]["removed"][0]["text"], "rollback boundary image", "{retry}");
     assert_eq!(retry["result"]["removed"][0]["images"][0]["data"], "AQIDBA==", "{retry}");
-    let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
+    let state = rpc.call_raw("agent.get", json!({"session_id":sid_r}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 0, "{state}");
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
     rpc.wait_exit();

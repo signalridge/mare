@@ -88,7 +88,7 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
       if MODE=="refuse" then ev.refuse("echo2 is not admitted here") end
       if MODE=="crash" then error("listener crashed s3cret") end
     end)
-    ctx.llm:register_provider({name="errp",default_model="m",models={{id="m",name="M"}},
+    ctx.llm:register_provider({provider="errp",default_model="m",models={{model_id="m",name="M"}},
       is_configured=function() return true end,
       stream=function() error("no stream") end,
       login=function()
@@ -391,7 +391,7 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
         "disposing old owner must not clear newer preview owner"
     );
     client.call("theme.cancel_preview", json!({}));
-    let sid = client.call("state.get", json!({}))["session_id"].as_str().expect("session_id").to_string();
+    let sid = client.call("status.get", json!({}))["session"]["session_id"].as_str().unwrap().to_string();
     let p1 = client.call("agent.prompt", json!({ "session_id": sid, "input": "before" }));
     client.call("agent.wait", json!({ "session_id": sid, "turn_id": p1["turn_id"] }));
 

@@ -184,7 +184,7 @@ fn lua_delta(lua: &mlua::Lua, delta: Delta<Vec<u8>>) -> mlua::Result<mlua::Table
         },
     )?;
     if let Some(id) = delta.id {
-        event.set("id", lua.create_string(id)?)?;
+        event.set("tool_call_id", lua.create_string(id)?)?;
     }
     event.set("delta", lua.create_string(delta.bytes)?)?;
     Ok(event)

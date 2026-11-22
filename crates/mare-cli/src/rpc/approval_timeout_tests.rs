@@ -69,7 +69,7 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
             }
             let finished = WAITS.with_borrow(|w| w[approval].polls.iter().any(|(_, ready)| *ready));
             assert!(!finished, "the approval wait ended at callbackTimeoutMs (polled after the clock jump)");
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":99,"method":"state.get","params":{}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":99,"method":"agent.get","params":{"session_id":sid}})).await;
             let state = loop {
                 let m = rpc_read(&mut cr).await;
                 assert_ne!(m["method"], "$/cancelRequest", "the approval was cancelled at callbackTimeoutMs: {m}");

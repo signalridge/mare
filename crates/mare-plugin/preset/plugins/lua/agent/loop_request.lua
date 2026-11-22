@@ -217,7 +217,7 @@ return function(D)
 					kind = "tool_arguments",
 					delta = delta,
 					offset = off,
-					call_id = ev.id,
+					call_id = ev.tool_call_id,
 				})
 			else
 				local off = offsets.event
@@ -244,14 +244,17 @@ return function(D)
 			local t = ev.type
 			if t == "text_delta" or t == "thinking_delta" or t == "tool_call_delta" then
 				local delta = ev.delta or ""
-				if not native:append(t, ev.id, delta) then
+				if not native:append(t, ev.tool_call_id, delta) then
 					flush()
 					-- A synchronous listener may mutate this event or install a pending
 					-- event while the previous delta is dispatched. Re-read valid fields.
 					delta = ev.delta or ""
-					assert(ev.id == nil or type(ev.id) == "string", "stream event id must be a string or nil")
+					assert(
+						ev.tool_call_id == nil or type(ev.tool_call_id) == "string",
+						"stream event tool_call_id must be a string or nil"
+					)
 					assert(type(delta) == "string", "stream event delta must be a string")
-					native:append_after_flush(t, ev.id, delta)
+					native:append_after_flush(t, ev.tool_call_id, delta)
 				end
 				if native:due(mare.task.clock()) then
 					flush()

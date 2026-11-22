@@ -56,7 +56,7 @@ pub(super) const RELOAD_EXEMPT: &[&str] = &[
     "agent.cancel",
     "subagent.cancel",
     "cells.cancel",
-    methods::STATE_GET,
+    "agent.get",
     "status.get",
 ];
 

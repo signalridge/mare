@@ -197,7 +197,7 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
         drop(rpc);
     } else {
         rpc.close_reader(); // output is gone while the provider is still held at an explicit policy gate
-        rpc.send(json!({"id":99,"method":"state.get","params":{}}));
+        rpc.send(json!({"id":99,"method":"agent.get","params":{"session_id":sid}}));
         let _ = child.wait_timeout(std::time::Duration::from_secs(10));
         drop(rpc);
     }
@@ -209,7 +209,7 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
     let mut rpc = RpcClient::spawn_cmd(&mut cmd2);
     let init2 = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid2 = init2["result"]["session_id"].as_str().expect("session_id").to_string();
-    let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
+    let state = rpc.call_raw("agent.get", json!({"session_id":sid2}), |_| json!(null));
     assert_eq!(state["result"]["session_id"], sid2, "{state}");
     let delivered_start =
         rpc.call_raw("agent.prompt", json!({"session_id":sid2,"input":"deliver pending"}), |_| json!(null));
@@ -223,7 +223,7 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
     let messages = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
     let body = messages.to_string();
     assert!(body.contains("queued disconnect bytes") && body.contains("AQIDBA=="), "{messages}");
-    let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
+    let state = rpc.call_raw("agent.get", json!({"session_id":sid2}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 0, "{state}");
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
     rpc.wait_exit();

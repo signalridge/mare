@@ -232,6 +232,12 @@ local UsageService = {}
 
 ---@class mare.UiService
 local UiService = {}
+---@async
+---@param select_id string
+---@param index integer
+---@param tab? integer
+---@return { preview?: mare.Node|string }
+function UiService:get_select_preview(select_id, index, tab) end
 ---@param id string
 --- `render(width, max_height)`: max_height = rows the widget area may currently use.
 ---@param def {slot?: "above-editor"|"below-editor", order?: integer, render: fun(width: integer, max_height: integer): mare.Node}

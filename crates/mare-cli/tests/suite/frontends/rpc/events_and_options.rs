@@ -336,3 +336,73 @@ fn rpc_agent_get_includes_projected_activity_without_separate_activity_method() 
 
     rpc.shutdown_and_wait();
 }
+
+#[test]
+fn rpc_focused_side_agent_get_preserves_projected_activity_and_unifies_side_turns() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
+    std::fs::write(
+        home.path().join("config/plugins/side_act.lua"),
+        r#"
+        local KEEP_SEC
+        return {
+            name = "side-act-plug",
+            inject = { "agent" },
+            apply = function(ctx)
+                KEEP_SEC = mare.projection.register("SIDE_ACT_SECRET_77")
+                ctx.agent:register_activity("demo.state", function()
+                    return { phase = "ready", leaked = "before-SIDE_ACT_SECRET_77-after" }
+                end)
+                ctx.agent:register_activity("demo.broken", function()
+                    error("broken-side-activity")
+                end)
+            end,
+        }
+        "#,
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([{ "text": "parent ok" }, { "text": "side ok" }]).to_string()).unwrap();
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| panic!("unexpected callback"));
+    assert!(init.get("error").is_none(), "{init}");
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
+
+    let p = rpc.call("agent.prompt", json!({"session_id": sid, "input": "main hi"}));
+    let w = rpc.call("agent.wait", json!({"session_id": sid, "turn_id": p["turn_id"]}));
+    assert_eq!(w["text"], "parent ok", "{w}");
+
+    rpc.call("commands.run", json!({"line": "/side"}));
+
+    let got = rpc.call("agent.get", json!({"session_id": sid}));
+    assert!(got.get("side_id").is_none(), "focused side agent.get must not expose side_id: {got}");
+    assert!(got.get("parent_status").is_none(), "focused side agent.get must not expose parent_status: {got}");
+    assert!(got.get("params").is_none(), "focused side agent.get must not expose params: {got}");
+    assert!(!got.to_string().contains("SIDE_ACT_SECRET_77"), "secret leaked via side agent.get: {got}");
+    assert_eq!(got["activity"]["extra"]["demo.state"]["phase"], "ready", "{got}");
+    let err = got["activity"]["extra_errors"]["demo.broken"].as_str().unwrap_or("");
+    assert!(err.contains("broken-side-activity"), "expected error in extra_errors: {got}");
+
+    let sp = rpc.call("agent.prompt", json!({"session_id": sid, "input": "side hi"}));
+    assert_eq!(sp["status"], "started", "{sp}");
+    assert!(sp["turn_id"].is_string(), "{sp}");
+    assert!(sp.get("side_id").is_none(), "{sp}");
+    let sw = rpc.call("agent.wait", json!({"session_id": sid, "turn_id": sp["turn_id"]}));
+    assert_eq!(sw["status"], "completed", "{sw}");
+    assert_eq!(sw["text"], "side ok", "{sw}");
+
+    let cancel_res = rpc.call("agent.cancel", json!({"session_id": sid}));
+    assert!(cancel_res["removed"].is_array(), "{cancel_res}");
+    assert!(cancel_res.get("side_only").is_none(), "agent.cancel must not expose side_only: {cancel_res}");
+
+    let conv_send = rpc.call_raw("conversations.send", json!({"text": "nope"}), |_| panic!("unexpected callback"));
+    assert_eq!(conv_send["error"]["code"], -32601, "conversations.send must not exist: {conv_send}");
+
+    rpc.shutdown_and_wait();
+}

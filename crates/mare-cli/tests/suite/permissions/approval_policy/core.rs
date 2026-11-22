@@ -122,8 +122,8 @@ async fn model_reviewer_uses_real_llm_request_without_tools() {
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, SETUP).await;
         let (ran, answered, reviewed): (i64, i64, i64) = eval(&h, r#"
-            L:register_provider({name="approval-fixture", is_configured=function() return true end,
-                models={{id="m",context_window=100000,max_output=1024}},
+            L:register_provider({provider="approval-fixture", is_configured=function() return true end,
+                models={{model_id="m",context_window=100000,max_output=1024}},
                 stream=function(req)
                     reviewed=reviewed+1
                     assert(#req.tools == 0 and req.system:find("untrusted evidence",1,true))
@@ -159,8 +159,8 @@ async fn model_reviewer_rejects_allow_json_from_incomplete_or_failed_responses()
         exec(
             &h,
             r#"
-            L:register_provider({name="incomplete-review", is_configured=function() return true end,
-                models={{id="m",context_window=100000,max_output=1024}},
+            L:register_provider({provider="incomplete-review", is_configured=function() return true end,
+                models={{model_id="m",context_window=100000,max_output=1024}},
                 stream=function(req)
                     reviewed=reviewed+1
                     assert(#req.tools == 0)
@@ -418,8 +418,8 @@ async fn explicit_invalid_review_model_does_not_fall_back_to_main_model() {
         let (blocked, reviewed): (bool, i64) = eval(
             &h,
             r#"
-            L:register_provider({name="main-only",is_configured=function() return true end,
-                models={{id="m",context_window=100000,max_output=1024}},stream=function()
+            L:register_provider({provider="main-only",is_configured=function() return true end,
+                models={{model_id="m",context_window=100000,max_output=1024}},stream=function()
                     reviewed=reviewed+1
                     return {role="assistant",stop_reason="stop",content={{type="text",text='{"decision":"allow"}'}}}
                 end})

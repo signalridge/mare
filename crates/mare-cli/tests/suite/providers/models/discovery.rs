@@ -635,7 +635,7 @@ async fn declared_aliases_and_model_defaults_work_through_provider_declarations(
             &h,
             r#"
 LLM:register_provider({
-  name = "decl-prov",
+  provider = "decl-prov",
   is_configured = function() return true end,
   aliases = { fast_decl = "alpha-1", family_decl = { family = "beta" } },
   model_defaults = {
@@ -643,10 +643,10 @@ LLM:register_provider({
     ["*patch*"] = { edit_tool = "apply_patch" },
   },
   models = {
-    { id = "alpha-1", name = "Alpha 1" },
-    { id = "alpha-patch-2", name = "Alpha Patch 2" },
-    { id = "beta-1", name = "Beta 1" },
-    { id = "beta-3", name = "Beta 3" },
+    { model_id = "alpha-1", name = "Alpha 1" },
+    { model_id = "alpha-patch-2", name = "Alpha Patch 2" },
+    { model_id = "beta-1", name = "Beta 1" },
+    { model_id = "beta-3", name = "Beta 3" },
   },
 })
 local s = assert(LLM:alias_target("sonnet"))
@@ -913,7 +913,7 @@ end)
 local base = "{base}/decl-a"
 local cred = "k-decl"
 LLM:register_provider({{
-  name = "decl-prov",
+  provider = "decl-prov",
   route = "chat",
   stream = function() error("unused") end,
   is_configured = function() return true end,

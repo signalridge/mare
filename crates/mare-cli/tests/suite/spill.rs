@@ -255,14 +255,14 @@ async fn result_waterfall_receives_resolved_route_without_route_snapshot() {
                 decoder = function() return { event = function() return true end, finish = function() return {} end } end,
             })
             llm:register_provider({
-                name = "route-probe-provider",
+                provider = "route-probe-provider",
                 is_configured = function() return true end,
                 route = "gw-resolved-route",
                 routes = {
                     ["gw-resolved-route"] = { wire = "route-probe-wire" },
                 },
                 models = {
-                    { id = "m1", name = "m1" },
+                    { model_id = "m1", name = "m1" },
                 },
             })
             assert(llm:set_model("route-probe-provider/m1"))
@@ -477,8 +477,7 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
         client.call("spill.list_backends", json!({})),
         json!({ "data": [{ "name": "local", "selected": true }] })
     );
-    let cur = client.call("state.get", json!({}));
-    let original = client.call("session.fork", json!({ "session_id": cur["session_id"] }));
+    let original = client.call("session.fork", json!({ "session_id": sid }));
     assert!(
         original["session_id"].as_str().is_some_and(|s| !s.is_empty())
             && original["path"].as_str().is_some_and(|s| !s.is_empty()),
@@ -719,8 +718,11 @@ end}
 "#,
         )),
     );
-    let cur = client.call("state.get", json!({}));
-    let session_id = client.call("session.fork", json!({ "session_id": cur["session_id"] }))["session_id"]
+    let cur_sid = client.call("session.list", json!({ "loaded": true }))["data"][0]["session_id"]
+        .as_str()
+        .expect("session_id")
+        .to_owned();
+    let session_id = client.call("session.fork", json!({ "session_id": cur_sid }))["session_id"]
         .as_str()
         .expect("session_id")
         .to_owned();
@@ -749,8 +751,7 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
     let missing_sid = client.call_err("spill.save", json!({ "content": "missing sid" }));
     assert_eq!(missing_sid["code"], json!(-32602), "{missing_sid}");
 
-    let cur = client.call("state.get", json!({}));
-    let original = client.call("session.fork", json!({ "session_id": cur["session_id"] }));
+    let original = client.call("session.fork", json!({ "session_id": init["session_id"] }));
     let sid = original["session_id"].as_str().unwrap().to_owned();
     let text_saved = client.call("spill.save", json!({ "session_id": sid, "content": "hello spill" }));
     assert_eq!(text_saved["size"], json!(11));

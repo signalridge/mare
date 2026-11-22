@@ -342,6 +342,8 @@ Result:
 | `name` | `string` | yes |  |
 | `replace` | `boolean` |  |  |
 | `callbacks` | `"complete" \| "run"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -524,10 +526,10 @@ Result: `object`
 |---|---|---|---|
 | `event` | `string` | yes |  |
 | `prepend` | `boolean` |  |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"handle"[]` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -686,6 +688,24 @@ Result:
 | `kept` | `string[]` | yes |  |
 | `removed` | `string[]` | yes |  |
 | `warnings` | `string[]` | yes |  |
+
+#### `llm.register_provider`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `default_model` | `string` |  |  |
+| `models` | `object[]` |  |  |
+| `provider` | `string` | yes |  |
+| `replace` | `boolean` |  |  |
+| `callbacks` | `"stream"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
 
 #### `llm.set_effort`
 
@@ -875,20 +895,14 @@ Result:
 |---|---|---|---|
 | `type` | `string` | yes |  |
 | `callbacks` | `"render" \| "validate"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `registration_id` | `string` | yes |  |
-
-### models
-
-#### `models.list`
-
-No parameters.
-
-Result: `ModelsListResult`
 
 ### options
 
@@ -995,21 +1009,6 @@ Result:
 |---|---|---|---|
 | `log` | `string[]` | yes |  |
 | `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
-
-### providers
-
-#### `providers.register`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `name` | `string` | yes |  |
-| `default_model` | `string \| null` |  |  |
-| `models` | `ProviderModelSpec[]` | yes |  |
-| `replace` | `boolean` |  | (default `false`) |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-Result: `ProviderRegistration`
 
 ### query
 
@@ -1468,16 +1467,6 @@ Strict JSON preserves null and empty containers; deletion requires `null` and re
 
 Result: `StateCompareExchangeResult`
 
-#### `state.get`
-
-Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-
-Result: `object`
-
 #### `state.snapshot`
 
 Read isolated durable application state (distinct from agent `state.get`).
@@ -1802,6 +1791,8 @@ Result: `mare.ThemeSnapshot`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `definition` | `object` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -1815,6 +1806,8 @@ Result:
 |---|---|---|---|
 | `layer_id` | `string` | yes |  |
 | `styles` | `map&lt;string, object&gt;` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -1835,15 +1828,25 @@ Result: `mare.ThemeSnapshot`
 
 #### `tools.register`
 
-Atomically register a batch of host tools alongside built-ins (removed on disconnect).
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `concurrency_safe` | `boolean` |  |  |
+| `description` | `string` |  |  |
+| `idempotent` | `boolean` |  |  |
+| `name` | `string` | yes |  |
+| `parameters` | `object` |  |  |
+| `readonly` | `boolean` |  |  |
+| `side_effect` | `"none" \| "read" \| "write" \| "external"` |  |  |
+| `snippet` | `string` |  |  |
+| `callbacks` | `"execute"[]` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
+
+Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `tools` | `ToolSpec[]` | yes |  |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-Result: `ToolsRegisterResult`
+| `registration_id` | `string` | yes |  |
 
 ### ui
 
@@ -1950,6 +1953,22 @@ Result:
 
 Result: `mare.MarkdownSnapshot`
 
+#### `ui.get_select_preview`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `index` | `integer` | yes |  |
+| `select_id` | `string` | yes |  |
+| `tab` | `integer` |  |  |
+| `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `preview` | `string \| mare.Node` |  |  |
+
 #### `ui.invalidate`
 
 | Field | Type | Required | Description |
@@ -1977,6 +1996,8 @@ Result:
 |---|---|---|---|
 | `kind` | `string` | yes |  |
 | `callbacks` | `"render"[]` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -1990,6 +2011,8 @@ Result:
 |---|---|---|---|
 | `message_types` | `"user" \| "assistant" \| "assistant-thinking" \| "custom" \| "summary" \| "changelog"[]` |  |  |
 | `callbacks` | `"transform"[]` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -2010,17 +2033,6 @@ Result:
 | `expected_epoch` | `string` |  |  |
 
 Result: `mare.MarkdownSnapshot`
-
-#### `ui.select.highlight`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `select_id` | `string` | yes |  |
-| `index` | `integer ≥ 0` | yes | 0-based item index |
-| `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
-
-Result: `UiSelectHighlightResult`
 
 #### `ui.send_editor`
 
@@ -2166,6 +2178,8 @@ Result:
 | `provider_id` | `string` | yes |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"fetch"[]` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -2180,6 +2194,8 @@ Result:
 | `provider_id` | `string` | yes |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"search"[]` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -2579,7 +2595,7 @@ Result: `UiConfirmResult`
 | `title` | `string` |  | (default `""`) |
 | `prefill` | `string` |  | (default `""`) |
 
-Result: `UiEditorResult`
+Result: `UiTextPromptResult`
 
 ### `ui.input`
 
@@ -2591,7 +2607,7 @@ Result: `UiEditorResult`
 | `default` | `string \| null` |  |  |
 | `secret` | `boolean` |  | (default `false`) |
 
-Result: `UiInputResult`
+Result: `UiTextPromptResult`
 
 ### `ui.questions`
 

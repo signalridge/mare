@@ -190,8 +190,10 @@ fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
 fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
     let mut s = session_ui(json!([{ "text": "ok" }]), "", true);
     let _wd = watchdog(s.pid(), 45);
-    let state = s.primary.call_raw("state.get", json!({}), |_| json!(null));
-    let session_id = state["result"]["session"]["id"].as_str().map(str::to_string);
+    let session_id = s.primary.call_raw("session.list", json!({ "loaded": true }), |_| json!(null))["result"]["data"]
+        [0]["session_id"]
+        .as_str()
+        .map(str::to_string);
     // what a tool's child process does: MARE_PEER_SOCKET (+ MARE_SESSION_ID) from its environment
     let mut send_cmd = mare_cmd();
     send_cmd
@@ -233,8 +235,7 @@ fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
 fn published_fields_reach_the_registry_and_stay_current() {
     let mut s = session(json!([]), "");
     let _wd = watchdog(s.pid(), 50);
-    let state = s.primary.call_raw("state.get", json!({}), |_| json!(null));
-    let first = state["result"]["session_id"].as_str().expect("a session id").to_string();
+    let first = s.sid();
     registry_until(&s, "the session id", |e| e["plugins"]["session"]["id"] == first.as_str());
 
     s.primary.call_raw("commands.run", json!({ "line": "/name alpha" }), |_| json!(null));
@@ -480,8 +481,7 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
     }
 
     // Start compaction asynchronously and wait for compact/started.
-    let state = s.primary.call_raw("state.get", json!({}), |_| json!(null));
-    let session_id = state["result"]["session_id"].as_str().unwrap().to_string();
+    let session_id = s.sid();
     let compact_id = s.primary.request("compact.run", json!({ "session_id": session_id }));
     let t0 = Instant::now();
     loop {

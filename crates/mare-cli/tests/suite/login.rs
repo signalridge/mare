@@ -578,7 +578,7 @@ async fn login_cli_derives_auto_method_from_provider_oauth_declaration() {
   inject = { "llm" },
   apply = function(ctx)
     ctx.llm:register_provider({
-      name = "acme",
+      provider = "acme",
       label = "Acme",
       oauth_key = "acme-oauth",
       oauth_label = "Acme OAuth",

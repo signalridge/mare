@@ -13,54 +13,135 @@ return function(D)
 		return validate.provider_from_config(id, pc, opts)
 	end
 
-	function llm.register_provider(_, caller, p)
-		local caller_plugin = validate.plugin_caller(caller, ctx, lib.caller_name(caller))
+	local function sanitize_wire_request(self_llm, caller, req)
+		local out = {
+			messages = {},
+		}
+		if type(req.model) == "table" then
+			local desc = self_llm:capabilities(caller, req.model)
+			if type(desc) == "table" then
+				out.model = desc
+			end
+		end
+		for _, k in ipairs({
+			"system",
+			"messages",
+			"tools",
+			"tool_choice",
+			"max_tokens",
+			"effort",
+			"output_schema",
+			"params",
+			"cache",
+			"cache_retention",
+			"session_id",
+			"request_id",
+			"no_fallback",
+			"purpose",
+			"subagent",
+			"attempt",
+			"header_timeout_ms",
+			"idle_timeout_ms",
+			"sse_max_event_bytes",
+			"sse_max_line_bytes",
+			"fresh_connection",
+			"web_search",
+			"web_search_config",
+		}) do
+			local v = req[k]
+			if v ~= nil and type(v) ~= "function" and type(v) ~= "userdata" and type(v) ~= "thread" then
+				out[k] = v
+			end
+		end
+		return out
+	end
+
+	function llm.register_provider(self, caller, p)
+		local is_rpc = lib.rpc_caller_id(caller) ~= nil
+		local caller_plugin = not is_rpc and validate.plugin_caller(caller, ctx, lib.caller_name(caller)) or nil
 		local ok, err_key, reason, unknown = validate.provider(p, providers)
 		if not ok then
+			if is_rpc then
+				lib.fail("invalid_arguments", reason)
+			end
 			validate.report_problem(caller_plugin, err_key, reason)
 			mare.log("warn", reason)
 			return nil, reason
 		end
+		local pname = p.provider
 		if caller_plugin then
-			validate.clear_problem(caller_plugin, "provider:" .. p.name)
+			validate.clear_problem(caller_plugin, "provider:" .. pname)
 			for _, field in ipairs(unknown or {}) do
 				validate.report_problem(
 					caller_plugin,
-					"provider-field:" .. p.name .. ":" .. field,
-					("provider %q: unknown field `%s`"):format(p.name, field)
+					"provider-field:" .. pname .. ":" .. field,
+					("provider %q: unknown field `%s`"):format(pname, field)
 				)
 			end
-			if not validate.is_declared_provider(caller_plugin, p.name) then
+			if not validate.is_declared_provider(caller_plugin, pname) then
 				validate.report_problem(
 					caller_plugin,
-					"undeclared-provider:" .. p.name,
+					"undeclared-provider:" .. pname,
 					("provider %q registered by plugin `%s` is not declared in `providers = { ... }`"):format(
-						p.name,
+						pname,
 						caller_plugin
 					)
 				)
 			else
-				validate.clear_problem(caller_plugin, "undeclared-provider:" .. p.name)
+				validate.clear_problem(caller_plugin, "undeclared-provider:" .. pname)
 			end
 		end
-		if providers[p.name] ~= nil then
+		local entry = table.copy(p)
+		entry.name = pname
+		if type(p.models) == "table" then
+			local normalized_models = {}
+			for i, src_m in ipairs(p.models) do
+				local nm = table.copy(src_m)
+				nm.id = nm.model_id
+				normalized_models[i] = nm
+			end
+			entry.models = normalized_models
+		end
+		if is_rpc then
+			entry.is_configured = function()
+				return true
+			end
+			if type(entry.stream) == "function" then
+				---@type fun(req: table, sink: fun(ev: mare.StreamEvent), cancel?: mare.Token): table
+				local remote_stream = entry.stream
+				entry.stream = function(req, sink)
+					local wire_req = sanitize_wire_request(self, caller, req)
+					local msg = remote_stream(wire_req, sink, req.cancel)
+					if type(msg) ~= "table" then
+						error("remote provider stream did not return an assistant message", 0)
+					end
+					msg = table.copy(msg)
+					msg.role = msg.role or "assistant"
+					msg.content = type(msg.content) == "table" and msg.content or {}
+					msg.provider = msg.provider or pname
+					msg.model = msg.model or (req.model and req.model.id) or nil
+					return msg
+				end
+			end
+		end
+		if providers[pname] ~= nil then
 			for ref, m in pairs(models) do
-				if m.provider == p.name then
+				if m.provider == pname then
 					models[ref] = nil
 				end
 			end
 		end
-		providers[p.name] = p
-		for _, m in ipairs(p.models or {}) do
-			m.provider = p.name
-			m.ref = p.name .. "/" .. m.id
+		providers[pname] = entry
+		for _, m in ipairs(entry.models or {}) do
+			m.provider = pname
+			m.ref = pname .. "/" .. m.id
 			D.catalog.register_static(m.ref, m)
 			models[m.ref] = apply_overrides(m)
 		end
 		-- user-defined models for this provider: [models."provider/id"]
 		for ref, o in pairs(overrides) do
 			local prov, id = string.match(ref, "^([^/]+)/(.+)$")
-			if prov == p.name and not models[ref] then
+			if prov == pname and not models[ref] then
 				local m = {
 					id = id,
 					name = o.name or id,
@@ -73,18 +154,18 @@ return function(D)
 				models[ref] = apply_overrides(m)
 			end
 		end
-		if p.catalog or p.list_models then
-			local c = read_catalog(p.name, D.catalog.catalog_scope(p))
-			add_listed(p, c and c.models)
+		if entry.catalog or entry.list_models then
+			local c = read_catalog(pname, D.catalog.catalog_scope(entry))
+			add_listed(entry, c and c.models)
 		end
 		local function remove()
-			if providers[p.name] ~= p then
+			if providers[pname] ~= entry then
 				return false
 			end
-			providers[p.name] = nil
-			D.catalog.clear_provider(p.name)
+			providers[pname] = nil
+			D.catalog.clear_provider(pname)
 			for ref, m in pairs(models) do
-				if m.provider == p.name then
+				if m.provider == pname then
 					models[ref] = nil
 				end
 			end
@@ -94,7 +175,7 @@ return function(D)
 		if caller and caller.effect then
 			caller:effect(function()
 				return remove
-			end, "llm provider " .. p.name)
+			end, "llm provider " .. pname)
 		end
 		ctx.bus:emit("llm/providers-changed")
 		return remove

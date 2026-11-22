@@ -9,10 +9,6 @@ return {
 				doc = "Start a side conversation from a committed snapshot of the current session.",
 				expose = "lua",
 			},
-			send = {
-				doc = "Send a question (or queue one in FIFO order) in the open side conversation.",
-				expose = "lua",
-			},
 			info = {
 				doc = "Return the open side conversation snapshot, or nil when closed.",
 				expose = "lua",

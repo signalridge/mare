@@ -275,8 +275,9 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
     let w = weak.clone();
     t.set(
         "check_dispatch",
-        lua.create_function(move |_, (mode, event, bus_owner): (String, String, Option<u64>)| {
-            kernel(&w)?.validate_event_dispatch(&mode, &event, bus_owner)
+        lua.create_function(move |_, (mode, event, bus_owner, known): (String, String, Option<u64>, Option<bool>)| {
+            let caller = (known == Some(true)).then_some(bus_owner);
+            kernel(&w)?.validate_event_dispatch_caller(&mode, &event, caller)
         })?,
     )?;
     let w = weak.clone();

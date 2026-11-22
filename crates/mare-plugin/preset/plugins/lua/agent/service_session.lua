@@ -320,13 +320,32 @@ return function(S)
 	function agent.persist_error(_, _)
 		return A.persist_error or (A.persist_inflight > 0 and "session persistence in progress" or nil)
 	end
+	local in_extras = false
+	local function current_activity()
+		if in_extras then
+			return { extra = {}, extra_errors = {} }
+		end
+		in_extras = true
+		local ok, extra, extra_errors = pcall(D.activity.extras)
+		in_extras = false
+		if not ok then
+			error(extra, 0)
+		end
+		return {
+			extra = mare.projection.project(extra),
+			extra_errors = mare.projection.project(extra_errors),
+		}
+	end
+
 	function agent.get(_, _)
 		local handled, routed = S.route_frontend("get")
 		if handled then
+			if type(routed) == "table" then
+				routed.activity = current_activity()
+			end
 			return routed
 		end
 		local m = ctx.llm:current()
-		local extra, extra_errors = D.activity.extras()
 		return {
 			busy = A.busy,
 			turn_id = A.busy and A.turn_id or nil,
@@ -337,10 +356,7 @@ return function(S)
 			effort = ctx.llm:effort(),
 			turn_cancelled = A.token ~= nil and A.token:is_cancelled() or false,
 			interrupted = agent.interrupted(nil, nil),
-			activity = {
-				extra = mare.projection.project(extra),
-				extra_errors = mare.projection.project(extra_errors),
-			},
+			activity = current_activity(),
 		}
 	end
 end

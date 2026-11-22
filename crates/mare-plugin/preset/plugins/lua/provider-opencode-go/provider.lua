@@ -164,7 +164,7 @@ return function(D)
 	end
 
 	llm:register_provider({
-		name = NAME,
+		provider = NAME,
 		label = LABEL,
 		models_dev = "opencode",
 		login = function(lio)
@@ -237,7 +237,7 @@ return function(D)
 			-- models.dev (2026-11): billed against the Go subscription (billing_source "go"). No
 			-- `route`: every built-in model stays on the default (responses) route
 			{
-				id = "glm-5.3-flash",
+				model_id = "glm-5.3-flash",
 				name = "GLM 5.3 Flash",
 				context_window = 1000000,
 				max_output = 131072,
@@ -249,7 +249,7 @@ return function(D)
 				cost = { input = 0.15, output = 0.50, cache_read = 0.03, cache_write = 0 },
 			},
 			{
-				id = "deepseek-v4.1-flash",
+				model_id = "deepseek-v4.1-flash",
 				name = "DeepSeek V4.1 Flash",
 				context_window = 1000000,
 				max_output = 384000,
@@ -264,7 +264,7 @@ return function(D)
 			},
 			-- still served by /models but no longer in the Go docs' model list
 			{
-				id = "crouton-alpha-free",
+				model_id = "crouton-alpha-free",
 				name = "Crouton Alpha (free)",
 				context_window = 1000000,
 				max_output = 32000,

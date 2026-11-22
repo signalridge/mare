@@ -2,6 +2,25 @@
 -- Provider plumbing (contract methods with expose = "spi"): built-in providers call these on
 -- each other. Not shipped with the public type package (types/): it is not API and may change.
 
+---@class mare.ToolsSpi : mare.ToolsService
+local ToolsSpi = {}
+---@param call table
+---@return boolean
+function ToolsSpi:concurrency_safe(call) end
+---@return string
+function ToolsSpi:cwd() end
+---@return integer
+function ToolsSpi:generation() end
+---@return boolean
+function ToolsSpi:has_dynamic_admission() end
+function ToolsSpi:invalidate() end
+---@param name string
+---@return boolean
+function ToolsSpi:is_disabled(name) end
+---@param path string
+---@param data? table
+function ToolsSpi:note_read(path, data) end
+
 ---@class mare.LlmSpi : mare.LlmService
 local LlmSpi = {}
 --- Snapshot the observable model/effort state around recoverable session-resume setters; called

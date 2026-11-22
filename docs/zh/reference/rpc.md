@@ -342,6 +342,8 @@
 | `name` | `string` | 是 |  |
 | `replace` | `boolean` |  |  |
 | `callbacks` | `"complete" \| "run"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -524,10 +526,10 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `event` | `string` | 是 |  |
 | `prepend` | `boolean` |  |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"handle"[]` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -686,6 +688,24 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `kept` | `string[]` | 是 |  |
 | `removed` | `string[]` | 是 |  |
 | `warnings` | `string[]` | 是 |  |
+
+#### `llm.register_provider`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `default_model` | `string` |  |  |
+| `models` | `object[]` |  |  |
+| `provider` | `string` | 是 |  |
+| `replace` | `boolean` |  |  |
+| `callbacks` | `"stream"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
 
 #### `llm.set_effort`
 
@@ -875,20 +895,14 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `type` | `string` | 是 |  |
 | `callbacks` | `"render" \| "validate"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `registration_id` | `string` | 是 |  |
-
-### models
-
-#### `models.list`
-
-无参数。
-
-结果: `ModelsListResult`
 
 ### options
 
@@ -995,21 +1009,6 @@ take it over via the `peer/inbound` event. Never an approval.
 |---|---|---|---|
 | `log` | `string[]` | 是 |  |
 | `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
-
-### providers
-
-#### `providers.register`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `name` | `string` | 是 |  |
-| `default_model` | `string \| null` |  |  |
-| `models` | `ProviderModelSpec[]` | 是 |  |
-| `replace` | `boolean` |  | (default `false`) |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-结果: `ProviderRegistration`
 
 ### query
 
@@ -1468,16 +1467,6 @@ Strict JSON preserves null and empty containers; deletion requires `null` and re
 
 结果: `StateCompareExchangeResult`
 
-#### `state.get`
-
-Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-
-结果: `object`
-
 #### `state.snapshot`
 
 Read isolated durable application state (distinct from agent `state.get`).
@@ -1802,6 +1791,8 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `definition` | `object` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -1815,6 +1806,8 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `layer_id` | `string` | 是 |  |
 | `styles` | `map&lt;string, object&gt;` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -1835,15 +1828,25 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 #### `tools.register`
 
-Atomically register a batch of host tools alongside built-ins (removed on disconnect).
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `concurrency_safe` | `boolean` |  |  |
+| `description` | `string` |  |  |
+| `idempotent` | `boolean` |  |  |
+| `name` | `string` | 是 |  |
+| `parameters` | `object` |  |  |
+| `readonly` | `boolean` |  |  |
+| `side_effect` | `"none" \| "read" \| "write" \| "external"` |  |  |
+| `snippet` | `string` |  |  |
+| `callbacks` | `"execute"[]` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
+
+结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `tools` | `ToolSpec[]` | 是 |  |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-结果: `ToolsRegisterResult`
+| `registration_id` | `string` | 是 |  |
 
 ### ui
 
@@ -1950,6 +1953,22 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 结果: `mare.MarkdownSnapshot`
 
+#### `ui.get_select_preview`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `index` | `integer` | 是 |  |
+| `select_id` | `string` | 是 |  |
+| `tab` | `integer` |  |  |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `preview` | `string \| mare.Node` |  |  |
+
 #### `ui.invalidate`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1977,6 +1996,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `kind` | `string` | 是 |  |
 | `callbacks` | `"render"[]` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -1990,6 +2011,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `message_types` | `"user" \| "assistant" \| "assistant-thinking" \| "custom" \| "summary" \| "changelog"[]` |  |  |
 | `callbacks` | `"transform"[]` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -2010,17 +2033,6 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `expected_epoch` | `string` |  |  |
 
 结果: `mare.MarkdownSnapshot`
-
-#### `ui.select.highlight`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `select_id` | `string` | 是 |  |
-| `index` | `integer ≥ 0` | 是 | 0-based item index |
-| `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
-
-结果: `UiSelectHighlightResult`
 
 #### `ui.send_editor`
 
@@ -2166,6 +2178,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `provider_id` | `string` | 是 |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"fetch"[]` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -2180,6 +2194,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `provider_id` | `string` | 是 |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"search"[]` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -2579,7 +2595,7 @@ checked against its result schema.
 | `title` | `string` |  | (default `""`) |
 | `prefill` | `string` |  | (default `""`) |
 
-结果: `UiEditorResult`
+结果: `UiTextPromptResult`
 
 ### `ui.input`
 
@@ -2591,7 +2607,7 @@ checked against its result schema.
 | `default` | `string \| null` |  |  |
 | `secret` | `boolean` |  | (default `false`) |
 
-结果: `UiInputResult`
+结果: `UiTextPromptResult`
 
 ### `ui.questions`
 

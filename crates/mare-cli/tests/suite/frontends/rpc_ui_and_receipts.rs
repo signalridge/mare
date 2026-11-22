@@ -73,13 +73,18 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut c = RpcClient::spawn_cmd(&mut cmd);
-    c.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |_| json!(null));
+    let init =
+        c.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {"ui": true}}), |_| json!(null));
+    let sess_id = init["result"]["session_id"].as_str().unwrap().to_string();
 
     let cmd_id = c.request("commands.run", json!({"line": "/c9-select"}));
     let mut select_req_id = None;
     let mut select_params = Value::Null;
+    let mut active_select_id = String::new();
     let mut saw_update = false;
     let mut highlight_id = None;
+    let mut bad_idx_id = None;
+    let mut unknown_id = None;
     let mut highlight_preview = None;
     let mut select_notes = Vec::new();
     let cmd_res = loop {
@@ -88,7 +93,17 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
             select_req_id = m.get("id").cloned();
             select_params = m["params"].clone();
             let sid = select_params["select_id"].as_str().unwrap().to_string();
-            highlight_id = Some(c.request("ui.select.highlight", json!({"select_id": sid, "index": 0, "tab": 0})));
+            active_select_id = sid.clone();
+            highlight_id = Some(c.request(
+                "ui.get_select_preview",
+                json!({"session_id": sess_id, "select_id": sid, "index": 0, "tab": 0}),
+            ));
+            bad_idx_id =
+                Some(c.request("ui.get_select_preview", json!({"session_id": sess_id, "select_id": sid, "index": -1})));
+            unknown_id = Some(c.request(
+                "ui.get_select_preview",
+                json!({"session_id": sess_id, "select_id": "missing-select", "index": 0}),
+            ));
             continue;
         }
         if m.get("method").and_then(Value::as_str) == Some("ui.select.update") {
@@ -104,6 +119,17 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
             select_notes.push(m["params"].clone());
             continue;
         }
+        if Some(&m["id"]) == bad_idx_id.as_ref().map(|id| json!(id)).as_ref() {
+            assert_eq!(m["error"]["code"], -32602, "negative index must fail invalid_arguments: {m}");
+            continue;
+        }
+        if Some(&m["id"]) == unknown_id.as_ref().map(|id| json!(id)).as_ref() {
+            assert_eq!(
+                m["error"]["data"]["code"], "ui.unknown_select",
+                "unknown select_id must fail ui.unknown_select: {m}"
+            );
+            continue;
+        }
         if Some(&m["id"]) == highlight_id.as_ref().map(|id| json!(id)).as_ref() {
             highlight_preview = Some(m["result"]["preview"].clone());
             if saw_update && let Some(id) = select_req_id.take() {
@@ -116,6 +142,12 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
         }
     };
     assert!(cmd_res.get("error").is_none(), "{cmd_res}");
+    // Closed select must fail with ui.unknown_select afterwards, and legacy ui.select.highlight must fail -32601.
+    let closed_preview =
+        c.call_err("ui.get_select_preview", json!({"session_id": sess_id, "select_id": active_select_id, "index": 0}));
+    assert_eq!(closed_preview["data"]["code"], "ui.unknown_select", "{closed_preview}");
+    let legacy_preview = c.call_err("ui.select.highlight", json!({"select_id": "x", "index": 0}));
+    assert_eq!(legacy_preview["code"], -32601, "{legacy_preview}");
     assert!(
         !select_notes.iter().any(|p| p["level"] == "error"),
         "c9-select emitted error notification: {select_notes:?}"
@@ -534,7 +566,11 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
                     select_req_id = Some(req_id.clone());
                     if trigger_highlight {
                         let select_id = msg["params"]["select_id"].clone();
-                        c.request("ui.select.highlight", json!({"select_id": select_id, "index": 0, "tab": 0}));
+                        let sess = msg["params"]["session_id"].clone();
+                        c.request(
+                            "ui.get_select_preview",
+                            json!({"session_id": sess, "select_id": select_id, "index": 0, "tab": 0}),
+                        );
                     }
                 }
                 Some("ui.select.close") => {
@@ -925,7 +961,11 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
                     c.send(json!({"jsonrpc":"2.0","id":msg["id"],"result":{"index":1}}));
                 } else if msg["params"]["title"] == "IntCancel" {
                     let sid = msg["params"]["select_id"].clone();
-                    c.request("ui.select.highlight", json!({"select_id": sid, "index": 0, "tab": 0}));
+                    let sess = msg["params"]["session_id"].clone();
+                    c.request(
+                        "ui.get_select_preview",
+                        json!({"session_id": sess, "select_id": sid, "index": 0, "tab": 0}),
+                    );
                 }
             }
             Some("ui.confirm") if msg.get("id").is_some() => {

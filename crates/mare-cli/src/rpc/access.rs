@@ -29,19 +29,15 @@ pub(super) fn protocol_methods() -> impl Iterator<Item = &'static str> {
 
 /// Privileged host-configuration, trust, credential, and execution operations withheld when
 /// `webserver.remote_admin = false` on a non-loopback/trusted-host connection (SPEC §5.13).
-const REMOTE_ADMIN_PROTOCOL_METHODS: &[&str] = &[
-    methods::WORKSPACE_SET_TRUST,
-    methods::OPTIONS_SET,
-    methods::PROVIDERS_REGISTER,
-    methods::SERVICES_REGISTER,
-    methods::TOOLS_REGISTER,
-];
+const REMOTE_ADMIN_PROTOCOL_METHODS: &[&str] =
+    &[methods::WORKSPACE_SET_TRUST, methods::OPTIONS_SET, methods::SERVICES_REGISTER];
 
 /// Contract operations withheld when `webserver.remote_admin = false` (SPEC §5.13).
 pub(super) fn withheld_for_non_admin_contract(service: &str, method: &str) -> bool {
     matches!(
         (service, method),
-        ("llm", "login" | "logout")
+        ("llm", "login" | "logout" | "register_provider")
+            | ("tools", "register")
             | ("hooks", "subscribe")
             | ("commands", "run" | "register")
             | (
@@ -196,12 +192,7 @@ mod tests {
 
     #[test]
     fn primary_only_methods_cannot_be_granted_by_schema() {
-        for method in [
-            methods::SERVICES_REGISTER,
-            methods::PROVIDERS_REGISTER,
-            methods::OPTIONS_SET,
-            methods::STATE_COMPARE_EXCHANGE,
-        ] {
+        for method in [methods::SERVICES_REGISTER, methods::OPTIONS_SET, methods::STATE_COMPARE_EXCHANGE] {
             assert_eq!(
                 mare_protocol::method_access(method),
                 mare_protocol::MethodAccess::Primary,

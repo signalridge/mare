@@ -110,7 +110,7 @@ return {
 			warm_url = function()
 				return (cfg.base_url or "https://generativelanguage.googleapis.com")
 			end,
-			name = "google",
+			provider = "google",
 			label = "Google",
 			wire = "google-generate",
 			endpoint = endpoint,
@@ -179,7 +179,7 @@ return {
 			stream = stream,
 			models = {
 				{
-					id = "gemini-3-pro-preview",
+					model_id = "gemini-3-pro-preview",
 					name = "Gemini 3 Pro",
 					context_window = 1048576,
 					max_output = 65536,
@@ -189,7 +189,7 @@ return {
 					cost = { input = 2, output = 12, cache_read = 0.2 },
 				},
 				{
-					id = "gemini-2.5-pro",
+					model_id = "gemini-2.5-pro",
 					name = "Gemini 2.5 Pro",
 					context_window = 1048576,
 					max_output = 65536,
@@ -198,7 +198,7 @@ return {
 					cost = { input = 1.25, output = 10, cache_read = 0.125 },
 				},
 				{
-					id = "gemini-2.5-flash",
+					model_id = "gemini-2.5-flash",
 					name = "Gemini 2.5 Flash",
 					context_window = 1048576,
 					max_output = 65536,

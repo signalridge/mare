@@ -30,14 +30,23 @@ async fn conversations_service_side_roundtrip_isolates_parent_history() {
             r#"
             local conversations = C.cordis:get("conversations")
             assert(conversations ~= nil, "conversations service must be available")
+            assert(conversations.send == nil, "legacy blocking conversations.send must be removed")
             local parent_count = #A:messages()
 
             local info, err = conversations:start()
             assert(info ~= nil, "conversations:start() failed: " .. tostring(err))
             assert(info.selected == true and info.busy == false)
 
-            local reply = conversations:send("side question")
-            assert(reply and reply.text == "side answer", mare.json.encode(reply))
+            local focused_state = A:get()
+            assert(focused_state.side_id == nil, "agent.get must not expose side_id")
+            assert(focused_state.parent_status == nil, "agent.get must not expose parent_status")
+            assert(focused_state.params == nil, "agent.get must not expose params")
+            assert(type(focused_state.activity) == "table" and type(focused_state.activity.extra) == "table" and type(focused_state.activity.extra_errors) == "table", mare.json.encode(focused_state))
+
+            local started = A:prompt("side question")
+            assert(started and started.status == "started" and type(started.turn_id) == "string", mare.json.encode(started))
+            local reply = A:wait(started.turn_id)
+            assert(reply and reply.status == "completed" and reply.text == "side answer", mare.json.encode(reply))
 
             local after = conversations:info()
             assert(after ~= nil and after.message_count > parent_count)
@@ -81,12 +90,13 @@ async fn conversations_cancel_reports_cancelled_in_result_and_event() {
             C.cordis:on("conversation/settled", function(event) settled = event end)
             local conv = C.cordis:get("conversations")
             assert(conv:start())
-            local result
-            local task = mare.task.spawn(function() result = conv:send("side question") end)
+            local started = A:prompt("side question")
+            assert(started and started.status == "started" and type(started.turn_id) == "string", mare.json.encode(started))
             assert(mare.task.timeout(5000, function() return entered_rx:recv() end), "side tool never started")
-            assert(conv:cancel())
-            assert(mare.task.timeout(5000, function() task:wait(); return true end), "cancelled turn did not settle")
-            assert(result and result.error == "cancelled", mare.json.encode(result))
+            local cancel_res = A:cancel({ turn_id = started.turn_id })
+            assert(type(cancel_res) == "table" and cancel_res.turn_id == started.turn_id and type(cancel_res.removed) == "table" and cancel_res.side_only == nil, mare.json.encode(cancel_res))
+            local result = A:wait(started.turn_id)
+            assert(result and result.status == "cancelled" and result.error == "cancelled", mare.json.encode(result))
             assert(settled and settled.error == "cancelled", mare.json.encode(settled))
             "#,
         )
@@ -353,7 +363,8 @@ async fn conversations_side_permissions_and_ephemeral_read_only_confinement() {
             local conv = C.cordis:get("conversations")
             local info, err = conv:start()
             assert(info ~= nil, tostring(err))
-            local reply = conv:send("use tools")
+            local started = A:prompt("use tools")
+            local reply = A:wait(started.turn_id)
             assert(reply and reply.text == "side finished with read only", mare.json.encode(reply))
             assert(
                 READ_LIFETIME == "ephemeral-read-only",
@@ -491,9 +502,9 @@ return {
     }
 
     // Confirm parent is still busy waiting on the approval, then approve it.
-    send(&mut input, json!({"jsonrpc":"2.0","id":13,"method":"state.get","params":{}}));
+    send(&mut input, json!({"jsonrpc":"2.0","id":13,"method":"agent.get","params":{"session_id":sid}}));
     loop {
-        let m = next("state.get", Duration::from_secs(10));
+        let m = next("agent.get", Duration::from_secs(10));
         assert_ne!(m["method"], "$/cancelRequest", "{m}");
         if m["id"] == 13 {
             assert_eq!(m["result"]["busy"], true, "parent turn must still be awaiting approval: {m}");
@@ -587,20 +598,17 @@ async fn conversations_submit_isolation_fifo_settled_projection_and_discard_on_l
                 assert(ev_bang.command_result and ev_bang.command_result.status == "rejected", "! shell must be rejected in side")
             end
 
-            -- Gap #4 & #7: queue two FIFO sends and verify independent turn_ids and projected settled events.
-            local res1, res2
-            local t1 = mare.task.spawn(function()
-                res1 = conv:send("q1 sk-side-secret-xyz", { turn_id = "turn-fifo-1" })
-            end)
-            local t2 = mare.task.spawn(function()
-                res2 = conv:send("q2 follow", { turn_id = "turn-fifo-2" })
-            end)
-            t1:wait()
-            t2:wait()
-            assert(res1 and res1.turn_id == "turn-fifo-1", mare.json.encode(res1))
-            assert(res2 and res2.turn_id == "turn-fifo-2", mare.json.encode(res2))
+            -- Gap #4 & #7: queue two FIFO side prompts and verify non-blocking agent.prompt + agent.wait and projected settled events.
+            local s1 = A:prompt("q1 sk-side-secret-xyz")
+            assert(s1 and s1.status == "started" and type(s1.turn_id) == "string", mare.json.encode(s1))
+            local s2 = A:prompt("q2 follow")
+            assert(s2 and (s2.status == "queued" or s2.status == "started") and type(s2.turn_id) == "string", mare.json.encode(s2))
+            local res1 = A:wait(s1.turn_id)
+            local res2 = A:wait(s2.turn_id)
+            assert(res1 and res1.turn_id == s1.turn_id and res1.status == "completed", mare.json.encode(res1))
+            assert(res2 and res2.turn_id == s2.turn_id and res2.status == "completed", mare.json.encode(res2))
             assert(#SETTLED == 2, "expected 2 conversation/settled events, got " .. tostring(#SETTLED))
-            assert(SETTLED[1].turn_id == "turn-fifo-1" and SETTLED[2].turn_id == "turn-fifo-2")
+            assert(SETTLED[1].turn_id == s1.turn_id and SETTLED[2].turn_id == s2.turn_id)
             local enc = mare.json.encode(SETTLED)
             assert(not enc:find("sk-side-secret-xyz", 1, true), "secret leaked in conversation/settled: " .. enc)
             assert(SETTLED[1].prompt and SETTLED[1].prompt:find("[[mare-value:", 1, true), enc)
@@ -702,10 +710,10 @@ async fn conversations_btw_unifies_with_side_and_hydrates_persisted_parent_image
             CAPTURED_ATTACHMENT = nil
             local STREAM_DONE_TX, STREAM_DONE_RX = mare.task.channel()
             L:register_provider({
-                name = "imgprobe",
+                provider = "imgprobe",
                 is_configured = function() return true end,
                 models = {
-                    { id = "m", context_window = 128000, max_output = 4096 },
+                    { model_id = "m", context_window = 128000, max_output = 4096 },
                 },
                 stream = function(req, emit)
                     for _, m in ipairs(req.messages or {}) do

@@ -76,6 +76,7 @@ return {
 				access = "primary",
 				scope = "host",
 				registration = true,
+				host_local = true,
 				params = object({
 					path = string,
 					method = http_method,
@@ -109,6 +110,7 @@ return {
 				access = "primary",
 				scope = "host",
 				registration = true,
+				host_local = true,
 				params = object({
 					dir = string,
 					prefix = string,

@@ -152,7 +152,7 @@ return {
 			warm_url = function()
 				return (cfg.base_url or "https://api.anthropic.com")
 			end,
-			name = "anthropic",
+			provider = "anthropic",
 			label = "Anthropic",
 			wire = "anthropic-messages",
 			endpoint = endpoint,
@@ -214,7 +214,7 @@ return {
 			stream = stream,
 			models = {
 				{
-					id = "claude-opus-5-5",
+					model_id = "claude-opus-5-5",
 					name = "Claude Opus 5.5",
 					context_window = 200000,
 					max_output = 64000,
@@ -224,7 +224,7 @@ return {
 					cost = { input = 5, output = 25, cache_read = 0.5, cache_write = 6.25 },
 				},
 				{
-					id = "claude-sonnet-5-5",
+					model_id = "claude-sonnet-5-5",
 					name = "Claude Sonnet 5.5",
 					context_window = 200000,
 					max_output = 64000,
@@ -234,7 +234,7 @@ return {
 					cost = { input = 3, output = 15, cache_read = 0.3, cache_write = 3.75 },
 				},
 				{
-					id = "claude-haiku-5-5",
+					model_id = "claude-haiku-5-5",
 					name = "Claude Haiku 5.5",
 					context_window = 200000,
 					max_output = 64000,
@@ -244,7 +244,7 @@ return {
 					cost = { input = 1, output = 5, cache_read = 0.1, cache_write = 1.25 },
 				},
 				{
-					id = "claude-fable-5-1",
+					model_id = "claude-fable-5-1",
 					name = "Claude Fable 5.1",
 					context_window = 200000,
 					max_output = 64000,
@@ -254,7 +254,7 @@ return {
 					cost = { input = 3, output = 15, cache_read = 0.3, cache_write = 3.75 },
 				},
 				{
-					id = "claude-sonnet-4-5",
+					model_id = "claude-sonnet-4-5",
 					name = "Claude Sonnet 4.5",
 					context_window = 200000,
 					max_output = 64000,

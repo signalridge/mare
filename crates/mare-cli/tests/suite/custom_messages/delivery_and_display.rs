@@ -396,7 +396,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
         let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
         let reg = rpc.call_raw(
             "tools.register",
-            json!({ "tools": [{ "name": "host_gate", "description": "gate", "parameters": { "type": "object", "properties": {} }, "readonly": true }] }),
+            json!({ "name": "host_gate", "description": "gate", "parameters": { "type": "object", "properties": {} }, "readonly": true, "callbacks": ["execute"] }),
             |_| json!(null),
         );
         assert!(reg["error"].is_null(), "{reg}");

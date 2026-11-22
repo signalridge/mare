@@ -565,7 +565,7 @@ fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers()
     // 4. `turn_id` propagation during an active turn.
     *mode.lock().unwrap() = "ok";
     seen_calls.lock().unwrap().clear();
-    let sid = client.call("state.get", json!({}))["session_id"].as_str().unwrap().to_string();
+    let sid = client.call("status.get", json!({}))["session"]["session_id"].as_str().unwrap().to_string();
     let prompt_res = client.call("agent.prompt", json!({ "session_id": sid, "input": "go" }));
     let turn_id = prompt_res["turn_id"].clone();
     assert!(turn_id.is_string(), "{prompt_res}");

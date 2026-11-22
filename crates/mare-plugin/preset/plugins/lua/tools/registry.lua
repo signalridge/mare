@@ -169,9 +169,33 @@ return function(D)
 	local owned = require("mare_lib").owned
 
 	function tools.register(_, caller, name, def, parent)
+		local is_rpc = require("mare_lib").rpc_caller_id(caller) ~= nil
 		-- Compile before changing the stack or generation; isolate the caller's table.
 		def = table.copy(def)
 		def.name = name
+		if is_rpc then
+			local fail = require("mare_lib").fail
+			if type(def.description) ~= "string" or def.description == "" then
+				fail("invalid_arguments", "tool description must be a non-empty string")
+			end
+			if type(def.parameters) ~= "table" then
+				fail("invalid_arguments", "tool parameters must be a schema object")
+			end
+			if type(def.execute) ~= "function" then
+				fail("invalid_arguments", "tool execute callback is required")
+			end
+			def.unconfined = true
+			---@type fun(args: table, ctx?: table, update?: function, cancel?: any): any
+			local raw_execute = def.execute
+			def.execute = function(args, tctx)
+				local cb_ctx = {
+					call_id = tctx and tctx.call_id or nil,
+					idempotency_key = tctx and tctx.idempotency_key or nil,
+					cwd = tctx and tctx.cwd or nil,
+				}
+				return raw_execute(args, cb_ctx, tctx and tctx.update or nil, tctx and tctx.cancel or nil)
+			end
+		end
 		if def.admit ~= nil then
 			assert(type(def.admit) == "function", "tool admit must be a function")
 		end
@@ -185,9 +209,15 @@ return function(D)
 		end
 		def._removed, def._schema, def._parent, def._remove = nil, nil, parent, nil
 		if type(def.parameters) ~= "function" then
-			local schema = compile_schema(name, def.parameters, def.param_order)
-			def._schema = schema
-			def.parameters = schema:value()
+			local ok, schema_or_err = pcall(compile_schema, name, def.parameters, def.param_order)
+			if not ok then
+				if is_rpc then
+					require("mare_lib").fail("invalid_arguments", tostring(schema_or_err))
+				end
+				error(schema_or_err, 0)
+			end
+			def._schema = schema_or_err
+			def.parameters = schema_or_err:value()
 		end
 		if def.output_schema ~= nil then
 			def._output_validator = mare.schema.compile_value(def.output_schema)

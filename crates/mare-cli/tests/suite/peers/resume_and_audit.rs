@@ -331,10 +331,7 @@ fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
             }
         };
 
-        let initial_sid = s.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
-            .as_str()
-            .expect("initial session_id")
-            .to_string();
+        let initial_sid = s.sid();
         // Switch away and close the initial session while ui.select is pending; then approve the stale prompt.
         let switched = s.primary.call_raw("session.create", json!({}), |_| json!(null));
         assert!(switched.get("error").is_none(), "queue_only={queue_only}: session.create failed: {switched}");
@@ -677,8 +674,7 @@ return {
     let mut s = session_env_args(script, "", true, &[], &[("rpc_poison_trigger.lua", poison_plugin)], false, false);
     let _wd = watchdog(s.pid(), 45);
 
-    let pre = s.primary.call_raw("state.get", json!({}), |_| json!(null));
-    let sid = pre["result"]["session_id"].as_str().unwrap().to_string();
+    let sid = s.sid();
 
     let ok_start =
         s.primary.call_raw("agent.prompt", json!({ "session_id": sid, "input": "hello healthy" }), |_| json!(null));
@@ -743,8 +739,7 @@ return {
 fn peer_compact_run_requires_grant_and_respects_lua_only_methods() {
     let mut denied_session = session(json!([]), "");
     let _wd = watchdog(denied_session.pid(), 45);
-    let state = denied_session.primary.call_raw("state.get", json!({}), |_| json!(null));
-    let sid = state["result"]["session_id"].as_str().unwrap().to_string();
+    let sid = denied_session.sid();
     let mut ungranted_peer = denied_session.peer();
     let denied = ungranted_peer.call_raw("compact.run", json!({ "session_id": sid }), |_| json!(null));
     assert_eq!(denied["error"]["data"]["code"], "denied", "ungranted peer compact.run must be refused: {denied}");
@@ -753,8 +748,7 @@ fn peer_compact_run_requires_grant_and_respects_lua_only_methods() {
 
     let mut allowed_session = session(json!([]), r#"allow = { "compact.run" }"#);
     let _wd2 = watchdog(allowed_session.pid(), 45);
-    let state = allowed_session.primary.call_raw("state.get", json!({}), |_| json!(null));
-    let sid2 = state["result"]["session_id"].as_str().unwrap().to_string();
+    let sid2 = allowed_session.sid();
     let mut peer = allowed_session.peer();
     let res = peer.call_raw("compact.run", json!({ "session_id": sid2 }), |_| json!(null));
     assert!(res.get("error").is_none(), "granted peer compact.run should succeed: {res}");

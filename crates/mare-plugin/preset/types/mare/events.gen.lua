@@ -48,7 +48,7 @@
 --- Allow an active UI or side-conversation mode to intercept agent frontend operations.
 --- `agent/frontend-route` (`mode = bail`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.agent__frontend_route
----@field op "prompt"|"continue"|"steer"|"follow_up"|"cancel"|"busy"|"state"|"get"
+---@field op "prompt"|"continue"|"steer"|"follow_up"|"cancel"|"wait"|"busy"|"state"|"get"
 ---@field opts? table<string, any>
 ---@field text? string
 

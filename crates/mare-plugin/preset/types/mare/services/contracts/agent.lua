@@ -433,7 +433,7 @@ return {
 				data = object({
 					op = {
 						type = "string",
-						enum = { "prompt", "continue", "steer", "follow_up", "cancel", "busy", "state", "get" },
+						enum = { "prompt", "continue", "steer", "follow_up", "cancel", "wait", "busy", "state", "get" },
 					},
 					text = string,
 					opts = { type = "object", additionalProperties = true },

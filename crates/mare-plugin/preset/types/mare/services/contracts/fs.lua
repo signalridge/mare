@@ -125,6 +125,7 @@ return {
 				confined = true,
 				access = "primary",
 				registration = true,
+				host_local = true,
 				params = object({ path = string }, { "path" }),
 				order = { "path" },
 			},

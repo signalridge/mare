@@ -632,8 +632,8 @@ fn acp_fallback_projects_permission_requests_and_error_responses() {
                         mare.projection.register("{EVENT_SEC}"),
                     }}
                     ctx.llm:register_provider({{
-                        name = "projection-probe", no_key = true,
-                        models = {{ {{ id = "visible", name = "{MODEL_SEC}" }} }},
+                        provider = "projection-probe", no_key = true,
+                        models = {{ {{ model_id = "visible", name = "{MODEL_SEC}" }} }},
                         stream = function() error("not invoked") end,
                     }})
                     ctx:on("turn/started", function(ev)

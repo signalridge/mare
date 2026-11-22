@@ -240,7 +240,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
 
-            // Atomic tools.register: second tool has unsupported schema -> first tool must be rolled back and return -32602.
+            // Single-item tools.register rejects invalid parameter schema cleanly AND rejects legacy batch shape.
             rpc_send(
                 &mut cw,
                 json!({
@@ -248,10 +248,10 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                     "id": 2,
                     "method": "tools.register",
                     "params": {
-                        "tools": [
-                            {"name": "atomic_t1", "description": "t1", "parameters": {"type": "object"}},
-                            {"name": "atomic_t2", "description": "t2", "parameters": {"type": "object", "properties": {"x": {"format": "email"}}}}
-                        ]
+                        "name": "atomic_t2",
+                        "description": "t2",
+                        "parameters": {"type": "object", "properties": {"x": {"format": "email"}}},
+                        "callbacks": ["execute"]
                     }
                 }),
             )
@@ -268,9 +268,27 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                 get.call::<Value>((tools, name)).map(|v| !v.is_nil()).unwrap()
             };
             assert_eq!(msg["error"]["code"], codes::INVALID_PARAMS, "{msg}");
-            assert!(!has_tool("atomic_t1"), "atomic_t1 must be rolled back when atomic_t2 fails");
+            assert!(!has_tool("atomic_t2"), "atomic_t2 must not be registered on invalid schema");
 
-            // Valid batch registration returns revocable IDs, and registrations.release removes them idempotently.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 20,
+                    "method": "tools.register",
+                    "params": { "tools": [{"name": "batch_bad", "description": "b", "parameters": {"type": "object"}}] }
+                }),
+            )
+            .await;
+            let batch_err = loop {
+                let m = rpc_read(&mut cr).await;
+                if m["id"] == 20 {
+                    break m;
+                }
+            };
+            assert_eq!(batch_err["error"]["code"], codes::INVALID_PARAMS, "legacy batch must fail: {batch_err}");
+
+            // Valid single-item contract registration returns registration_id, and registrations.release removes it.
             rpc_send(
                 &mut cw,
                 json!({
@@ -278,10 +296,10 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                     "id": 3,
                     "method": "tools.register",
                     "params": {
-                        "tools": [
-                            {"name": "rev_t1", "description": "t1", "parameters": {"type": "object"}},
-                            {"name": "rev_t2", "description": "t2", "parameters": {"type": "object"}}
-                        ]
+                        "name": "rev_t1",
+                        "description": "t1",
+                        "parameters": {"type": "object"},
+                        "callbacks": ["execute"]
                     }
                 }),
             )
@@ -293,12 +311,35 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                 }
             };
             assert!(reg.get("error").is_none(), "{reg}");
-            let tool_ids = reg["result"]["ids"].as_array().unwrap().clone();
-            assert_eq!(tool_ids.len(), 2, "{reg}");
+            let reg_id_1 = reg["result"]["registration_id"].as_str().unwrap().to_owned();
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc": "2.0", "id": 4, "method": "registrations.release", "params": {"registration_id": tool_ids[0].clone()}}),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 31,
+                    "method": "tools.register",
+                    "params": {
+                        "name": "rev_t2",
+                        "description": "t2",
+                        "parameters": {"type": "object"},
+                        "callbacks": ["execute"]
+                    }
+                }),
+            )
+            .await;
+            let reg2 = loop {
+                let m = rpc_read(&mut cr).await;
+                if m["id"] == 31 {
+                    break m;
+                }
+            };
+            assert!(reg2.get("error").is_none(), "{reg2}");
+            let reg_id_2 = reg2["result"]["registration_id"].as_str().unwrap().to_owned();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc": "2.0", "id": 4, "method": "registrations.release", "params": {"registration_id": reg_id_1}}),
             )
             .await;
             let unreg = loop {
@@ -312,7 +353,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
             assert!(has_tool("rev_t2"), "rev_t2 must remain registered");
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc": "2.0", "id": 40, "method": "tools.unregister", "params": {"ids": [tool_ids[1].clone()]}}),
+                json!({"jsonrpc": "2.0", "id": 40, "method": "tools.unregister", "params": {"ids": [reg_id_2]}}),
             )
             .await;
             let removed_unreg = loop {

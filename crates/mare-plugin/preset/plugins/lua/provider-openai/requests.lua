@@ -812,7 +812,7 @@ return function(D)
 		warm_url = function()
 			return (cfg.base_url or "https://api.openai.com/v1")
 		end,
-		name = "openai",
+		provider = "openai",
 		label = "OpenAI",
 		login = login,
 		login_label = "ChatGPT subscription or API key",
@@ -928,7 +928,7 @@ return function(D)
 		models = {
 			-- context_window = measured input limit, not the spec-sheet number (SPEC §4)
 			{
-				id = "gpt-6.1-terra",
+				model_id = "gpt-6.1-terra",
 				name = "GPT-6.1 Terra",
 				context_window = 921000,
 				context_window_measured = true,
@@ -942,7 +942,7 @@ return function(D)
 				cost = { input = 1, output = 5, cache_read = 0.05, cache_write = 1.25 },
 			},
 			{
-				id = "gpt-6.1-sol",
+				model_id = "gpt-6.1-sol",
 				name = "GPT-6.1 Sol",
 				context_window = 500000,
 				context_window_measured = true,
@@ -956,7 +956,7 @@ return function(D)
 				cost = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5 },
 			},
 			{
-				id = "gpt-6-luna",
+				model_id = "gpt-6-luna",
 				name = "GPT-6 Luna",
 				context_window = 272000,
 				context_window_measured = true,
@@ -970,7 +970,7 @@ return function(D)
 				cost = { input = 0.1, output = 0.5, cache_read = 0.01, cache_write = 0.125 },
 			},
 			{
-				id = "gpt-5.6-terra",
+				model_id = "gpt-5.6-terra",
 				name = "GPT-5.6 Terra",
 				context_window = 400000,
 				context_window_measured = true,
@@ -984,7 +984,7 @@ return function(D)
 				cost = { input = 2, output = 12, cache_read = 0.2, cache_write = 2.5 },
 			},
 			{
-				id = "gpt-5.6-sol",
+				model_id = "gpt-5.6-sol",
 				name = "GPT-5.6 Sol",
 				context_window = 400000,
 				context_window_measured = true,
@@ -998,7 +998,7 @@ return function(D)
 				cost = { input = 4, output = 20, cache_read = 0.4, cache_write = 5 },
 			},
 			{
-				id = "gpt-5.6-luna",
+				model_id = "gpt-5.6-luna",
 				name = "GPT-5.6 Luna",
 				context_window = 400000,
 				context_window_measured = true,

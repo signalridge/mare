@@ -148,7 +148,6 @@
 | | |
 |---|---|
 | `ctx.conversations:start(opts)` |  |
-| `ctx.conversations:send(text, opts)` |  |
 | `ctx.conversations:info()` |  |
 | `ctx.conversations:close()` |  |
 | `ctx.conversations:cancel()` |  |
@@ -237,6 +236,7 @@
 | `ctx.llm:list_providers()` | Providers and their masked login state; never a secret value. |
 | `ctx.llm:login(provider, opts)` | Run a provider's login. Without key the flow is interactive and needs a connected UI; Lua callers may pass their own say/ask/choose functions. |
 | `ctx.llm:logout(provider)` | Remove every stored credential of a provider (revoked first where possible); kept lists the environment and config sources that cannot be removed here. |
+| `ctx.llm:register_provider(opts)` | Register an LLM provider (`provider`, `default_model?`, `models?`, `replace?`) and optional remote `stream` callback; released on disposer/release or disconnect. |
 | `ctx.llm:set_effort(effort, opts)` | Set the reasoning effort of the current model. target session\|global (default global) decides whether it is remembered; scope_name names an override scope; also_global updates the unscoped value as well. |
 | `ctx.llm:set_model(ref, opts)` | Select a model after admitting its context budget; target session keeps the default, global (the default) also saves it. A compaction error keeps the old selection. |
 | `ctx.llm:reset_session_model()` | Required lifecycle fallback for a session model that cannot be restored. |
@@ -556,7 +556,7 @@
 
 ## ctx.tools
 
-定义于 `types/mare/services/agent.lua`.
+定义于 `types/mare/services/agent.lua`, `types/mare/services/tools.gen.lua`.
 
 | | |
 |---|---|
@@ -587,6 +587,7 @@
 | `ctx.tools:register_search_source(definition)` | Prepare a search source before tool_search reads the deferred tool catalog; owned by the caller. |
 | `ctx.tools:executor(exposure)` |  |
 | `ctx.tools:touch()` | Bump the tool registry generation (e.g. after deferred tool loading changes). |
+| `ctx.tools:register(name, opts)` | Register a tool owned by the caller; released on disposer/release or disconnect. Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`. |
 
 ## ctx.ui
 
@@ -595,6 +596,7 @@
 | | |
 |---|---|
 | `ctx.ui:markdown_presenter(language, def)` | Topmost registration for a language wins. Removing it restores the previous provider. Disposing the registering caller removes it and cancels its work. Callback results are bounded immutable snapshots. nil/invalid/error/timeout leaves original code. Opening fences keep source unless preview=true; closed blocks are scheduled once per source/profile. This service grants no permission to execute helpers: use the public guarded tools pipeline. |
+| `ctx.ui:get_select_preview(select_id, index, tab)` | Evaluate the active `ui.select` preview callback for the highlighted item and tab. |
 | `ctx.ui:widget(id, def)` | `render(width, max_height)`: max_height = rows the widget area may currently use. |
 | `ctx.ui:status(id, def)` |  |
 | `ctx.ui:invalidate(id)` |  |

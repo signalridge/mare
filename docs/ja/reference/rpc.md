@@ -342,6 +342,8 @@
 | `name` | `string` | はい |  |
 | `replace` | `boolean` |  |  |
 | `callbacks` | `"complete" \| "run"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 結果:
 
@@ -524,10 +526,10 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `event` | `string` | はい |  |
 | `prepend` | `boolean` |  |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"handle"[]` | はい |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 結果:
 
@@ -686,6 +688,24 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `kept` | `string[]` | はい |  |
 | `removed` | `string[]` | はい |  |
 | `warnings` | `string[]` | はい |  |
+
+#### `llm.register_provider`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `default_model` | `string` |  |  |
+| `models` | `object[]` |  |  |
+| `provider` | `string` | はい |  |
+| `replace` | `boolean` |  |  |
+| `callbacks` | `"stream"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
 
 #### `llm.set_effort`
 
@@ -875,20 +895,14 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `type` | `string` | はい |  |
 | `callbacks` | `"render" \| "validate"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `registration_id` | `string` | はい |  |
-
-### models
-
-#### `models.list`
-
-パラメーターなし。
-
-結果: `ModelsListResult`
 
 ### options
 
@@ -995,21 +1009,6 @@ take it over via the `peer/inbound` event. Never an approval.
 |---|---|---|---|
 | `log` | `string[]` | はい |  |
 | `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
-
-### providers
-
-#### `providers.register`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `name` | `string` | はい |  |
-| `default_model` | `string \| null` |  |  |
-| `models` | `ProviderModelSpec[]` | はい |  |
-| `replace` | `boolean` |  | (default `false`) |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-結果: `ProviderRegistration`
 
 ### query
 
@@ -1468,16 +1467,6 @@ Strict JSON preserves null and empty containers; deletion requires `null` and re
 
 結果: `StateCompareExchangeResult`
 
-#### `state.get`
-
-Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-
-結果: `object`
-
 #### `state.snapshot`
 
 Read isolated durable application state (distinct from agent `state.get`).
@@ -1802,6 +1791,8 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `definition` | `object` | はい |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 結果:
 
@@ -1815,6 +1806,8 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `layer_id` | `string` | はい |  |
 | `styles` | `map&lt;string, object&gt;` | はい |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 結果:
 
@@ -1835,15 +1828,25 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 #### `tools.register`
 
-Atomically register a batch of host tools alongside built-ins (removed on disconnect).
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `concurrency_safe` | `boolean` |  |  |
+| `description` | `string` |  |  |
+| `idempotent` | `boolean` |  |  |
+| `name` | `string` | はい |  |
+| `parameters` | `object` |  |  |
+| `readonly` | `boolean` |  |  |
+| `side_effect` | `"none" \| "read" \| "write" \| "external"` |  |  |
+| `snippet` | `string` |  |  |
+| `callbacks` | `"execute"[]` | はい |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
+
+結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `tools` | `ToolSpec[]` | はい |  |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-結果: `ToolsRegisterResult`
+| `registration_id` | `string` | はい |  |
 
 ### ui
 
@@ -1950,6 +1953,22 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 結果: `mare.MarkdownSnapshot`
 
+#### `ui.get_select_preview`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `index` | `integer` | はい |  |
+| `select_id` | `string` | はい |  |
+| `tab` | `integer` |  |  |
+| `session_id` | `string` | はい |  |
+| `expected_epoch` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `preview` | `string \| mare.Node` |  |  |
+
 #### `ui.invalidate`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -1977,6 +1996,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `kind` | `string` | はい |  |
 | `callbacks` | `"render"[]` | はい |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 結果:
 
@@ -1990,6 +2011,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `message_types` | `"user" \| "assistant" \| "assistant-thinking" \| "custom" \| "summary" \| "changelog"[]` |  |  |
 | `callbacks` | `"transform"[]` | はい |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 結果:
 
@@ -2010,17 +2033,6 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `expected_epoch` | `string` |  |  |
 
 結果: `mare.MarkdownSnapshot`
-
-#### `ui.select.highlight`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `select_id` | `string` | はい |  |
-| `index` | `integer ≥ 0` | はい | 0-based item index |
-| `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
-
-結果: `UiSelectHighlightResult`
 
 #### `ui.send_editor`
 
@@ -2166,6 +2178,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `provider_id` | `string` | はい |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"fetch"[]` | はい |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 結果:
 
@@ -2180,6 +2194,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `provider_id` | `string` | はい |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"search"[]` | はい |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 結果:
 
@@ -2579,7 +2595,7 @@ checked against its result schema.
 | `title` | `string` |  | (default `""`) |
 | `prefill` | `string` |  | (default `""`) |
 
-結果: `UiEditorResult`
+結果: `UiTextPromptResult`
 
 ### `ui.input`
 
@@ -2591,7 +2607,7 @@ checked against its result schema.
 | `default` | `string \| null` |  |  |
 | `secret` | `boolean` |  | (default `false`) |
 
-結果: `UiInputResult`
+結果: `UiTextPromptResult`
 
 ### `ui.questions`
 

@@ -240,7 +240,7 @@ async fn rewrite_can_repair_schema_errors_but_invalid_final_arguments_are_refuse
             policy_eval(
                 r#"
             REWRITTEN, VOTED, RAN = 0, 0, 0
-            T:register("original_probe", { parameters = { type = "object", properties = {
+            T:register("original_probe", { description = "probe", parameters = { type = "object", properties = {
                 n = { type = "integer" },
             }, required = { "n" } }, execute = function(args) RAN = RAN + 1; return tostring(args.n) end })
             C.cordis:get("policy"):rewriter("tool/rewrite", function(call)

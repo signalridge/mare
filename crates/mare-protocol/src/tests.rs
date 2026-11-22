@@ -14,37 +14,6 @@ fn explicit_null_callback_result_is_present() {
 }
 
 #[test]
-fn host_tool_results_require_typed_content() {
-    for invalid in [
-        r#"{}"#,
-        "null",
-        r#"{"content":null}"#,
-        r#"{"content":42}"#,
-        r#"{"content":{}}"#,
-        r#"{"content":[{}]}"#,
-        r#"{"content":[{"type":"text"}]}"#,
-        r#"{"content":[{"type":"text","text":3}]}"#,
-        r#"{"content":true}"#,
-        r#"{"content":[null]}"#,
-        r#"{"content":[{"type":"unknown","text":"x"}]}"#,
-        r#"{"content":[{"type":"image","data":"AA=="}]}"#,
-        r#"{"content":[{"type":"image","data":3,"mime":"image/png"}]}"#,
-        r#"{"content":"ok","isError":"false"}"#,
-    ] {
-        assert!(serde_json::from_str::<ToolCallResult>(invalid).is_err(), "accepted {invalid}");
-    }
-    for valid in [
-        r#"{"content":""}"#,
-        r#"{"content":"ok"}"#,
-        r#"{"content":[]}"#,
-        r#"{"content":[{"type":"text","text":"ok"}]}"#,
-        r#"{"content":[{"type":"image","data":"AA==","mime":"image/png"}]}"#,
-    ] {
-        assert!(serde_json::from_str::<ToolCallResult>(valid).is_ok(), "rejected {valid}");
-    }
-}
-
-#[test]
 fn envelopes_roundtrip() {
     let line = r#"{"jsonrpc":"2.0","id":7,"method":"registrations.release","params":{"registration_id":"reg-1"}}"#;
     let m: Message = serde_json::from_str(line).unwrap();
@@ -336,12 +305,6 @@ fn ui_params_reject_or_ignore_legacy_session_id_alias() {
         serde_json::from_value::<UiAttachParams>(serde_json::json!({ "sessionId": "s2", "responder": true })).is_err()
     );
     assert!(serde_json::from_value::<UiDetachParams>(serde_json::json!({ "sessionId": "s2" })).is_err());
-    assert!(
-        serde_json::from_value::<UiSelectHighlightParams>(
-            serde_json::json!({ "sessionId": "s2", "selectId": "sel-1", "index": 0 })
-        )
-        .is_err()
-    );
     assert!(
         serde_json::from_value::<UiComponentUpdateParams>(
             serde_json::json!({ "sessionId": "s2", "component": "status" })

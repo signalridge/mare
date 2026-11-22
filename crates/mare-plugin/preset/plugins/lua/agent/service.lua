@@ -1032,6 +1032,16 @@ local function agent_wait(s, _, _, turn_id, opts)
 		turn_id = opts.turn_id
 	end
 	opts = opts or {}
+	local has_main = turn_id ~= nil and turn_id ~= "" and (s.turns[turn_id] ~= nil or s.turns_live[turn_id] ~= nil)
+	if not has_main then
+		local handled, routed = route_frontend(s, "wait", nil, {
+			turn_id = turn_id,
+			timeout_ms = opts.timeout_ms,
+		})
+		if handled then
+			return routed
+		end
+	end
 	local target_id = turn_id or (s.A.busy and s.A.turn_id) or s.last_turn_id
 	if not target_id or target_id == "" then
 		require("mare_lib").fail("invalid_arguments", "no active or completed turn to wait on")

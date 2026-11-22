@@ -212,7 +212,7 @@ impl Session {
         e["name"].as_str().unwrap().to_string()
     }
     fn sid(&mut self) -> String {
-        self.primary.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+        self.primary.call_raw("status.get", json!({}), |_| json!(null))["result"]["session"]["session_id"]
             .as_str()
             .unwrap()
             .to_string()

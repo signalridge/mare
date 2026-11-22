@@ -192,6 +192,7 @@ return {
 		errors = {
 			unknown_document = { doc = "no markdown document with that id for this caller" },
 			keymap_not_found = { doc = "no binding in that context matched the key sequence" },
+			unknown_select = { doc = "no active select prompt with that id for this caller in this session" },
 		},
 		methods = {
 			render_markdown = {
@@ -447,6 +448,22 @@ return {
 					action = string,
 					reason = string,
 				}, { "handled", "declined", "masked" }),
+			},
+			get_select_preview = {
+				doc = "Evaluate the active `ui.select` preview callback for the highlighted item and tab.",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				order = { "select_id", "index", "tab" },
+				params = object({
+					select_id = { type = "string", minLength = 1 },
+					index = { type = "integer", minimum = 0 },
+					tab = { type = "integer", minimum = 0 },
+				}, { "select_id", "index" }),
+				errors = { "unknown_select" },
+				result = object({
+					preview = { oneOf = { string, node_schema } },
+				}),
 			},
 			update_editor = {
 				doc = "Synchronize the external editor draft state and broadcast updated state to attached frontends.",

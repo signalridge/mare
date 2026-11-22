@@ -274,9 +274,9 @@ async fn pre_allocated_ids_are_not_leaves_until_committed() {
             local llm = C.cordis:get("llm")
             local interleaved_id
             llm:register_provider({
-                name = "prealloc-probe",
+                provider = "prealloc-probe",
                 is_configured = function() return true end,
-                models = { { id = "m1", name = "m1", context_window = 128000, max_output = 4096 } },
+                models = { { model_id = "m1", name = "m1", context_window = 128000, max_output = 4096 } },
                 stream = function(req, sink)
                     sink({ type = "text_delta", delta = "hello " })
                     sink({ type = "text_delta", delta = "world" })
@@ -401,9 +401,9 @@ async fn a_retry_resets_the_id_and_an_aborted_empty_message_leaves_no_hole() {
             local llm = C.cordis:get("llm")
             local call = 0
             llm:register_provider({
-                name = "retry-id-probe",
+                provider = "retry-id-probe",
                 is_configured = function() return true end,
-                models = { { id = "m1", name = "m1", context_window = 128000, max_output = 4096 } },
+                models = { { model_id = "m1", name = "m1", context_window = 128000, max_output = 4096 } },
                 stream = function(req, sink)
                     call = call + 1
                     if call == 1 then

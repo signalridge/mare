@@ -152,16 +152,10 @@ pub(super) async fn run_rpc_compact_async(
             return Err(format!("RPC initialize returned error: {init_reply}"));
         }
 
-        stdin
-            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"state.get\",\"params\":{}}\n")
-            .await
-            .map_err(|e| format!("failed writing state.get: {e}"))?;
-        stdin.flush().await.map_err(|e| format!("failed flushing state.get: {e}"))?;
-        let state_reply = read_rpc_reply_with_deadline(&mut reader, 10, deadline).await?;
-        let session_id = state_reply
+        let session_id = init_reply
             .pointer("/result/session_id")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| format!("RPC state.get missing session_id: {state_reply}"))?
+            .ok_or_else(|| format!("RPC initialize missing session_id: {init_reply}"))?
             .to_string();
 
         let compact_req = serde_json::json!({

@@ -125,8 +125,7 @@ fn rpc_compact_run_replaces_compact_and_returns_structured_status() {
     let missing_sid = c.call_raw("compact.run", json!({}), |_| json!(null));
     assert_eq!(missing_sid["error"]["data"]["code"], "invalid_arguments", "{missing_sid}");
 
-    let state = c.call_raw("state.get", json!({}), |_| json!(null));
-    let session_id = state["result"]["session_id"].as_str().unwrap().to_string();
+    let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
 
     let res = c.call_raw("compact.run", json!({ "session_id": session_id }), |_| json!(null));
     assert!(res.get("error").is_none(), "{res}");

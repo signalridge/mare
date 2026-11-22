@@ -221,14 +221,14 @@ async fn rpc_session_create_load_close_routes_across_sessions_without_stopping_s
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":9,"method":"state.get","params":{"session_id":s1}}),
+                json!({"jsonrpc":"2.0","id":9,"method":"agent.get","params":{"session_id":s1}}),
             )
             .await;
             assert!(read_reply(&mut cr, 9).await.get("error").is_none());
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":10,"method":"state.get","params":{"session_id":s2}}),
+                json!({"jsonrpc":"2.0","id":10,"method":"agent.get","params":{"session_id":s2}}),
             )
             .await;
             let dead = read_reply(&mut cr, 10).await;
@@ -245,7 +245,7 @@ async fn rpc_session_create_load_close_routes_across_sessions_without_stopping_s
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":12,"method":"state.get","params":{"session_id":s2}}),
+                json!({"jsonrpc":"2.0","id":12,"method":"agent.get","params":{"session_id":s2}}),
             )
             .await;
             assert!(read_reply(&mut cr, 12).await.get("error").is_none());
@@ -284,13 +284,17 @@ async fn rpc_scope_all_injects_into_future_sessions_and_isolates_session_scope()
                     "method": "tools.register",
                     "params": {
                         "scope": "all",
-                        "tools": [{ "name": "global_echo", "description": "global tool", "parameters": { "type": "object", "properties": {} } }]
+                        "name": "global_echo",
+                        "description": "global tool",
+                        "parameters": { "type": "object", "properties": {} },
+                        "callbacks": ["execute"]
                     }
                 }),
             )
             .await;
             let r2 = read_reply(&mut cr, 2).await;
             assert!(r2.get("error").is_none(), "{r2}");
+            let global_reg_id = r2["result"]["registration_id"].as_str().unwrap().to_owned();
 
             rpc_send(
                 &mut cw,
@@ -301,7 +305,10 @@ async fn rpc_scope_all_injects_into_future_sessions_and_isolates_session_scope()
                     "params": {
                         "scope": "session",
                         "session_id": s1,
-                        "tools": [{ "name": "only_s1", "description": "local tool", "parameters": { "type": "object", "properties": {} } }]
+                        "name": "only_s1",
+                        "description": "local tool",
+                        "parameters": { "type": "object", "properties": {} },
+                        "callbacks": ["execute"]
                     }
                 }),
             )
@@ -347,11 +354,11 @@ async fn rpc_scope_all_injects_into_future_sessions_and_isolates_session_scope()
                 if msg["method"] == "approval.request" {
                     rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"decision":"allow"}})).await;
                 } else if msg["method"] == "callback.call" && msg["params"]["callback"] == "execute" {
-                    assert_eq!(msg["params"]["arguments"]["name"], "global_echo", "{msg}");
-                    assert_eq!(msg["params"]["arguments"]["cwd"], expected_cwd, "{msg}");
+                    assert_eq!(msg["params"]["registration_id"], global_reg_id, "{msg}");
+                    assert_eq!(msg["params"]["arguments"]["ctx"]["cwd"], expected_cwd, "{msg}");
                     rpc_send(
                         &mut cw,
-                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"isError":false}}),
+                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"is_error":false}}),
                     )
                     .await;
                     got_tool_call = true;
@@ -371,11 +378,11 @@ async fn rpc_scope_all_injects_into_future_sessions_and_isolates_session_scope()
                 if msg["method"] == "approval.request" {
                     rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"decision":"allow"}})).await;
                 } else if msg["method"] == "callback.call" && msg["params"]["callback"] == "execute" {
-                    assert_eq!(msg["params"]["arguments"]["name"], "global_echo", "{msg}");
-                    assert_eq!(msg["params"]["arguments"]["cwd"], expected_cwd, "{msg}");
+                    assert_eq!(msg["params"]["registration_id"], global_reg_id, "{msg}");
+                    assert_eq!(msg["params"]["arguments"]["ctx"]["cwd"], expected_cwd, "{msg}");
                     rpc_send(
                         &mut cw,
-                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"isError":false}}),
+                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":"ok"}],"is_error":false}}),
                     )
                     .await;
                     got_tool_call = true;
@@ -608,7 +615,8 @@ async fn tdd_peer_omitted_scope_after_default_session_close_refuses_instead_of_a
                     "id": 3,
                     "method": "tools.register",
                     "params": {
-                        "tools": [{ "name": "p_leak", "description": "x", "parameters": { "type": "object", "properties": {} } }]
+                        "name": "p_leak", "description": "x", "parameters": { "type": "object", "properties": {} },
+                        "callbacks": ["execute"]
                     }
                 }),
             )
@@ -1639,6 +1647,142 @@ async fn capability_update_across_sessions_is_atomic_fail_closed() {
             assert!(read_reply(&mut cr, 8).await.get("error").is_none());
             assert_eq!(rt1.host.kernel.voter_count("tool/approval-host"), baseline1);
             assert_eq!(rt2.host.kernel.voter_count("tool/approval-host"), baseline2);
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_generic_contract_registration_scope_all_rollback_release_and_cancel() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _home_guard, _dir1, _guard, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+            let dir3 = tempfile::tempdir().unwrap();
+
+            // Close s1 first so we also test `scope = "all"` when 0 sessions are currently loaded.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.close","params":{"session_id":s1}})).await;
+            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+
+            // Both `hooks.subscribe` and `message.register_type` share the unified registration envelope schema.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":21,"method":"services.list","params":{}})).await;
+            let catalog = read_reply(&mut cr, 21).await;
+            for (svc, method_name) in [("hooks", "subscribe"), ("message", "register_type")] {
+                let props = &catalog["result"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s["name"] == svc)
+                    .unwrap()["methods"][method_name]["parameters"]["properties"];
+                assert_eq!(props["scope"]["enum"], json!(["all", "session"]), "{svc}.{method_name}: {props}");
+                assert_eq!(props["session_id"]["type"], json!("string"), "{svc}.{method_name}: {props}");
+            }
+
+            // Register global `hooks.subscribe` and `message.register_type` while 0 sessions exist.
+            rpc_send(&mut cw, json!({
+                "jsonrpc":"2.0","id":3,"method":"hooks.subscribe",
+                "params":{"scope":"all","event":"tool/before","callbacks":["handle"]}
+            })).await;
+            let hook_reg_rep = read_reply(&mut cr, 3).await;
+            assert!(hook_reg_rep.get("error").is_none(), "{hook_reg_rep}");
+            let hook_reg_id = hook_reg_rep["result"]["registration_id"].as_str().unwrap().to_string();
+
+            rpc_send(&mut cw, json!({
+                "jsonrpc":"2.0","id":4,"method":"message.register_type",
+                "params":{"scope":"all","type":"global_note"}
+            })).await;
+            let msg_reg_rep = read_reply(&mut cr, 4).await;
+            assert!(msg_reg_rep.get("error").is_none(), "{msg_reg_rep}");
+            let msg_reg_id = msg_reg_rep["result"]["registration_id"].as_str().unwrap().to_string();
+
+            // Create S1 and S2; both receive global_note + gate/check listener with the SAME registration_id.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}})).await;
+            let s1_new = read_reply(&mut cr, 5).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}})).await;
+            let s2 = read_reply(&mut cr, 6).await["result"]["session_id"].as_str().unwrap().to_string();
+
+            // Register a session-only message type on S1 AND a conflicting one on S2 to test rollback.
+            rpc_send(&mut cw, json!({
+                "jsonrpc":"2.0","id":7,"method":"message.register_type",
+                "params":{"scope":"session","session_id":s1_new,"type":"only_s1"}
+            })).await;
+            assert!(read_reply(&mut cr, 7).await.get("error").is_none());
+
+            rpc_send(&mut cw, json!({
+                "jsonrpc":"2.0","id":8,"method":"commands.register",
+                "params":{"scope":"session","session_id":s2,"name":"dup_cmd","description":"conflict","callbacks":["run"]}
+            })).await;
+            assert!(read_reply(&mut cr, 8).await.get("error").is_none());
+
+            // Scope="all" with duplicate on S2 must fail AND roll back S1 (`dup_cmd` absent on S1).
+            rpc_send(&mut cw, json!({
+                "jsonrpc":"2.0","id":9,"method":"commands.register",
+                "params":{"scope":"all","name":"dup_cmd","description":"conflict","callbacks":["run"]}
+            })).await;
+            let rollback_rep = read_reply(&mut cr, 9).await;
+            assert!(!rollback_rep["error"].is_null(), "expected duplicate rollback error: {rollback_rep}");
+
+            let msg_types = |v: &J| -> HashSet<String> {
+                v["data"].as_array().into_iter().flatten()
+                    .filter_map(|t| t.get("type").and_then(J::as_str).map(str::to_string))
+                    .collect()
+            };
+            let cmd_names = |v: &J| -> HashSet<String> {
+                v["data"].as_array().into_iter().flatten()
+                    .filter_map(|t| t.get("name").and_then(J::as_str).map(str::to_string))
+                    .collect()
+            };
+            let rt1 = rpc.manager.session(&s1_new).unwrap();
+            let rt2 = rpc.manager.session(&s2).unwrap();
+            let t1 = msg_types(&call_service(&rt1.host, "message", "list_types", vec![]).await.unwrap());
+            let t2 = msg_types(&call_service(&rt2.host, "message", "list_types", vec![]).await.unwrap());
+            let c1 = cmd_names(&call_service(&rt1.host, "commands", "list", vec![]).await.unwrap());
+            let c2 = cmd_names(&call_service(&rt2.host, "commands", "list", vec![]).await.unwrap());
+            assert!(t1.contains("global_note") && t1.contains("only_s1"), "{t1:?}");
+            assert!(t2.contains("global_note") && !t2.contains("only_s1"), "{t2:?}");
+            assert!(!c1.contains("dup_cmd") && c2.contains("dup_cmd"), "c1={c1:?} c2={c2:?}");
+            assert!(rt1.host.kernel.voter_count("tool/before") >= 1 && rt2.host.kernel.voter_count("tool/before") >= 1);
+
+            // Close S1; S2 keeps global registrations.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":10,"method":"session.close","params":{"session_id":s1_new}})).await;
+            assert!(read_reply(&mut cr, 10).await.get("error").is_none());
+            let t2_after_close = msg_types(&call_service(&rt2.host, "message", "list_types", vec![]).await.unwrap());
+            assert!(t2_after_close.contains("global_note"), "{t2_after_close:?}");
+
+            // Trigger tool/before vote on S2; callback.call must carry registration_id == hook_reg_id and session_id == s2.
+            let host2 = rt2.host.clone();
+            let vote_task = tokio::task::spawn_local(async move {
+                let lua = host2.lua();
+                let ctx = host2.kernel.host_ctx().unwrap();
+                lua.globals().set("_gate_ctx", ctx).unwrap();
+                lua.load("return _gate_ctx:get('policy'):decide('tool/before', { {} })").eval_async::<mlua::Table>().await
+            });
+            let cb_req = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "callback.call" && msg["params"]["registration_id"] == hook_reg_id {
+                    break msg;
+                }
+            };
+            assert_eq!(cb_req["params"]["session_id"], s2, "{cb_req}");
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":cb_req["id"],"result":{"value":{"decision":"deny","reason":"global voter blocked"}}})).await;
+            let vote_res = vote_task.await.unwrap().unwrap();
+            assert_eq!(vote_res.get::<String>("decision").unwrap(), "deny");
+
+            // Releasing `msg_reg_id` removes `global_note` from S2 and prevents S3 from getting it.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":11,"method":"registrations.release","params":{"registration_id":msg_reg_id}})).await;
+            assert!(read_reply(&mut cr, 11).await.get("error").is_none());
+            let t2_after_rel = msg_types(&call_service(&rt2.host, "message", "list_types", vec![]).await.unwrap());
+            assert!(!t2_after_rel.contains("global_note"), "{t2_after_rel:?}");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":12,"method":"session.create","params":{"cwd":dir3.path().to_string_lossy()}})).await;
+            let s3 = read_reply(&mut cr, 12).await["result"]["session_id"].as_str().unwrap().to_string();
+            let rt3 = rpc.manager.session(&s3).unwrap();
+            let t3 = msg_types(&call_service(&rt3.host, "message", "list_types", vec![]).await.unwrap());
+            assert!(!t3.contains("global_note"), "released global registration must not resurrect on S3: {t3:?}");
 
             drop(cw);
             drop(cr);

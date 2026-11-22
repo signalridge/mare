@@ -225,6 +225,15 @@ impl Kernel {
     /// the event is declared, the dispatch verb matches the declared mode, and Lua callers
     /// belong to the declaring owner service/plugin.
     pub(crate) fn validate_event_dispatch(&self, verb: &str, event: &str, bus_owner: Option<u64>) -> mlua::Result<()> {
+        self.validate_event_dispatch_caller(verb, event, bus_owner.map(Some))
+    }
+
+    pub(crate) fn validate_event_dispatch_caller(
+        &self,
+        verb: &str,
+        event: &str,
+        bus_owner: Option<Option<u64>>,
+    ) -> mlua::Result<()> {
         fn verb_matches(verb: &str, mode: mare_protocol::EventMode) -> bool {
             match verb {
                 "emit" | "emit_checked" => {
@@ -300,7 +309,11 @@ impl Kernel {
             )));
         }
 
-        if let Some(caller_id) = bus_owner.or_else(crate::plugins::prims::current_owner)
+        let caller_id = match bus_owner {
+            Some(resolved) => resolved,
+            None => crate::plugins::prims::current_owner(),
+        };
+        if let Some(caller_id) = caller_id
             && let Some(caller_ctx) = st.ctxs.get(&caller_id)
             && caller_ctx.origin != "root"
         {

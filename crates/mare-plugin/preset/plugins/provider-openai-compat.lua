@@ -639,9 +639,9 @@ function M.new_parser(sink, on_error, opts)
 					end
 					P.by_id[cur.id] = cur
 				end
-				sink({ type = "tool_call_start", id = cur.id, name = cur.name })
+				sink({ type = "tool_call_start", tool_call_id = cur.id, name = cur.name })
 				if cur.args ~= "" then
-					sink({ type = "tool_call_delta", id = cur.id, delta = cur.args })
+					sink({ type = "tool_call_delta", tool_call_id = cur.id, delta = cur.args })
 				end
 			end
 			if raw_fn.arguments ~= nil then
@@ -653,7 +653,7 @@ function M.new_parser(sink, on_error, opts)
 			if type(fn.arguments) == "string" and fn.arguments ~= "" then
 				stream.stream_append(cur, "args", fn.arguments)
 				if cur.name ~= "" then
-					sink({ type = "tool_call_delta", id = cur.id, delta = fn.arguments })
+					sink({ type = "tool_call_delta", tool_call_id = cur.id, delta = fn.arguments })
 				end
 			end
 		end
@@ -809,14 +809,14 @@ return {
 					default_model = "deepseek-chat",
 					models = {
 						{
-							id = "deepseek-chat",
+							model_id = "deepseek-chat",
 							name = "DeepSeek V3.2",
 							context_window = 128000,
 							max_output = 8192,
 							cost = { input = 0.28, output = 0.42, cache_read = 0.028 },
 						},
 						{
-							id = "deepseek-reasoner",
+							model_id = "deepseek-reasoner",
 							-- DeepSeek API docs: deepseek-reasoner is always-on thinking mode and does
 							-- not support disabling thinking (`efforts = { "high" }` omits `"off"`).
 							name = "DeepSeek V3.2 (thinking; always on)",
@@ -834,14 +834,14 @@ return {
 					default_model = "kimi-k2-0905-preview",
 					models = {
 						{
-							id = "kimi-k2-0905-preview",
+							model_id = "kimi-k2-0905-preview",
 							name = "Kimi K2",
 							context_window = 256000,
 							max_output = 32768,
 							cost = { input = 0.6, output = 2.5, cache_read = 0.15 },
 						},
 						{
-							id = "kimi-k2-thinking",
+							model_id = "kimi-k2-thinking",
 							name = "Kimi K2 Thinking",
 							context_window = 256000,
 							max_output = 32768,
@@ -858,7 +858,7 @@ return {
 					default_model = "anthropic/claude-sonnet-5-5",
 					models = {
 						{
-							id = "anthropic/claude-sonnet-5-5",
+							model_id = "anthropic/claude-sonnet-5-5",
 							name = "Claude Sonnet 5.5 (OpenRouter)",
 							context_window = 200000,
 							max_output = 64000,
@@ -867,7 +867,7 @@ return {
 							cost = { input = 3, output = 15 },
 						},
 						{
-							id = "google/gemini-2.5-pro",
+							model_id = "google/gemini-2.5-pro",
 							name = "Gemini 2.5 Pro (OpenRouter)",
 							context_window = 1048576,
 							max_output = 65536,
@@ -876,7 +876,7 @@ return {
 							cost = { input = 1.25, output = 10 },
 						},
 						{
-							id = "deepseek/deepseek-chat",
+							model_id = "deepseek/deepseek-chat",
 							name = "DeepSeek (OpenRouter)",
 							context_window = 128000,
 							max_output = 8192,

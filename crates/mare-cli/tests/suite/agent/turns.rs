@@ -841,9 +841,9 @@ async fn duplicate_provider_call_ids_are_rewritten_and_kept_as_provider_call_id(
             local llm = C.cordis:get("llm")
             local turn = 0
             llm:register_provider({
-                name = "dup-call-id-probe",
+                provider = "dup-call-id-probe",
                 is_configured = function() return true end,
-                models = { { id = "m1", name = "m1", context_window = 128000, max_output = 4096 } },
+                models = { { model_id = "m1", name = "m1", context_window = 128000, max_output = 4096 } },
                 stream = function(req, sink)
                     turn = turn + 1
                     if turn == 1 then

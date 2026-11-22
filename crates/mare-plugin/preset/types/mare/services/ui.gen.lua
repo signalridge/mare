@@ -38,6 +38,13 @@ function M:get_keymap(context) end
 ---@return mare.MarkdownSnapshot
 function M:get_markdown(document_id) end
 
+--- Evaluate the active `ui.select` preview callback for the highlighted item and tab.
+---@param select_id string
+---@param index integer
+---@param tab? integer
+---@return {preview?: string|mare.Node}
+function M:get_select_preview(select_id, index, tab) end
+
 --- Invalidate a rendered widget or status segment, or update viewport dimensions and trigger resize.
 ---@param component? string
 ---@param opts? {viewport?: {height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer}}

@@ -191,17 +191,17 @@ return {
   providers = { "valid-sib" },
   apply = function(ctx)
     ctx.llm:register_provider({})
-    ctx.llm:register_provider({ name = "bad-type", default_model = 123 })
-    ctx.llm:register_provider({ name = "bad-model", models = { { id = "" } } })
+    ctx.llm:register_provider({ provider = "bad-type", default_model = 123 })
+    ctx.llm:register_provider({ provider = "bad-model", models = { { model_id = "" } } })
     ctx.llm:register_provider({
-      name = "valid-sib",
+      provider = "valid-sib",
       is_configured = function() return true end,
-      models = { { id = "m1", name = "M1", context_window = 100000, max_output = 4096 } },
+      models = { { model_id = "m1", name = "M1", context_window = 100000, max_output = 4096 } },
     })
     ctx.llm:register_provider({
-      name = "valid-sib",
+      provider = "valid-sib",
       is_configured = function() return false end,
-      models = { { id = "m2", name = "M2" } },
+      models = { { model_id = "m2", name = "M2" } },
     })
     ctx.llm:register_wire({
       name = "bad-wire",
@@ -255,9 +255,9 @@ return {
             assert_eq!(prob["plugin"], "bad-providers", "{prob}");
         }
         let messages: Vec<&str> = probs.iter().filter_map(|p| p["message"].as_str()).collect();
-        assert!(messages.iter().any(|m| m.contains("name")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.contains("provider")), "{messages:?}");
         assert!(messages.iter().any(|m| m.contains("default_model")), "{messages:?}");
-        assert!(messages.iter().any(|m| m.contains("models[1].id")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.contains("models[1].model_id")), "{messages:?}");
         assert!(messages.iter().any(|m| m.contains("duplicate") && m.contains("valid-sib")), "{messages:?}");
         assert!(messages.iter().any(|m| m.contains("bad-wire") && m.contains("route")), "{messages:?}");
         assert!(
@@ -298,8 +298,8 @@ async fn undeclared_provider_names_warn_and_declared_ones_do_not() {
   inject = { "llm" },
   providers = { "a" },
   apply = function(ctx)
-    ctx.llm:register_provider({ name = "a", is_configured = function() return true end })
-    ctx.llm:register_provider({ name = "b", is_configured = function() return true end })
+    ctx.llm:register_provider({ provider = "a", is_configured = function() return true end })
+    ctx.llm:register_provider({ provider = "b", is_configured = function() return true end })
   end,
 }"#,
         )
@@ -439,7 +439,7 @@ async fn provider_from_config_converts_and_validates_user_config_entries() {
               base_url = "https://example.test/v1",
               api = "responses",
               default_model = "gpt-x",
-              models = { { id = "gpt-x", name = "GPT X", context_window = 64000, max_output = 8192 } },
+              models = { { model_id = "gpt-x", name = "GPT X", context_window = 64000, max_output = 8192 } },
             })
             assert(decl ~= nil and err == nil, tostring(err))
             local rm = LLM:register_provider(decl)

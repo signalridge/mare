@@ -27,7 +27,7 @@ use std::sync::{Arc, Weak as SyncWeak};
 use std::time::Duration;
 
 use anyhow::Result;
-use mlua::{AnyUserData, Function, MultiValue, Table, Value};
+use mlua::{Function, MultiValue, Table, Value};
 use serde_json::{Value as J, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -43,12 +43,10 @@ mod dispatch;
 mod envelope;
 mod forward_approvals;
 mod forward_ui;
-mod host_tools;
 mod inbound;
 mod mcp;
 mod options;
 mod packages;
-mod providers;
 #[cfg(test)]
 #[path = "rpc_harness_tests.rs"]
 pub(in crate::rpc) mod rpc_harness;
@@ -303,6 +301,35 @@ impl RpcRuntime {
         self.fallback_host.borrow().clone()
     }
 
+    pub(super) async fn ensure_live_anchor_host(&self) -> Result<Arc<Host>, proto::RpcError> {
+        if let Some(h) = self.anchor_host()
+            && !h.kernel.service_exports().is_empty()
+        {
+            return Ok(h);
+        }
+        let opts = self.clone_clean_session_opts(None, Some(true))?;
+        let host = Host::new_with_web(opts, self.manager.web().clone()).await.map_err(failure)?;
+        *self.fallback_host.borrow_mut() = Some(host.clone());
+        Ok(host)
+    }
+
+    pub(super) fn conn_id_for_ctx(&self, host: &Arc<Host>, ctx_id: u64) -> Option<mare_host::ConnId> {
+        let map = self.connections.borrow();
+        map.values().filter_map(Weak::upgrade).find_map(|c| {
+            let matches_anchor = c
+                .anchor_ctx
+                .borrow()
+                .as_ref()
+                .is_some_and(|(h, cid)| *cid == ctx_id && h.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)));
+            let matches_session = c
+                .session_ctxs
+                .borrow()
+                .values()
+                .any(|(h, cid)| *cid == ctx_id && h.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)));
+            (matches_anchor || matches_session).then_some(c.id)
+        })
+    }
+
     pub(super) fn wake_events(&self) {
         self.event_wake.send_modify(|v| *v = v.wrapping_add(1));
     }
@@ -477,11 +504,69 @@ pub(super) enum HandshakeState {
     Ready,
 }
 
+#[derive(Clone)]
+pub(super) enum GlobalRegistrationKind {
+    Contract { service: String, method: String, validated_arguments: J, callback_names: Vec<String> },
+    Service { definition: proto::services::RegisterParams },
+}
+
+#[derive(Clone)]
+pub(super) struct GlobalRegistrationRecord {
+    pub kind: GlobalRegistrationKind,
+    pub scope: ResolvedRegistrationScope,
+    pub active_session_instances: std::collections::BTreeSet<String>,
+}
+
 #[derive(Default)]
 pub(super) struct GlobalRegistrations {
-    pub tools: Vec<(String, proto::ToolSpec)>,
-    pub providers: Vec<(String, proto::ProviderRegisterParams)>,
-    pub services: Vec<(String, proto::services::RegisterParams)>,
+    pub by_id: std::collections::BTreeMap<String, GlobalRegistrationRecord>,
+    pub order: Vec<String>,
+}
+
+impl GlobalRegistrations {
+    pub fn insert(&mut self, id: String, record: GlobalRegistrationRecord) {
+        if !self.by_id.contains_key(&id) {
+            self.order.push(id.clone());
+        }
+        self.by_id.insert(id, record);
+    }
+
+    pub fn remove(&mut self, id: &str) -> Option<GlobalRegistrationRecord> {
+        self.order.retain(|gid| gid != id);
+        self.by_id.remove(id)
+    }
+
+    pub fn retain_non_service(&mut self) {
+        self.by_id.retain(|_, rec| !matches!(rec.kind, GlobalRegistrationKind::Service { .. }));
+        self.order.retain(|gid| self.by_id.contains_key(gid));
+    }
+
+    pub fn all_scoped_entries(&self) -> Vec<(String, GlobalRegistrationRecord)> {
+        self.order
+            .iter()
+            .filter_map(|gid| {
+                self.by_id
+                    .get(gid)
+                    .filter(|rec| matches!(rec.scope, ResolvedRegistrationScope::All))
+                    .map(|rec| (gid.clone(), rec.clone()))
+            })
+            .collect()
+    }
+
+    pub fn on_session_closed(&mut self, session_id: &str) {
+        let mut to_remove = Vec::new();
+        for (gid, rec) in self.by_id.iter_mut() {
+            rec.active_session_instances.remove(session_id);
+            if matches!(&rec.scope, ResolvedRegistrationScope::Session(sid) if sid == session_id)
+                && rec.active_session_instances.is_empty()
+            {
+                to_remove.push(gid.clone());
+            }
+        }
+        for gid in to_remove {
+            self.remove(&gid);
+        }
+    }
 }
 
 /// One RPC connection (single-threaded: everything runs on the main LocalSet).
@@ -501,6 +586,7 @@ struct Conn {
     /// Host-level fallback Kernel context used only when zero sessions are loaded.
     anchor_ctx: RefCell<Option<(SyncWeak<Host>, u64)>>,
     global_registrations: RefCell<GlobalRegistrations>,
+    reg_gate: Rc<tokio::sync::Semaphore>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
     cap_revision: Cell<u64>,
@@ -522,8 +608,6 @@ struct Conn {
     tracking_failures: RefCell<HashMap<String, tokio::sync::watch::Receiver<Option<String>>>>,
     /// shared notification across all `EventCursor`s on this connection
     sub_wake: Arc<tokio::sync::Notify>,
-    /// Primary identifier for connection-scoped registration ids and sandbox cell prefixes.
-    ctx_id: u64,
     /// uid of the connection's cordis fiber (`rpc:<ctx_id>`), matching `mare_lib.caller_id`
     fiber_uid: Cell<Option<u64>>,
     /// explicit connection handshake state (admission gate for other methods)
@@ -744,6 +828,7 @@ impl Conn {
         self.subscriptions.borrow_mut().remove(session_id);
         self.tracking_failures.borrow_mut().remove(session_id);
         self.ui_keymap_regs.borrow_mut().remove(session_id);
+        self.global_registrations.borrow_mut().on_session_closed(session_id);
         self.cancel_answerer_pending_for_session(session_id, "session closed");
         self.sub_wake.notify_one();
     }
@@ -1571,7 +1656,7 @@ async fn apply_connection_capabilities(
             Some(methods::CALLBACK_CALL),
             proto::RpcError::coded("unsupported", "this connection no longer answers callback.call"),
         );
-        conn.global_registrations.borrow_mut().services.clear();
+        conn.global_registrations.borrow_mut().retain_non_service();
     }
 
     let mut ctx_hosts: Vec<(Arc<Host>, u64)> = conn.all_host_ctxs();
@@ -1675,9 +1760,49 @@ async fn apply_connection_capabilities(
 }
 
 async fn inject_global_registrations_on(conn: &Rc<Conn>, rt: &Rc<SessionRuntime>) {
-    host_tools::inject_globals_for_session(conn, rt).await;
-    providers::inject_globals_for_session(conn, rt).await;
-    services::inject_globals_for_session(conn, rt).await;
+    let Ok(_reg_permit) = conn.reg_gate.acquire().await else {
+        return;
+    };
+    if !conn.is_ready() || conn.closed.get() {
+        return;
+    }
+    let entries = conn.global_registrations.borrow().all_scoped_entries();
+    if entries.is_empty() {
+        return;
+    }
+    for (id, record) in entries {
+        if !conn.global_registrations.borrow().by_id.contains_key(&id) {
+            continue;
+        }
+        let outcome = match &record.kind {
+            GlobalRegistrationKind::Contract { service, method, validated_arguments, callback_names } => {
+                services::inject_global_contract_on(conn, rt, &id, service, method, validated_arguments, callback_names)
+                    .await
+            }
+            GlobalRegistrationKind::Service { definition } => {
+                services::inject_global_service_on(conn, rt, &id, definition).await
+            }
+        };
+        match outcome {
+            Ok(()) => {
+                if let Some(rec) = conn.global_registrations.borrow_mut().by_id.get_mut(&id) {
+                    rec.active_session_instances.insert(rt.session_id.clone());
+                }
+            }
+            Err(err) => {
+                tracing::warn!("rpc global registration `{id}` inject into {}: {err}", rt.session_id);
+                let plugin_label = match &record.kind {
+                    GlobalRegistrationKind::Contract { service, .. } => service.as_str(),
+                    GlobalRegistrationKind::Service { definition } => definition.name.as_str(),
+                };
+                rt.host.kernel.notify_error(
+                    plugin_label,
+                    &format!("global registration `{id}` inject into {}", rt.session_id),
+                    &err,
+                );
+            }
+        }
+    }
 }
 
 pub(crate) async fn call_service_scoped(

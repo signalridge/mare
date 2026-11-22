@@ -128,13 +128,17 @@ fn a_peer_never_takes_over_the_sessions_ui() {
 fn peer_gets_only_the_default_methods() {
     let s = session(json!([]), "");
     let mut c = s.peer();
-    for m in ["prompt", "tools.register", "options.get", "options.set", "config.describe", "state.get"] {
-        assert_eq!(
-            err_code(&c.call_raw(m, json!({ "text": "x", "tools": [] }), |_| json!(null))),
-            METHOD_NOT_FOUND,
-            "{m}"
-        );
+    for m in
+        ["prompt", "options.get", "options.set", "config.describe", "state.get", "models.list", "ui.select.highlight"]
+    {
+        assert_eq!(err_code(&c.call_raw(m, json!({ "text": "x" }), |_| json!(null))), METHOD_NOT_FOUND, "{m}");
     }
+    let reg_denied = c.call_raw(
+        "tools.register",
+        json!({ "name": "x", "description": "d", "parameters": { "type": "object" }, "callbacks": ["execute"] }),
+        |_| json!(null),
+    );
+    assert_eq!(reg_denied["error"]["data"]["code"], json!("denied"), "{reg_denied}");
     let hook_denied =
         c.call_raw("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] }), |_| json!(null));
     assert_eq!(hook_denied["error"]["data"]["code"], json!("denied"), "{hook_denied}");
@@ -156,14 +160,12 @@ fn peer_gets_only_the_default_methods() {
 #[test]
 fn a_peer_allowed_session_create_starts_a_session_and_nothing_else() {
     let mut s = session(json!([]), r#"allow = { "session.create" }"#);
-    let before = s.primary.call_raw("state.get", json!({}), |_| json!(null));
-    let before = before["result"]["session_id"].as_str().expect("a session id").to_string();
+    let before = s.sid();
     let mut c = s.peer();
     let r = c.call_raw("session.create", json!({}), |_| json!(null));
     assert!(r.get("error").is_none(), "the allowed session.create was refused: {r}");
     // a new session, not the current one handed back
-    let after = s.primary.call_raw("state.get", json!({}), |_| json!(null));
-    let after = after["result"]["session_id"].as_str().expect("a session id").to_string();
+    let after = r["result"]["session_id"].as_str().expect("a session id").to_string();
     assert_ne!(after, before, "session.create left the session as it was: {r}");
     assert_eq!(
         err_code(&c.call_raw("options.set", json!({ "key": "x", "value": 1 }), |_| json!(null))),
@@ -179,7 +181,7 @@ fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
     let mut a = s.peer_with(json!({ "callbacks": true }));
     let reg = a.call_raw(
         "tools.register",
-        json!({ "tools": [{ "name": "peer_tool", "description": "answers", "parameters": { "type": "object" } }] }),
+        json!({ "name": "peer_tool", "description": "answers", "parameters": { "type": "object" }, "callbacks": ["execute"] }),
         |_| json!(null),
     );
     assert!(reg.get("error").is_none(), "{reg}");
@@ -231,7 +233,7 @@ fn peer_tool_update_is_isolated_to_owning_connection() {
     let sid = status["result"]["session"]["session_id"].as_str().unwrap().to_string();
     let reg = s.primary.call_raw(
         "tools.register",
-        json!({ "tools": [{ "name": "primary_tool", "description": "primary", "parameters": { "type": "object" } }] }),
+        json!({ "name": "primary_tool", "description": "primary", "parameters": { "type": "object" }, "callbacks": ["execute"] }),
         |_| json!(null),
     );
     assert!(reg.get("error").is_none(), "{reg}");

@@ -778,8 +778,8 @@ local am = a.finish()
 assert(am.content[1].text == "starté" and am.content[1].signature == "sig")
 assert(am.content[2].arguments.x == "yes" and am.content[2].json == nil and am.stop_reason == "tool_use" and am.usage.output == 3)
 assert(mare.json.decode(mare.json.encode(am)).content[1].text == "starté")
-check(aev, {{type="thinking_delta", delta="é"}, {type="tool_call_start", id="id", name="f"},
- {type="tool_call_delta", id="id", delta='{"x":'}, {type="tool_call_delta", id="id", delta='"yes"}'}})
+check(aev, {{type="thinking_delta", delta="é"}, {type="tool_call_start", tool_call_id="id", name="f"},
+ {type="tool_call_delta", tool_call_id="id", delta='{"x":'}, {type="tool_call_delta", tool_call_id="id", delta='"yes"}'}})
 local rev = {}
 local r = RESPONSES.new_parser(sink(rev))
 feed(r, {type="response.output_item.added", item={type="function_call", id="item", call_id="id", name="f"}})
@@ -789,7 +789,7 @@ feed(r, {type="response.output_item.done", item={type="function_call", call_id="
 feed(r, {type="response.completed", response={usage={input_tokens=2, output_tokens=3}}})
 local rm = r.finish()
 assert(rm.content[1].arguments.x == "yes" and rm.stop_reason == "tool_use" and rm.usage.output == 3)
-check(rev, {{type="tool_call_start", id="id", name="f"}, {type="tool_call_delta", id="id", delta='{"x":'}, {type="tool_call_delta", id="id", delta='"yes"}'}})
+check(rev, {{type="tool_call_start", tool_call_id="id", name="f"}, {type="tool_call_delta", tool_call_id="id", delta='{"x":'}, {type="tool_call_delta", tool_call_id="id", delta='"yes"}'}})
 -- A synchronous sink can observe and reenter the current parser after an append.
 local observed, nested, reentrant = {}, false, nil
 reentrant = COMPAT.new_parser(function(e)
@@ -809,7 +809,7 @@ feed(c, {choices={{delta={content="b", tool_calls={{index=0, ["function"]={name=
 local cm = c.finish_message()
 assert(cm.content[1].text == "é" and cm.content[2].text == "ab" and cm.content[3].arguments.x == "yes" and cm.stop_reason == "tool_use")
 check(cev, {{type="thinking_delta", delta="é"}, {type="text_delta", delta="a"}, {type="text_delta", delta="b"},
- {type="tool_call_start", id="id", name="f"}, {type="tool_call_delta", id="id", delta='{"x":'}, {type="tool_call_delta", id="id", delta='"yes"}'}})
+ {type="tool_call_start", tool_call_id="id", name="f"}, {type="tool_call_delta", tool_call_id="id", delta='{"x":'}, {type="tool_call_delta", tool_call_id="id", delta='"yes"}'}})
 local gev = {}
 local g = GOOGLE.new_parser(sink(gev))
 feed(g, {candidates={{content={parts={{text="a"}, {text="é"}, {thought=true, text="think", thoughtSignature="sig"}, {functionCall={id="id", name="f", args={x="yes"}}}}}, finishReason="STOP"}}, usageMetadata={candidatesTokenCount=3}})
@@ -817,7 +817,7 @@ local gm = g.finish_message()
 assert(gm.content[1].text == "aé" and gm.content[2].text == "think" and gm.content[2].signature == "sig")
 assert(gm.content[3].arguments.x == "yes" and gm.stop_reason == "tool_use" and gm.usage.output == 3)
 assert(mare.json.decode(mare.json.encode(gm)).content[1].text == "aé")
-check(gev, {{type="text_delta", delta="a"}, {type="text_delta", delta="é"}, {type="thinking_delta", delta="think"}, {type="tool_call_start", id="id", name="f"}})
+check(gev, {{type="text_delta", delta="a"}, {type="text_delta", delta="é"}, {type="thinking_delta", delta="think"}, {type="tool_call_start", tool_call_id="id", name="f"}})
 return true
 "#).await;
         assert!(result);
@@ -870,11 +870,11 @@ local orig_stream = p.stream
 local ep_calls = 0
 local refreshed = false
 LLM:register_provider({
-  name = "unauth-resp",
+  provider = "unauth-resp",
   replace = true,
   route = "responses",
   is_configured = function() return true end,
-  models = { { id = "gpt-test", name = "Test" } },
+  models = { { model_id = "gpt-test", name = "Test" } },
   on_unauthorized = function()
     if refreshed then return false end
     refreshed = true

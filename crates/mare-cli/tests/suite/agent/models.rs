@@ -11,17 +11,17 @@ async fn fallback_rebuilds_dynamic_tool_declarations_for_the_actual_model() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"RAN, FALLBACKS, MIDDLE_TYPE, SEEN_TYPE, SEEN_FALLBACK_ONLY, SEEN_PRIMARY_ONLY = 0, 0, '', '', false, false
-            L:register_provider({ name = "r7-primary", is_configured = function() return true end,
-                models = { { id = "m", context_window = 100000, max_output = 4096 } },
+            L:register_provider({ provider = "r7-primary", is_configured = function() return true end,
+                models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function() error({ message = "quota exhausted", kind = "quota", retryable = false }) end })
-            L:register_provider({ name = "r7-middle", is_configured = function() return true end,
-                models = { { id = "m", context_window = 100000, max_output = 4096 } },
+            L:register_provider({ provider = "r7-middle", is_configured = function() return true end,
+                models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function(req)
                     for _, tool in ipairs(req.tools) do if tool.name == "dynamic_fallback" then MIDDLE_TYPE = tool.parameters.properties.v.type end end
                     error({ message = "quota exhausted", kind = "quota", retryable = false })
                 end })
-            L:register_provider({ name = "r7-fallback", is_configured = function() return true end,
-                models = { { id = "m", context_window = 100000, max_output = 4096,
+            L:register_provider({ provider = "r7-fallback", is_configured = function() return true end,
+                models = { { model_id = "m", context_window = 100000, max_output = 4096,
                     params = { custom = { default = true, wire = { responses = function(req) req.test = true end } } } } },
                 stream = function(req)
                     assert(type(req.model.params.custom.wire.responses) == "function")
@@ -60,8 +60,8 @@ async fn dynamic_declarations_follow_same_ref_model_changes_between_turns() {
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"TURNS, RAN = 0, 0
             SEEN, REQUEST_DEFS = {}, {}
-            L:register_provider({ name = "same-ref", is_configured = function() return true end,
-                models = { { id = "m", context_window = 100000, max_output = 4096, choice = { kind = "integer" },
+            L:register_provider({ provider = "same-ref", is_configured = function() return true end,
+                models = { { model_id = "m", context_window = 100000, max_output = 4096, choice = { kind = "integer" },
                     params = { custom = { default = true, wire = { responses = function() end } } } } },
                 stream = function(req)
                     TURNS = TURNS + 1
@@ -76,11 +76,11 @@ async fn dynamic_declarations_follow_same_ref_model_changes_between_turns() {
                     end
                     return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
                 end })
-            T:register("change_model", { parameters = { type = "object" }, execute = function()
+            T:register("change_model", { description = "probe", parameters = { type = "object" }, execute = function()
                 L:current().choice.kind = "string"
                 return "changed"
             end })
-            T:register("same_ref_probe", { parameters = function(model)
+            T:register("same_ref_probe", { description = "probe", parameters = function(model)
                 return { type = "object", properties = { v = { type = model.choice.kind } }, required = { "v" } }
             end, execute = function(a) RAN = RAN + 1 return a.v end })
             C.cordis:on("request/build", function(req, next) REQUEST_DEFS[#REQUEST_DEFS + 1] = req.tools return next() end)
@@ -101,11 +101,11 @@ async fn fallback_request_hook_cannot_change_model_after_declarations() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"SENT = 0
-            L:register_provider({ name = "guard-primary", is_configured = function() return true end,
-                models = { { id = "m", context_window = 100000, max_output = 4096 } },
+            L:register_provider({ provider = "guard-primary", is_configured = function() return true end,
+                models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function() error({ message = "quota exhausted", kind = "quota", retryable = false }) end })
-            L:register_provider({ name = "guard-fallback", is_configured = function() return true end,
-                models = { { id = "m", context_window = 100000, max_output = 4096 } },
+            L:register_provider({ provider = "guard-fallback", is_configured = function() return true end,
+                models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function() SENT = SENT + 1 return { role = "assistant", stop_reason = "stop", content = {} } end })
             C.cordis:on("request/build", function(req, next) if req.model.provider == "guard-fallback" then req.model.id = "changed" end return next() end)
             L:set_model("guard-primary/m", { save = false })"#).await;
@@ -152,8 +152,8 @@ async fn primary_request_hook_cannot_change_or_mutate_shared_model() {
             global(&h, "L", h.service_table("llm").unwrap());
             global(&h, "REPLACE", replace);
             exec(&h, r#"SENT = 0
-                L:register_provider({ name = "guard-main", is_configured = function() return true end,
-                    models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                L:register_provider({ provider = "guard-main", is_configured = function() return true end,
+                    models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
                     stream = function() SENT = SENT + 1 return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } } end })
                 C.cordis:on("request/build", function(req, next)
                     if REPLACE then req.model = { id = "changed", provider = "guard-main", ref = "guard-main/m", context_window = 100000, max_output = 4096 }
@@ -178,8 +178,8 @@ async fn primary_model_snapshot_preserves_function_valued_parameter_rules() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"SENT = 0
-            L:register_provider({ name = "model-functions", is_configured = function() return true end,
-                models = { { id = "m", context_window = 100000, max_output = 4096, extra_array = mare.json.array(),
+            L:register_provider({ provider = "model-functions", is_configured = function() return true end,
+                models = { { model_id = "m", context_window = 100000, max_output = 4096, extra_array = mare.json.array(),
                     params = { custom = { default = true, wire = { responses = function(req) req.test = true end } } } } },
                 stream = function(req)
                     assert(type(req.model.params.custom.wire.responses) == "function")

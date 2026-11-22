@@ -82,16 +82,16 @@
 ---@field web_search? "disabled"|"cached"|"indexed"|"live"
 ---@field web_search_config? table
 
---- Incremental provider output. A tool_call_start carries id and name; a tool_call_delta
---- carries id and delta; text_delta and thinking_delta carry delta.
+--- Incremental provider output. A tool_call_start carries tool_call_id and name; a tool_call_delta
+--- carries tool_call_id and delta; text_delta and thinking_delta carry delta.
 ---@class mare.StreamEvent
 ---@field type "text_delta"|"thinking_delta"|"tool_call_start"|"tool_call_delta"|"web_search_start"|"web_search_update"|"web_search_done"|"annotation"|string
 ---@field delta? string
----@field id? string
+---@field tool_call_id? string
 ---@field name? string
 
 ---@class mare.Provider
----@field name string
+---@field provider string
 ---@field models? mare.Model[]
 ---@field default_model? string
 ---@field stream fun(req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message

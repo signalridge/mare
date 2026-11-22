@@ -55,7 +55,7 @@ async fn al1_queue_only_during_cancel_does_not_wake_a_new_turn() {
             local release_tx, release_rx = mare.task.channel()
             local restarted_tx, restarted_rx = mare.task.channel()
             C.cordis:get("tools"):register("slow_hold", {
-                desc = "hold the cancelled turn until explicitly released",
+                description = "hold the cancelled turn until explicitly released",
                 parameters = { type = "object", properties = {} },
                 execute = function()
                     entered_tx:send(true)
@@ -111,7 +111,7 @@ async fn al1_prompt_when_busy_queue_during_cancel_persists_before_ack_and_wakes_
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
             C.cordis:get("tools"):register("slow_hold", {
-                desc = "hold until released",
+                description = "hold until released",
                 parameters = { type = "object", properties = {} },
                 execute = function()
                     entered_tx:send(true)
@@ -189,7 +189,7 @@ async fn al1_steer_during_cancel_routes_to_next_turn_and_wakes_after_unwind() {
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
             C.cordis:get("tools"):register("slow_hold", {
-                desc = "hold until released",
+                description = "hold until released",
                 parameters = { type = "object", properties = {} },
                 execute = function()
                     entered_tx:send(true)
@@ -256,7 +256,7 @@ async fn al1_cancel_clear_queue_false_keeps_existing_input_idle() {
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
             C.cordis:get("tools"):register("slow_hold", {
-                desc = "hold until released",
+                description = "hold until released",
                 parameters = { type = "object", properties = {} },
                 execute = function()
                     entered_tx:send(true)
@@ -358,7 +358,7 @@ async fn al1_turn_ending_from_session_switch_never_wakes_next_session() {
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
             C.cordis:get("tools"):register("slow_hold", {
-                desc = "hold until released",
+                description = "hold until released",
                 parameters = { type = "object", properties = {} },
                 execute = function()
                     entered_tx:send(true)
@@ -492,7 +492,7 @@ async fn al1_queue_persistence_failure_refuses_ack_and_starts_no_turn() {
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
             C.cordis:get("tools"):register("slow_hold", {
-                desc = "hold until released",
+                description = "hold until released",
                 parameters = { type = "object", properties = {} },
                 execute = function()
                     entered_tx:send(true)
@@ -569,7 +569,7 @@ async fn al1_compacting_defers_wakeup_until_compact_after_same_session() {
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
             C.cordis:get("tools"):register("slow_hold", {
-                desc = "hold until released",
+                description = "hold until released",
                 parameters = { type = "object", properties = {} },
                 execute = function()
                     entered_tx:send(true)
@@ -644,7 +644,7 @@ async fn al1_dispose_unload_while_unwinding_never_wakes_new_turn() {
             local reload_tx, reload_rx = mare.task.channel()
             local restarted_tx, restarted_rx = mare.task.channel()
             C.cordis:get("tools"):register("slow_hold", {
-                desc = "hold until released",
+                description = "hold until released",
                 parameters = { type = "object", properties = {} },
                 execute = function()
                     entered_tx:send(true)
@@ -726,7 +726,7 @@ fn al1_rpc_queued_prompt_during_cancel_and_turn_stopping_steer() {
             apply = function(ctx)
                 local rel_tx, rel_rx = mare.task.channel()
                 ctx:get("tools"):register("rpc_slow_hold", {
-                    desc = "hold ignoring turn cancel until /al1-release runs",
+                    description = "hold ignoring turn cancel until /al1-release runs",
                     parameters = { type = "object", properties = {} },
                     execute = function()
                         ctx:get("bus"):emit("notice", { level = "info", text = "AL1_HOLD_ENTERED" })
@@ -837,7 +837,7 @@ async fn al1_remove_queued_during_cancel_suppresses_turn2_wakeup() {
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
             C.cordis:get("tools"):register("slow_hold", {
-                desc = "hold until released",
+                description = "hold until released",
                 parameters = { type = "object", properties = {} },
                 execute = function()
                     entered_tx:send(true)
@@ -919,7 +919,7 @@ async fn al1_queued_during_aborted_session_switch_wakes_on_switch_complete() {
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
             C.cordis:get("tools"):register("slow_hold", {
-                desc = "hold until released",
+                description = "hold until released",
                 parameters = { type = "object", properties = {} },
                 execute = function()
                     entered_tx:send(true)

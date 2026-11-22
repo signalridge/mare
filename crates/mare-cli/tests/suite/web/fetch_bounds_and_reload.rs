@@ -578,7 +578,7 @@ end }"#,
     rpc.call("commands.run", json!({ "line": "/reload" }));
     rpc.call("agent.cancel", json!({ "session_id": sid }));
     let abort_ms = t0.elapsed().as_millis();
-    let sid = rpc.call("state.get", json!({}))["session_id"].as_str().unwrap().to_string();
+    rpc.call("agent.get", json!({ "session_id": sid }));
     rpc.call("agent.list_messages", json!({ "session_id": sid }));
     let info_ms = t0.elapsed().as_millis();
     // the reloaded faux provider plays its script from the start: this time the tool returns

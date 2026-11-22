@@ -228,10 +228,10 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
                         r#"
                         local llm = ...
                         llm:register_provider({
-                            name = "gated",
+                            provider = "gated",
                             default_model = "stream",
                             is_configured = function() return true end,
-                            models = { { id = "stream", name = "Gated Stream", context_window = 100000, max_output = 4096 } },
+                            models = { { model_id = "stream", name = "Gated Stream", context_window = 100000, max_output = 4096 } },
                             stream = function(req, sink)
                                 sink({ type = "text_delta", delta = "alpha" })
                                 -- Switching delta kinds flushes the prior coalesced delta onto ctx.bus synchronously.
@@ -747,16 +747,16 @@ async fn baseline_reconstructs_tool_call_delta_tool_execution_and_primary_approv
                         r#"
                         local llm = ...
                         llm:register_provider({
-                            name = "toolgate",
+                            provider = "toolgate",
                             default_model = "stream",
                             is_configured = function() return true end,
-                            models = { { id = "stream", name = "Tool Gate", context_window = 100000, max_output = 4096 } },
+                            models = { { model_id = "stream", name = "Tool Gate", context_window = 100000, max_output = 4096 } },
                             stream = function(req, sink)
-                                sink({ type = "tool_call_start", id = "call_tc_1", name = "slow_echo" })
-                                sink({ type = "tool_call_delta", id = "call_tc_1", delta = '{"msg":' })
+                                sink({ type = "tool_call_start", tool_call_id = "call_tc_1", name = "slow_echo" })
+                                sink({ type = "tool_call_delta", tool_call_id = "call_tc_1", delta = '{"msg":' })
                                 sink({ type = "thinking_delta", delta = "flush" })
                                 __tool_exec_gate()
-                                sink({ type = "tool_call_delta", id = "call_tc_1", delta = '"hi"}' })
+                                sink({ type = "tool_call_delta", tool_call_id = "call_tc_1", delta = '"hi"}' })
                                 return { role = "assistant", content = { { type = "text", text = "done" } }, stop_reason = "stop" }
                             end,
                         })

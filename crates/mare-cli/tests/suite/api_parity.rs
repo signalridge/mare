@@ -118,8 +118,7 @@ const PROTOCOL_LAYER: &[&str] = &[
 /// Domain methods that still have their own RPC code. Each leaves this list when its domain
 /// moves to a contract: tools, commands, providers, web, message, markdown and entry with the
 /// unified registration model (API5); the rest with API6. Nothing may be added here.
-const AWAITING_CONTRACT: &[&str] =
-    &["models.list", "providers.register", "state.get", "tools.register", "ui.select.highlight"];
+const AWAITING_CONTRACT: &[&str] = &[];
 
 #[test]
 fn rpc_has_no_domain_methods_outside_contracts() {
@@ -138,7 +137,7 @@ fn rpc_has_no_domain_methods_outside_contracts() {
     }
     for (service, contract) in contracts().iter().filter(|(_, c)| c.full) {
         for method in &protocol {
-            if matches!(*method, "ui.select.highlight" | "ui.attach" | "ui.detach") {
+            if matches!(*method, "ui.attach" | "ui.detach") {
                 continue;
             }
             assert!(
@@ -1928,7 +1927,7 @@ fn a1_access_unification_invariants() {
 
     let proto = mare_protocol::schema();
     let proto_methods = proto["methods"].as_object().unwrap();
-    for primary_method in ["services.register", "providers.register", "options.set", "state.compare_exchange"] {
+    for primary_method in ["services.register", "options.set", "state.compare_exchange"] {
         assert_eq!(
             proto_methods[primary_method]["access"].as_str(),
             Some("primary"),
