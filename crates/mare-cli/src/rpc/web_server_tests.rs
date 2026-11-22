@@ -856,7 +856,7 @@ async fn web4_ws_close_4001_on_token_rotation_and_1013_on_overload() {
 }
 
 #[tokio::test]
-async fn tdd_token_rotation_rejects_inbound_rpc_immediately_under_default_ping_interval() {
+async fn token_rotation_rejects_inbound_rpc_immediately_under_default_ping_interval() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
@@ -935,7 +935,7 @@ async fn tdd_token_rotation_rejects_inbound_rpc_immediately_under_default_ping_i
 }
 
 #[tokio::test]
-async fn tdd_webserver_plugin_reload_reclaims_routes_and_assets_via_lib_owned() {
+async fn webserver_plugin_reload_reclaims_routes_and_assets_via_lib_owned() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
@@ -1038,7 +1038,7 @@ async fn tdd_webserver_plugin_reload_reclaims_routes_and_assets_via_lib_owned() 
 }
 
 #[tokio::test]
-async fn tdd_declarative_web_assets_refcounted_across_multi_session_hosts() {
+async fn declarative_web_assets_refcounted_across_multi_session_hosts() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
@@ -1113,7 +1113,7 @@ async fn tdd_declarative_web_assets_refcounted_across_multi_session_hosts() {
 }
 
 #[tokio::test]
-async fn tdd_ws_slow_send_shutdown_and_max_connections_and_oversized_1009() {
+async fn ws_slow_send_shutdown_and_max_connections_and_oversized_1009() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
@@ -1231,7 +1231,7 @@ async fn tdd_ws_slow_send_shutdown_and_max_connections_and_oversized_1009() {
 }
 
 #[tokio::test]
-async fn tdd_tls_handshake_timeout_and_http_keepalive_shutdown() {
+async fn tls_handshake_timeout_and_http_keepalive_shutdown() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
@@ -1314,7 +1314,7 @@ async fn tdd_tls_handshake_timeout_and_http_keepalive_shutdown() {
 }
 
 #[tokio::test]
-async fn tdd_plaintext_listener_behind_https_reverse_proxy_allows_same_authority_origin() {
+async fn plaintext_listener_behind_https_reverse_proxy_allows_same_authority_origin() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let guard = HOST_LOCK.lock().await;

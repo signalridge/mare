@@ -27,7 +27,7 @@ fn to_json(h: &mare_host::Host, v: mlua::Value) -> Value {
     mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
 }
 
-/// The persisted skills index is an M5 artifact and must satisfy the closure check.
+/// The persisted skills index is a registered artifact and must satisfy the closure check.
 #[tokio::test]
 async fn skills_cache_is_a_registered_artifact() {
     local(async {
@@ -1346,7 +1346,7 @@ async fn cfg_root_lua_skips_rejected_mare_symlink_even_with_sibling_mcp() {
     .await
 }
 
-/// API6 `context` contract: registering methods (`section`, `suppress_runtime`, `suppress`,
+/// `context` contract: registering methods (`section`, `suppress_runtime`, `suppress`,
 /// `variable`) return idempotent disposers and the full contract omits no live methods.
 #[tokio::test]
 async fn context_contract_registration_methods_return_idempotent_disposers() {

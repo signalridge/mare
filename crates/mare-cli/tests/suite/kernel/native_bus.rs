@@ -1,4 +1,4 @@
-//! `ctx.bus` (ck2-interface §14.12 ①): a native plugin's mare events go through the Rust entry —
+//! `ctx.bus`: a native plugin's mare events go through the Rust entry —
 //! the blocked-turn check, the event record and the taps (the RPC / headless streams, with
 //! must_deliver backpressure) — and then the bus, legacy value-passing listeners included.
 
@@ -124,7 +124,7 @@ async fn a_native_bus_emit_of_a_must_deliver_event_waits_for_a_full_tap() {
     .await
 }
 
-/// B1 on the native bus (X1): a listener reached through another one's `next` runs in the context it
+/// on the native bus: a listener reached through another one's `next` runs in the context it
 /// registered in, not in its caller's. An unrestricted listener put first calls `next`; the one after
 /// it registered inside a restricted tool context (a deny_read), so its read is still denied — the
 /// chain hands on neither the first listener's rights nor the emitter's.

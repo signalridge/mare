@@ -5,7 +5,7 @@ use super::*;
 fn run_with_mare_home_subprocess(env_key: &str, test_name: &str, marker: &str) {
     super::run_with_mare_home_subprocess_at(
         env_key,
-        &format!("ossandbox::s8_tests::host_protect::{test_name}"),
+        &format!("ossandbox::host_protection_tests::host_protect::{test_name}"),
         marker,
     );
 }

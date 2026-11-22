@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Check repo-wide M8 concurrency & duration ratchet across production Rust code.
+"""Check repo-wide concurrency and duration ratchet across production Rust code.
 
-SPEC §3.6 seventh part & §3.7 M8 require structured ownership for spawned tasks,
+SPEC §3.6 seventh part requires structured ownership for spawned tasks,
 bounded channels, no unbudgeted production sleeps, and named `const` durations
 instead of ad-hoc inline `Duration::from_*` literals in production code.
 
-This gate enforces per-file monotonic ratchets under `.config/m8-concurrency-ratchet.toml`
+This gate enforces per-file monotonic ratchets under `.config/concurrency-ratchet.toml`
 across `crates/*/src/**/*.rs` (excluding `#[cfg(test)]` blocks, comments, test files,
 and `const` duration definitions).
 """
@@ -149,8 +149,8 @@ def collect_repo_counts(root: pathlib.Path) -> dict[str, dict[str, int]]:
 
 def format_ratchet_toml(counts: dict[str, dict[str, int]]) -> str:
     lines = [
-        "# M8 concurrency & duration ratchet baseline (SPEC §3.6 seventh part, §3.7 M8).",
-        "# Enforced by `scripts/check_m8_concurrency.py` in `scripts/accept.sh`.",
+        "# Concurrency and duration ratchet baseline (SPEC §3.6 seventh part).",
+        "# Enforced by `scripts/check_concurrency_ratchet.py` in `scripts/accept.sh`.",
         "# Categories track production `crates/*/src/**/*.rs` (excluding `#[cfg(test)]`",
         "# blocks, test files, comments, and `const` Duration definitions):",
         "#   [spawn]             - tokio::spawn / tokio::task::spawn* / std::thread::spawn",
@@ -203,13 +203,13 @@ def compare_against_ratchet(
 
 def run_check(root: pathlib.Path, config_path: pathlib.Path) -> int:
     if not config_path.is_file():
-        print(f"m8 concurrency error: missing config {config_path}", file=sys.stderr)
+        print(f"concurrency ratchet error: missing config {config_path}", file=sys.stderr)
         return 2
     ratchet = load_ratchet(config_path)
     observed = collect_repo_counts(root)
     findings, totals = compare_against_ratchet(observed, ratchet)
     if findings:
-        print("m8 concurrency check FAILED (production ratchet exceeded):", file=sys.stderr)
+        print("concurrency ratchet FAILED (production ratchet exceeded):", file=sys.stderr)
         for item in findings:
             print(
                 f"  - [{item.category}] {item.path}: observed {item.observed} > allowed {item.allowed}",
@@ -217,7 +217,7 @@ def run_check(root: pathlib.Path, config_path: pathlib.Path) -> int:
             )
         return 1
     summary = ", ".join(f"{cat}={totals[cat][0]}/{totals[cat][1]}" for cat in CATEGORIES)
-    print(f"m8 concurrency: ok ({summary})")
+    print(f"concurrency ratchet: ok ({summary})")
     return 0
 
 
@@ -226,7 +226,7 @@ def run_self_test() -> int:
         root = pathlib.Path(tmp)
         prod = root / "crates" / "demo" / "src" / "lib.rs"
         prod.parent.mkdir(parents=True, exist_ok=True)
-        cfg = root / ".config" / "m8-concurrency-ratchet.toml"
+        cfg = root / ".config" / "concurrency-ratchet.toml"
         cfg.parent.mkdir(parents=True, exist_ok=True)
 
         clean_src = """
@@ -266,7 +266,7 @@ mod tests {
         if run_check(root, cfg) != 0:
             print("self-test failed: restored clean source did not pass", file=sys.stderr)
             return 1
-    print("m8 concurrency self-test: ok")
+    print("concurrency ratchet self-test: ok")
     return 0
 
 
@@ -284,7 +284,7 @@ def main(argv: list[str]) -> int:
     if args.self_test:
         return run_self_test()
     root = args.root.resolve()
-    config = args.config.resolve() if args.config else root / ".config" / "m8-concurrency-ratchet.toml"
+    config = args.config.resolve() if args.config else root / ".config" / "concurrency-ratchet.toml"
     if args.write_baseline:
         counts = collect_repo_counts(root)
         config.parent.mkdir(parents=True, exist_ok=True)

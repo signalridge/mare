@@ -295,7 +295,7 @@ async fn the_estimate_counts_images_as_a_constant_cjk_by_bytes_and_matches_the_c
     .await
 }
 
-/// Tool declarations can change in place without changing their names (R13).
+/// Tool declarations can change in place without changing their names.
 #[tokio::test]
 async fn context_estimate_tracks_changes_to_same_named_tool_declarations() {
     local(async {

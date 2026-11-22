@@ -11,7 +11,7 @@ async fn read_reply(cr: &mut (impl AsyncBufReadExt + Unpin), id: i64) -> J {
     }
 }
 
-async fn setup_c9_rpc(
+async fn setup_rpc(
     ui_cap: bool,
 ) -> (
     tempfile::TempDir,
@@ -67,10 +67,10 @@ async fn setup_c9_rpc(
 }
 
 #[tokio::test]
-async fn c9_3_wire_node_trees_roundtrip_and_reject_paths_closures_and_oversized_images() {
+async fn wire_node_trees_roundtrip_and_reject_paths_closures_and_oversized_images() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let (_dir, _guard, rpc, mut cr, cw, task, sid) = setup_c9_rpc(true).await;
+            let (_dir, _guard, rpc, mut cr, cw, task, sid) = setup_rpc(true).await;
             let rt = rpc.manager.session(&sid).unwrap();
             rt.host
                 .lua()
@@ -176,10 +176,10 @@ async fn c9_3_wire_node_trees_roundtrip_and_reject_paths_closures_and_oversized_
 }
 
 #[tokio::test]
-async fn c9_4_and_5_ui_attach_recovers_shell_takes_over_components_and_detaches_cleanly() {
+async fn ui_attach_recovers_shell_takes_over_components_and_detaches_cleanly() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let (_dir, _guard, rpc, cr1, cw1, task1, sid) = setup_c9_rpc(true).await;
+            let (_dir, _guard, rpc, cr1, cw1, task1, sid) = setup_rpc(true).await;
             let rt = rpc.manager.session(&sid).unwrap();
             rt.host
                 .lua()
@@ -289,10 +289,10 @@ async fn c9_4_and_5_ui_attach_recovers_shell_takes_over_components_and_detaches_
 }
 
 #[tokio::test]
-async fn c9_6a_and_6b_keymap_and_editor_sync_lifecycle() {
+async fn keymap_and_editor_sync_lifecycle() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_c9_rpc(true).await;
+            let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
             let rt = rpc.manager.session(&sid).unwrap();
             rt.host
                 .lua()
@@ -441,7 +441,7 @@ async fn c9_6a_and_6b_keymap_and_editor_sync_lifecycle() {
 async fn in_place_new_takeover_cancels_pending_input() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let (_dir, _guard, rpc, mut cr1, mut cw1, task1, old_sid) = setup_c9_rpc(true).await;
+            let (_dir, _guard, rpc, mut cr1, mut cw1, task1, old_sid) = setup_rpc(true).await;
             let rt = rpc.manager.session(&old_sid).unwrap();
             rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":10,"method":"ui.attach","params":{"session_id":old_sid,"responder":true}})).await;
             assert!(read_reply(&mut cr1, 10).await.get("error").is_none());
@@ -494,10 +494,10 @@ async fn in_place_new_takeover_cancels_pending_input() {
 }
 
 #[tokio::test]
-async fn tdd_on_revoke_and_ui_detach_isolated_by_session_id() {
+async fn on_revoke_and_ui_detach_isolated_by_session_id() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let (_dir, _guard, rpc, mut cr1, mut cw1, task1, s1) = setup_c9_rpc(true).await;
+            let (_dir, _guard, rpc, mut cr1, mut cw1, task1, s1) = setup_rpc(true).await;
             let mut opts2 = rpc.clone_base_opts(None).unwrap();
             opts2.args = json!({ "no_session": true });
             let rt2 = rpc.manager.create_session(opts2).await.unwrap();
@@ -555,7 +555,7 @@ async fn tdd_on_revoke_and_ui_detach_isolated_by_session_id() {
 }
 
 #[tokio::test]
-async fn tdd_peer_cannot_bypass_primary_via_ui_or_keymap() {
+async fn peer_cannot_bypass_primary_via_ui_or_keymap() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;
@@ -640,10 +640,10 @@ async fn tdd_peer_cannot_bypass_primary_via_ui_or_keymap() {
 }
 
 #[tokio::test]
-async fn tdd_editor_submit_validates_before_clearing_draft_and_preserves_attachments() {
+async fn editor_submit_validates_before_clearing_draft_and_preserves_attachments() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_c9_rpc(true).await;
+            let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
             let rt = rpc.manager.session(&sid).unwrap();
             rt.host
                 .shell
@@ -744,7 +744,7 @@ async fn tdd_editor_submit_validates_before_clearing_draft_and_preserves_attachm
 }
 
 #[test]
-fn tdd_denied_uses_registered_code_not_internal() {
+fn denied_uses_registered_code_not_internal() {
     let err = ui_bridge::denied_for_test("nope");
     let wire = serde_json::to_value(err.normalized()).unwrap();
     assert_eq!(wire["code"], -32000, "{wire}");
@@ -752,10 +752,10 @@ fn tdd_denied_uses_registered_code_not_internal() {
 }
 
 #[tokio::test]
-async fn tdd_responder_false_takeover_receives_updates_without_double_delivery() {
+async fn responder_false_takeover_receives_updates_without_double_delivery() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let (_dir, _guard, rpc, _cr1, _cw1, task1, sid) = setup_c9_rpc(false).await;
+            let (_dir, _guard, rpc, _cr1, _cw1, task1, sid) = setup_rpc(false).await;
             let rt = rpc.manager.session(&sid).unwrap();
             let (c2, s2) = tokio::io::duplex(65536);
             let (sr2, sw2) = tokio::io::split(s2);
@@ -797,7 +797,7 @@ async fn tdd_responder_false_takeover_receives_updates_without_double_delivery()
 }
 
 #[tokio::test]
-async fn tdd_ui_detach_preserves_approvals_and_session_close_cancels_ui_and_external_editor_blocks_callback() {
+async fn ui_detach_preserves_approvals_and_session_close_cancels_ui_and_external_editor_blocks_callback() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;
@@ -893,7 +893,7 @@ async fn tdd_ui_detach_preserves_approvals_and_session_close_cancels_ui_and_exte
 }
 
 #[tokio::test]
-async fn c9_legacy_unknown_fields_are_rejected_without_default_session_fallback() {
+async fn legacy_unknown_fields_are_rejected_without_default_session_fallback() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;

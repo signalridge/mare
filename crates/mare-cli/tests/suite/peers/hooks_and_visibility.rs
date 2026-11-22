@@ -148,8 +148,8 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_notification() {
     s.shutdown();
 }
 
-/// The former local channel's events never leave the process (ck2-interface §14.12 ②, headless
-/// PROCESS_ONLY), whatever the owner's `public_events` says: with `pipeline/*` and `provider/*`
+/// The former local channel's events never leave the process (headless PROCESS_ONLY), whatever the
+/// owner's `public_events` says: with `pipeline/*` and `provider/*`
 /// configured public, a plugin's pipeline/approval-decided (a full in-process value) and
 /// provider/request (a secret) reach neither the primary's RPC event stream nor a peer's, and a
 /// remote hook on them is refused for both; a public marker emitted after them arrives.

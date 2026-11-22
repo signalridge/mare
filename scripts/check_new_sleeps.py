@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M11-R9 sleep gate: forbid unjustified new sleep() calls in test code.
+"""Sleep gate: forbid unjustified new sleep() calls in test code.
 
 Checks `git diff <merge-base>` (plus untracked test files) for newly added
 `sleep(` (Rust) or `time.sleep(` (Python) lines in test files. Every new

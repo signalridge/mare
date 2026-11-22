@@ -436,7 +436,7 @@ async fn review_package_host(env: &TestEnv, pkg: &str, repo: &Path) -> std::sync
     mare_host::Host::new(b.opts).await.unwrap()
 }
 
-/// SPEC §3.2 (user decision C9): a package plugin named like a built-in needs `override = true`
+/// SPEC §3.2: a package plugin named like a built-in needs `override = true`
 /// too; refused, it is a warning (the built-in stays, even though it is a package plugin), with
 /// it the package plugin wins.
 #[tokio::test]

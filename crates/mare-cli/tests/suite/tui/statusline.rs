@@ -368,7 +368,7 @@ async fn a_statusline_layout_from_config_is_honoured() {
     .await
 }
 
-/// V2 status registration surface (`mare.ui.status` / `mare.ui.status_redraw`): add, update in
+/// status registration surface: add, update in
 /// place, left/right alignment, equal-order registration order, `keep`, redraw, early init.lua
 /// registration before `ui` plugin, reload rollback, and owner dispose; `ui.Status` is removed.
 #[tokio::test]
@@ -568,7 +568,7 @@ async fn status_invalid_registration_does_not_claim_another_callers_id() {
     .await
 }
 
-/// M9-U8 must-fix #1: `command_replaces = true` suppresses built-in `left`/`right` segments on
+/// `command_replaces = true` suppresses built-in `left`/`right` segments on
 /// both default (`combined`) and explicit `layout = "classic"` configurations.
 #[tokio::test]
 async fn command_replaces_true_hides_builtin_bars() {

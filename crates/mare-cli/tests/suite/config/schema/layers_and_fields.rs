@@ -138,7 +138,7 @@ async fn a_definition_with_the_old_config_fields_is_refused() {
     .await
 }
 
-/// A field the CK-3 legacy removal took away is ignored, not translated, and said so on the config
+/// A field the legacy removal took away is ignored, not translated, and said so on the config
 /// warning list (the channel unknown options use) with the plugin, the field and what replaces it;
 /// the plugin still starts. Once per field however often the definition is loaded (a reload too).
 /// The declaration is built from `field` and `value` (the source then names no removed field itself,

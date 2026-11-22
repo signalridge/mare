@@ -33,7 +33,7 @@ pub fn approval_privacy_fixture(home: &std::path::Path) {
     .unwrap();
 }
 
-/// Real plugin ctxs for tests (CK-2 D5: the root ctx `C` is not a plugin ctx — no `spawn`,
+/// Real plugin ctxs for tests (the root ctx `C` is not a plugin ctx — no `spawn`,
 /// `with_service`, `service`, `plugins`). One user plugin per name hands its ctx to the test as
 /// `mare._pctx[name]`. Build the host with `.user_plugins()`; unload one with `unload_plugin` (a
 /// rows-driven reload that restarts only changed rows; a full `reload_all` restarts every plugin).
@@ -57,13 +57,13 @@ pub fn ctx_probes(env: &TestEnv, names: &[&str]) -> Vec<PathBuf> {
 }
 
 /// Whether a plugin is running, through the status the host reports (`plugin_status`, which reads
-/// the plugin tree once CK-2 D4 lands) — not the kernel's internal active set.
+/// the plugin tree) — not the kernel's internal active set.
 pub fn plugin_active(k: &mare_kernel::Kernel, name: &str) -> bool {
     k.plugin_status().iter().any(|(n, _, active)| n == name && *active)
 }
 
 /// Unload one plugin the way a configuration change does: drop its definition and let the plugin
-/// tree follow the new row list (CK-2 D4). A rows-driven reload: the other plugins keep running
+/// tree follow the new row list. A rows-driven reload: the other plugins keep running
 /// (unchanged fingerprints), unlike a user's full /reload, which restarts every plugin (520e66ea).
 pub async fn unload_plugin(k: &mare_kernel::Kernel, name: &str) {
     let defs: Vec<_> = k.def_names().into_iter().filter(|n| n != name).filter_map(|n| k.def(&n)).collect();

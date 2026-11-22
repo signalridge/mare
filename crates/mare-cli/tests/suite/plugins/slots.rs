@@ -614,7 +614,7 @@ async fn reload_config_that_closes_the_commands_slot_finishes_the_slot_sync() {
     .await
 }
 
-// ---- M2 plugins.preset completeness (SPEC §3.7, §5.8.2) ----
+// ---- plugins.preset completeness (SPEC §3.7, §5.8.2) ----
 
 #[tokio::test]
 async fn discovered_plugins_register_enabled_leaf_and_describe_preset_minimal() {

@@ -639,7 +639,7 @@ fn rpc_narrow_include_then_widen_and_inflight_concurrent_replay() {
     use serde_json::json;
     use std::collections::BTreeMap;
 
-    // 1. M2: `--rpc` starts with narrow `include = ["agent/*"]`, runs turn 1 emitting private
+    // 1. `--rpc` starts with narrow `include = ["agent/*"]`, runs turn 1 emitting private
     //    `myplugin/progress` (with zero Lua listeners), then widens via `events.subscribe`.
     //    `taps_changed()` must keep `bus.quiet` dynamic so turn 2 delivers `myplugin/progress`.
     let home = tempfile::tempdir().unwrap();

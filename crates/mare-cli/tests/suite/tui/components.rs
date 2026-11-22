@@ -1,4 +1,4 @@
-//! M9 U3: Animation scheduling (widgets & containers), 3 generic fallback structures,
+//! Animation scheduling (widgets & containers), 3 generic fallback structures,
 //! component failure notices, and component render fixtures.
 //!
 //! Sibling test references:
@@ -731,10 +731,10 @@ async fn short_transcript_defers_overflowing_notice_until_height_restored() {
     .await;
 }
 
-/// M9-W1: `NoticeCard`, `CompletionPopup`, and `WhichKey` render via `mare.ui.<Comp>:render`
+/// `NoticeCard`, `CompletionPopup`, and `WhichKey` render via `mare.ui.<Comp>:render`
 /// and fall back cleanly via `Fallback::{Frame, Choice, Lines}` on error/nil while staying operable.
 #[tokio::test]
-async fn m9_w1_w2_overlay_widgets_use_lua_and_fallback_cleanly() {
+async fn overlay_widgets_use_lua_and_fallback_cleanly() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.vt.dismiss_notices();
@@ -836,10 +836,10 @@ async fn m9_w1_w2_overlay_widgets_use_lua_and_fallback_cleanly() {
     .await;
 }
 
-/// M9-W2: `HelpModal`, `InputModal`, `InfoModal`, `EditorChrome`, and `SelectRow` open to Lua
+/// `HelpModal`, `InputModal`, `InfoModal`, `EditorChrome`, and `SelectRow` open to Lua
 /// and fall back cleanly while preserving editing, modal dismissal, and list selection.
 #[tokio::test]
-async fn m9_w1_w2_chrome_modal_and_row_widgets_use_lua_and_fallback_cleanly() {
+async fn chrome_modal_and_row_widgets_use_lua_and_fallback_cleanly() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.vt.dismiss_notices();
@@ -1035,7 +1035,7 @@ async fn m9_w1_w2_chrome_modal_and_row_widgets_use_lua_and_fallback_cleanly() {
 }
 
 #[tokio::test]
-async fn m9_w2_optional_frame_titles_keep_the_original_title() {
+async fn optional_frame_titles_keep_the_original_title() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
@@ -1057,7 +1057,7 @@ async fn m9_w2_optional_frame_titles_keep_the_original_title() {
 }
 
 #[tokio::test]
-async fn m9_w2_secret_input_is_masked_and_ignores_lua_frame_overrides() {
+async fn secret_input_is_masked_and_ignores_lua_frame_overrides() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
@@ -1100,7 +1100,7 @@ async fn m9_w2_secret_input_is_masked_and_ignores_lua_frame_overrides() {
 }
 
 #[tokio::test]
-async fn m9_w2_select_row_cache_keeps_indices_and_survives_large_lists() {
+async fn select_row_cache_keeps_indices_and_survives_large_lists() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
@@ -1141,7 +1141,7 @@ async fn m9_w2_select_row_cache_keeps_indices_and_survives_large_lists() {
 }
 
 #[tokio::test]
-async fn m9_w1_completion_cache_hits_and_invalidates_for_inputs_and_display() {
+async fn completion_cache_hits_and_invalidates_for_inputs_and_display() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
@@ -1184,7 +1184,7 @@ async fn m9_w1_completion_cache_hits_and_invalidates_for_inputs_and_display() {
 }
 
 #[tokio::test]
-async fn m9_w2_select_row_nil_empty_and_yield_fall_back_without_blocking() {
+async fn select_row_nil_empty_and_yield_fall_back_without_blocking() {
     local(async {
         for (title, body) in [("Nil row", "return nil"), ("Empty row", "return {}"), ("Yield row", "coroutine.yield()") ] {
             let mut t = Term::new(json!([]), 80, 24).await;

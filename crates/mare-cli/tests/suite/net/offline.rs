@@ -49,7 +49,7 @@ async fn integration_tests_block_non_loopback_http_by_default() {
     .await
 }
 
-/// Only `tests/common` names the `mare` binary (Fable batch 4 #3 / R10-c). `mare_bin()` is private
+/// Only `tests/common` names the `mare` binary (Fable batch 4 #3). `mare_bin()` is private
 /// there, so the compiler rejects any other way to start `mare` without the offline guard; this
 /// check closes the one remaining door, writing the binary path out by hand. The literal can't be
 /// aliased, so a plain substring search is complete (no Rust lexing).

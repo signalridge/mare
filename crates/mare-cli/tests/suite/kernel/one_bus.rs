@@ -88,7 +88,7 @@ fn in_order(seen: &[String], order: &[&str]) -> bool {
 }
 
 /// The ordered chains the old engine kept by numeric priority (priority-sites.md) keep that order on
-/// the bus until CK-3 moves them to their owners' ordered registrations: request/ready voters
+/// the bus until they move to their owners' ordered registrations: request/ready voters
 /// llm → mcp → context (after the host's vote). Readiness preparation is llm's ordered chain
 /// (llm:readiness, READY_ORDER) and no longer an event of llm's: what is still on request/prepare
 /// and request/ready keeps the old order until it moves to the chain too. input/submit and
@@ -118,7 +118,7 @@ async fn the_old_engines_ordered_chains_keep_their_order_on_the_bus() {
     .await
 }
 
-/// CK-3 step 4: a Rust host listener (Kernel::host_on) is a native registration on the host's fiber:
+/// a Rust host listener (Kernel::host_on) is a native registration on the host's fiber:
 /// it runs in the host's context (`exec_ctx == nil`), not in a restricted emitter's `exec_ctx`.
 #[tokio::test]
 async fn a_host_listener_runs_in_the_hosts_context_whoever_emits() {

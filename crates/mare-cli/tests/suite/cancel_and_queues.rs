@@ -1,4 +1,4 @@
-//! M8-F & M8-G behavioral tests ("取消与队列" / shutdown grace & reliable `__close`).
+//! Behavioral tests ("取消与队列" / shutdown grace & reliable `__close`).
 
 use crate::common::*;
 use serde_json::json;
@@ -390,7 +390,7 @@ fn stuck_and_released_plugins(env: &TestEnv) {
     .unwrap();
 }
 
-/// b7b M8-CG #5: one plugin whose release never finishes must not keep the plugins after it
+/// one plugin whose release never finishes must not keep the plugins after it
 /// from being released; the stuck one is reported unconfirmed. Reference: Codex
 /// core/tests/suite/shutdown (each MCP client shut down independently; one hung server does not
 /// block the rest) — mare's plugins are released in reverse activation order.
@@ -409,7 +409,7 @@ async fn a_stuck_plugin_release_does_not_skip_the_plugins_after_it() {
     .await;
 }
 
-/// b7b M8-CG #6: `shutdown_grace_ms` is one budget for the whole cooperative shutdown (SPEC
+/// `shutdown_grace_ms` is one budget for the whole cooperative shutdown (SPEC
 /// §3.6.7), not a fresh grace for every stage.
 #[tokio::test]
 async fn shutdown_grace_is_one_budget_for_all_cooperative_stages() {

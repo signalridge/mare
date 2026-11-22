@@ -283,7 +283,7 @@ def string_literal(text: str) -> str | None:
 def public_event_violations(
     files: list[Path], public: set[str], root: Path = ROOT
 ) -> list[str]:
-    """ck2-interface §14.12 ①: a plugin emits a public mare event through `ctx.bus` (the Rust entry:
+    """A plugin emits a public mare event through `ctx.bus` (the Rust entry:
     taps, blocked turns, the record), never with a bare cordis dispatch.
     Method calls are read with ast-grep (comments, quote styles and line breaks are the parser's)."""
     if not files:

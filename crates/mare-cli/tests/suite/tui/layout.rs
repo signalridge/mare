@@ -1,4 +1,4 @@
-//! V1 layout tests (M9 §1.1 / U10): region table, `ui.layout` config, slot/align validation,
+//! layout tests: region table, `ui.layout` config, slot/align validation,
 //! height-insufficient clipping order, and modal/overlay z-order & internal scrolling.
 
 use super::*;

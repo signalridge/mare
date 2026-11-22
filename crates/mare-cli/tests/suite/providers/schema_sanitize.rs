@@ -686,11 +686,11 @@ async fn registered_tool_orders_nested_oneof_and_validates_runtime_args() {
     .await;
 }
 
-/// M10-S12b (V9): Unsupported JSON schema keywords (such as `$schema`, `allOf`, `anyOf`,
+/// Unsupported JSON schema keywords (such as `$schema`, `allOf`, `anyOf`,
 /// `patternProperties`, `minimum`) are rejected at tool registration with 0 HTTP requests, and
 /// valid edge schemas serialize cleanly through all 4 built-in wires consistently with `guard_tool_declarations`.
 #[tokio::test]
-async fn v9_unsupported_tool_schema_rejected_at_registration_and_edge_schemas_consistent_across_wires() {
+async fn unsupported_tool_schema_rejected_at_registration_and_edge_schemas_consistent_across_wires() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;

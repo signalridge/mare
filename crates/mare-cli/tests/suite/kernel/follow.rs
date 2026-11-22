@@ -1,7 +1,7 @@
 //! `mare_lib.follow`: an optional service read on each call. The getter reads the active provider
 //! (`ctx:get`), so a read in the follower's own `apply` already sees a provider that is up. A
 //! follower fiber would only start one job hop later (cordis-lua fiber.lua `_reload`, deviations.md
-//! D1); that lost the session's approval policy on a targeted reload (audit A2). Ports cordis
+//! D1); that lost the session's approval policy on a targeted reload. Ports cordis
 //! packages/core/tests/reflect.spec.ts:40-44 (`get` gives the provided value, nothing otherwise)
 //! and replace.spec.ts:120-141 (`ctx.get` in `apply` reads the current, then the replacing value).
 

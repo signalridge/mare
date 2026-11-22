@@ -329,7 +329,7 @@ return eq_long, eq_loopback, eq_v4mapped, eq_short_ipv4, valid_loopback, reject_
     })
     .await
 }
-/// Self-authored (G29b audit #4): when `supported_reasoning_levels` is missing (`efforts == nil`)
+/// Self-authored: when `supported_reasoning_levels` is missing (`efforts == nil`)
 /// but `default_reasoning_level` is present (e.g. `"ultra"`), `params` must preserve that default
 /// rather than clamping it into `low/medium/high`.
 #[tokio::test]
@@ -379,7 +379,7 @@ return m.efforts == nil, m.default_effort == "ultra", LLM:effort() == "ultra"
     })
     .await
 }
-/// Self-authored (G29b terra #4; SPEC §3.3.2): same-name built-in models must merge server fields
+/// Self-authored (SPEC §3.3.2): same-name built-in models must merge server fields
 /// (`max_output`, `input`, `hidden`), preserve measured `context_window`, and not clamp a server
 /// `default_effort` when `efforts` was omitted by the server.
 #[tokio::test]
@@ -457,7 +457,7 @@ return ma.max_output, ma.context_window, mt.context_window, mt.max_output, mt.hi
     })
     .await
 }
-/// Self-authored (G29b terra #5): missing `supported_reasoning_levels` with explicit
+/// Self-authored: missing `supported_reasoning_levels` with explicit
 /// `supports_reasoning_summary_parameter=false` must disable `reasoning.summary` in requests, and
 /// `supported_reasoning_levels=[]` with `default_reasoning_level="none"` must disable reasoning.
 #[tokio::test]
@@ -535,7 +535,7 @@ return mt.reasoning == true, mt.reasoning_summary == false,
     .await
 }
 /// Ref: dsh/Codex/Kimi Code 三家均无同类测试.
-/// Self-authored (G29b terra #4): Google `supportedGenerationMethods` must validate on the
+/// Self-authored: Google `supportedGenerationMethods` must validate on the
 /// lossless JSON shape so `{}` (empty object) and `[null]` are rejected as invalid responses
 /// rather than treated as empty arrays, preserving both in-memory and disk caches.
 #[tokio::test]
@@ -608,11 +608,11 @@ return (type(r1.google) == "number" and m1 ~= nil and m1.listed == true),
     .await
 }
 
-/// M10-S3: Empty `efforts = {}` overrides static efforts cleanly (distinct from missing `nil`),
+/// Empty `efforts = {}` overrides static efforts cleanly (distinct from missing `nil`),
 /// and per-field provenance (`measured`, `server`, `static`, `models_dev`, `user`) is tracked for
 /// `llm:model_sources` and `doctor`.
 #[tokio::test]
-async fn s3_empty_efforts_overrides_static_and_model_sources_tracked_for_doctor() {
+async fn empty_efforts_overrides_static_and_model_sources_tracked_for_doctor() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;

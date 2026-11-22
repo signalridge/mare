@@ -37,7 +37,7 @@ fn tool_results(r: &serde_json::Value) -> Vec<String> {
 }
 
 /// The host is handed out once every plugin has started: the built-in query-disk already serves
-/// `session.read` when Host::new returns (the CK-2 session-search "tool was not declared in this
+/// `session.read` when Host::new returns (the session-search "tool was not declared in this
 /// request" race came from starting it after the host was handed out), and the first request
 /// declares a tool that a backend registered late in another plugin's apply enables, and its call
 /// runs. The model's call is scripted: undeclared, it is refused.

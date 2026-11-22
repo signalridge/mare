@@ -1,4 +1,4 @@
-//! Integration coverage for C7 session & event query (`mare.store.*` + `--rpc` `session.*`).
+//! Integration coverage for session & event query (`mare.store.*` + `--rpc` `session.*`).
 
 use std::process::Stdio;
 
@@ -1034,7 +1034,7 @@ return {
 }
 
 #[test]
-fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake_case_rpc() {
+fn session_history_contract_renames_drops_legacy_methods_and_supports_snake_case_rpc() {
     let home = tempfile::tempdir().unwrap();
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
@@ -1247,7 +1247,7 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
 }
 
 #[tokio::test]
-async fn b18b_session_history_lua_proxy_works_on_host_and_confines_tools() {
+async fn session_history_lua_proxy_works_on_host_and_confines_tools() {
     local(async {
         let env = TestEnv::new().await;
         let canon_cwd = dunce::canonicalize(&env.cwd).unwrap();

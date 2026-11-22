@@ -1,4 +1,4 @@
-//! M11-REPLAY (SPEC §3.7.1 row 15): three-layer replay corpus for real provider sessions.
+//! Reference (SPEC §3.7.1 row 15): three-layer replay corpus for real provider sessions.
 //!
 //! 1. Keyless replay (always runs): replays recorded `opencode-go` sessions (`deepseek-v4.1-flash`
 //!    and `gpt-5.6-luna` on the Responses wire; `glm-5.3-flash` and `claude-haiku-5-5` on the

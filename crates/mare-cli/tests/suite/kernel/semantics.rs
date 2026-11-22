@@ -1,14 +1,14 @@
-//! CK-2 kernel semantics (decision batch 10 §2.3, §2.6, §3.2; handoff/ck2-interface.md §9), through
+//! Kernel semantics through
 //! public paths only: plugins are files in the user plugin directory, a plugin goes away when its
 //! file is removed and the host reloads, and what is observed is what services do and what the
-//! host reports. Tests of behaviour that CK-2 has not landed yet are ignored as `CK-2: <change>`;
+//! host reports. Tests of behavior not yet implemented are marked ignored;
 //! the commit that lands the change removes the ignore.
 //!
 //! - single slot: a second provider of a name is refused (statically, naming both files; at run
 //!   time, `has been registered`); nothing falls back to an earlier provider;
 //! - a plugin whose `inject` has no provider waits (PENDING) and starts when one appears;
-//! - registrations made through a `registration = true` method belong to the caller (M7-1 A1–A4);
-//! - cleanup order and errors, failed apply (M7-1 B9, B10).
+//! - registrations made through a `registration = true` method belong to the caller;
+//! - cleanup order and errors, failed apply.
 
 use super::{host, write_plugin};
 use crate::common::*;
@@ -114,7 +114,7 @@ return { name = "late", apply = function(ctx)
 end }"#
 );
 
-/// A provide at run time into a taken slot is refused with the CK-1 error code `already_provided`
+/// A provide at run time into a taken slot is refused with the error code `already_provided`
 /// (mare-api e2791d01; never cordis's wording), the holder keeps
 /// answering, and when the holder goes away nothing falls back: the name has no provider until a
 /// plugin provides it again (no stack, batch 10 §2.3).
@@ -267,7 +267,7 @@ const REG_USER: &str = r#"return { name = "reg-user", inject = { "reg" }, apply 
   ctx.reg:add("kept")
 end }"#;
 
-/// M7-1 A1–A4 (checklist A; feat/m7-1-registration-owner registrations.rs; rutis
+/// Registration ownership (rutis
 /// tests/generation_registration.rs:140, Cordis TS INACTIVE_EFFECT): the release a caller gets is
 /// idempotent; what it still holds is released when it goes away (the provider ties it to the
 /// caller with `self.ctx:effect`; the guard wraps nothing); an explicit release is not released again; a proxy kept past its
@@ -315,7 +315,7 @@ const PROVIDER_GOES: &str = r#"return { name = "reg-user2", inject = { "reg" }, 
   mare._release2 = ctx.reg:add("x")
 end }"#;
 
-/// M7-1 B7 (Cordis TS tests/service.spec.ts:190/202/216): the provider goes away first; the
+/// Reference (Cordis TS tests/service.spec.ts:190/202/216): the provider goes away first; the
 /// release its former caller holds does nothing and never calls into the unloaded provider.
 #[tokio::test]
 async fn a_release_after_its_provider_is_gone_does_nothing() {
@@ -339,7 +339,7 @@ async fn a_release_after_its_provider_is_gone_does_nothing() {
     .await
 }
 
-/// M7-1 (`SPEC.md` §3.2.2 & §5.8.1): a `CordisError("INACTIVE_EFFECT")` raised inside a service
+/// Reference (`SPEC.md` §3.2.2 & §5.8.1): a `CordisError("INACTIVE_EFFECT")` raised inside a service
 /// method normalizes to `inactive_ctx`, and `inactive_ctx` stays `inactive_ctx` across both the
 /// Lua guard and the JSON export bridge instead of collapsing to `internal`.
 #[tokio::test]
@@ -438,7 +438,7 @@ const CLEANUP: &str = r#"return { name = "cleanup", apply = function(ctx)
   ctx:effect(function() return function() mare._order[#mare._order + 1] = "third" end end)
 end }"#;
 
-/// M7-1 B9 (Cordis TS tests/dispose.spec.ts:205/217/230/242; rutis tests/cleanup_errors.rs:9/20):
+/// Cleanup errors (Cordis TS tests/dispose.spec.ts:205/217/230/242; rutis tests/cleanup_errors.rs:9/20):
 /// cleanups run last-in first-out, each exactly once; one that raises does not stop the others,
 /// and its error is reported once.
 #[tokio::test]
@@ -471,7 +471,7 @@ const FAILS: &str = r#"return { name = "fails", provide = { "half" }, apply = fu
   error("APPLY-BOOM")
 end }"#;
 
-/// M7-1 B10 (cordis-rs tests/lifecycle_v3.rs:182): a failed apply is rolled back — what it
+/// Reference (cordis-rs tests/lifecycle_v3.rs:182): a failed apply is rolled back — what it
 /// provided and registered is gone, its cleanups ran — before the failure is reported.
 #[tokio::test]
 async fn a_failed_apply_is_rolled_back_before_it_is_reported() {
@@ -504,7 +504,7 @@ const MY_USAGE: &str = r#"return { name = "my-usage", provide = { "usage" }, app
   ctx:plugin(Usage)
 end }"#;
 
-/// The two ways to replace a built-in service (batch 10 §2.3): `override = true` (C9, kept by
+/// The two ways to replace a built-in service (batch 10 §2.3): `override = true` (kept by
 /// plugins/overrides.rs) and turning the built-in off, then providing the name yourself. This is
 /// the second; it holds before and after the switch.
 #[tokio::test]
@@ -550,7 +550,7 @@ const CYCLE_B: &str = r#"return { name = "cyc-b", provide = { "y" }, inject = { 
 const INDEPENDENT: &str = r#"return { name = "indep", apply = function() mare._indep = true end }"#;
 
 /// An inject cycle (two plugins each needing a service only the other provides) is refused
-/// statically, as a second provider is (flip checklist R8, coordinator's ruling; Cordis would leave
+/// statically, as a second provider is (coordinator's ruling; Cordis would leave
 /// both PENDING for good): neither member runs, the problem names the cycle, and an independent
 /// plugin still starts normally. (Was kernel/lifecycle.rs cycles_only_fail_their_members.)
 #[tokio::test]
@@ -581,7 +581,7 @@ async fn an_inject_cycle_is_refused_statically_and_the_rest_starts() {
     .await
 }
 
-/// CK-3 audit A3 (should-fix 1): a reload by name reports only after the restarts it set off have
+/// a reload by name reports only after the restarts it set off have
 /// settled. Replacing a provider restarts its dependent after `loader:replace` returns; a dependent
 /// whose new start fails is in the reload's failures, not left FAILED behind an empty report.
 #[tokio::test]
@@ -612,7 +612,7 @@ end }"#,
     .await
 }
 
-/// CK-3 audit A3 (should-fix 2): a plugin left PENDING (its inject had no provider) whose new
+/// a plugin left PENDING (its inject had no provider) whose new
 /// definition drops the inject starts on a reload by name, and counts as applied (cordis
 /// replace.spec.ts:79: a new definition removing a missing dependency).
 #[tokio::test]
@@ -633,7 +633,7 @@ async fn a_pending_plugin_started_by_a_reload_by_name_counts_as_applied() {
     .await
 }
 
-/// CK-3 audit A3 (should-fix 3): a directory plugin's lua/ dir is registered when its row is built.
+/// a directory plugin's lua/ dir is registered when its row is built.
 /// A row that never applied (PENDING) has no owner cleanup to drop it, so a reload that removes
 /// that row drops it.
 #[tokio::test]

@@ -509,7 +509,7 @@ async fn spec_wire_extracts_the_http_error_from_its_own_payload_shape() {
 }
 
 /// Returning HTTP 200 with a non-SSE Content-Type on a streaming-only wire (Anthropic) fails as
-/// non-retryable `malformed_response` (fable-v2 §1.2; before S5 this yielded `stream_closed`).
+/// non-retryable `malformed_response` (fable-v2 §1.2; before the wire refactor this yielded `stream_closed`).
 #[tokio::test]
 async fn anthropic_non_sse_200_response_fails_as_non_retryable_malformed_response() {
     local(async {
@@ -597,7 +597,7 @@ async fn register_wire_validates_spec_name_encode_and_decoder() {
     .await
 }
 
-/// M10-S6: Google Generative Language (`google-generate`) registers as an S5 wire spec, generates
+/// Google Generative Language (`google-generate`) registers as a wire spec, generates
 /// the model-id URL, decodes plain-JSON 200 responses identically to SSE, classifies stream errors
 /// via `spec.errors`, and rejects malformed non-JSON bodies without retrying.
 #[tokio::test]
@@ -873,10 +873,10 @@ return true
     }).await
 }
 
-/// M10-S8: `openai-responses` registers via S5 spec (`encode`, `decoder`, `errors`, `finalize`),
+/// `openai-responses` registers via the wire spec (`encode`, `decoder`, `errors`, `finalize`),
 /// supports `on_unauthorized` HTTP 401 credential refresh + re-encode + single retry.
 #[tokio::test]
-async fn s8_responses_wire_uses_s5_spec_and_on_unauthorized_refresh() {
+async fn responses_wire_uses_responses_spec_and_on_unauthorized_refresh() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
@@ -968,10 +968,10 @@ return has_spec, (msg.content[1] and msg.content[1].text or tostring(msg.error))
     .await
 }
 
-/// M10-S9: The temporary 3-arg `register_wire(name, fn, describe)` adapter is removed, and
-/// `provider-openai-compat` registers `openai-chat` as an S5 wire spec usable over gateways.
+/// The temporary 3-arg `register_wire(name, fn, describe)` adapter is removed, and
+/// `provider-openai-compat` registers `openai-chat` as a wire spec usable over gateways.
 #[tokio::test]
-async fn s9_rejects_three_arg_register_wire_and_registers_openai_chat_spec() {
+async fn rejects_three_arg_register_wire_and_registers_openai_chat_spec() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
@@ -1013,10 +1013,10 @@ return (not ok3), tostring(owner), (msg.content[1] and msg.content[1].text or to
     .await
 }
 
-/// V8 (fable-v2): Across all 4 built-in wires (`openai-responses`, `openai-chat`, `anthropic-messages`,
+/// Across all 4 built-in wires (`openai-responses`, `openai-chat`, `anthropic-messages`,
 /// `google-generate`), `provider/request` fire count equals actual mock HTTP requests (normal + retry + 401 refresh).
 #[tokio::test]
-async fn v8_provider_request_count_matches_mock_requests_across_all_four_wires() {
+async fn provider_request_count_matches_mock_requests_across_all_four_wires() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;

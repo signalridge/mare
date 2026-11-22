@@ -5,7 +5,7 @@ use crate::common::*;
 use serde_json::json;
 
 #[tokio::test]
-async fn al1_queue_only_keeps_idle_inbox_idle_after_wakeup_events() {
+async fn queue_only_keeps_idle_inbox_idle_after_wakeup_events() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "must-not-run" }])).build().await;
@@ -36,7 +36,7 @@ async fn al1_queue_only_keeps_idle_inbox_idle_after_wakeup_events() {
 /// dsh `packages/core/agent-loop/src/agent.ts:171-189`: a non-waking delivery stays parked
 /// even when it arrives while a cancelled turn is still unwinding.
 #[tokio::test]
-async fn al1_queue_only_during_cancel_does_not_wake_a_new_turn() {
+async fn queue_only_during_cancel_does_not_wake_a_new_turn() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
@@ -93,7 +93,7 @@ async fn al1_queue_only_during_cancel_does_not_wake_a_new_turn() {
 }
 
 #[tokio::test]
-async fn al1_prompt_when_busy_queue_during_cancel_persists_before_ack_and_wakes_next_turn() {
+async fn prompt_when_busy_queue_during_cancel_persists_before_ack_and_wakes_next_turn() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
@@ -171,7 +171,7 @@ async fn al1_prompt_when_busy_queue_during_cancel_persists_before_ack_and_wakes_
 }
 
 #[tokio::test]
-async fn al1_steer_during_cancel_routes_to_next_turn_and_wakes_after_unwind() {
+async fn steer_during_cancel_routes_to_next_turn_and_wakes_after_unwind() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
@@ -238,7 +238,7 @@ async fn al1_steer_during_cancel_routes_to_next_turn_and_wakes_after_unwind() {
 }
 
 #[tokio::test]
-async fn al1_cancel_clear_queue_false_keeps_existing_input_idle() {
+async fn cancel_clear_queue_false_keeps_existing_input_idle() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
@@ -293,7 +293,7 @@ async fn al1_cancel_clear_queue_false_keeps_existing_input_idle() {
 }
 
 #[tokio::test]
-async fn al1_turn_stopping_hook_inserting_steer_rechecks_and_runs_next_step() {
+async fn turn_stopping_hook_inserting_steer_rechecks_and_runs_next_step() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
@@ -339,7 +339,7 @@ async fn al1_turn_stopping_hook_inserting_steer_rechecks_and_runs_next_step() {
 }
 
 #[tokio::test]
-async fn al1_turn_ending_from_session_switch_never_wakes_next_session() {
+async fn turn_ending_from_session_switch_never_wakes_next_session() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
@@ -409,7 +409,7 @@ async fn al1_turn_ending_from_session_switch_never_wakes_next_session() {
 }
 
 #[tokio::test]
-async fn al1_crash_recovery_preserves_unconsumed_inbox_without_auto_starting_turn() {
+async fn crash_recovery_preserves_unconsumed_inbox_without_auto_starting_turn() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
@@ -474,7 +474,7 @@ async fn al1_crash_recovery_preserves_unconsumed_inbox_without_auto_starting_tur
 }
 
 #[tokio::test]
-async fn al1_queue_persistence_failure_refuses_ack_and_starts_no_turn() {
+async fn queue_persistence_failure_refuses_ack_and_starts_no_turn() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
@@ -533,7 +533,7 @@ async fn al1_queue_persistence_failure_refuses_ack_and_starts_no_turn() {
 }
 
 #[tokio::test]
-async fn al1_compacting_defers_wakeup_until_compact_after_same_session() {
+async fn compacting_defers_wakeup_until_compact_after_same_session() {
     local(async {
         let env = TestEnv::new().await;
         let plugin = env.config_dir().join("plugins/replacement_compact/init.lua");
@@ -624,7 +624,7 @@ async fn al1_compacting_defers_wakeup_until_compact_after_same_session() {
 /// dsh `packages/core/agent-loop/tests/cancel.spec.ts:314`: disposing the live agent
 /// must not latch a pending wakeup or start another turn.
 #[tokio::test]
-async fn al1_dispose_unload_while_unwinding_never_wakes_new_turn() {
+async fn dispose_unload_while_unwinding_never_wakes_new_turn() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
@@ -710,7 +710,7 @@ async fn al1_dispose_unload_while_unwinding_never_wakes_new_turn() {
 }
 
 #[test]
-fn al1_rpc_queued_prompt_during_cancel_and_turn_stopping_steer() {
+fn rpc_queued_prompt_during_cancel_and_turn_stopping_steer() {
     use std::collections::BTreeMap;
 
     let env = tokio::runtime::Runtime::new().unwrap().block_on(TestEnv::new());
@@ -819,7 +819,7 @@ fn al1_rpc_queued_prompt_during_cancel_and_turn_stopping_steer() {
 }
 
 #[tokio::test]
-async fn al1_remove_queued_during_cancel_suppresses_turn2_wakeup() {
+async fn remove_queued_during_cancel_suppresses_turn2_wakeup() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
@@ -876,7 +876,7 @@ async fn al1_remove_queued_during_cancel_suppresses_turn2_wakeup() {
 }
 
 #[tokio::test]
-async fn al1_queued_during_aborted_session_switch_wakes_on_switch_complete() {
+async fn queued_during_aborted_session_switch_wakes_on_switch_complete() {
     local(async {
         let env = TestEnv::new().await;
         let plugin = env.config_dir().join("plugins/replacement_compact/init.lua");

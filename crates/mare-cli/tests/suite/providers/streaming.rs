@@ -26,7 +26,7 @@ async fn truncated_response_with_a_tool_call_never_runs_it() {
     .await
 }
 
-/// The same on the other three wires (provider corpus P0 #4): Anthropic `stop_reason:
+/// The same on the other three wires (provider corpus): Anthropic `stop_reason:
 /// max_tokens` with a complete `tool_use` block, Google `finishReason: MAX_TOKENS` with a
 /// `functionCall`, Chat Completions `finish_reason: length` with complete `tool_calls`. Each
 /// call's arguments are whole and valid, so only the stop reason keeps it from running; the

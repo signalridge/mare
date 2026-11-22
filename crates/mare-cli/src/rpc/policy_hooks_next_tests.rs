@@ -519,7 +519,7 @@ async fn rpc_peer_waterfall_reply_stays_revoked_after_the_grant_is_restored() {
 async fn rpc_peer_waterfall_reply_stays_revoked_after_public_events_withdrawn_in_flight() {
     tokio::task::LocalSet::new().run_until(primary_waterfall_revoked_in_flight()).await;
 }
-/// CK-2 audit B4 #3 (the design constraint), CK-2 quick review #4: a model tool's sandboxed work
+/// a model tool's sandboxed work
 /// (inside a real `mare.exec.run`, which binds the thread's exec_ctx) cannot register a policy
 /// voter or rewriter, neither with the policy service nor through the `hooks` service;
 /// each is refused as a permission refusal (`denied`), not by some other error.

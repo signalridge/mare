@@ -322,8 +322,8 @@ async fn the_ask_dialog_answers_over_a_transcript_search() {
     .await
 }
 
-/// S2: a select item's `lines` are drawn instead of its label (a card), the list scrolls by whole
-/// cards keeping the highlighted one in full view, and the search still matches the label. S3:
+/// a select item's `lines` are drawn instead of its label (a card), the list scrolls by whole
+/// cards keeping the highlighted one in full view, and the search still matches the label. Separately,
 /// `title_right` ends the top border.
 #[tokio::test]
 async fn select_items_of_several_lines_scroll_and_search() {

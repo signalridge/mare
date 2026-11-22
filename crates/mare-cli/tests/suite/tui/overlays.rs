@@ -213,7 +213,7 @@ async fn model_picker_tab_edits_effort_and_alt_m_cycles_favorites() {
     .await
 }
 
-// --- batch U2a: command overlays (the commands half; Lua-level tests are in suite::commands) ---
+// --- command overlays (the commands half; Lua-level tests are in suite::commands) ---
 
 /// /context is an overlay (it stayed 6 seconds as a toast before): the summary, free-space and
 /// total rows stay on screen until a key closes it.

@@ -5,8 +5,6 @@ use mare_kernel::{Kernel, Origin, PluginSource};
 use mare_plugin::{self as lua, Env, Mode};
 use mare_shared::ui::UiShared;
 
-mod ck2_ports;
-mod ck2_semantics;
 mod close_and_reload;
 #[path = "kernel_contracts.rs"]
 mod contracts;
@@ -21,8 +19,10 @@ mod native_plugins;
 mod native_tasks;
 mod one_bus;
 mod policy_service;
+mod ports;
 mod raw_provide;
 mod reload_snapshot;
+mod semantics;
 mod services;
 mod taps;
 

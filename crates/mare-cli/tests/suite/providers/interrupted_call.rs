@@ -1,4 +1,4 @@
-//! An abort while a tool call's arguments are half-streamed (agent-loop corpus P0 #3):
+//! An abort while a tool call's arguments are half-streamed (agent-loop corpus):
 //! the history mare sends next has no trace of the unfinished call and keeps the completed text
 //! before it.
 

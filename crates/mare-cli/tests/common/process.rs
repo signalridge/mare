@@ -274,7 +274,7 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
-/// The `mare` binary under test. Private on purpose (Fable batch 4 #3 / R10-c): every child
+/// The `mare` binary under test. Private on purpose (Fable batch 4 #3): every child
 /// `mare` starts through one of the named entry points below, which carry the offline guard, so
 /// a direct `Command::new(<binary>)` outside this module doesn't compile.
 pub fn mare_bin() -> &'static str {

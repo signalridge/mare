@@ -446,7 +446,7 @@ fn pty_drop_reaps_child_and_removes_temp_dirs() {
     assert!(!alive, "PTY child {pid} survived Drop");
 }
 
-/// M9-U2 / SPEC §6.5 / config-granularity: `MARE_NO_OSC11` disables ONLY the OSC 11 background
+/// `MARE_NO_OSC11` disables ONLY the OSC 11 background
 /// query; capability probing (DECRQM, XTVERSION, cell_px, kitty keyboard, DA1) still runs.
 #[cfg(unix)]
 #[test]
@@ -510,7 +510,7 @@ fn mare_no_osc11_only_skips_background_probe_and_still_probes_capabilities() {
     assert_eq!(caps["bg_count"], 0, "ui/background must not fire under MARE_NO_OSC11");
 }
 
-/// M9-U2: when a terminal never responds to OSC 11 / DECRQM / DA1 queries, the startup probe
+/// when a terminal never responds to OSC 11 / DECRQM / DA1 queries, the startup probe
 /// must time out cleanly, publish fallback capabilities, and unblock TUI input without hanging.
 #[cfg(unix)]
 #[test]
@@ -565,7 +565,7 @@ fn unresponsive_terminal_probe_times_out_and_starts_normally() {
     assert_eq!(caps["color_depth"], "256");
 }
 
-/// Regression test (`b-m9-u2u9` Must-Fix #1):
+/// Regression test:
 /// - A `TERM=linux` terminal answering `CSI 6 n` + DA1 (`probed=true`, `probed_truecolor=nil`)
 ///   keeps `color_depth == "16"` in BOTH `mare.ui.caps()` and `mare.ui.color_depth()`, including
 ///   after runtime option updates (`mare.o.border = "rounded"`) trigger `set_color_mode(nil)`.
@@ -588,6 +588,7 @@ fn linux_probed_keeps_16_colors_and_terminal_caps_truecolor_false_applies() {
         .env("TERM", "linux")
         .env_remove("COLORTERM")
         .env_remove("MARE_COLOR")
+        .env_remove("NO_COLOR")
         .env_remove("MARE_NO_OSC11")
         .env_remove("MARE_NO_TERM_PROBE")
         .env_remove("TERM_PROGRAM")
@@ -685,7 +686,7 @@ fn linux_probed_keeps_16_colors_and_terminal_caps_truecolor_false_applies() {
     assert_eq!(caps_b["lua_depth"], "256", "ui.color_depth() must agree after terminal_caps truecolor=false: {caps_b}");
 }
 
-/// Regression test (`b-m9-u2u9` Must-Fix #2):
+/// Regression test:
 /// WT_SESSION (even with empty TERM) and TERM_PROGRAM + TERM=xterm-256color without COLORTERM keep
 /// default TrueColor ("truecolor") when probe is skipped/unanswered.
 #[test]

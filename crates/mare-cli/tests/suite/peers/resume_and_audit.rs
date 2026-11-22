@@ -295,7 +295,7 @@ fn deliver_confirmed(s: &mut Session, text: &str, queue_only: bool) -> Value {
     }
 }
 
-/// b44 A1-rebased #2: when the agent does not take an accepted message, the sender is told it
+/// when the agent does not take an accepted message, the sender is told it
 /// was rejected (with a reason), never "delivered".
 #[test]
 fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {

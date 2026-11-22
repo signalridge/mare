@@ -790,7 +790,7 @@ fn find_vendor_branches(lua_src: &str) -> Vec<(usize, String)> {
     hits
 }
 
-/// V10 (fable-v2 §2): no hardcoded vendor-name branches in `llm` or `tools` outside provider
+/// no hardcoded vendor-name branches in `llm` or `tools` outside provider
 /// plugins, with a small documented allowlist and a self-test.
 #[test]
 fn no_vendor_name_branches_outside_provider_plugins() {
@@ -864,11 +864,11 @@ fn no_vendor_name_branches_outside_provider_plugins() {
     assert_eq!(seen_allowed.len(), allowlist.len(), "allowlist check mismatch");
 }
 
-/// M10-S2 + S1: Providers declare `catalog()` instead of custom HTTP list_models loops; `llm` executes
+/// Providers declare `catalog()` instead of custom HTTP list_models loops; `llm` executes
 /// one shared `MareHttp` GET with `same-origin` redirect protection and `provider/request`, and
 /// effective config changes invalidate cached in-memory catalog entries.
 #[tokio::test]
-async fn s2_declarative_provider_catalog_uses_shared_fetch_and_invalidates_on_config_change() {
+async fn declarative_provider_catalog_uses_shared_fetch_and_invalidates_on_config_change() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;

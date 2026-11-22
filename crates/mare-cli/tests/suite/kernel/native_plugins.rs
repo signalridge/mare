@@ -205,7 +205,7 @@ async fn a_native_effect_disposer_is_held_and_released_once_for_a_json_caller() 
         let env = TestEnv::new().await;
         write_plugin(&env, "registrar", REGISTRAR);
         let h = host(&env).await;
-        // the JSON caller is an owner record (CK-3 step 8: no Ctx userdata), calling through the one
+        // the JSON caller is an owner record (no Ctx userdata), calling through the one
         // Lua-side entry to the export surface
         let caller_id = h.kernel.open_owner("<root>", "root").unwrap();
         let args = h.lua().create_table().unwrap();
@@ -222,7 +222,7 @@ async fn a_native_effect_disposer_is_held_and_released_once_for_a_json_caller() 
     .await
 }
 
-/// CK-3 kernel contracts item 5: a mare.Service class whose contract requires a method named `new`
+/// a mare.Service class whose contract requires a method named `new`
 /// (session's does) is still constructed as a component. cordis builds components through
 /// class.construct, not `Class.new`, which the method shadows (cordis-lua v0.2.9, deviation D4).
 const NEW_METHOD: &str = r#"return { name = "newsvc", provide = { "newsvc" },

@@ -1,6 +1,6 @@
 use super::*;
 
-/// SPEC §5.8.3 part 5 (`m4-1`): an unencodable event never throws to the emitter or aborts the
+/// SPEC §5.8.3 part 5: an unencodable event never throws to the emitter or aborts the
 /// turn; it takes no `seq` and emits `dropped { count }` to matching stream consumers.
 #[test]
 fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
@@ -225,7 +225,7 @@ fn events_list_returns_the_registry() {
 }
 
 #[test]
-fn rpc_m4_r5_initialize_exposes_session_and_status_changed_flows_only_through_event_envelope() {
+fn rpc_initialize_exposes_session_and_status_changed_flows_only_through_event_envelope() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "hello-r5", "delay_ms": 20 }]).to_string()).unwrap();

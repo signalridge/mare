@@ -1,4 +1,4 @@
-//! Protocol quirks across the four built-in wires (M10-S0, after magpie gateway quirk list):
+//! Protocol quirks across the four built-in wires (after the magpie gateway quirk list):
 //! 1. Thinking signatures: replay signed/redacted blocks to the same provider/model, never
 //!    fabricate empty signatures, and strip foreign signatures when switching providers.
 //! 2. Tool call IDs: deduplicate repeated IDs across turns, deterministically synthesize missing

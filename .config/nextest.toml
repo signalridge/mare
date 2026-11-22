@@ -26,7 +26,7 @@ list-wrapper = 'mare-home-windows'
 run-wrapper = 'mare-home-windows'
 
 [[profile.default.overrides]]
-filter = "package(mare-binding) and (test(/ossandbox::s8_tests::/) or test(/http_serve::sec_tests::/))"
+filter = "package(mare-binding) and (test(/ossandbox::host_protection_tests::/) or test(/http_serve::sec_tests::/))"
 success-output = "immediate-final"
 
 [profile.gate]
@@ -54,7 +54,7 @@ list-wrapper = 'mare-home-windows'
 run-wrapper = 'mare-home-windows'
 
 [[profile.gate.overrides]]
-filter = "package(mare-binding) and (test(/ossandbox::s8_tests::/) or test(/http_serve::sec_tests::/))"
+filter = "package(mare-binding) and (test(/ossandbox::host_protection_tests::/) or test(/http_serve::sec_tests::/))"
 success-output = "immediate-final"
 
 [profile.gate.junit]

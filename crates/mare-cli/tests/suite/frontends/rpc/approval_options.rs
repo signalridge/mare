@@ -42,7 +42,7 @@ end
 "#;
 
 /// A plugin whose option is applied live and refused on apply when set to "no"; "leak" is refused
-/// with a key-shaped value in the error text (G6).
+/// with a key-shaped value in the error text.
 const ZETA: &str = r#"
 return { name = "zeta",
   config_schema = { mode = { type = "string", apply = "live", desc = "refused when no" } },
@@ -65,8 +65,8 @@ return { name = "alpha",
 }
 "#;
 
-/// G2: servers with a credential and a field declared sensitive whose name no keyword rule
-/// catches; G4: a top-level option declared sensitive, with a default.
+/// servers with a credential and a field declared sensitive whose name no keyword rule
+/// catches; a top-level option declared sensitive, with a default.
 const VAULT: &str = r#"
 return { name = "vault",
   config_schema = {
@@ -226,13 +226,13 @@ fn a_new_session_starts_from_the_policy_written_at_runtime() {
     finish(rpc);
 }
 
-/// G2 (b41 CFG #1): the primary connection subscribed to every event sees no `option/apply` or
+/// the primary connection subscribed to every event sees no `option/apply` or
 /// `option/current` frame and no credential: only an `option/changed` for the one leaf written.
 /// Reference: dsh `packages/settings/settings/tests/configuration.spec.ts:79` (an edit keeps
 /// sibling secrets); Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:791` (redaction on
 /// what is read out).
 #[test]
-fn g2_nothing_carries_a_credential_out_of_the_process() {
+fn nothing_carries_a_credential_out_of_the_process() {
     let home = tempfile::tempdir().unwrap();
     let init = "mare.setup { model = 'faux/echo' }\n\
                 mare.plugin('vault', { srv = { gh = { tier = 'a', env = { TOKEN = 's3cret' } } } })\n";
@@ -274,11 +274,11 @@ fn g2_nothing_carries_a_credential_out_of_the_process() {
     finish(rpc);
 }
 
-/// G4 (b41 CFG #2): the full `config.describe` lists a plugin option declared sensitive with its
+/// the full `config.describe` lists a plugin option declared sensitive with its
 /// default redacted and flagged. Reference: dsh
 /// `packages/api/settings-controller/tests/settings-controller.host.spec.ts:24`.
 #[test]
-fn g4_config_describe_redacts_a_declared_sensitive_default() {
+fn config_describe_redacts_a_declared_sensitive_default() {
     let home = tempfile::tempdir().unwrap();
     let mut rpc = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", false);
     let all = rpc.call_raw("config.describe", json!({}), |_| json!(null));
@@ -288,9 +288,9 @@ fn g4_config_describe_redacts_a_declared_sensitive_default() {
     finish(rpc);
 }
 
-/// G6: an owner's refusal that quotes a key-shaped value reaches the RPC caller redacted.
+/// an owner's refusal that quotes a key-shaped value reaches the RPC caller redacted.
 #[test]
-fn g6_an_owner_error_is_redacted_for_the_caller() {
+fn an_owner_error_is_redacted_for_the_caller() {
     let home = tempfile::tempdir().unwrap();
     let mut rpc = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", false);
     let r = set(&mut rpc, json!({ "plugins.zeta.mode": "leak" }));

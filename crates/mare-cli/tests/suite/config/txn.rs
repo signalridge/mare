@@ -167,9 +167,9 @@ const DOMAIN: [&str; 4] = ["false", "0", "''", "nil"];
 
 // ---------- A: success and merging ----------
 
-/// A1 (value domain over `str`/`num`/`flag`): a write commits, runs and is announced once.
+/// a write commits, runs and is announced once.
 #[tokio::test]
-async fn a1_a_write_commits_runs_and_is_announced() {
+async fn a_write_commits_runs_and_is_announced() {
     local(async {
         let (_env, h) = host("").await;
         assert_eq!(write(&h, "mare.plugin('own', { num = 5 })").await, "ok");
@@ -187,10 +187,10 @@ async fn a1_a_write_commits_runs_and_is_announced() {
     .await
 }
 
-/// A2/A3: an object written whole or by a dotted path merges into the committed value (absent:
+/// an object written whole or by a dotted path merges into the committed value (absent:
 /// only what was written); the running value is default + committed, the announcement only `a`.
 #[tokio::test]
-async fn a2_a3_an_object_merges_and_runs_with_its_defaults() {
+async fn an_object_merges_and_runs_with_its_defaults() {
     local(async {
         for dotted in [false, true] {
             let (_env, h) = host("").await;
@@ -212,9 +212,9 @@ async fn a2_a3_an_object_merges_and_runs_with_its_defaults() {
     .await
 }
 
-/// A4/A5: a union and a list are replaced whole and announced as one leaf.
+/// a union and a list are replaced whole and announced as one leaf.
 #[tokio::test]
-async fn a4_a5_a_union_and_a_list_are_replaced_whole() {
+async fn a_union_and_a_list_are_replaced_whole() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { u = { mode = 'm' }, list = { 'p', 'q' } })").await;
         assert_eq!(write(&h, "mare.plugin('own', { u = 'y' })").await, "ok");
@@ -228,9 +228,9 @@ async fn a4_a5_a_union_and_a_list_are_replaced_whole() {
     .await
 }
 
-/// A6: a new map entry keeps the existing one (with its credential) and announces only its leaf.
+/// a new map entry keeps the existing one (with its credential) and announces only its leaf.
 #[tokio::test]
-async fn a6_a_map_entry_keeps_its_siblings() {
+async fn a_map_entry_keeps_its_siblings() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { srv = { gh = { tier = 'a', env = { TOKEN = 's3cret' } } } })").await;
         assert_eq!(
@@ -250,9 +250,9 @@ async fn a6_a_map_entry_keeps_its_siblings() {
     .await
 }
 
-/// A7: `false` stays false (not nil) in config, running cfg, owner and announcement.
+/// `false` stays false (not nil) in config, running cfg, owner and announcement.
 #[tokio::test]
-async fn a7_false_stays_false() {
+async fn false_stays_false() {
     local(async {
         let (_env, h) = host("").await;
         assert_eq!(write(&h, "mare.plugin('own', { flag = false })").await, "ok");
@@ -266,9 +266,9 @@ async fn a7_false_stays_false() {
     .await
 }
 
-/// A8: writing the value already in effect applies and announces nothing.
+/// writing the value already in effect applies and announces nothing.
 #[tokio::test]
-async fn a8_the_same_value_applies_and_announces_nothing() {
+async fn the_same_value_applies_and_announces_nothing() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { num = 4 })").await;
         assert_eq!(write(&h, "mare.plugin('own', { num = 4 })").await, "ok");
@@ -280,10 +280,10 @@ async fn a8_the_same_value_applies_and_announces_nothing() {
     .await
 }
 
-/// A9: the owner's live value differs from the config; writing the config's own value still
+/// the owner's live value differs from the config; writing the config's own value still
 /// reaches the owner (the leaves come from the owner's view, not the config's).
 #[tokio::test]
-async fn a9_the_owner_view_decides_what_changed() {
+async fn the_owner_view_decides_what_changed() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { u = 'x' })").await;
         exec(&h, "TX.STATEFUL = true TX.LIVE['plugins.own.u'] = 'z'").await;
@@ -299,9 +299,9 @@ async fn a9_the_owner_view_decides_what_changed() {
 
 // ---------- B: refusal and rollback ----------
 
-/// B1: a refused write leaves everything old and announces nothing.
+/// a refused write leaves everything old and announces nothing.
 #[tokio::test]
-async fn b1_a_refused_write_changes_nothing() {
+async fn a_refused_write_changes_nothing() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
         exec(&h, "RESET() TX.SCRIPT['plugins.own.num'] = 'fail'").await;
@@ -320,11 +320,11 @@ async fn b1_a_refused_write_changes_nothing() {
     .await
 }
 
-/// B2/B3/B4 (value domain): one plugin's option applies, the other plugin's is refused; the first
+/// one plugin's option applies, the other plugin's is refused; the first
 /// owner is brought back (to `nil` when the old value was absent) and everything is old — `false`
 /// stays `false`.
 #[tokio::test]
-async fn b2_b3_b4_a_refused_batch_brings_the_first_owner_back() {
+async fn a_refused_batch_brings_the_first_owner_back() {
     local(async {
         for old in DOMAIN {
             // each value on an option of its type: false → flag, 0 → num, "" / absent → str
@@ -364,9 +364,9 @@ async fn b2_b3_b4_a_refused_batch_brings_the_first_owner_back() {
     .await
 }
 
-/// B5: a refused nested update leaves no new leaf in the running cfg.
+/// a refused nested update leaves no new leaf in the running cfg.
 #[tokio::test]
-async fn b5_a_refused_nested_update_leaves_no_new_leaf() {
+async fn a_refused_nested_update_leaves_no_new_leaf() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { obj = { a = 1, b = 2 } })").await;
         exec(&h, "RESET() TX.SCRIPT2['plugins.second.opt'] = 'fail'").await;
@@ -382,10 +382,10 @@ async fn b5_a_refused_nested_update_leaves_no_new_leaf() {
     .await
 }
 
-/// B6: `own` takes the leaf, `second` refuses the same leaf: `own` is brought back (the leaf was
+/// `own` takes the leaf, `second` refuses the same leaf: `own` is brought back (the leaf was
 /// attempted before it was offered).
 #[tokio::test]
-async fn b6_a_later_listener_refusing_brings_the_earlier_back() {
+async fn a_later_listener_refusing_brings_the_earlier_back() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
         exec(&h, "RESET() TX.SCRIPT2['plugins.own.num'] = 'fail'").await;
@@ -399,9 +399,9 @@ async fn b6_a_later_listener_refusing_brings_the_earlier_back() {
     .await
 }
 
-/// B8: the owner's live value X differs from the config's C0; a refused batch brings it back to X.
+/// the owner's live value X differs from the config's C0; a refused batch brings it back to X.
 #[tokio::test]
-async fn b8_the_owner_returns_to_its_own_live_value() {
+async fn the_owner_returns_to_its_own_live_value() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { u = 'x' })").await;
         exec(&h, "TX.STATEFUL = true TX.LIVE['plugins.own.u'] = 'z' RESET() TX.SCRIPT2['plugins.second.opt'] = 'fail'")
@@ -416,10 +416,10 @@ async fn b8_the_owner_returns_to_its_own_live_value() {
     .await
 }
 
-/// B9: an owner that refuses before changing anything, and reports its live value, is not sent a
+/// an owner that refuses before changing anything, and reports its live value, is not sent a
 /// restore.
 #[tokio::test]
-async fn b9_an_unchanged_owner_is_not_sent_a_restore() {
+async fn an_unchanged_owner_is_not_sent_a_restore() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
         exec(&h, "TX.STATEFUL = true TX.LIVE['plugins.own.num'] = 1 RESET() TX.SCRIPT['plugins.own.num'] = 'fail'")
@@ -439,10 +439,10 @@ async fn b9_an_unchanged_owner_is_not_sent_a_restore() {
 
 // ---------- C: compensation failures ----------
 
-/// C1: the restore of `num` fails: the error lists exactly that leaf; config and running cfg are
+/// the restore of `num` fails: the error lists exactly that leaf; config and running cfg are
 /// old, nothing is announced, the owner keeps the new value it could not give back.
 #[tokio::test]
-async fn c1_a_failed_restore_is_listed_and_nothing_is_published() {
+async fn a_failed_restore_is_listed_and_nothing_is_published() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
         exec(&h, "RESET() TX.SCRIPT['plugins.own.num'] = 'fail_on_restore' TX.SCRIPT2['plugins.second.opt'] = 'fail'")
@@ -462,9 +462,9 @@ async fn c1_a_failed_restore_is_listed_and_nothing_is_published() {
     .await
 }
 
-/// C2: within one object, `b`'s restore fails and `a`'s succeeds: only `obj.b` is unconfirmed.
+/// within one object, `b`'s restore fails and `a`'s succeeds: only `obj.b` is unconfirmed.
 #[tokio::test]
-async fn c2_unconfirmed_is_per_leaf() {
+async fn unconfirmed_is_per_leaf() {
     local(async {
         let (_env, h) = host("").await;
         exec(
@@ -489,10 +489,10 @@ async fn c2_unconfirmed_is_per_leaf() {
     .await
 }
 
-/// C3: two plugins applied, a third option refused, one restore fails: the other plugin is fully
+/// two plugins applied, a third option refused, one restore fails: the other plugin is fully
 /// restored and only the failing leaf is listed.
 #[tokio::test]
-async fn c3_one_failed_restore_does_not_stop_the_others() {
+async fn one_failed_restore_does_not_stop_the_others() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { num = 1, str = 's' })").await;
         exec(&h, "RESET() TX.SCRIPT['plugins.own.num'] = 'fail_on_restore' TX.SCRIPT2['plugins.second.opt'] = 'fail'")
@@ -512,7 +512,7 @@ async fn c3_one_failed_restore_does_not_stop_the_others() {
 /// H1 (value domain; `flag` defaults to true and starts false): a runtime write then a clear
 /// brings back the startup value and source; only changed leaves are announced.
 #[tokio::test]
-async fn h1_clear_brings_back_the_startup_value() {
+async fn clear_brings_back_the_startup_value() {
     local(async {
         for (start, runtime) in [("false", "true"), ("0", "7"), ("''", "'x'"), ("nil", "'x'")] {
             let key = if start == "false" {
@@ -546,7 +546,7 @@ async fn h1_clear_brings_back_the_startup_value() {
 
 /// H2: the owner refuses the clear: the runtime value stays everywhere; a second clear succeeds.
 #[tokio::test]
-async fn h2_a_refused_clear_keeps_the_runtime_value() {
+async fn a_refused_clear_keeps_the_runtime_value() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
         assert_eq!(write(&h, "mare.plugin('own', { num = 5 })").await, "ok");
@@ -568,7 +568,7 @@ async fn h2_a_refused_clear_keeps_the_runtime_value() {
 
 /// H3: a clear after a refused write, and a clear of what was never written, do nothing.
 #[tokio::test]
-async fn h3_a_clear_with_nothing_to_clear_does_nothing() {
+async fn a_clear_with_nothing_to_clear_does_nothing() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
         exec(&h, "TX.SCRIPT['plugins.own.num'] = 'fail'").await;
@@ -591,10 +591,10 @@ async fn h3_a_clear_with_nothing_to_clear_does_nothing() {
 
 const SRV_INIT: &str = "mare.plugin('own', { srv = { gh = { tier = 'a', env = { TOKEN = 's3cret' } } } })";
 
-/// G1 (b41 #1): a dotted write offers and announces exactly the leaf it names — no untouched
+/// a dotted write offers and announces exactly the leaf it names — no untouched
 /// sibling (credential) becomes an event.
 #[tokio::test]
-async fn g1_only_the_written_leaf_is_applied_and_announced() {
+async fn only_the_written_leaf_is_applied_and_announced() {
     local(async {
         let (_env, h) = host(SRV_INIT).await;
         exec(&h, "RESET()").await;
@@ -613,10 +613,10 @@ async fn g1_only_the_written_leaf_is_applied_and_announced() {
     .await
 }
 
-/// G3: a leaf declared sensitive (a name no keyword rule catches) is announced redacted and
+/// a leaf declared sensitive (a name no keyword rule catches) is announced redacted and
 /// flagged; the plugin runs with the real value.
 #[tokio::test]
-async fn g3_a_declared_sensitive_leaf_is_announced_redacted() {
+async fn a_declared_sensitive_leaf_is_announced_redacted() {
     local(async {
         let (_env, h) = host(SRV_INIT).await;
         exec(&h, "RESET()").await;
@@ -636,10 +636,10 @@ async fn g3_a_declared_sensitive_leaf_is_announced_redacted() {
     .await
 }
 
-/// G7 (b41 #10): after a dotted write next to it, the plugin still runs with the credential
+/// after a dotted write next to it, the plugin still runs with the credential
 /// itself (equality, so a lost credential fails), and reading it back shows it redacted.
 #[tokio::test]
-async fn g7_the_plugin_keeps_the_credential_and_readers_see_it_redacted() {
+async fn the_plugin_keeps_the_credential_and_readers_see_it_redacted() {
     local(async {
         let (_env, h) = host(SRV_INIT).await;
         assert_eq!(write(&h, "mare._config_write({ own = { srv = { gh = { tier = 'b' } } } }, { own = { srv = true } })").await, "ok");
@@ -677,7 +677,7 @@ async fn option_apply_spawn_inherits_transaction_and_rejects_nested_write() {
 /// F4: a public `option/changed` listener writes another option and waits for it: both writes
 /// succeed, announced outer first, inner second (the notifier never waits on a listener).
 #[tokio::test]
-async fn f4_a_write_from_option_changed_completes() {
+async fn a_write_from_option_changed_completes() {
     local(async {
         let (_env, h) = host("").await;
         exec(

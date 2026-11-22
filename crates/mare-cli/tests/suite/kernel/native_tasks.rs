@@ -1,6 +1,6 @@
 //! `ctx:spawn` / `ctx:after` / `ctx:every` on the cordis tree (host plugin `task`, task.lua): a task
 //! acts for its plugin's owner, its effect goes when the task ends however it ends, a normal end
-//! never aborts the task, and `spawn`'s values come back whole (audit B2, before the CK-2 merge).
+//! never aborts the task, and `spawn`'s values come back whole (before the native implementation).
 
 use super::write_plugin;
 use crate::common::*;

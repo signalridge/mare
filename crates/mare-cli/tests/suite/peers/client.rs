@@ -383,10 +383,10 @@ async fn queue_only_enqueues_without_waking_idle_receiver() {
     .await;
 }
 
-/// API6 B20 & SPEC §5.8.1: all 8 `peer.client_*` RPC methods and `peer.idle_{subscribe,unsubscribe}`
+/// all 8 `peer.client_*` RPC methods and `peer.idle_{subscribe,unsubscribe}`
 /// leave core RPC and schema; default peers may subscribe explicitly to `status/changed` only.
 #[test]
-fn b20_peer_client_rpc_methods_are_removed_and_idle_uses_status_changed() {
+fn peer_client_rpc_methods_are_removed_and_idle_uses_status_changed() {
     let mut receiver = session(json!([{ "text": "done" }]), r#"name = "b20-receiver""#);
     let mut sender = session(json!([]), r#"name = "b20-sender""#);
     let _receiver_watch = watchdog(receiver.pid(), 60);
@@ -469,7 +469,7 @@ fn b20_peer_client_rpc_methods_are_removed_and_idle_uses_status_changed() {
     drop(switch_peer);
     switch_only.shutdown();
 
-    // Idle wait via M4-1/M4-2 `events.subscribe` on explicit `status/changed` from the default peer socket.
+    // Idle wait via `events.subscribe` on explicit `status/changed` from the default peer socket.
     let sub = peer.call_raw("events.subscribe", json!({ "include": ["status/changed"] }), |_| json!(null));
     assert!(sub["error"].is_null(), "default peer status/changed subscribe failed: {sub}");
     let r_sid = receiver.sid();

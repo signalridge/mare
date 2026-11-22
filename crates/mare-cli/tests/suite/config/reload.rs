@@ -502,7 +502,7 @@ async fn a_rejected_strict_plugin_config_keeps_the_previous_one_and_a_corrected_
     .await
 }
 
-/// CK-2 audit B4 #4: code and config change together and the new definition's first apply fails
+/// code and config change together and the new definition's first apply fails
 /// on a passing condition, so the plugin runs on its previous definition again (`restored`). Once
 /// the condition is gone, a `/reload config` with nothing else changed must apply the new
 /// definition — not treat its fingerprint as already applied and keep the old one running.
@@ -536,7 +536,7 @@ async fn a_restored_plugin_is_retried_on_its_new_definition_by_the_next_config_r
     .await
 }
 
-/// CK-2 audit B4 #5: a config reload that leaves a plugin waiting for a service nobody provides
+/// a config reload that leaves a plugin waiting for a service nobody provides
 /// (Cordis PENDING) reports it in `pending` — it is not a failure, and not silently dropped.
 #[tokio::test]
 async fn a_config_reload_reports_a_plugin_left_pending() {
@@ -560,7 +560,7 @@ async fn a_config_reload_reports_a_plugin_left_pending() {
     .await
 }
 
-/// Quick audit (CK-2 final round): a config reload that turns a provider off leaves its dependent
+/// Quick audit: a config reload that turns a provider off leaves its dependent
 /// waiting, though the dependent is not restarted. `pending` names it with what it waits for
 /// (collected from the tree after the update, not only from the restarted rows).
 #[tokio::test]

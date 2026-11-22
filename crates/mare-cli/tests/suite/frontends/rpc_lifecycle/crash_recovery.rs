@@ -95,7 +95,7 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
 
 /// A test plugin's latch: it marks that it got there (`<home>/latched`) and blocks, so the test
 /// can SIGKILL the process at that point (in process: a remote voter on a test-only point is
-/// refused, A3).
+/// refused).
 const LATCH: &str = r#"
 local function latch(info)
     local f = assert(io.open(mare.env("MARE_LATCH_MARK"), "w"))

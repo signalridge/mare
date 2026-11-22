@@ -281,7 +281,7 @@ async fn explicit_cli_permission_overrides_resumed_session_preset_on_startup_and
     .await
 }
 
-/// M6-7: resuming or loading a session with a saved wider preset or custom `like = "full-access"`
+/// resuming or loading a session with a saved wider preset or custom `like = "full-access"`
 /// preset in an untrusted project must cap both sandbox level and approval policy (`LIKE`) to the
 /// current trust ceiling (`read-only` / `untrusted_preset`), while preserving narrower `read-only`
 /// state and warning on downgrade.
@@ -653,7 +653,7 @@ async fn invalid_preset_config_is_not_reopened_by_resumed_or_loaded_session() {
     .await
 }
 
-/// An untrusted project's `.mare/init.lua` cannot widen permissions (permissions corpus P0 #4;
+/// An untrusted project's `.mare/init.lua` cannot widen permissions (permissions corpus;
 /// Codex core/src/exec_policy_tests.rs:569 ignores_rules_from_untrusted_project_layers, :2422;
 /// core/tests/suite/worktree_trust.rs:20): its full-access preset, its allow rule for `curl` and
 /// its approval policy `never` take no effect until the project is trusted (positive control:

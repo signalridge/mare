@@ -4,13 +4,13 @@ use super::subscribe_replay::{
     wait_for_peer_raw,
 };
 
-/// C3 acceptance (dsh `sdk-client.spec.ts:601`; Codex `thread_environments.rs:168`):
+/// Acceptance (dsh `sdk-client.spec.ts:601`; Codex `thread_environments.rs:168`):
 /// filtered `events.subscribe` replay skips excluded types without emitting spurious `lagged` /
 /// `dropped` markers, keeps global `seq` numbers intact, and applies a subsequent filter-only
 /// `events.subscribe` cleanly.
 #[cfg(unix)]
 #[test]
-fn c3_filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filter() {
+fn filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filter() {
     use serde_json::json;
     use std::io::BufRead;
 
@@ -105,13 +105,13 @@ fn c3_filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filte
     rpc.wait_exit();
 }
 
-/// C3 acceptance (dsh `sdk-client.spec.ts:635,655`):
+/// Acceptance (dsh `sdk-client.spec.ts:635,655`):
 /// over real RPC/peer, overflowing the bounded 4096-entry log causes `events.subscribe` with an
 /// evicted `last_seq` to fall back to `mode = "baseline"` + `lagged { from_seq, to_seq }`, and
 /// emitting an oversized (> 1 MiB) event over RPC delivers `dropped { count: 1 }` without seq gap.
 #[cfg(unix)]
 #[test]
-fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_dropped() {
+fn rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_dropped() {
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::io::BufRead;
@@ -267,12 +267,12 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
     rpc.wait_exit();
 }
 
-/// C3 acceptance (Codex `thread_name_persistence.rs:25`):
+/// Acceptance (Codex `thread_name_persistence.rs:25`):
 /// across process restart + `session.resume`, `session_epoch` rotates, `seq` restarts at `1`, and
 /// calling `events.subscribe` with the previous process's `session_epoch` degrades to `mode = "baseline"` + `lagged`.
 #[cfg(unix)]
 #[test]
-fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay() {
+fn session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay() {
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::io::BufRead;
@@ -353,12 +353,12 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
     rpc2.wait_exit();
 }
 
-/// Real bug caught during C3 acceptance (`EventLogState` resets `epoch_counter = 1` on every process
+/// Real bug caught during acceptance (`EventLogState` resets `epoch_counter = 1` on every process
 /// start without a boot nonce): `initialize -> session.new` in process 1 produces `<sid>#3`, and
 /// `initialize -> session.resume` in process 2 ALSO produces `<sid>#3`, causing silent epoch collision.
 #[cfg(unix)]
 #[test]
-fn c3_cross_process_restart_equal_call_sequence_epoch_collision_bug() {
+fn cross_process_restart_equal_call_sequence_epoch_collision_bug() {
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -400,13 +400,13 @@ fn c3_cross_process_restart_equal_call_sequence_epoch_collision_bug() {
     assert_ne!(epoch_2, epoch_1, "different OS processes must not collide on session_epoch");
 }
 
-/// C3 acceptance (SPEC §5.8.3 part 7; dsh `sdk-client.spec.ts:699`, `run.spec.ts:141`):
+/// Acceptance (SPEC §5.8.3 part 7; dsh `sdk-client.spec.ts:699`, `run.spec.ts:141`):
 /// deleted/cross-session `events.subscribe` rejects with `unknown_session`, external callers
 /// have no `events.emit` RPC method, and caller-supplied envelope fields (`seq`, `session_epoch`)
 /// never override host-assigned values.
 #[cfg(unix)]
 #[test]
-fn c3_out_of_process_boundary_rejects_cross_session_and_forged_envelope_fields() {
+fn out_of_process_boundary_rejects_cross_session_and_forged_envelope_fields() {
     use serde_json::json;
 
     let (_home, mut rpc, s1_id, sock) = spawn_peer_rpc_fixture(&["one", "two", "three"]);

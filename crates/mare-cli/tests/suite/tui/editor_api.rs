@@ -1,5 +1,5 @@
-//! M9-ED2 (`mare.ui` editor state/edit API, `swallow_printable`, minimal Vim prototype, `editor/changed`)
-//! and M9-AC1 (`mare.ui.completion.register`, concurrent timeout/stale-seq/release/score merge).
+//! Editor state/edit API (`mare.ui`, `swallow_printable`, minimal Vim prototype, `editor/changed`)
+//! and completion registration (`mare.ui.completion.register`, concurrent timeout/stale-seq/release/score merge).
 
 use super::*;
 
@@ -464,7 +464,7 @@ mare.ui.completion.register({
         t.vt.host.reload_config().await.unwrap();
         t.until("reloaded init source retracted immediately", |s| !s.contains(":init_item")).await;
 
-        // M7 owner cleanup via ui service (`ui:completion_register`): stopping the caller plugin retracts it
+        // owner cleanup via ui service: stopping the caller plugin retracts it
         expose(&t.vt.host);
         exec(
             &t.vt.host,

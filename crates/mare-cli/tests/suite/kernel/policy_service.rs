@@ -155,7 +155,7 @@ async fn ordinary_listener_on_unlisted_point_does_not_vote() {
 }
 
 /// `ctx.policy:epoch()` reads the policy epoch; `ctx.policy:has_voters(point)` whether a point has
-/// voters now (ck2-interface §14.12 ④: what ctx:policy_epoch / ctx:has_listeners were for).
+/// voters now, replacing ctx:policy_epoch / ctx:has_listeners.
 #[tokio::test]
 async fn the_policy_service_reads_the_epoch_and_whether_a_point_has_voters() {
     local(async {

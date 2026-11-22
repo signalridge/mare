@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M5 persistence static lint (SPEC §3.6.1, C3):
+"""Persistence static lint (SPEC §3.6.1):
 1. `rust-write-atomic-mode`: non-test Rust `write_atomic` / `write_atomic_checked` calls must pass an
    explicit `WriteMode::...` (no 2-arg calls, no `None`).
 2. `lua-state-cache-no-mode`: built-in Lua statements combining `mare.paths.state` / `mare.paths.cache`
@@ -25,7 +25,7 @@ from check_spec_rules import RUST_TOKENS_RE, mask_literals, strip_rust_comments
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# Explicit migration ratchet (SPEC §3.6.1 / M5 C3): legacy writers using module-local helpers or
+# Explicit migration ratchet (SPEC §3.6.1): legacy writers using module-local helpers or
 # pending migration. Entries must remain small and shrink to zero over follow-up tasks.
 KNOWN_GAPS: list[tuple[str, str, str]] = []
 

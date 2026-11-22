@@ -1,4 +1,4 @@
-//! init.lua's `mare.on` / `mare.policy.voter` (CK-3): native registrations on the host's fiber. A
+//! init.lua's `mare.on` / `mare.policy.voter`: native registrations on the host's fiber. A
 //! waterfall listener takes the around form and passes on with `next`; a decision point is voted on
 //! with `mare.policy.voter`; `mare.on` on a decision point is a listener, not a voter.
 

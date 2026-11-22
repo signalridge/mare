@@ -49,7 +49,7 @@ async fn cancelled_resume_keeps_the_old_session_writable_and_its_context() {
 }
 
 #[tokio::test]
-async fn u1_cancellation_closes_lua_scope_before_timeout_returns() {
+async fn cancellation_closes_lua_scope_before_timeout_returns() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().build().await;
@@ -72,7 +72,7 @@ async fn u1_cancellation_closes_lua_scope_before_timeout_returns() {
 }
 
 #[tokio::test]
-async fn u1_cancelled_select_and_task_close_lua_scopes() {
+async fn cancelled_select_and_task_close_lua_scopes() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().build().await;

@@ -1068,7 +1068,7 @@ mod tests {
     }
 
     #[test]
-    fn c9_interaction_and_ui_event_payloads_enforce_closed_variants_and_fields() {
+    fn interaction_and_ui_event_payloads_enforce_closed_variants_and_fields() {
         assert!(
             validate_protocol(
                 "interaction/requested",

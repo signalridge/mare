@@ -1,4 +1,4 @@
-"""CK-3 legacy Lua API removal checks (ast-grep scans across Lua and Rust Lua strings)."""
+"""Legacy Lua API removal checks (ast-grep scans across Lua and Rust Lua strings)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 from lua_api_runner import ROOT, ast_grep_matches
 
 
-# CK-3 legacy removal: the transition layer and the old Ctx are gone; plugins (and the plugins the
+# Legacy removal: the transition layer and the old Ctx are gone; plugins (and the plugins the
 # tests write) use the cordis ctx. Names only the old Ctx had, called on a ctx-like receiver; the
 # old single-name `inject("x")`; the `cordis = true` switch; a numeric `priority` on `:on`.
 LEGACY_CTX_NAMES = [
@@ -193,7 +193,7 @@ def legacy_on_priority_positions(path: Path, source: str) -> list[tuple[int, int
 
 
 def legacy_api_violations(files: list[Path], root: Path = ROOT) -> list[str]:
-    """Every use of an API the CK-3 legacy removal took away (it replaces legacy-usage.py's count:
+    """Every use of an API the legacy removal took away (it replaces legacy-usage.py's count:
     the count is 0 and must stay 0)."""
     errors = []
     for path in files:

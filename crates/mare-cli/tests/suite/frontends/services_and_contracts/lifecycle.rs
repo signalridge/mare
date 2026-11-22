@@ -1,7 +1,7 @@
 use super::*;
 
 /// A follower of the remote service `b4-svc` whose cleanup takes a while, and a probe that says
-/// how often it started and finished cleaning up (CK-2 audit B4 #6/#7).
+/// how often it started and finished cleaning up.
 const B4_DEPENDENT: &str = r#"return {name="b4-dep",provide={"b4-probe"},contracts={["b4-probe"]={methods={state={doc="state",
     expose="both",params={type="object",properties={},additionalProperties=false},order={},result={type="object"}}}}},
 apply=function(ctx)
@@ -16,7 +16,7 @@ end}
 
 /// `mare --rpc` with [`B4_DEPENDENT`] installed, initialized with `capabilities.callbacks`, answering
 /// every reverse `callback.call` with "pong".
-fn b4_client() -> (crate::common::rpc::RpcClient, tempfile::TempDir) {
+fn client() -> (crate::common::rpc::RpcClient, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
@@ -43,7 +43,7 @@ fn b4_client() -> (crate::common::rpc::RpcClient, tempfile::TempDir) {
     (client, root)
 }
 
-fn b4_service(extra: Value) -> Value {
+fn service(extra: Value) -> Value {
     let mut echo = json!({
         "parameters": { "type": "object", "properties": {}, "additionalProperties": false },
         "result": { "type": "string" },
@@ -55,7 +55,7 @@ fn b4_service(extra: Value) -> Value {
 }
 
 /// The probe's state once its follower has started `started` times.
-fn b4_probe(client: &mut crate::common::rpc::RpcClient, started: u64) -> Value {
+fn probe(client: &mut crate::common::rpc::RpcClient, started: u64) -> Value {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let state = client.call("b4-probe.state", json!({}));
@@ -67,13 +67,13 @@ fn b4_probe(client: &mut crate::common::rpc::RpcClient, started: u64) -> Value {
     }
 }
 
-/// CK-2 audit B4 #6/#8: `registrations.release` answers `{}` once the withdrawal is done (the dependents'
+/// `registrations.release` answers `{}` once the withdrawal is done (the dependents'
 /// asynchronous cleanup included), and is idempotent when called again.
 #[test]
 fn rpc_service_unregister_awaits_the_cleanup_and_answers_whether_it_existed() {
-    let (mut client, _root) = b4_client();
-    let registered = client.call("services.register", b4_service(json!({})));
-    let state = b4_probe(&mut client, 1);
+    let (mut client, _root) = client();
+    let registered = client.call("services.register", service(json!({})));
+    let state = probe(&mut client, 1);
     assert_eq!(state, json!({ "started": 1, "cleaned": 0 }), "the follower started on the remote service");
     let removed = client.call("registrations.release", json!({ "registration_id": registered["id"] }));
     assert_eq!(removed, json!({}));
@@ -87,10 +87,10 @@ fn rpc_service_unregister_awaits_the_cleanup_and_answers_whether_it_existed() {
 /// An invalid duplicate registration leaves the existing service and its dependents running.
 #[test]
 fn rpc_service_invalid_replacement_keeps_the_old_service() {
-    let (mut client, _root) = b4_client();
-    client.call("services.register", b4_service(json!({})));
-    assert_eq!(b4_probe(&mut client, 1)["started"], 1);
-    let bad = b4_service(json!({ "expose": "nowhere" }));
+    let (mut client, _root) = client();
+    client.call("services.register", service(json!({})));
+    assert_eq!(probe(&mut client, 1)["started"], 1);
+    let bad = service(json!({ "expose": "nowhere" }));
     let err = client.call_err("services.register", bad);
     assert!(err.to_string().contains("expose"), "{err}");
     let answer = client.call("b4-svc.echo", json!({}));
@@ -102,8 +102,8 @@ fn rpc_service_invalid_replacement_keeps_the_old_service() {
 
 #[test]
 fn rpc_service_can_publish_an_inject_method() {
-    let (mut client, _root) = b4_client();
-    let mut service = b4_service(json!({}));
+    let (mut client, _root) = client();
+    let mut service = service(json!({}));
     service["methods"]["inject"] = json!({
         "parameters": { "type": "object", "properties": { "message": { "type": "string" } },
             "required": ["message"], "additionalProperties": false },
@@ -111,17 +111,17 @@ fn rpc_service_can_publish_an_inject_method() {
         "result": { "type": "string" }
     });
     client.call("services.register", service);
-    assert_eq!(b4_probe(&mut client, 1)["started"], 1);
+    assert_eq!(probe(&mut client, 1)["started"], 1);
     let answer = client.call("b4-svc.inject", json!({ "message": "hello" }));
     assert_eq!(answer, json!("pong"));
     client.shutdown_and_wait();
 }
 
 fn reserved_method_replacement_keeps_the_old_service(method: &str) {
-    let (mut client, _root) = b4_client();
-    client.call("services.register", b4_service(json!({})));
-    assert_eq!(b4_probe(&mut client, 1)["started"], 1);
-    let mut bad = b4_service(json!({}));
+    let (mut client, _root) = client();
+    client.call("services.register", service(json!({})));
+    assert_eq!(probe(&mut client, 1)["started"], 1);
+    let mut bad = service(json!({}));
     bad["methods"][method] = bad["methods"]["echo"].clone();
     let err = client.call_err("services.register", bad);
     assert!(err.to_string().contains(method), "{err}");
@@ -142,7 +142,7 @@ fn rpc_service_replacement_refuses_the_reserved_ctx_method() {
     reserved_method_replacement_keeps_the_old_service("ctx");
 }
 
-/// ck2-quick review item 3: a replacement of a declared-contract service (the built-in `usage`
+/// A replacement of a declared-contract service (the built-in `usage`
 /// contract, its built-in provider turned off) that leaves out a required method is refused by the
 /// kernel's admission, dry-run before anything is withdrawn: the old remote provider keeps answering
 /// `usage.get`.

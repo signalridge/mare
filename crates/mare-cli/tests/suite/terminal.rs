@@ -7,7 +7,7 @@ use serde_json::{Value as J, json};
 use crate::common::*;
 
 /// The terminal service as the probe plugin `owner` reads it (`ctx:get`, traced): a mare.Service
-/// method's caller is that plugin, which owns the terminals it opens (CK-3).
+/// method's caller is that plugin, which owns the terminals it opens.
 async fn terminal_of(host: &mare_host::Host, owner: &str) -> mlua::Table {
     eval::<mlua::Table>(host, &format!("return mare._pctx[{owner:?}]:get('terminal')")).await
 }

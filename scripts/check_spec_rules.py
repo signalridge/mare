@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify SPEC.md §3.7.1 M11 rules match scripts/accept.sh steps and the current run table."""
+"""Verify SPEC.md §3.7.1 rules match scripts/accept.sh steps and the current run table."""
 
 import argparse
 import pathlib
@@ -54,10 +54,10 @@ def parse_markdown_row(line: str) -> list[str]:
     return [cell.strip() for cell in stripped[1:-1].split("|")]
 
 
-def parse_m11_status(spec_text: str) -> str:
+def parse_milestone_status(spec_text: str, milestone: str) -> str:
     for line in spec_text.splitlines():
         cols = parse_markdown_row(line)
-        if len(cols) >= 5 and cols[0] == "M11":
+        if len(cols) >= 5 and cols[0] == milestone:
             return cols[4]
     return ""
 
@@ -131,9 +131,9 @@ def check_spec_rules(
     if not rows:
         return ["failed to parse §3.7.1 rule table in SPEC.md"]
 
-    m11_status = parse_m11_status(spec_text)
+    milestone_status = parse_milestone_status(spec_text, "M11")
     pending_rows = [r["id"] for r in rows if "执行待落地" in r["status"]]
-    if "已定稿" in m11_status and pending_rows:
+    if "已定稿" in milestone_status and pending_rows:
         errors.append(f"§3.7 M11 is marked '已定稿' while §3.7.1 still has pending rows: {', '.join(pending_rows)}")
 
     landed_rows = [r for r in rows if "已落地" in r["status"]]
@@ -281,7 +281,7 @@ class SpecRulesSelfTests(unittest.TestCase):
             errs = check_spec_rules(root, table_path=table, platform="linux")
             self.assertTrue(any("has result None" in e for e in errs), errs)
 
-    def test_finalized_m11_with_pending_row_fails(self):
+    def test_finalized_milestone_with_pending_row_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, table = self._make_tree(
                 tmp,

@@ -1,4 +1,4 @@
-//! M7-5 / R8: plugin declaration checks as one table-driven suite against real host startup.
+//! plugin declaration checks as one table-driven suite against real host startup.
 //! Covers:
 //! 1. Unknown top-level field -> config warning naming file and field; plugin still loads.
 //! 2. Same-source duplicate name -> refusal naming both files; neither loads.

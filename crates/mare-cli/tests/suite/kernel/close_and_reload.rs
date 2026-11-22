@@ -10,7 +10,7 @@ const QUICK: &str = r#"return { name = "quick", apply = function(ctx)
   ctx:effect(function() return function() end end)
 end }"#;
 
-/// Bounded shutdown, boot side (R7): `booted.close()` returns the tree's close Future and
+/// Bounded shutdown, boot side: `booted.close()` returns the tree's close Future and
 /// `booted.unsettled()` names what has not finished unloading, so the kernel can stop waiting at
 /// its deadline and report the rest as unconfirmed.
 #[tokio::test]
@@ -50,7 +50,7 @@ async fn close_lists_the_plugins_whose_cleanup_has_not_finished() {
 }
 
 /// A plugin whose unload began before the close (a reload, a plugin turned off) has left its
-/// runtime's list; the close report still names it while it unloads (audit B2 ⑤).
+/// runtime's list; the close report still names it while it unloads.
 #[tokio::test]
 async fn an_unload_begun_before_the_close_still_counts_as_unsettled() {
     local(async {
@@ -89,7 +89,7 @@ const DONE: &str = r#"return { name = "done", apply = function(ctx)
   ctx:effect(function() return function() mare._done_cleanup = true end end)
 end }"#;
 
-/// Bounded shutdown, kernel side (R7): `shutdown_until` closes the tree, stops waiting at its
+/// Bounded shutdown, kernel side: `shutdown_until` closes the tree, stops waiting at its
 /// deadline although one plugin's cleanup never returns, and reports that plugin (and only it)
 /// as unconfirmed; the others have unloaded.
 #[tokio::test]
@@ -154,7 +154,7 @@ async fn a_full_reload_neither_replays_startup_nor_leaves_the_session() {
     .await
 }
 
-/// CK-2 quick review #2: `/reload config` restarts the session plugin while the user is in A (its
+/// `/reload config` restarts the session plugin while the user is in A (its
 /// unload remembers A) but emits no `kernel/reloaded`; the user then resumes B. A later reload of
 /// an unrelated plugin emits `kernel/reloaded`: the session the user moved to stays, A is not
 /// reopened.
@@ -191,7 +191,7 @@ async fn a_config_reloads_remembered_session_does_not_replace_the_one_resumed_af
     .await
 }
 
-/// CK-2 quick review #2: the remembered session belongs to the reload that restarted the session
+/// the remembered session belongs to the reload that restarted the session
 /// plugin. `/reload config` restarts it (while the user is in A) without a `kernel/reloaded`; the
 /// next, unrelated reload does not take the record for its own and leaves the session as it is.
 #[tokio::test]
@@ -218,7 +218,7 @@ async fn a_config_reloads_remembered_session_is_not_reopened_by_a_later_unrelate
     .await
 }
 
-/// CK-2 quick review #2 (lazy-audit 1435): the record is stamped with the generation of the reload
+/// the record is stamped with the generation of the reload
 /// that unloaded the session plugin, at unload. A reload after which the session plugin does not
 /// run (here: disabled) leaves that reload's record behind; the next reload, in which it starts again, is
 /// a different reload and must not reopen the old session from it.

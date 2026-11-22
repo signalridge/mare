@@ -1,4 +1,4 @@
-# Python inventory ratchet (M11-LANG).
+# Python inventory ratchet.
 # Every non-ignored .py file in the repository must match exactly one entry below,
 # must not exceed `max_lines`, and `crates/**/tests/` may only hold `migrating` entries.
 
@@ -33,7 +33,7 @@ category = "check"
 max_lines = 210
 
 [[file]]
-path = "scripts/check_m8_concurrency.py"
+path = "scripts/check_concurrency_ratchet.py"
 category = "check"
 max_lines = 298
 
@@ -142,7 +142,7 @@ path = "scripts/tui_e2e.py"
 category = "manual"
 max_lines = 291
 
-# --- Migrating to Rust (M11-LANG) ---
+# --- Migrating to Rust ---
 
 [[file]]
 path = "scripts/gen_options.py"

@@ -1,4 +1,4 @@
-//! C5: durable `session:record(..., {sync=true})` with owner/write-barrier enforcement,
+//! durable `session:record(..., {sync=true})` with owner/write-barrier enforcement,
 //! RPC `session.record`/`session.records`, and explicit `termination_reason` parity.
 use crate::common::*;
 use serde_json::{Value, json};
@@ -293,7 +293,7 @@ fn headless_settled_carries_structured_termination_reason() {
 }
 
 #[test]
-fn b18c_session_items_records_and_agent_list_messages() {
+fn session_items_records_and_agent_list_messages() {
     use std::io::BufReader;
     let home = tempfile::tempdir().unwrap();
     let cfg = home.path().join("config");

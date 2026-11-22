@@ -506,7 +506,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
         .await;
 }
 
-/// M6-5 / SPEC §5.9.0 #8 / S-F: schema-driven default-closed admission sweep across ALL
+/// schema-driven default-closed admission sweep across ALL
 /// non-`peer=true` config options, ALL primary-only contract operations, and ALL protocol methods
 /// (confirming `peer.allow = ["*"]` never opens owner-only items and ungranted peers only see
 /// declared `PeerDefault` + `status.get`).

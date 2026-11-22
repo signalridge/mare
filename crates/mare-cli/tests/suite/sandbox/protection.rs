@@ -181,7 +181,7 @@ async fn cancelled_run_and_stopped_job_keep_other_sandbox_protected() {
     }).await
 }
 
-/// Upper bound for one S7 host's initialization, before its sandbox readiness budget starts.
+/// Upper bound for one host's initialization, before its sandbox readiness budget starts.
 pub(super) const S7_STARTUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Two separate mare hosts run real sandboxes against the same initially empty workspace.

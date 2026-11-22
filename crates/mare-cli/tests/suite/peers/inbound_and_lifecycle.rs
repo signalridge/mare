@@ -62,7 +62,7 @@ fn inbound_message_is_held_until_confirmed_and_claims_are_display_only() {
 #[test]
 fn a_plugin_can_take_over_inbound_messages() {
     // a `peers`-style plugin takes over inbound messages with a bail listener (in process: a
-    // remote client cannot bail, A3); it records what it got
+    // remote client cannot bail); it records what it got
     let record = tempfile::NamedTempFile::new().unwrap();
     let record_path = record.path().to_string_lossy().to_string();
     let takeover = r#"return { name = "takeover", apply = function(ctx)

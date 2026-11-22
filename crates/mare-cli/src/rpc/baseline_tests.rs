@@ -1,4 +1,4 @@
-//! C11 baseline tests: mid-stream cut + concurrent turn parity, 60s idle expiry with paused
+//! baseline tests: mid-stream cut + concurrent turn parity, 60s idle expiry with paused
 //! clock, supersede/close release, paging node budgets, and cross-session lag isolation.
 
 use std::sync::Arc;
@@ -56,7 +56,7 @@ fn seed_private_baseline(host: &Host) {
 
 // dsh packages/api/gateway/src/index.ts:599-612 checks delivery for each connection and resource.
 #[tokio::test]
-async fn p0_status_only_peer_recovery_excludes_private_cut_and_paging_handle() {
+async fn status_only_peer_recovery_excludes_private_cut_and_paging_handle() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _guard = HOST_LOCK.lock().await;
@@ -139,17 +139,17 @@ async fn check_events_revocation(grant: &str, revoked_part: &str, read_before_re
 }
 
 #[tokio::test]
-async fn p0_events_grant_allows_subscribe_and_revocation_invalidates_baseline() {
+async fn events_grant_allows_subscribe_and_revocation_invalidates_baseline() {
     check_events_revocation("events", "active_items", true).await;
 }
 
 #[tokio::test]
-async fn p0_revoking_events_invalidates_existing_baseline_even_when_read_is_granted() {
+async fn revoking_events_invalidates_existing_baseline_even_when_read_is_granted() {
     check_events_revocation("events.subscribe", "entries", false).await;
 }
 
 #[tokio::test]
-async fn p0_revoking_events_blocks_already_queued_private_events_and_lag_snapshot() {
+async fn revoking_events_blocks_already_queued_private_events_and_lag_snapshot() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _guard = HOST_LOCK.lock().await;

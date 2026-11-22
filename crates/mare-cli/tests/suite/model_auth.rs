@@ -1,4 +1,4 @@
-//! C11: model, auth, capability discovery, scoped selection, and usage/rate-limit JSON exports.
+//! model, auth, capability discovery, scoped selection, and usage/rate-limit JSON exports.
 use crate::common::*;
 use serde_json::{Value, json};
 
@@ -141,7 +141,7 @@ fn rpc_login_cancelled_in_the_ui_leaves_no_credential() {
 }
 
 #[tokio::test]
-async fn c11_llm_and_usage_contracts_expose_only_remote_methods() {
+async fn llm_and_usage_contracts_expose_only_remote_methods() {
     local(async {
         let env = TestEnv::new().await;
         let host = env.host().builtins(&["usage"]).faux(json!([])).build().await;
@@ -179,7 +179,7 @@ async fn c11_llm_and_usage_contracts_expose_only_remote_methods() {
 }
 
 #[tokio::test]
-async fn c11_capabilities_detach_param_functions_and_report_unavailable_models() {
+async fn capabilities_detach_param_functions_and_report_unavailable_models() {
     local(async {
         let env = TestEnv::new().await;
         let host = env
@@ -245,7 +245,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         )
         .await;
 
-        // by ref through the Lua contract proxy, with no change of selection (the RPC path is in c11_get_model_by_ref_over_real_rpc)
+        // by ref through the Lua contract proxy, with no change of selection (the RPC path is in get_model_by_ref_over_real_rpc)
         let by_ref = |r: &str| format!(r#"return mare.json.encode(C.cordis:get("llm"):get_model("{r}"))"#);
         let cap_json: String = eval(&host, &by_ref("probe/ready-model")).await;
         let cap: Value = serde_json::from_str(&cap_json).unwrap();
@@ -312,7 +312,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
 }
 
 #[tokio::test]
-async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defaults() {
+async fn scoped_model_and_effort_selection_validate_and_preserve_global_defaults() {
     local(async {
         let env = TestEnv::new().await;
         let host = env.host().builtins(&["usage"]).config(json!({ "model": "probe/m1" })).build().await;
@@ -398,7 +398,7 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
 }
 
 #[tokio::test]
-async fn c11_providers_login_logout_and_usage_through_contracts() {
+async fn providers_login_logout_and_usage_through_contracts() {
     local(async {
         let env = TestEnv::new().await;
         let host = env.host().builtins(&["usage"]).faux(json!([])).build().await;
@@ -507,7 +507,7 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
 /// `session_id` and a `ref` describes hidden and unlisted models without changing the selection,
 /// and `cycleable` arrives as true and as false.
 #[test]
-fn c11_get_model_by_ref_over_real_rpc() {
+fn get_model_by_ref_over_real_rpc() {
     use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
@@ -598,7 +598,7 @@ fn c11_get_model_by_ref_over_real_rpc() {
 /// with `needs_ui`, and `usage.get` returns the session's rate limits and totals through the JSON
 /// adapter.
 #[test]
-fn c11_headless_login_and_usage_over_real_rpc() {
+fn headless_login_and_usage_over_real_rpc() {
     use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();

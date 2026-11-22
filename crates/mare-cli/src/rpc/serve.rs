@@ -709,8 +709,8 @@ mod service_refusal_tests;
 mod multi_session_tests;
 
 #[cfg(test)]
-#[path = "c9_ui_tests.rs"]
-mod c9_ui_tests;
+#[path = "ui_bridge_tests.rs"]
+mod ui_bridge_tests;
 
 #[cfg(test)]
 #[path = "web_server_tests.rs"]

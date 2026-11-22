@@ -1,4 +1,4 @@
-//! Preset inheritance, restoration notices and trust boundaries (a-m6-7-r2).
+//! Preset inheritance, restoration notices and trust boundaries.
 
 use super::*;
 

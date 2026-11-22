@@ -559,8 +559,8 @@ if should_run "ui ratchet lint"; then
 		fi
 	fi
 fi
-step "m8 concurrency selftest" python3 scripts/check_m8_concurrency.py --self-test
-step "m8 concurrency" python3 scripts/check_m8_concurrency.py
+step "m8 concurrency selftest" python3 scripts/check_concurrency_ratchet.py --self-test
+step "m8 concurrency" python3 scripts/check_concurrency_ratchet.py
 if [ "$is_windows" -eq 1 ]; then
 	na "generated options" "Linux/macOS only"
 else

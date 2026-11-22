@@ -561,7 +561,7 @@ async fn parallel_safe_calls_respect_max_parallel_and_keep_model_order() {
     .await
 }
 
-/// An abort in the middle of a parallel batch (AGENT-LOOP-P0b; Kimi agent-core-v2
+/// An abort in the middle of a parallel batch (Kimi agent-core-v2
 /// toolExecutor.test.ts:848 "every tool.call.started still has a matching tool.result when aborted
 /// mid-batch", :807 "does not start a queued conflicting tool after abort"): two concurrency-safe
 /// calls run together, a third (not concurrency-safe) waits behind them. Aborting while both run

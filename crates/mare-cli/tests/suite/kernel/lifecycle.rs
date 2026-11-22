@@ -52,9 +52,9 @@ async fn dispose_reclaims_everything_inner() {
     assert_eq!(k.bail("ask", mlua::MultiValue::new()).await, mlua::Value::Nil);
 
     // the consumer comes back (its definition again, a reload): its registrations come back with it.
-    // A provider reload restarting its dependents is ck2_ports
+    // A provider reload restarting its dependents is ports
     // a_replaced_provider_disposes_its_dependents_first_and_restarts_them_on_the_new_one; whether
-    // they are listed in the reload's `applied` is open (flip checklist R3, cordis-core).
+    // they are listed in the reload's `applied` is open (the reload checklist).
     let defs = vec![k.load_def(&src("registry", REGISTRY)).unwrap(), k.load_def(&src("consumer", CONSUMER)).unwrap()];
     k.sync_defs(defs).await;
     k.reload(None).await.unwrap();
@@ -66,8 +66,8 @@ async fn dispose_reclaims_everything_inner() {
 
 // The provider-stack tests (shadowing_and_cycles, user_override_beats_builtin_regardless_of_apply_order,
 // cycles_only_fail_their_members, held_service_reference_falls_back_after_provider_dispose) went
-// with the stack (CK-2 D2, batch 10 §2.3/§2.6). Their single-slot replacements are in
-// ck2_semantics.rs: a_second_provider_of_a_name_is_refused_naming_both_files,
+// with the stack (the stack-based implementation). Their single-slot replacements are in
+// semantics.rs: a_second_provider_of_a_name_is_refused_naming_both_files,
 // a_taken_slot_refuses_a_second_provide_and_nothing_falls_back,
 // a_plugin_cannot_take_a_builtins_service_without_turning_it_off,
 // a_dependency_cycle_waits_and_the_rest_starts; `override = true` stays in plugins/overrides.rs.
@@ -274,7 +274,7 @@ async fn shutdown_drains_spawned_coroutine_close_before_releasing_its_scope() {
         .await;
 }
 
-/// M7-4 (R7 item 1): When a new definition fails loading, compilation, or pre-apply validation
+/// When a new definition fails loading, compilation, or pre-apply validation
 /// (syntax error, top-level guard, self-rename, non-function `apply`, dependency cycle), the old
 /// instance is untouched (never disposed or re-applied), its in-memory state is preserved, and a
 /// service call returns the exact same result — both for targeted reload and full reload.
@@ -397,7 +397,7 @@ async fn reload_pre_apply_validation_failure_leaves_old_instance_untouched() {
         .await;
 }
 
-/// M7-4 (R7 item 2): When switching to a new definition whose `apply` fails, the old instance is
+/// When switching to a new definition whose `apply` fails, the old instance is
 /// disposed *before* the new `apply` runs (the new `apply` observes the old instance as stopped),
 /// ctx-held resources registered by the failed `apply` are cleaned up, external side effects from
 /// the failed `apply` are not rolled back, the old definition is re-enabled as a fresh instance
@@ -540,7 +540,7 @@ async fn reload_apply_failure_reenables_old_def_as_fresh_instance_and_reports_er
         .await;
 }
 
-/// M7-4 (R7 item 2, double failure): When both the new `apply` and the fallback re-enable of the
+/// When both the new `apply` and the fallback re-enable of the
 /// old definition fail, both failures are reported and the plugin remains inactive.
 #[tokio::test]
 async fn reload_apply_failure_when_reenable_also_fails_reports_both_and_stays_inactive() {

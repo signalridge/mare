@@ -1243,7 +1243,7 @@ async fn rpc_post_commit_session_switch_completion_continues_after_caller_cancel
             hold_completion_entered.notified().await;
 
             // Cancel the RPC caller's request while post-commit completion is running: the
-            // operation has started, so it runs to its end and the reply reports it (M8-CG #1:
+            // operation has started, so it runs to its end and the reply reports it (shutdown grace:
             // a `cancelled` reply here told the client nothing happened while the session had
             // switched, and the connection kept tracking the old session).
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":2}})).await;
@@ -1969,7 +1969,7 @@ async fn rpc_session_deleted_event_clears_prompt_request_cache_for_deleted_sessi
         .await;
 }
 
-/// A7-3 Step 1: contract event declarations drive `hooks.subscribe` (`expose = "both"` allowed
+/// contract event declarations drive `hooks.subscribe` (`expose = "both"` allowed
 /// cleanly via contracts, `expose = "spi"` refused) and dynamically loaded `mode = "policy"` points.
 #[tokio::test]
 async fn contract_events_drive_hooks_subscribe_and_policy_points() {
@@ -2099,7 +2099,7 @@ async fn contract_events_drive_hooks_subscribe_and_policy_points() {
 }
 
 #[tokio::test]
-async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
+async fn rpc_session_epoch_parameter_addressing_scope_and_workspace_trust() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;

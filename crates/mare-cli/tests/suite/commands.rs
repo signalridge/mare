@@ -1,4 +1,4 @@
-//! Batch U2a: the commands half — argument trimming, command availability, /effort as an alias,
+//! Commands: argument trimming, command availability, /effort as an alias,
 //! /thinking's supported levels and per-model memory, usage across sessions, /context's
 //! summary / free-space / over-window rows, /review's read-only session, the per-turn change
 //! diffs. The TUI side (overlays, pickers) is in `suite::tui`.
@@ -789,7 +789,7 @@ async fn cfg_root_config_command_has_project_tab_and_ignored_markers() {
     .await
 }
 
-/// API5 commands domain (review/api5-split.md §2, the content channel): a command receives what
+/// commands domain: a command receives what
 /// was submitted with its line — the arguments as the first text block, then the images — as
 /// `run(args, input)`; an alias hands it on. Reference: the plugin repository's `/goal`
 /// (`plugins/goal/lua/goal/input.lua`) and `/plan` (`plugins/plan-mode/init.lua:214`) read
@@ -821,7 +821,7 @@ async fn a_command_receives_the_submitted_content() {
     .await
 }
 
-/// API5 commands domain (§2, argument completion): a command's `complete(prefix)` answers Tab on
+/// commands domain: a command's `complete(prefix)` answers Tab on
 /// its argument — `/model gpt` offers the matching models (the definition existed, nothing called
 /// it). A failing `complete` offers nothing instead of breaking completion. Reference: Codex
 /// `codex-rs/tui/src/bottom_pane/command_popup.rs:375` (completing command names) and
@@ -854,7 +854,7 @@ async fn a_command_completes_its_own_arguments() {
     .await
 }
 
-/// API5 commands domain (§2, availability; slash-commands parity 35): `running` lets a command run
+/// commands domain: `running` lets a command run
 /// only during a turn, `tui` only in the terminal UI — refused with the reason otherwise — and
 /// /compact declares `idle` instead of refusing a busy agent in its own body. Reference: Codex
 /// `codex-rs/tui/src/slash_command.rs:180-259` (per-command availability during a task) and its
@@ -902,7 +902,7 @@ async fn running_and_tui_availability_are_declared_not_hand_written() {
     .await
 }
 
-/// API6 commands contract: `commands:run` waits out an in-flight `/reload` (`reload_barrier`) and
+/// commands contract: `commands:run` waits out an in-flight `/reload` (`reload_barrier`) and
 /// fails closed when the VM's durable session barrier is poisoned (`exec_gate`).
 #[tokio::test]
 async fn commands_run_enforces_exec_gate_and_reload_barrier() {

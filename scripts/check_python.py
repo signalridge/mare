@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Python inventory ratchet check (M11-LANG L0). Stdlib-only."""
+"""Python inventory ratchet check. Stdlib-only."""
 
 from __future__ import annotations
 

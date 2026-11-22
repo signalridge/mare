@@ -1,4 +1,4 @@
-//! Behavioral tests for M8-SAVEFAIL: session save failure degradation
+//! Behavioral tests for session save failure degradation
 //! (still output final answer, quarantine unsaved records, warn, exit code 5).
 
 use std::process::Stdio;
