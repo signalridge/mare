@@ -171,7 +171,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 						called
 						and type(res) == "table"
 						and res.status == "compacted"
-						and not lib.equal_values(after, history)
+						and not lib.equal_messages(after, history)
 					)
 				if changed then
 					msgs = lib.replace_history(msgs, start, #history, after)

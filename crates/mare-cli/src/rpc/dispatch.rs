@@ -234,34 +234,7 @@ async fn handle(
     // Domain operations are derived from service contracts; the protocol layer knows no names.
     if !has_method(method)
         && let Some((service, operation)) = method.split_once('.')
-        && {
-            let baseline_host = (service == "baseline" && operation == "read")
-                .then(|| {
-                    p.as_ref()
-                        .and_then(|v| v.get("baseline_id"))
-                        .and_then(J::as_str)
-                        .and_then(|id| conn.baseline_host(id).map(|(h, _)| h))
-                })
-                .flatten();
-            let named_host = p
-                .as_ref()
-                .and_then(|v| v.get("session_id"))
-                .and_then(J::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .and_then(|sid| conn.rpc.manager.session(sid).ok())
-                .map(|rt| rt.host.clone());
-            baseline_host
-                .as_deref()
-                .and_then(|h| h.kernel.service_method(service, operation))
-                .or_else(|| {
-                    named_host
-                        .as_deref()
-                        .and_then(|h| h.kernel.service_method(service, operation))
-                        .filter(spec_accepts_session_id)
-                })
-                .or_else(|| anchor.kernel.service_method(service, operation))
-                .is_some()
-        }
+        && resolve_contract_target(conn, &anchor, service, operation, p.as_ref().and_then(J::as_object)).spec.is_some()
     {
         if !conn.is_ready() {
             return Err(rpc_err(
@@ -436,6 +409,14 @@ async fn handle(
         methods::WORKSPACE_SET_TRUST => {
             let wp: proto::WorkspaceSetTrustParams = params_req(p).map_err(invalid)?;
             let target = resolve_workspace_host(conn, &wp.cwd)?;
+            for rt in conn.rpc.active_sessions().into_iter().filter(|rt| rt.workspace == target.workspace) {
+                if !conn.allowed_on(&rt.host, methods::WORKSPACE_SET_TRUST) {
+                    return Err(proto::RpcError::coded(
+                        "denied",
+                        "workspace.set_trust requires remote_admin for every session in the workspace",
+                    ));
+                }
+            }
             conn.rpc
                 .manager
                 .set_workspace_trust(&target.workspace, wp.trusted, wp.save.unwrap_or(true))

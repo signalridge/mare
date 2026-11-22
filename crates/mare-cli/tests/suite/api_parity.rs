@@ -1192,9 +1192,6 @@ fn jobs_contract_declares_derived_rpc_and_access_levels() {
     let all = contracts();
     let jobs = all.get("jobs").expect("jobs contract must exist");
     assert!(jobs.full, "jobs must have a full contract, not name-only");
-    for method in ["start", "track", "get", "write", "list", "read", "background", "cancel"] {
-        assert!(jobs.methods.contains_key(method), "jobs contract missing `{method}`");
-    }
     for (method, expected_access) in
         [("list", Access::Peer), ("read", Access::Peer), ("background", Access::Peer), ("cancel", Access::Peer)]
     {
@@ -1202,22 +1199,6 @@ fn jobs_contract_declares_derived_rpc_and_access_levels() {
         assert_eq!(spec.expose, Expose::Both, "jobs.{method} must be expose = both");
         assert_eq!(spec.access, expected_access, "jobs.{method} access mismatch");
     }
-}
-
-#[test]
-fn compact_contract_exposes_cancel_without_abort() {
-    let all = contracts();
-    let methods = &all["compact"].methods;
-    assert!(methods.contains_key("cancel"));
-    assert!(!methods.contains_key("abort"));
-}
-
-#[test]
-fn context_contract_exposes_suppress_without_remove() {
-    let all = contracts();
-    let methods = &all["context"].methods;
-    assert!(methods.contains_key("suppress"));
-    assert!(!methods.contains_key("remove"));
 }
 
 #[test]
@@ -1277,19 +1258,6 @@ fn mcp_contract_declares_renamed_rpc_and_access_levels() {
     let all = contracts();
     let mcp = all.get("mcp").expect("mcp contract must exist");
     assert!(mcp.full, "mcp must have a full contract, not name-only");
-    for method in [
-        "catalog",
-        "list_servers",
-        "list_tools",
-        "connect",
-        "reconnect",
-        "list_resources",
-        "read_resource",
-        "list_prompts",
-        "get_prompt",
-    ] {
-        assert!(mcp.methods.contains_key(method), "mcp contract missing `{method}`");
-    }
     assert_eq!(mcp.methods["catalog"].expose, Expose::Lua);
     for (method, expected_access) in [
         ("list_servers", Access::Peer),

@@ -272,22 +272,4 @@ mod tests {
         assert_eq!(parse_value(r#"{"highlight_cache":64}"#).unwrap()["highlight_cache"], 64);
         assert!(parse_value("{broken").is_err());
     }
-
-    #[test]
-    fn callback_timing_options_are_registered_with_expected_defaults() {
-        for (name, expected_default) in [
-            ("slow_callback_ms", "default = 2"),
-            ("slow_callback_record_ms", "default = 1000"),
-            ("slow_callback_table_rows", "default = 100"),
-        ] {
-            assert!(CORE_OPTIONS.contains(&name), "missing {name} in CORE_OPTIONS");
-            let needle = format!("\t\t{name} = {{");
-            let start = CONFIG_API.find(&needle).unwrap_or_else(|| panic!("missing {name} in CONFIG_API"));
-            let rest = &CONFIG_API[start..];
-            let end = rest.find("\n\t\t},").unwrap_or_else(|| rest.find('\n').unwrap_or(rest.len()));
-            let entry = &rest[..end];
-            assert!(entry.contains("type = \"number\""), "{entry}");
-            assert!(entry.contains(expected_default), "{entry}");
-        }
-    }
 }

@@ -176,14 +176,16 @@ return function(D)
 		local turns, first = {}, nil
 		for i, entry in ipairs(path) do
 			local message = entry.type == "message" and entry.message
-			if message and message.turn_aborted then
+			if
+				message and (message.turn_aborted or (message.role == "assistant" and message.stop_reason == "error"))
+			then
 				first = nil
 			elseif
 				message
 				and message.role == "user"
 				and not message.notification
 				and not message.compaction
-				and not first
+				and (not first or not entry.queue_id)
 			then
 				first = i
 			end

@@ -611,7 +611,7 @@ pub(crate) async fn serve_with_io<R>(
         tracing::info!(
             target: "mare::web_audit",
             conn_id = conn.id.0,
-            remote_admin = conn.is_remote_admin(),
+            local_admin = conn.is_remote_admin(),
             "ws rpc session closed"
         );
     }

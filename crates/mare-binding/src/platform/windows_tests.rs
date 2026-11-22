@@ -9,10 +9,13 @@ async fn job_object_kills_the_tree() {
     <Process as ProcessBackend>::isolate(&mut cmd);
     let mut child = spawn(&mut cmd).expect("spawn");
     let pid = child.id().unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let job = win::job_of(pid).expect("job for the child");
+    assert!(wait_until(|| active_job_processes(job) >= 2), "cmd and its ping child must both be running in the job");
     <Process as ProcessBackend>::signal_tree(pid, Signal::Kill).expect("terminate job");
     let st = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
     assert!(st.is_ok(), "the job's root did not exit after TerminateJobObject");
+    assert!(wait_until(|| active_job_processes(job) == 0), "a descendant survived termination of the job");
+    assert!(!tree_alive(Some(pid)));
 }
 
 /// A Job that can't be set up fails the spawn, and the suspended process never runs
@@ -58,15 +61,31 @@ fn wait_until(mut f: impl FnMut() -> bool) -> bool {
     true
 }
 
+fn active_job_processes(job: isize) -> u32 {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::JobObjects::{
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
+    };
+    unsafe {
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+        let ok = QueryInformationJobObject(
+            job as HANDLE,
+            JobObjectBasicAccountingInformation,
+            &mut info as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        );
+        assert_ne!(ok, 0, "QueryInformationJobObject: {}", std::io::Error::last_os_error());
+        info.ActiveProcesses
+    }
+}
+
 /// The ConPTY child mare creates itself starts suspended inside its KILL_ON_JOB_CLOSE job
 /// (SPEC §2.2 / §8.1): it and its grandchild (`ping` under `cmd`) are job members from the
 /// start, and closing the job — what happens when mare exits, however it exits — ends both.
 #[test]
 fn conpty_child_runs_inside_its_job_and_dies_when_the_job_closes() {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::JobObjects::{
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
-    };
     let (mut t, mut r, _w) = conpty("cmd", &["/c", "ping -n 30 127.0.0.1 >NUL"]);
     // drain the console's output so it never blocks on a full pipe
     std::thread::spawn(move || {
@@ -76,18 +95,7 @@ fn conpty_child_runs_inside_its_job_and_dies_when_the_job_closes() {
     let pid = t.pid();
     assert!(tree_alive(Some(pid)), "the ConPTY child must be inside its Job Object");
     let job = win::job_of(pid).expect("a job for the ConPTY child");
-    let active = || unsafe {
-        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
-        QueryInformationJobObject(
-            job as HANDLE,
-            JobObjectBasicAccountingInformation,
-            &mut info as *mut _ as *mut core::ffi::c_void,
-            std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-            std::ptr::null_mut(),
-        );
-        info.ActiveProcesses
-    };
-    assert!(wait_until(|| active() >= 2), "cmd and its ping should both be in the job");
+    assert!(wait_until(|| active_job_processes(job) >= 2), "cmd and its ping should both be in the job");
     // close the job's last handle, as the OS does when mare exits
     unsafe { CloseHandle(win::take_job(pid).expect("job handle") as HANDLE) };
     assert!(wait_until(|| matches!(t.try_wait(), Ok(Some(_)))), "the child outlived its job");

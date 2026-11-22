@@ -921,7 +921,7 @@ fn rpc_reload_reaps_active_cells_and_allows_non_blocking_cancel() {
     let listed = rpc.call_raw("cells.list", json!({ "session_id": sid_after }), |_| json!(null));
     assert_eq!(listed["result"]["data"], json!([]), "reload must clear active cells: {listed}");
 
-    // RELOAD_EXEMPT check: cells.cancel returns cleanly without hanging after reload.
+    // cells.cancel returns cleanly without hanging after reload has completed.
     let cancel_res =
         rpc.call_raw("cells.cancel", json!({ "session_id": sid_after, "cell_id": "reload-proc" }), |_| json!(null));
     assert_eq!(cancel_res["error"]["data"]["code"], "cells.unknown_cell", "{cancel_res}");

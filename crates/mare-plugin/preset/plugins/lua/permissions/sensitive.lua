@@ -52,17 +52,6 @@ return function(D)
 			or (not off.npmrc and name == ".npmrc")
 			or (not off.pypirc and name == ".pypirc")
 	end
-	local function split_rel_tail(path, root)
-		if path == root then
-			return ""
-		end
-		local n = #root
-		local next_ch = path:sub(n + 1, n + 1)
-		if path:sub(1, n) == root and (next_ch == "/" or (mare.os == "windows" and next_ch == "\\")) then
-			return path:sub(n + 1)
-		end
-		return nil
-	end
 	local function dirname(p)
 		if mare.os == "windows" then
 			local d = p:match("^(.*)[/\\][^/\\]+$")
@@ -94,7 +83,7 @@ return function(D)
 		while cur and cur ~= "" do
 			local pok, pres = pcall(mare.fs.resolve_path, cur)
 			if pok and type(pres) == "table" then
-				local tail = split_rel_tail(logical, cur)
+				local tail = D.rules.path_suffix_after(logical, cur)
 				if tail then
 					local phys = pres.physical .. tail
 					if phys ~= logical then
@@ -161,9 +150,6 @@ return function(D)
 		local found = {}
 		local function consider(item, unresolved)
 			local sensitive = unresolved
-				or not home
-				or not state
-				or not auth
 				or hit(item.logical, item.recursive, home, state, auth)
 				or hit(item.physical, item.recursive, home, state, auth)
 			if sensitive and (unresolved or not D.rules.sensitive_exempt(call, item, info.tool_version)) then

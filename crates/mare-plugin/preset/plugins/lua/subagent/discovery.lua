@@ -26,18 +26,16 @@ return function(ctx, cfg, types, lib)
 		if not resolved or not mare.fs.exists(resolved) then
 			return
 		end
-		local root = resolved and canonical(resolved)
+		local root = canonical(resolved)
 		local project_root = project and mare.project and canonical(mare.project.root) or nil
 		if not root then
-			if project and resolved and mare.fs.exists(resolved) then
+			if project then
 				warn(resolved, "directory escapes the trusted project root")
 			end
 			return
 		end
 		if project and not inside(root, project_root) then
-			if resolved then
-				warn(resolved, "directory escapes the trusted project root")
-			end
+			warn(resolved, "directory escapes the trusted project root")
 			return
 		end
 		local entries = mare.fs.list(root, { no_follow = true }) or {}

@@ -876,28 +876,12 @@ impl Conn {
         if self.closed.get() {
             return Err(closed_err());
         }
-        if session_id.is_empty() {
-            if let Some((weak, cid)) = self.anchor_ctx.borrow().as_ref().cloned()
-                && weak.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host))
-            {
-                return Ok(cid);
-            }
-            let ctx_id = host.kernel.open_owner("<root>", "root").map_err(|e| failure(e.into()))?;
-            host.kernel.set_caller_access(ctx_id, services::caller_access(self, host));
-            tree_hooks::connect_host(self, "", host, ctx_id).await;
-            if self.closed.get() {
-                tree_hooks::disconnect_host(host, ctx_id).await;
-                let _ = host.kernel.dispose_ctx(ctx_id).await;
-                return Err(closed_err());
-            }
-            stream_pump::attach_connection_listeners_on(self, "", host, ctx_id);
-            if self.caps.borrow().callbacks {
-                host.kernel.set_callback_channel(ctx_id, Some(services::callback_channel(self, "")));
-            }
-            *self.anchor_ctx.borrow_mut() = Some((Arc::downgrade(host), ctx_id));
-            return Ok(ctx_id);
-        }
-        if let Some((weak, cid)) = self.session_ctxs.borrow().get(session_id).cloned()
+        let cached = if session_id.is_empty() {
+            self.anchor_ctx.borrow().as_ref().cloned()
+        } else {
+            self.session_ctxs.borrow().get(session_id).cloned()
+        };
+        if let Some((weak, cid)) = cached
             && weak.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host))
         {
             return Ok(cid);
@@ -914,7 +898,12 @@ impl Conn {
         if self.caps.borrow().callbacks {
             host.kernel.set_callback_channel(ctx_id, Some(services::callback_channel(self, session_id)));
         }
-        self.session_ctxs.borrow_mut().insert(session_id.to_owned(), (Arc::downgrade(host), ctx_id));
+        let owner = (Arc::downgrade(host), ctx_id);
+        if session_id.is_empty() {
+            *self.anchor_ctx.borrow_mut() = Some(owner);
+        } else {
+            self.session_ctxs.borrow_mut().insert(session_id.to_owned(), owner);
+        }
         Ok(ctx_id)
     }
 
@@ -1003,7 +992,7 @@ impl Conn {
             (host.kernel.subscribe_cursor(requested_epoch, last_seq, true, wants, Some(self.sub_wake.clone())), None)
         } else {
             let retain_filter = |name: &str| event_selected_for_rpc(host, self.is_owner(), &filter, name);
-            let include_state = access::events_stream_allowed(self, host);
+            let (extra, include_state, page_access) = self.baseline_access(host);
             host.kernel
                 .subscribe_with_baseline(
                     ctx_id,
@@ -1013,9 +1002,9 @@ impl Conn {
                     wants,
                     Some(self.sub_wake.clone()),
                     &retain_filter,
-                    if include_state { self.baseline_extra_retained() } else { Default::default() },
+                    extra,
                     include_state,
-                    access::baseline_page_access(self, host),
+                    page_access,
                 )
                 .map_err(|e| failure(anyhow::anyhow!("failed to cut baseline snapshot: {e}")))?
         };
@@ -1171,6 +1160,15 @@ impl Conn {
             snap.parts.clear();
         }
         self.notify(methods::SNAPSHOT, json!(snap));
+    }
+
+    fn baseline_access(
+        &self,
+        host: &Host,
+    ) -> (std::collections::BTreeMap<String, J>, bool, Option<mare_kernel::BaselineAccess>) {
+        let include_state = access::events_stream_allowed(self, host);
+        let extra = if include_state { self.baseline_extra_retained() } else { Default::default() };
+        (extra, include_state, access::baseline_page_access(self, host))
     }
 
     fn baseline_extra_retained(&self) -> std::collections::BTreeMap<String, J> {
@@ -1567,6 +1565,46 @@ pub(super) fn spec_accepts_session_id(spec: &mare_kernel::contracts::MethodSpec)
                 .is_some_and(|props| props.contains_key("session_id")))
 }
 
+struct ContractTarget {
+    named_rt: Option<Rc<SessionRuntime>>,
+    baseline_target: Option<(Arc<Host>, u64)>,
+    workspace_rt: Option<Rc<SessionRuntime>>,
+    spec: Option<mare_kernel::contracts::MethodSpec>,
+}
+
+fn resolve_contract_target(
+    conn: &Conn,
+    anchor: &Host,
+    service: &str,
+    method: &str,
+    obj: Option<&serde_json::Map<String, J>>,
+) -> ContractTarget {
+    let named_rt = obj
+        .and_then(|o| o.get("session_id"))
+        .and_then(J::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|sid| conn.rpc.manager.session(sid).ok());
+    let baseline_target = (service == "baseline" && method == "read")
+        .then(|| obj.and_then(|o| o.get("baseline_id")).and_then(J::as_str).and_then(|id| conn.baseline_host(id)))
+        .flatten();
+    let spec = baseline_target
+        .as_ref()
+        .and_then(|(host, _)| host.kernel.service_method(service, method))
+        .or_else(|| {
+            named_rt
+                .as_ref()
+                .and_then(|rt| rt.host.kernel.service_method(service, method))
+                .filter(spec_accepts_session_id)
+        })
+        .or_else(|| anchor.kernel.service_method(service, method));
+    let workspace_rt = if spec.as_ref().is_some_and(|spec| spec.scope == mare_kernel::contracts::Scope::Workspace) {
+        obj.and_then(|o| o.get("cwd")).and_then(J::as_str).and_then(|cwd| resolve_workspace_host(conn, cwd).ok())
+    } else {
+        None
+    };
+    ContractTarget { named_rt, baseline_target, workspace_rt, spec }
+}
+
 fn request_target_host(conn: &Conn, method: &str, params: &Option<J>) -> Arc<Host> {
     let anchor = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
     let Some(obj) = params.as_ref().and_then(J::as_object) else { return anchor };
@@ -1597,21 +1635,11 @@ fn request_target_host(conn: &Conn, method: &str, params: &Option<J>) -> Arc<Hos
         return anchor;
     }
     let Some((service, operation)) = method.split_once('.') else { return anchor };
-    let named_rt = obj
-        .get("session_id")
-        .and_then(J::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .and_then(|sid| conn.rpc.manager.session(sid).ok());
-    let spec = named_rt
-        .as_ref()
-        .and_then(|rt| rt.host.kernel.service_method(service, operation))
-        .filter(spec_accepts_session_id)
-        .or_else(|| anchor.kernel.service_method(service, operation));
+    let ContractTarget { named_rt, workspace_rt, spec, .. } =
+        resolve_contract_target(conn, &anchor, service, operation, Some(obj));
     if let Some(spec) = spec {
         if spec.scope == mare_kernel::contracts::Scope::Workspace {
-            if let Some(cwd) = obj.get("cwd").and_then(J::as_str)
-                && let Ok(rt) = resolve_workspace_host(conn, cwd)
-            {
+            if let Some(rt) = workspace_rt {
                 return rt.host.clone();
             }
             return anchor;

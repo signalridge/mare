@@ -108,7 +108,14 @@ return {
 				if (step.tools and not table.find(step.tools, "subagent")) or not ctx.tools:get("subagent") then
 					return nil
 				end
-				if #ctx.tools:definitions(sub.llm:current(), { "subagent" }) == 0 then
+				local model = sub.llm:current()
+				local request = sub.llm:constrain_request({
+					model = model,
+					tools = ctx.tools:definitions(model, { "subagent" }),
+					purpose = "agent",
+					session_id = svc.session and svc.session:info().id or nil,
+				})
+				if #request.tools == 0 then
 					return nil
 				end
 				local refs = mare.json.array()

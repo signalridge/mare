@@ -364,7 +364,7 @@ return function(D)
 			return nil
 		end
 		local all_allowed, prompt, has_write, matched_rules = true, nil, false, {}
-		local scope, scope_ok = nil, true
+		local scope, scope_seen, scope_ok = nil, false, true
 		for _, item in ipairs(info.access) do
 			local logical_allowed, physical_allowed = false, false
 			for _, r in ipairs(candidates) do
@@ -405,12 +405,10 @@ return function(D)
 							physical_allowed = physical_allowed or physical
 							if logical or physical then
 								matched_rules[#matched_rules + 1] = r
-								if r.scope ~= nil then
-									if scope == nil then
-										scope = r.scope
-									elseif r.scope ~= scope then
-										scope_ok = false
-									end
+								if not scope_seen then
+									scope, scope_seen = r.scope, true
+								elseif r.scope ~= scope then
+									scope_ok = false
 								end
 							end
 						end
@@ -868,6 +866,7 @@ return function(D)
 		invalid_deny = invalid_deny,
 		path_verdict = path_verdict,
 		path_globs = path_globs,
+		path_suffix_after = path_suffix_after,
 		sensitive_exempt = sensitive_exempt,
 		resolve_command = resolve_command,
 		command_text = command_text,

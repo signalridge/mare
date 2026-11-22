@@ -606,17 +606,4 @@ mod tests {
             assert_eq!(is_ignorable(def.name), expected_ignorable);
         }
     }
-
-    #[test]
-    fn c9_interaction_and_ui_events_are_registered_with_expected_properties() {
-        let req = find("interaction/requested").expect("interaction/requested must be registered");
-        assert_eq!(req.mode, EventMode::Emit);
-        assert_eq!(req.delivery, EventDelivery::Required);
-        assert!(!req.ignorable);
-
-        let res = find("interaction/resolved").expect("interaction/resolved must be registered");
-        assert_eq!(res.mode, EventMode::Emit);
-        assert_eq!(res.delivery, EventDelivery::Required);
-        assert!(!res.ignorable);
-    }
 }

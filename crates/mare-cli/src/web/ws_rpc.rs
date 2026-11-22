@@ -247,7 +247,7 @@ pub(super) fn spawn_ws_rpc(
     rpc: Rc<RpcRuntime>,
     on_upgrade: hyper::upgrade::OnUpgrade,
     opts: WsTransportOptions,
-    remote_admin: bool,
+    local_admin: bool,
     peer_addr: SocketAddr,
     origin: Option<String>,
     auth: Arc<AuthState>,
@@ -283,7 +283,7 @@ pub(super) fn spawn_ws_rpc(
         tracing::info!(
             target: "mare::web_audit",
             remote = %peer_addr,
-            remote_admin,
+            local_admin,
             ?origin,
             "ws rpc session opened"
         );
@@ -295,7 +295,7 @@ pub(super) fn spawn_ws_rpc(
             out_tx,
             writer,
             Some(close_code_hint),
-            Principal::Owner { remote_admin },
+            Principal::Owner { remote_admin: local_admin },
             false,
             true,
             None,
