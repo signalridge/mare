@@ -59,6 +59,15 @@ return function(D)
 				)
 		end
 		if v.key or v.request or v.permissions or v.amendment then
+			if type(call.execution_id) == "string" and (call.attempt or 0) > 1 then
+				-- Retrying a vote must not revive an approval from an ended turn.
+				for key, earlier in pairs(pending) do
+					if earlier.call and earlier.call.execution_id == call.execution_id then
+						v.turn_ended = v.turn_ended or earlier.turn_ended
+						pending[key] = nil
+					end
+				end
+			end
 			v.revision = D.policy_revision()
 			v.call = copy(call)
 			pending[pending_key(call)] = v
@@ -102,6 +111,10 @@ return function(D)
 		if not v or not (v.request or v.permissions) then
 			return nil
 		end
+		if v.turn_ended and (v.permission_request or v.scope == "turn" or scope == "turn") then
+			pending[pending_key(call)] = nil
+			error("permission request outlived its turn")
+		end
 		if v.permissions then
 			assert(expected and v.binding == expected, "frozen permission request changed during policy evaluation")
 		end
@@ -115,8 +128,13 @@ return function(D)
 		if not v or not v.permissions or not v.resolved_permissions then
 			return
 		end
-		if v.resolved_revision ~= D.policy_revision() or v.resolved_generation ~= mare.proc.sandbox.generation() then
+		if
+			(v.turn_ended and (v.permission_request or v.scope == "turn" or v.resolved_scope == "turn"))
+			or v.resolved_revision ~= D.policy_revision()
+			or v.resolved_generation ~= mare.proc.sandbox.generation()
+		then
 			v.resolved_permissions = nil
+			pending[pending_key(call)] = nil
 			return false
 		end
 		local granted = D.request.clean(inc_narrow(v.increment or v.permissions, v.resolved_permissions))
@@ -156,15 +174,29 @@ return function(D)
 
 	-- approvals for "this turn" end with the turn
 	ctx:on("turn/completed", function()
-		D.bump_policy_revision()
-		P.approved.turn = {}
-		for k in pairs(pending) do
-			if type(k) == "string" then
+		local had_turn_grants = next(P.approved.turn) ~= nil
+		for k, v in pairs(pending) do
+			-- Keep permission receipts long enough to reject answers arriving after this turn.
+			if had_turn_grants and type(k) == "string" and not (v.request or v.permissions) then
 				pending[k] = nil
+			else
+				v.turn_ended = true
 			end
 		end
+		if not had_turn_grants then
+			return
+		end
+		D.bump_policy_revision()
+		P.approved.turn = {}
 		invalidate_context()
 	end)
+	local function reset_pending()
+		for k in pairs(pending) do
+			pending[k] = nil
+		end
+	end
+	ctx:on("session/new", reset_pending)
+	ctx:on("session/loaded", reset_pending)
 
 	local function current_pending(v, call)
 		shared.refresh()

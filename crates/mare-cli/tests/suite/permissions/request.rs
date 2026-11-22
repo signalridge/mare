@@ -150,6 +150,219 @@ async fn turn_grants_expire_and_partial_subdirectories_never_grow_to_their_paren
 }
 
 #[tokio::test]
+async fn completing_a_turn_without_grants_does_not_invalidate_an_authorized_tool() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        let (result, ran, before, after): (String, bool, i64, i64) = eval(
+            &h,
+            r#"
+            local tools, bus = C.cordis:get("tools"), C.cordis:get("bus")
+            local ran, after = false, -1
+            tools:register("boundary_probe", {
+                description = "probe", side_effect = "read", parameters = { type = "object" },
+                execute = function() ran = true; return { content = "ran" } end,
+            })
+            local before = P:policy_revision()
+            local result = tools:execute({ id = "probe", name = "boundary_probe", arguments = {} }, {
+                on_state = function(_, state)
+                    if state == "started" then
+                        bus:emit("turn/completed", { turn_id = "t-1", status = "completed" })
+                        after = P:policy_revision()
+                    end
+                    return true
+                end,
+            })
+            return result.content, ran, before, after
+        "#,
+        )
+        .await;
+        assert!(ran, "the authorized tool did not run: {result}");
+        assert_eq!(result, "ran");
+        assert_eq!(before, after, "an empty turn must not change the permission policy");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn session_scoped_tool_approval_survives_an_empty_turn_boundary() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        let (result, ran, granted, before, after): (String, bool, bool, i64, i64) = eval(
+            &h,
+            r#"
+            local tools, bus = C.cordis:get("tools"), C.cordis:get("bus")
+            local ran, after = false, -1
+            tools:register("session_grant_probe", {
+                description = "probe", side_effect = "read",
+                parameters = { type = "object", properties = {
+                    additional_permissions = { type = "object" },
+                    justification = { type = "string" }, scope = { type = "string" },
+                } },
+                execute = function(_, opts)
+                    ran = opts.permission_scope == "session" and opts.permissions.write ~= nil
+                    return { content = "ran" }
+                end,
+            })
+            local before = P:policy_revision()
+            local result = tools:execute({ id = "session", name = "session_grant_probe", arguments = {
+                additional_permissions = { write = { mare.cwd } }, justification = "save", scope = "session",
+            } }, {
+                approve = function() return { decision = "allow_session", scope = "session" } end,
+                on_state = function(_, state)
+                    if state == "started" then
+                        bus:emit("turn/completed", { turn_id = "t-1", status = "completed" })
+                        after = P:policy_revision()
+                    end
+                    return true
+                end,
+            })
+            local grants = P:grants()
+            return result.content, ran, grants.write ~= nil and #grants.write > 0, before, after
+        "#,
+        )
+        .await;
+        assert!(ran && granted, "the session approval must be committed before the tool runs: {result}");
+        assert_eq!(result, "ran");
+        assert_eq!(before, after, "a session approval does not create a turn grant");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn completing_a_turn_with_a_grant_invalidates_in_flight_tools_and_expires_the_grant() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        let (result, ran, was_granted, expired, refused, before, after): (String, bool, bool, bool, bool, i64, i64) =
+            eval(
+                &h,
+                r#"
+            local tools, bus = C.cordis:get("tools"), C.cordis:get("bus")
+            local initial = P:request({ write = { mare.cwd } }, {
+                justification = "save", scope = "turn",
+                approve = function() return { decision = "allow", scope = "turn" } end,
+            })
+            assert(not initial.refused, initial.content)
+            local grants = P:grants()
+            local was_granted = grants.write ~= nil and #grants.write > 0
+            local ran, after = false, -1
+            tools:register("boundary_probe", {
+                description = "probe", side_effect = "read", parameters = { type = "object" },
+                execute = function() ran = true; return { content = "ran" } end,
+            })
+            local before = P:policy_revision()
+            local result = tools:execute({ id = "probe", name = "boundary_probe", arguments = {} }, {
+                on_state = function(_, state)
+                    if state == "started" then
+                        bus:emit("turn/completed", { turn_id = "t-1", status = "completed" })
+                        after = P:policy_revision()
+                    end
+                    return true
+                end,
+            })
+            grants = P:grants()
+            local again = P:request({ write = { mare.cwd } }, {
+                justification = "save again", scope = "turn",
+                approve = function() return { decision = "deny", reason = "turn ended" } end,
+            })
+            return result.content, ran, was_granted, not grants.write or #grants.write == 0,
+                again.refused == true, before, after
+        "#,
+            )
+            .await;
+        assert!(was_granted && expired && refused, "turn grants must expire and require a new approval");
+        assert!(after > before, "expiring a grant must change the policy revision");
+        assert!(!ran && result.contains("approval changed"), "the old authorization must be refused: {result}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_uncommitted_turn_grant_cannot_cross_the_turn_boundary() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("seed")).unwrap();
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        let (during_approval, after_approval, ran, has_grants): (String, String, bool, bool) = eval(
+            &h,
+            r#"
+            local tools, bus = C.cordis:get("tools"), C.cordis:get("bus")
+            local ran = false
+            tools:register("turn_grant_probe", {
+                description = "probe", side_effect = "read",
+                parameters = { type = "object", properties = {
+                    additional_permissions = { type = "object" },
+                    justification = { type = "string" }, scope = { type = "string" },
+                } },
+                execute = function() ran = true; return { content = "ran" } end,
+            })
+            local function finish_turn()
+                bus:emit("turn/completed", { turn_id = "t-1", status = "completed" })
+            end
+            local function run(phase)
+                local result = tools:execute({ id = phase, name = "turn_grant_probe", arguments = {
+                    additional_permissions = { write = { mare.cwd } }, justification = "save", scope = "turn",
+                } }, {
+                    approve = function()
+                        if phase == "approval" then finish_turn() end
+                        return { decision = "allow", scope = "turn" }
+                    end,
+                    on_state = function(_, state)
+                        if phase == "started" and state == "started" then finish_turn() end
+                        return true
+                    end,
+                })
+                assert(result.refused, result.content)
+                return result.content
+            end
+            local during_approval, after_approval = run("approval"), run("started")
+            tools:register("legacy_grant_probe", {
+                description = "probe", side_effect = "external",
+                parameters = { type = "object", properties = {
+                    sandbox_permissions = { type = "string" }, justification = { type = "string" },
+                } },
+                execute = function() ran = true; return { content = "ran" } end,
+            })
+            local legacy = tools:execute({ id = "legacy", name = "legacy_grant_probe", arguments = {
+                sandbox_permissions = "write:" .. mare.cwd, justification = "save",
+            } }, { approve = function()
+                finish_turn()
+                return { decision = "allow", scope = "turn" }
+            end })
+            assert(legacy.refused, legacy.content)
+            local seed = P:request({ write = { mare.cwd .. "/seed" } }, {
+                justification = "seed grant", scope = "turn",
+                approve = function() return { decision = "allow", scope = "turn" } end,
+            })
+            assert(not seed.refused, seed.content)
+            local ended = false
+            local stale = tools:execute({ id = "legacy-existing", name = "legacy_grant_probe", arguments = {
+                sandbox_permissions = "write:" .. mare.cwd, justification = "save",
+            } }, { approve = function()
+                if not ended then ended = true; finish_turn() end
+                return { decision = "allow", scope = "turn" }
+            end })
+            assert(stale.refused, stale.content)
+            local grants = P:grants()
+            return during_approval, after_approval, ran, grants.write ~= nil and #grants.write > 0
+        "#,
+        )
+        .await;
+        assert!(
+            !ran && !has_grants,
+            "a grant that outlived its turn ran or was stored: {during_approval}; {after_approval}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn structured_grants_obey_every_policy_vote_and_cancelled_requests_grant_nothing() {
     local(async {
         let env = TestEnv::new().await;
