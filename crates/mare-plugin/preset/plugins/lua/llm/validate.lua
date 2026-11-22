@@ -36,7 +36,7 @@ local function check_kind(v, kind)
 end
 
 local PROVIDER_FIELDS = {
-	name = "nonempty_string",
+	provider = "nonempty_string",
 	label = "string",
 	default_model = "string",
 	default_context = "positive_number",
@@ -79,7 +79,7 @@ local PROVIDER_FIELDS = {
 }
 
 local MODEL_FIELDS = {
-	id = "nonempty_string",
+	model_id = "nonempty_string",
 	name = "string",
 	route = "nonempty_string",
 	protocol = "string",
@@ -91,7 +91,6 @@ local MODEL_FIELDS = {
 	reasoning = "boolean",
 	reasoning_summary = "boolean",
 	images = "boolean",
-	vision = "boolean",
 	hidden = "boolean",
 	adaptive = "boolean",
 	thinking_level = "boolean",
@@ -104,6 +103,8 @@ local MODEL_FIELDS = {
 	truncation = "table",
 	input = "table",
 	params = "table",
+	effort_map = "table",
+	unavailable = "string_or_boolean",
 }
 
 local WIRE_FIELDS = {
@@ -151,16 +152,26 @@ local function validate_models(models, pname)
 				("models[%d]"):format(i),
 				("provider %q: field `models[%d]` must be a model table"):format(pname, i)
 		end
-		if type(m.id) ~= "string" or m.id == "" then
+		if type(m.model_id) ~= "string" or m.model_id == "" then
 			return false,
-				("models[%d].id"):format(i),
-				("provider %q: field `models[%d].id` must be a non-empty string"):format(pname, i)
+				("models[%d].model_id"):format(i),
+				("provider %q: field `models[%d].model_id` must be a non-empty string"):format(pname, i)
 		end
 		local ok, field, why = check_fields(m, MODEL_FIELDS)
 		if not ok then
 			return false,
 				("models[%d].%s"):format(i, field),
 				("provider %q (%s): %s"):format(pname, ("models[%d]"):format(i), why)
+		end
+		if m.id ~= nil then
+			return false,
+				("models[%d].id"):format(i),
+				("provider %q: model field `id` was renamed to `model_id`"):format(pname)
+		end
+		if m.vision ~= nil then
+			return false,
+				("models[%d].vision"):format(i),
+				("provider %q: model field `vision` was replaced by `images`"):format(pname)
 		end
 		if type(m.cost) == "table" then
 			for _, ck in ipairs({ "input", "output", "cache_read", "cache_write" }) do
@@ -186,14 +197,14 @@ function M.provider(p, existing_providers)
 			"provider:unnamed",
 			("provider `<unnamed>`: field `<root>` — expected a provider table, got %s"):format(type(p))
 	end
-	if type(p.name) ~= "string" or p.name == "" then
-		return false, "provider:unnamed", "provider `<unnamed>`: field `name` — must be a non-empty string"
+	if type(p.provider) ~= "string" or p.provider == "" then
+		return false, "provider:unnamed", "provider `<unnamed>`: field `provider` — must be a non-empty string"
 	end
-	local pname = p.name
+	local pname = p.provider
 	if existing_providers and existing_providers[pname] ~= nil and p.replace ~= true then
 		return false,
 			"provider:" .. pname,
-			("provider %q: field `name` — duplicate provider name (keeping first declaration)"):format(pname)
+			("provider %q: field `provider` — duplicate provider name (keeping first declaration)"):format(pname)
 	end
 	local ok, field, why = check_fields(p, PROVIDER_FIELDS)
 	if not ok then
@@ -335,8 +346,16 @@ function M.provider_from_config(id, pc, opts)
 			return nil, ("provider %q config field `models` must be an array of model tables"):format(id)
 		end
 		models_copy = {}
+		-- Preserve `[providers.<id>]` mare.toml user-config compatibility where model entries still use `id`.
 		for i, m in ipairs(pc.models) do
-			models_copy[i] = m
+			if type(m) == "table" and m.model_id == nil and m.id ~= nil then
+				local copy = table.copy(m)
+				copy.model_id = copy.id
+				copy.id = nil
+				models_copy[i] = copy
+			else
+				models_copy[i] = m
+			end
 		end
 	elseif opts.models ~= nil then
 		models_copy = opts.models
@@ -354,7 +373,7 @@ function M.provider_from_config(id, pc, opts)
 	end
 
 	local decl = {
-		name = id,
+		provider = id,
 		label = pc.label or opts.label or id,
 		route = route,
 		wire = wire,

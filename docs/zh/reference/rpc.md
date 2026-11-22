@@ -342,6 +342,8 @@
 | `name` | `string` | 是 |  |
 | `replace` | `boolean` |  |  |
 | `callbacks` | `"complete" \| "run"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -524,10 +526,10 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `event` | `string` | 是 |  |
 | `prepend` | `boolean` |  |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"handle"[]` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -686,6 +688,24 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `kept` | `string[]` | 是 |  |
 | `removed` | `string[]` | 是 |  |
 | `warnings` | `string[]` | 是 |  |
+
+#### `llm.register_provider`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `default_model` | `string` |  |  |
+| `models` | `object[]` |  |  |
+| `provider` | `string` | 是 |  |
+| `replace` | `boolean` |  |  |
+| `callbacks` | `"stream"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
 
 #### `llm.set_effort`
 
@@ -875,20 +895,14 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `type` | `string` | 是 |  |
 | `callbacks` | `"render" \| "validate"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `registration_id` | `string` | 是 |  |
-
-### models
-
-#### `models.list`
-
-无参数。
-
-结果: `ModelsListResult`
 
 ### options
 
@@ -996,21 +1010,6 @@ take it over via the `peer/inbound` event. Never an approval.
 | `log` | `string[]` | 是 |  |
 | `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
-### providers
-
-#### `providers.register`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `name` | `string` | 是 |  |
-| `default_model` | `string \| null` |  |  |
-| `models` | `ProviderModelSpec[]` | 是 |  |
-| `replace` | `boolean` |  | (default `false`) |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-结果: `ProviderRegistration`
-
 ### query
 
 #### `query.call`
@@ -1088,7 +1087,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `durable` | `boolean` | 是 |  |
-| `record_id` | `string` | 是 |  |
+| `item_id` | `string` | 是 |  |
 
 #### `session.archive`
 
@@ -1156,7 +1155,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `item_id` | `string` | 是 |  |
 | `max_bytes` | `integer` |  |  |
 | `offset` | `integer` |  |  |
-| `session_id` | `string` | 是 |  |
 
 结果:
 
@@ -1164,14 +1162,14 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `chunk` | `string` |  |  |
 | `chunk_offset` | `integer` |  |  |
+| `event` | `any` |  |  |
 | `generation` | `string` | 是 |  |
-| `item` | `object` |  |  |
-| `item_id` | `string` | 是 |  |
-| `neighbors` | `{ item_id: string, type: string }[]` | 是 |  |
+| `neighbors` | `{ event_id: string, seq: integer, summary: string, type: string }[]` | 是 |  |
 | `next_offset` | `integer` |  |  |
 | `seq` | `integer` | 是 |  |
 | `session_id` | `string` | 是 |  |
 | `total_bytes` | `integer` |  |  |
+| `truncated` | `boolean` |  |  |
 
 #### `session.label_item`
 
@@ -1195,7 +1193,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `all` | `boolean` |  |  |
 | `archived` | `boolean` |  |  |
-| `cursor` | `string` |  |  |
 | `cwd` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `loaded` | `boolean` |  |  |
@@ -1206,14 +1203,12 @@ Release one registration this connection holds; answered once it is withdrawn.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `mare.Session[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `session.list_items`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `branch` | `"current" \| "all"` |  |  |
-| `cursor` | `string` |  |  |
 | `direction` | `"asc" \| "desc"` |  |  |
 | `limit` | `integer` |  |  |
 | `types` | `string[]` |  |  |
@@ -1226,16 +1221,13 @@ Release one registration this connection holds; answered once it is withdrawn.
 |---|---|---|---|
 | `data` | `object[]` | 是 |  |
 | `leaf_id` | `string` |  |  |
-| `next_cursor` | `string` |  |  |
 
 #### `session.list_records`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `branch` | `"current" \| "all"` |  |  |
-| `cursor` | `string` |  |  |
 | `kind` | `string` | 是 |  |
-| `limit` | `integer` |  |  |
 | `session_id` | `string` | 是 |  |
 | `expected_epoch` | `string` |  |  |
 
@@ -1244,7 +1236,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `any[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `session.load`
 
@@ -1275,7 +1266,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `cursor` | `string` |  |  |
 | `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
 | `filters` | `object` |  |  |
-| `limit` | `integer` |  |  |
 | `query` | `string` |  |  |
 | `sort_direction` | `"asc" \| "desc"` |  |  |
 | `sort_key` | `"relevance" \| "created_at" \| "updated_at"` |  |  |
@@ -1286,10 +1276,10 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `data` | `object[]` | 是 |  |
+| `cursor` | `string` |  |  |
 | `generation` | `string` | 是 |  |
+| `hits` | `object[]` | 是 |  |
 | `incomplete` | `boolean` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `session.search_items`
 
@@ -1298,7 +1288,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `cursor` | `string` |  |  |
 | `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
 | `filters` | `object` |  |  |
-| `limit` | `integer` |  |  |
 | `query` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
 | `sort_direction` | `"asc" \| "desc"` |  |  |
@@ -1310,10 +1299,10 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `data` | `object[]` | 是 |  |
+| `cursor` | `string` |  |  |
 | `generation` | `string` | 是 |  |
+| `hits` | `object[]` | 是 |  |
 | `incomplete` | `boolean` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `session.snapshot`
 
@@ -1353,8 +1342,9 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `item_id` | `string` | 是 |  |
-| `session_id` | `string` | 是 |  |
+| `event_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -1363,12 +1353,11 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `availability` | `string` | 是 |  |
 | `derived_event_seqs` | `integer[]` | 是 |  |
 | `entry_id` | `string` |  |  |
+| `event_id` | `string` | 是 |  |
 | `incomplete` | `boolean` | 是 |  |
-| `item_id` | `string` | 是 |  |
 | `replaced_by` | `integer` |  |  |
 | `replaced_event_seqs` | `integer[]` | 是 |  |
 | `replacement_chain` | `integer[]` | 是 |  |
-| `result_entry_id` | `string` |  |  |
 | `role` | `string` |  |  |
 | `seq` | `integer` | 是 |  |
 | `session_id` | `string` | 是 |  |
@@ -1478,19 +1467,9 @@ Strict JSON preserves null and empty containers; deletion requires `null` and re
 
 结果: `StateCompareExchangeResult`
 
-#### `state.get`
-
-Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-
-结果: `object`
-
 #### `state.snapshot`
 
-Read isolated durable application state (distinct from agent `state.get`).
+Read isolated durable application state (distinct from `agent.get`).
 Absent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1803,7 +1782,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `theme` | `string` | 是 |  |
+| `name` | `string` | 是 |  |
 
 结果: `mare.ThemeSnapshot`
 
@@ -1812,6 +1791,8 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `definition` | `object` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -1825,6 +1806,8 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `layer_id` | `string` | 是 |  |
 | `styles` | `map&lt;string, object&gt;` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -1845,15 +1828,27 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 #### `tools.register`
 
-Atomically register a batch of host tools alongside built-ins (removed on disconnect).
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `concurrency_safe` | `boolean` |  |  |
+| `description` | `string` | 是 |  |
+| `exposure` | `"direct" \| "deferred" \| "nested"` |  |  |
+| `guidelines` | `string[]` |  |  |
+| `idempotent` | `boolean` |  |  |
+| `name` | `string` | 是 |  |
+| `parameters` | `object` | 是 |  |
+| `side_effect` | `"read" \| "write" \| "external"` |  |  |
+| `snippet` | `string` |  |  |
+| `timeout_ms` | `integer` |  |  |
+| `callbacks` | `"execute"[]` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
+
+结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `tools` | `ToolSpec[]` | 是 | Each tool may declare `access` entries with `kind = "file"`, `op = "read" \| "write" \| "create" \| "delete"`, `path_arg` naming a required string property, and `recursive = false`. |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-结果: `ToolsRegisterResult`
+| `registration_id` | `string` | 是 |  |
 
 ### ui
 
@@ -1960,6 +1955,22 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 结果: `mare.MarkdownSnapshot`
 
+#### `ui.get_select_preview`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `index` | `integer` | 是 |  |
+| `select_id` | `string` | 是 |  |
+| `tab` | `integer` |  |  |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `preview` | `string \| mare.Node` |  |  |
+
 #### `ui.invalidate`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1987,6 +1998,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `kind` | `string` | 是 |  |
 | `callbacks` | `"render"[]` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -2000,6 +2013,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `message_types` | `"user" \| "assistant" \| "assistant-thinking" \| "custom" \| "summary" \| "changelog"[]` |  |  |
 | `callbacks` | `"transform"[]` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -2020,17 +2035,6 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `expected_epoch` | `string` |  |  |
 
 结果: `mare.MarkdownSnapshot`
-
-#### `ui.select.highlight`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `select_id` | `string` | 是 |  |
-| `index` | `integer ≥ 0` | 是 | 0-based item index |
-| `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
-
-结果: `UiSelectHighlightResult`
 
 #### `ui.send_editor`
 
@@ -2176,6 +2180,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `provider_id` | `string` | 是 |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"fetch"[]` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -2190,6 +2196,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `provider_id` | `string` | 是 |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"search"[]` | 是 |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 结果:
 
@@ -2325,7 +2333,7 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 | `session_id` | `string \| null` |  | session the event belongs to |
 | `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
 | `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |
-| `turn_id` | `string \| null` |  | run (prompt) the event belongs to — matches `agent.prompt` `turn_id` |
+| `turn_id` | `string \| null` |  | run (prompt) the event belongs to — matches `PromptResult.turnId` |
 | `ignorable` | `boolean \| null` |  | whether a client that does not recognize this event type may skip it |
 | `data` | `any` |  |  |
 
@@ -2367,7 +2375,7 @@ with `mode = "baseline"`, and immediately after `lagged` when a live cursor is e
 | `session_id` | `string \| null` |  |  |
 | `session_epoch` | `string` | 是 |  |
 | `seq` | `integer ≥ 0` | 是 | Ring tail sequence number `S` at the moment of the non-yielding cut; following events start at `S + 1`. |
-| `baseline_id` | `string \| null` |  | Opaque handle for paging `parts` via `baseline.read`. |
+| `baseline_id` | `string` | 是 | Opaque handle for paging `parts` via `baseline.read`. |
 | `retained` | `object` |  | Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions). (default `{}`) |
 | `parts` | `string[]` |  | Baseline parts available to page via `baseline.read` (e.g. `["entries", "active_items"]`). (default `[]`) |
 
@@ -2589,7 +2597,7 @@ checked against its result schema.
 | `title` | `string` |  | (default `""`) |
 | `prefill` | `string` |  | (default `""`) |
 
-结果: `UiEditorResult`
+结果: `UiTextPromptResult`
 
 ### `ui.input`
 
@@ -2601,7 +2609,7 @@ checked against its result schema.
 | `default` | `string \| null` |  |  |
 | `secret` | `boolean` |  | (default `false`) |
 
-结果: `UiInputResult`
+结果: `UiTextPromptResult`
 
 ### `ui.questions`
 

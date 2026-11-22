@@ -399,8 +399,8 @@ return function(D)
 				local function publish(ev)
 					if ev.type == "text_delta" then
 						local last = partial[#partial]
-						if not last or last.id ~= ev.id then
-							last = { id = ev.id, buffer = mare.stream.buffer() }
+						if not last or last.tool_call_id ~= ev.tool_call_id then
+							last = { tool_call_id = ev.tool_call_id, buffer = mare.stream.buffer() }
 							partial[#partial + 1] = last
 						end
 						local delta = ev.delta or ""

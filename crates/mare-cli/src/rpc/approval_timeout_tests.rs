@@ -4,7 +4,7 @@
 //! past the 30 ms callback timeout; the test then wakes the approval's own wait and waits until
 //! it was polled at the new time (`wait_probe`) — a wait bound by the callback timeout is over
 //! at that poll (tokio's `timeout` sees its deadline passed), the right one is still pending.
-//! Then no `$/cancelRequest` may have been sent, `state.get` must report the turn busy and not
+//! Then no `$/cancelRequest` may have been sent, `agent.get` must report the turn busy and not
 //! cancelled, and answering the original request must still run the command.
 
 use super::super::wait_probe::WAITS;
@@ -69,7 +69,7 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
             }
             let finished = WAITS.with_borrow(|w| w[approval].polls.iter().any(|(_, ready)| *ready));
             assert!(!finished, "the approval wait ended at callback_timeout_ms (polled after the clock jump)");
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":99,"method":"state.get","params":{}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":99,"method":"agent.get","params":{"session_id":sid}})).await;
             let state = loop {
                 let m = rpc_read(&mut cr).await;
                 assert_ne!(m["method"], "$/cancelRequest", "the approval was cancelled at callback_timeout_ms: {m}");

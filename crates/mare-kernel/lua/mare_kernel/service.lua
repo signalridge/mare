@@ -84,7 +84,7 @@ return function(prims)
 			if not results[1] then
 				error(guard.fail and guard.fail(results[2]) or results[2], 2)
 			end
-			if not guard.typed then
+			if not guard.typed or guard.passthrough then
 				return table.unpack(results, 2, results.n)
 			end
 			local value, failure = guard.leave(table.pack(table.unpack(results, 2, results.n)))

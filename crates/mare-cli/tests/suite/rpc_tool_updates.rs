@@ -67,11 +67,10 @@ fn host_tool_update_streams_live_and_rejects_late_unknown_or_invalid_updates() {
     let reg = p.rpc.call_raw(
         "tools.register",
         json!({
-            "tools": [{
-                "name": "stream_tool",
-                "description": "Streams incremental output",
-                "parameters": { "type": "object", "properties": { "q": { "type": "string" } } }
-            }]
+            "name": "stream_tool",
+            "description": "Streams incremental output",
+            "parameters": { "type": "object", "properties": { "q": { "type": "string" } } },
+            "callbacks": ["execute"]
         }),
         |_| json!(null),
     );
@@ -154,11 +153,10 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
     p.rpc.call_raw(
         "tools.register",
         json!({
-            "tools": [{
-                "name": "slow_tool",
-                "description": "Waits until cancelled or answered",
-                "parameters": { "type": "object", "properties": {} }
-            }]
+            "name": "slow_tool",
+            "description": "Waits until cancelled or answered",
+            "parameters": { "type": "object", "properties": {} },
+            "callbacks": ["execute"]
         }),
         |_| json!(null),
     );

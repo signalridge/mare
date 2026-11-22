@@ -296,9 +296,9 @@ return {
     inject = { "llm" },
     apply = function(ctx)
         ctx.llm:register_provider({
-            name = "text-only",
+            provider = "text-only",
             no_key = true,
-            models = { { id = "plain", name = "Plain", images = false } },
+            models = { { model_id = "plain", name = "Plain", images = false } },
             stream = function()
                 return { role = "assistant", content = { { type = "text", text = "ok" } }, stop_reason = "stop" }
             end,

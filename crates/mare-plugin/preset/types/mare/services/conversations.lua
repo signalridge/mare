@@ -18,15 +18,6 @@
 ---@field turn_id? string
 ---@field ui_context_id? string
 
----@class mare.ConversationSendResult
----@field text? string
----@field error? string
----@field messages? mare.Message[]
----@field usage? table<string, any>
----@field turn_id? string
----@field side_id? string
----@field queued? boolean
-
 ---@class mare.ConversationsService
 local ConversationsService = {}
 
@@ -34,12 +25,6 @@ local ConversationsService = {}
 ---@return mare.ConversationInfo|nil info
 ---@return string? err
 function ConversationsService:start(opts) end
-
----@async
----@param text string
----@param opts? {images?: table[], turn_id?: string}
----@return mare.ConversationSendResult
-function ConversationsService:send(text, opts) end
 
 ---@return mare.ConversationInfo|nil
 function ConversationsService:info() end

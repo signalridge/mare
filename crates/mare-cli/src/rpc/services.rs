@@ -84,9 +84,26 @@ async fn invoke_export_on(
     confined: bool,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<J, mare_kernel::ServiceCallError> {
+    invoke_export_on_with_id(target, ctx_id, service, method, arguments, confined, cancel, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn invoke_export_on_with_id(
+    target: &Arc<Host>,
+    ctx_id: u64,
+    service: &str,
+    method: &str,
+    arguments: J,
+    confined: bool,
+    cancel: tokio_util::sync::CancellationToken,
+    registration_id: Option<String>,
+) -> Result<J, mare_kernel::ServiceCallError> {
     let reader = super::tree_hooks::connection_ctx_on(target, ctx_id);
     if !confined {
-        return target.kernel.call_service_export(ctx_id, reader, service, method, arguments, cancel).await;
+        return target
+            .kernel
+            .call_service_export_with_id(ctx_id, reader, service, method, arguments, cancel, registration_id)
+            .await;
     }
     let lua = target.lua();
     let host = target.clone();
@@ -103,9 +120,13 @@ async fn invoke_export_on(
             let method = method.clone();
             let arguments = arguments.clone();
             let cancel = cancel.clone();
+            let registration_id = registration_id.clone();
             let slot_write = slot_write.clone();
             async move {
-                let res = host.kernel.call_service_export(ctx_id, reader, &service, &method, arguments, cancel).await;
+                let res = host
+                    .kernel
+                    .call_service_export_with_id(ctx_id, reader, &service, &method, arguments, cancel, registration_id)
+                    .await;
                 *slot_write.borrow_mut() = Some(res);
                 Ok(())
             }
@@ -463,10 +484,16 @@ async fn call_session_lifecycle(
     }
 }
 
+async fn rollback_installed(installed: &[(String, Arc<Host>, u64)], id: &str) {
+    for (_, prev_host, prev_ctx) in installed {
+        let _ = prev_host.kernel.release_registration(*prev_ctx, id).await;
+    }
+}
+
 /// Call one contract method for a JSON caller.
 pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut arguments: J) -> Result<J, proto::RpcError> {
     let invalid = |message: &str| failure("invalid_arguments", message);
-    let anchor = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
+    let anchor = conn.rpc.ensure_live_anchor_host().await?;
     let obj = arguments.as_object();
     let named_rt = obj
         .and_then(|o| o.get("session_id"))
@@ -493,10 +520,15 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     } else {
         None
     };
+    let default_rt = if named_rt.is_none() && !(service == "session" && matches!(method, "archive" | "unarchive" | "delete")) {
+        conn.rpc.default_session().ok()
+    } else {
+        None
+    };
     let perm_host = baseline_target
         .as_ref()
         .map(|(host, _)| host)
-        .or_else(|| workspace_rt.as_ref().or(session_rt.as_ref()).map(|r| &r.host))
+        .or_else(|| workspace_rt.as_ref().or(session_rt.as_ref()).or(default_rt.as_ref()).map(|r| &r.host))
         .unwrap_or(&anchor);
     if !allowed_on(conn, perm_host, service, method, spec.access_name()) {
         if conn.is_remote_transport() {
@@ -531,24 +563,161 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     {
         return call_session_lifecycle(conn, &anchor, method, &arguments).await;
     }
-    if service == "hooks" && method == "subscribe" {
-        #[derive(serde::Deserialize)]
-        struct HookSubscribeScope {
-            #[serde(default)]
-            scope: Option<proto::RegistrationScopeKind>,
-            #[serde(default)]
-            session_id: Option<String>,
+    if spec.supports_registration_scope() {
+        let _reg_permit = conn.reg_gate.acquire().await.map_err(|_| failure("internal", "registration gate closed"))?;
+        let obj_mut = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
+        let scope = match obj_mut.remove("scope") {
+            Some(J::Null) | None => None,
+            Some(v) => {
+                Some(serde_json::from_value::<proto::RegistrationScopeKind>(v).map_err(|e| invalid(&e.to_string()))?)
+            }
+        };
+        let session_id = match obj_mut.remove("session_id") {
+            Some(J::Null) | None => None,
+            Some(J::String(s)) => {
+                if s.trim().is_empty() {
+                    return Err(invalid("session_id must not be empty"));
+                }
+                Some(s)
+            }
+            Some(_) => return Err(invalid("session_id must be a string")),
+        };
+        let resolved_scope = validate_registration_scope(conn, scope, session_id.as_deref()).await?;
+        let mut targets = resolve_registration_targets(conn, &resolved_scope)?;
+        targets.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+
+        let check_host = targets.first().map(|rt| &rt.host).unwrap_or(&anchor);
+        let callback_names =
+            check_host.kernel.validate_export_call(service, method, arguments.clone()).map_err(error)?;
+        if !callback_names.is_empty() && !conn.caps.borrow().callbacks {
+            return Err(error(mare_kernel::ServiceCallError::coded(
+                "unsupported",
+                "this connection does not answer callback.call",
+            )));
         }
-        let parsed: HookSubscribeScope =
-            serde_json::from_value(arguments.clone()).map_err(|err| invalid(&err.to_string()))?;
-        let scope = validate_registration_scope(conn, parsed.scope, parsed.session_id.as_deref()).await?;
-        if matches!(scope, ResolvedRegistrationScope::All) {
-            for rt in resolve_registration_targets(conn, &scope)? {
-                if !allowed_on(conn, &rt.host, service, method, spec.access_name()) {
-                    return Err(failure("denied", "`hooks.subscribe` requires remote_admin"));
+
+        let seq = conn.next_id.get();
+        conn.next_id.set(seq + 1);
+        let logical_id = format!("rpc-reg-{}-{seq}", conn.id.0);
+
+        let cancel = request_cancel();
+        if cancel.is_cancelled() {
+            return Err(error(mare_kernel::ServiceCallError::Cancelled));
+        }
+        let mut installed: Vec<(String, Arc<Host>, u64)> = Vec::with_capacity(targets.len());
+        for rt in &targets {
+            let target_spec = rt
+                .host
+                .kernel
+                .service_method(service, method)
+                .ok_or_else(|| failure("method_not_found", format!("unknown method `{service}.{method}`")))?;
+            if !allowed_on(conn, &rt.host, service, method, target_spec.access_name()) {
+                let msg = if conn.is_owner() && !conn.is_remote_admin_on(&rt.host) {
+                    format!("`{service}.{method}` requires remote_admin")
+                } else {
+                    format!("`{service}.{method}` is not allowed on this connection")
+                };
+                rollback_installed(&installed, &logical_id).await;
+                return Err(failure("denied", msg));
+            }
+            let ctx_id = match conn.ensure_session_ctx(&rt.session_id, &rt.host).await {
+                Ok(id) => id,
+                Err(err) => {
+                    rollback_installed(&installed, &logical_id).await;
+                    return Err(err);
+                }
+            };
+            let res = CALL_SESSION
+                .scope(
+                    rt.session_id.clone(),
+                    CALL_CONN.scope(
+                        Rc::downgrade(conn),
+                        invoke_export_on_with_id(
+                            &rt.host,
+                            ctx_id,
+                            service,
+                            method,
+                            arguments.clone(),
+                            target_spec.confined,
+                            cancel.clone(),
+                            Some(logical_id.clone()),
+                        ),
+                    ),
+                )
+                .await;
+            if let Err(err) = res {
+                rollback_installed(&installed, &logical_id).await;
+                return Err(error(err));
+            }
+            installed.push((rt.session_id.clone(), rt.host.clone(), ctx_id));
+        }
+
+        if conn.closed.get() {
+            rollback_installed(&installed, &logical_id).await;
+            return Err(error(mare_kernel::ServiceCallError::CallbackDisconnected));
+        }
+
+        if service == "llm"
+            && method == "register_provider"
+            && arguments.get("replace") == Some(&J::Bool(true))
+            && let Some(pname) = arguments.get("provider").and_then(J::as_str)
+        {
+            let installed_sids: std::collections::BTreeSet<String> =
+                installed.iter().map(|(sid, _, _)| sid.clone()).collect();
+            let superseded: Vec<(String, bool)> = {
+                let globals = conn.global_registrations.borrow();
+                globals
+                    .by_id
+                    .iter()
+                    .filter_map(|(gid, rec)| match &rec.kind {
+                        GlobalRegistrationKind::Contract {
+                            service: s, method: m, validated_arguments: args, ..
+                        } if s == "llm"
+                            && m == "register_provider"
+                            && args.get("provider").and_then(J::as_str) == Some(pname) =>
+                        {
+                            let fully_replaced =
+                                matches!(resolved_scope, ResolvedRegistrationScope::All) || rec.scope == resolved_scope;
+                            Some((gid.clone(), fully_replaced))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            for (old_id, fully_replaced) in superseded {
+                if fully_replaced {
+                    for (host, cid) in conn.all_host_ctxs() {
+                        let _ = host.kernel.release_registration(cid, &old_id).await;
+                    }
+                    conn.global_registrations.borrow_mut().remove(&old_id);
+                } else {
+                    for (_, host, cid) in &installed {
+                        let _ = host.kernel.release_registration(*cid, &old_id).await;
+                    }
+                    if let Some(rec) = conn.global_registrations.borrow_mut().by_id.get_mut(&old_id) {
+                        for sid in &installed_sids {
+                            rec.active_session_instances.remove(sid);
+                        }
+                    }
                 }
             }
         }
+
+        let active_session_instances = installed.into_iter().map(|(sid, _, _)| sid).collect();
+        conn.global_registrations.borrow_mut().insert(
+            logical_id.clone(),
+            GlobalRegistrationRecord {
+                kind: GlobalRegistrationKind::Contract {
+                    service: service.to_owned(),
+                    method: method.to_owned(),
+                    validated_arguments: arguments,
+                    callback_names,
+                },
+                scope: resolved_scope,
+                active_session_instances,
+            },
+        );
+        return Ok(json!({ "registration_id": logical_id }));
     }
     let owner = caller_owner(conn);
     mare_shared::authority::scope_caller_owner(Some(owner), async move {
@@ -897,7 +1066,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
     match method {
         methods::SERVICES_LIST => {
             let _: proto::EmptyParams = super::params(params).map_err(invalid)?;
-            let host = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
+            let host = conn.rpc.ensure_live_anchor_host().await?;
             let mut list = vec![];
             for mut service in host.kernel.service_exports() {
                 let name = service["name"].as_str().unwrap_or_default().to_owned();
@@ -913,6 +1082,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             Ok(json!(list))
         }
         methods::SERVICES_REGISTER => {
+            let _reg_permit =
+                conn.reg_gate.acquire().await.map_err(|_| failure("internal", "registration gate closed"))?;
             let definition: proto::services::RegisterParams = params_req(params).map_err(invalid)?;
             let scope = validate_registration_scope(conn, definition.scope, definition.session_id.as_deref()).await?;
             if matches!(scope, ResolvedRegistrationScope::All) {
@@ -925,13 +1096,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             register(conn, &scope, definition).await.map_err(|error| invalid(error.to_string()))
         }
         methods::REGISTRATIONS_RELEASE => {
+            let _reg_permit =
+                conn.reg_gate.acquire().await.map_err(|_| failure("internal", "registration gate closed"))?;
             let request: proto::services::ReleaseParams = params_req(params).map_err(invalid)?;
-            {
-                let mut globals = conn.global_registrations.borrow_mut();
-                globals.tools.retain(|(gid, _)| gid != &request.registration_id);
-                globals.providers.retain(|(gid, _)| gid != &request.registration_id);
-                globals.services.retain(|(gid, _)| gid != &request.registration_id);
-            }
+            conn.global_registrations.borrow_mut().remove(&request.registration_id);
             for (host, ctx_id) in conn.all_host_ctxs() {
                 let _ = host.kernel.release_registration(ctx_id, &request.registration_id).await.map_err(error)?;
             }
@@ -982,7 +1150,7 @@ impl RemoteMethod {
             Err(_) if self.session_scoped => Some(self.session_id.clone()),
             Err(_) => None,
         };
-        let turn_id = connection.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
+        let turn_id = host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
         if connection.closed.get() || connection.cap_revision.get() != cap_rev || !connection.caps.borrow().callbacks {
             return Err(mlua::Error::external(E::Unavailable));
         }
@@ -1300,6 +1468,7 @@ async fn register(
     let n = conn.next_id.get();
     conn.next_id.set(n + 1);
     let id = format!("service:{}:{n}", definition.name);
+    let mut installed_sids = std::collections::BTreeSet::new();
     for (idx, (sid, host, ctx_id, own)) in target_ctxs.iter().enumerate() {
         let cancel = tokio_util::sync::CancellationToken::new();
         if let Err(err) = install_service_on(conn, sid, host, *ctx_id, &id, cancel, own, &definition).await {
@@ -1308,53 +1477,96 @@ async fn register(
             }
             return Err(err);
         }
+        installed_sids.insert(sid.clone());
     }
-    if matches!(scope, ResolvedRegistrationScope::All) {
+    {
         let mut globals = conn.global_registrations.borrow_mut();
         if definition.replace {
-            globals.services.retain(|(_, s)| s.name != definition.name);
+            let replaced: Vec<String> = globals
+                .by_id
+                .iter()
+                .filter_map(|(gid, rec)| match &rec.kind {
+                    GlobalRegistrationKind::Service { definition: s } if s.name == definition.name => Some(gid.clone()),
+                    _ => None,
+                })
+                .collect();
+            for gid in replaced {
+                globals.remove(&gid);
+            }
         }
-        globals.services.push((id.clone(), definition.clone()));
+        globals.insert(
+            id.clone(),
+            GlobalRegistrationRecord {
+                kind: GlobalRegistrationKind::Service { definition: definition.clone() },
+                scope: scope.clone(),
+                active_session_instances: installed_sids,
+            },
+        );
     }
     Ok(json!({"id":id,"name":definition.name}))
 }
 
-pub(super) async fn inject_globals_for_session(conn: &Rc<Conn>, rt: &Rc<SessionRuntime>) {
-    let entries = conn.global_registrations.borrow().services.clone();
-    if entries.is_empty() {
-        return;
+pub(super) async fn inject_global_contract_on(
+    conn: &Rc<Conn>,
+    rt: &Rc<SessionRuntime>,
+    id: &str,
+    service: &str,
+    method: &str,
+    arguments: &J,
+    callback_names: &[String],
+) -> Result<(), String> {
+    if !callback_names.is_empty() && !conn.caps.borrow().callbacks {
+        return Err("this connection does not answer callback.call".into());
     }
-    let Ok(ctx_id) = conn.ensure_session_ctx(&rt.session_id, &rt.host).await else {
-        return;
-    };
-    let service_prefix_for = |name: &str| format!("service:{name}:");
-    for (id, def) in entries {
-        let own: Vec<String> = if def.replace {
-            let prefix = service_prefix_for(&def.name);
-            rt.host
-                .kernel
-                .owner_registrations_matching(ctx_id, "service:")
-                .into_iter()
-                .filter(|eid| eid.starts_with(&prefix))
-                .collect()
-        } else {
-            vec![]
-        };
-        if let Err(e) = install_service_on(
-            conn,
-            &rt.session_id,
-            &rt.host,
-            ctx_id,
-            &id,
-            tokio_util::sync::CancellationToken::new(),
-            &own,
-            &def,
+    let spec =
+        rt.host.kernel.service_method(service, method).ok_or_else(|| format!("unknown method `{service}.{method}`"))?;
+    if !allowed_on(conn, &rt.host, service, method, spec.access_name()) {
+        return Err(format!("`{service}.{method}` is not allowed on this connection"));
+    }
+    let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await.map_err(|e| e.message().to_owned())?;
+    CALL_SESSION
+        .scope(
+            rt.session_id.clone(),
+            CALL_CONN.scope(
+                Rc::downgrade(conn),
+                invoke_export_on_with_id(
+                    &rt.host,
+                    ctx_id,
+                    service,
+                    method,
+                    arguments.clone(),
+                    spec.confined,
+                    CancellationToken::new(),
+                    Some(id.to_owned()),
+                ),
+            ),
         )
         .await
-        {
-            tracing::warn!("rpc global service inject into {}: {e}", rt.session_id);
-        }
-    }
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub(super) async fn inject_global_service_on(
+    conn: &Rc<Conn>,
+    rt: &Rc<SessionRuntime>,
+    id: &str,
+    def: &proto::services::RegisterParams,
+) -> Result<(), String> {
+    let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await.map_err(|e| e.message().to_owned())?;
+    let own: Vec<String> = if def.replace {
+        let prefix = format!("service:{}:", def.name);
+        rt.host
+            .kernel
+            .owner_registrations_matching(ctx_id, "service:")
+            .into_iter()
+            .filter(|eid| eid.starts_with(&prefix))
+            .collect()
+    } else {
+        vec![]
+    };
+    install_service_on(conn, &rt.session_id, &rt.host, ctx_id, id, CancellationToken::new(), &own, def)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// How this connection answers contract callbacks: `callback.call` reverse requests carrying

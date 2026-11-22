@@ -406,24 +406,29 @@ mod tests {
                 "env_policy",
                 "executor",
                 "register_search_source",
+                "concurrency_safe",
+                "cwd",
+                "generation",
+                "has_dynamic_admission",
+                "invalidate",
+                "is_disabled",
+                "note_read",
             ]))
         );
         for blocked in ["execute", "command", "shell_command", "fs_commit"] {
             assert!(!kernel.allows_when_poisoned("tools", blocked), "tools.{blocked} must be blocked");
         }
-        // Guard against silently default-denying new `tools` methods: every required/optional
-        // method on `tools` must carry an explicit `"allow"` or `"deny"` policy.
+        // Guard against silently default-denying new `tools` methods: every declared method
+        // on `tools` must carry an explicit `"allow"` or `"deny"` policy.
         let tools_contract = contracts.get::<Table>("tools").unwrap();
-        let tools_poisoned = tools_contract.get::<Table>("poisoned").unwrap();
-        for list_key in ["required", "optional"] {
-            for method in tools_contract.get::<Table>(list_key).unwrap().sequence_values::<String>() {
-                let method = method.unwrap();
-                let policy: Option<String> = tools_poisoned.get(method.as_str()).unwrap();
-                assert!(
-                    matches!(policy.as_deref(), Some("allow" | "deny")),
-                    "tools.{method} must explicitly set poisoned = \"allow\" or \"deny\""
-                );
-            }
+        let tools_methods = tools_contract.get::<Table>("methods").unwrap();
+        for pair in tools_methods.pairs::<String, Table>() {
+            let (method, spec) = pair.unwrap();
+            let policy: Option<String> = spec.get("poisoned").unwrap();
+            assert!(
+                matches!(policy.as_deref(), Some("allow" | "deny")),
+                "tools.{method} must explicitly set poisoned = \"allow\" or \"deny\""
+            );
         }
         assert!(kernel.allows_when_poisoned("llm", "get_model"));
         assert_eq!(kernel.poisoned_allowed_methods("llm"), None);

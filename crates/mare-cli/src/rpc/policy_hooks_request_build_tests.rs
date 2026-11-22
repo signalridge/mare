@@ -72,9 +72,9 @@ pub(super) async fn read_until_eof(cr: &mut Reader) -> Option<serde_json::Value>
     (cr.read_line(&mut line).await.unwrap() > 0).then(|| serde_json::from_str(&line).unwrap())
 }
 
-/// Send `state.get` and read until its reply; `stream.failed`, EOF or a timeout fail the test.
+/// Send `status.get` and read until its reply; `stream.failed`, EOF or a timeout fail the test.
 async fn stream_intact_through_reply(cr: &mut Reader, cw: &mut Writer) {
-    rpc_send(cw, json!({"jsonrpc":"2.0","id":"barrier","method":methods::STATE_GET,"params":{}})).await;
+    rpc_send(cw, json!({"jsonrpc":"2.0","id":"barrier","method":"status.get","params":{}})).await;
     let read = async {
         loop {
             let mut line = String::new();
@@ -113,10 +113,10 @@ async fn rpc_request_build_preserves_model_functional_rules_and_streams_events()
                     r#"
                     SEEN = {}
                     rb_llm:register_provider({
-                        name = "primary",
+                        provider = "primary",
                         is_configured = function() return true end,
                         models = { {
-                            id = "m", context_window = 100000, max_output = 4096,
+                            model_id = "m", context_window = 100000, max_output = 4096,
                             cost = { input = 1.0 },
                             extra_array = mare.json.array(),
                             params = {
@@ -147,10 +147,10 @@ async fn rpc_request_build_preserves_model_functional_rules_and_streams_events()
                         end,
                     })
                     rb_llm:register_provider({
-                        name = "fallback",
+                        provider = "fallback",
                         is_configured = function() return true end,
                         models = { {
-                            id = "m", context_window = 100000, max_output = 4096,
+                            model_id = "m", context_window = 100000, max_output = 4096,
                             cost = { input = 2.0 },
                             params = { rule = { default = "on", wire = { chat = function(req) req.fallback = true end } } },
                         } },
@@ -231,9 +231,9 @@ async fn rpc_request_build_conversion_failure_stops_primary_and_fallback_request
                         SENT = {}
                         for _, name in ipairs({ "primary", "fallback" }) do
                             rb_llm:register_provider({
-                                name = name,
+                                provider = name,
                                 is_configured = function() return true end,
-                                models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                                models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
                                 stream = function()
                                     SENT[#SENT + 1] = name
                                     if name == "primary" then
@@ -295,9 +295,9 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
                     SENT = {}
                     for _, name in ipairs({ "primary", "fallback" }) do
                         rb_llm:register_provider({
-                            name = name,
+                            provider = name,
                             is_configured = function() return true end,
-                            models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                            models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
                             stream = function()
                                 SENT[#SENT + 1] = name
                                 error({ message = "quota exhausted", kind = "quota", retryable = false })
@@ -484,9 +484,9 @@ async fn rpc_policy_vote_allows_a_request_whose_model_rules_hold_functions() {
                 .load(
                     r#"
                     rb_llm:register_provider({
-                        name = "primary",
+                        provider = "primary",
                         is_configured = function() return true end,
-                        models = { { id = "m", context_window = 100000, max_output = 4096,
+                        models = { { model_id = "m", context_window = 100000, max_output = 4096,
                             params = { custom = { default = true, wire = { responses = function(r) r.x = true end } } } } },
                         stream = function()
                             return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "sent" } } }
@@ -553,9 +553,9 @@ async fn rpc_policy_voter_on_request_ready_is_asked_and_its_deny_stops_the_turn(
                 .load(
                     r#"
                     rb_llm:register_provider({
-                        name = "primary",
+                        provider = "primary",
                         is_configured = function() return true end,
-                        models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                        models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
                         stream = function()
                             STREAMED()
                             return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "sent" } } }

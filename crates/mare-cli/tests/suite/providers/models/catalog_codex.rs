@@ -659,12 +659,12 @@ local terra_src = assert(LLM:model_sources("openai/gpt-6.1-terra"))
 
 -- Verify empty `efforts = {}` overrides static `{ "low", "high" }` on a provider catalog merge.
 LLM:register_provider({
-  name = "empty-eff-prov",
+  provider = "empty-eff-prov",
   route = "chat",
   stream = function() error("unused") end,
   is_configured = function() return true end,
   models = {
-    { id = "m1", context_window = 64000, max_output = 4096, reasoning = true, efforts = { "low", "high" } },
+    { model_id = "m1", context_window = 64000, max_output = 4096, reasoning = true, efforts = { "low", "high" } },
   },
   catalog_target = function() return { url = "mem://empty-eff-prov" } end,
   catalog_scope = function() return "static" end,

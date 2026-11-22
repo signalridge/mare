@@ -535,8 +535,8 @@ async fn summary_model_overload_or_missing_model_tries_current_then_global_fallb
                        content = { { type = "text", text = "## Summary\nBY " .. ref } } }
                end
                L:provider("faux").stream = function(req, sink) return answer(req.model.ref, sink) end
-               L:register_provider({ name = "summary-fallback", is_configured = function() return true end,
-                   models = { { id = "m", name = "Fallback", context_window = 100000, max_output = 4096 } },
+               L:register_provider({ provider = "summary-fallback", is_configured = function() return true end,
+                   models = { { model_id = "m", name = "Fallback", context_window = 100000, max_output = 4096 } },
                    stream = function(req, sink) return answer(req.model.ref, sink) end })"###,
         )
         .await;
@@ -622,8 +622,8 @@ async fn summary_model_overloaded_with_a_too_long_retry_after_still_hands_over()
                        content = { { type = "text", text = "## Summary\nBY " .. ref } } }
                end
                L:provider("faux").stream = function(req, sink) return answer(req.model.ref, sink) end
-               L:register_provider({ name = "summary-fallback", is_configured = function() return true end,
-                   models = { { id = "m", name = "Fallback", context_window = 100000, max_output = 4096 } },
+               L:register_provider({ provider = "summary-fallback", is_configured = function() return true end,
+                   models = { { model_id = "m", name = "Fallback", context_window = 100000, max_output = 4096 } },
                    stream = function(req, sink) return answer(req.model.ref, sink) end })"###,
         )
         .await;
@@ -821,10 +821,10 @@ async fn summary_model_quota_falls_back_to_current_model_despite_global_fallback
                A:set_messages(m)
                MODELS = {}
                L:register_provider({
-                   name = "testfb",
+                   provider = "testfb",
                    is_configured = function() return true end,
                    models = {
-                       { id = "fb1", ref = "testfb/fb1", provider = "testfb", context_window = 128000, max_output = 4096 },
+                       { model_id = "fb1", context_window = 128000, max_output = 4096 },
                    },
                    stream = function(req, sink)
                        MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"

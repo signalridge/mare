@@ -267,10 +267,15 @@ fn guard(
     let spec = &contract.methods[method];
     let guard = lua.create_table()?;
     guard.set("typed", typed.is_some())?;
+    guard.set("passthrough", spec.lua_unchecked)?;
     let label = format!("{service}.{method}");
     let (name_owned, method_owned, contract_owned) = (service.to_owned(), method.to_owned(), contract.clone());
     let remote_only = spec.expose == super::contracts::Expose::Remote;
-    let check = typed.map(|definition| (definition.spec.clone(), definition.arguments.clone()));
+    let check = if spec.lua_unchecked {
+        None
+    } else {
+        typed.map(|definition| (definition.spec.clone(), definition.arguments.clone()))
+    };
     let (enter_meta, enter_label) = (meta.clone(), label.clone());
     guard.set(
         "enter",
@@ -522,6 +527,26 @@ impl Kernel {
     /// service as `reader:get(name)` returns it, so `self.ctx` in the method is the caller (CK-3).
     /// Without one (a Ctx userdata caller), a mare.Service method runs on the published instance,
     /// `self.ctx` being the provider.
+    /// Validate export arguments and return requested callback names without invoking the provider.
+    pub fn validate_export_call(
+        &self,
+        name: &str,
+        method: &str,
+        mut arguments: Json,
+    ) -> Result<Vec<String>, ServiceCallError> {
+        let state = self.st();
+        let entry = state.live_service(name).ok_or(ServiceCallError::Unavailable)?;
+        let definition = entry
+            .exports
+            .as_ref()
+            .and_then(|exports| exports.methods.get(method))
+            .filter(|definition| definition.spec.remote() && implemented(entry, method))
+            .ok_or(ServiceCallError::MethodUnavailable)?;
+        let wanted = take_callbacks(&mut arguments, &definition.spec)?;
+        definition.arguments.validate(&arguments).map_err(ServiceCallError::Arguments)?;
+        Ok(wanted)
+    }
+
     pub async fn call_service_export(
         &self,
         caller: u64,
@@ -530,6 +555,20 @@ impl Kernel {
         method: &str,
         arguments: Json,
         cancel: CancellationToken,
+    ) -> Result<Json, ServiceCallError> {
+        self.call_service_export_with_id(caller, reader, name, method, arguments, cancel, None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn call_service_export_with_id(
+        &self,
+        caller: u64,
+        reader: Option<Value>,
+        name: &str,
+        method: &str,
+        arguments: Json,
+        cancel: CancellationToken,
+        registration_id: Option<String>,
     ) -> Result<Json, ServiceCallError> {
         if let Err(err) = mare_shared::session_barrier::check_unpoisoned(self.lua())
             && !self.allows_when_poisoned(name, method)
@@ -571,7 +610,9 @@ impl Kernel {
             let channel = self.st().callback_channels.get(&caller).cloned().ok_or_else(|| {
                 ServiceCallError::coded("unsupported", "this connection does not answer callback.call")
             })?;
-            let id = {
+            let id = if let Some(logical_id) = registration_id.as_ref() {
+                logical_id.clone()
+            } else {
                 let mut state = self.st();
                 let id = format!("registration-{}", state.next_id);
                 state.next_id += 1;
@@ -665,8 +706,8 @@ impl Kernel {
             return Err(err);
         }
         let result = if definition.spec.registration {
-            let held =
-                self.hold_registration(caller, name, result, lifetime.as_ref().map(|(id, _)| id.clone())).await?;
+            let reg_id = lifetime.as_ref().map(|(id, _)| id.clone()).or(registration_id);
+            let held = self.hold_registration(caller, name, result, reg_id).await?;
             lifetime_guard.0 = None;
             if let Some((id, token)) = &lifetime {
                 self.st().callback_lifetimes.insert(id.clone(), token.clone());
@@ -1050,13 +1091,14 @@ impl Kernel {
         }
 
         let label = format!("callback `{name}`");
-        let arguments = mare_shared::schema::Schema::compile(spec.params.clone()).map_err(mlua::Error::runtime)?;
-        let response = mare_shared::schema::Schema::compile(super::contracts::result_wrapper(&spec.result))
+        let arguments =
+            mare_shared::schema::Schema::compile_contract(spec.params.clone()).map_err(mlua::Error::runtime)?;
+        let response = mare_shared::schema::Schema::compile_contract(super::contracts::result_wrapper(&spec.result))
             .map_err(mlua::Error::runtime)?;
         let update_schema = spec
             .update
             .as_ref()
-            .map(|schema| mare_shared::schema::Schema::compile(super::contracts::result_wrapper(schema)))
+            .map(|schema| mare_shared::schema::Schema::compile_contract(super::contracts::result_wrapper(schema)))
             .transpose()
             .map_err(mlua::Error::runtime)?
             .map(Rc::new);
@@ -1083,16 +1125,34 @@ impl Kernel {
                         ));
                     }
                     let mut raw_args: Vec<Value> = args.into_iter().collect();
-                    let on_update = if raw_args.len() == spec.order.len() + 1
-                        && matches!(raw_args.last(), Some(Value::Function(_)))
-                    {
-                        match raw_args.pop() {
-                            Some(Value::Function(f)) => Some(f),
-                            _ => None,
+                    let mut on_update: Option<Function> = None;
+                    let mut call_cancel: Option<CancellationToken> = None;
+                    while raw_args.len() > spec.order.len() {
+                        match raw_args.last() {
+                            Some(Value::Nil) => {
+                                raw_args.pop();
+                            }
+                            Some(Value::Function(_)) if on_update.is_none() => {
+                                if let Some(Value::Function(f)) = raw_args.pop() {
+                                    on_update = Some(f);
+                                }
+                            }
+                            Some(Value::UserData(ud)) if call_cancel.is_none() => {
+                                if let Ok(tok) = ud.borrow::<mare_shared::lua::Token>() {
+                                    call_cancel = Some(tok.0.clone());
+                                    raw_args.pop();
+                                } else {
+                                    break;
+                                }
+                            }
+                            _ => break,
                         }
-                    } else {
-                        None
-                    };
+                    }
+                    if let Some(cancel) = &call_cancel
+                        && cancel.is_cancelled()
+                    {
+                        return raise(ServiceCallError::Cancelled);
+                    }
                     if on_update.is_some() && update_schema.is_none() {
                         return raise(ServiceCallError::Arguments(format!(
                             "{label}: update callback passed, but contract does not declare `update`"
@@ -1103,6 +1163,7 @@ impl Kernel {
                         &spec.order,
                         false,
                         &std::collections::BTreeMap::new(),
+                        &std::collections::BTreeSet::new(),
                         mlua::MultiValue::from_vec(raw_args),
                     ) {
                         Ok(params) => params,
@@ -1139,21 +1200,34 @@ impl Kernel {
                     } else {
                         (None, AbortOnDrop(None))
                     };
+                    async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
+                        match cancel {
+                            Some(token) => token.cancelled().await,
+                            None => std::future::pending().await,
+                        }
+                    }
                     let reply = tokio::select! {
                         biased;
-                        reply = channel.call(id, name, call_id, params, update_tx) => reply,
                         _ = lifetime.cancelled() => {
                             return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
                         }
+                        _ = cancelled_or_pending(call_cancel.as_ref()) => {
+                            return raise(ServiceCallError::Cancelled);
+                        }
+                        reply = channel.call(id, name, call_id, params, update_tx) => reply,
                     };
                     if let Some(mut handle) = worker.0.take() {
                         tokio::select! {
                             biased;
-                            _ = &mut handle => {}
                             _ = lifetime.cancelled() => {
                                 handle.abort();
                                 return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
                             }
+                            _ = cancelled_or_pending(call_cancel.as_ref()) => {
+                                handle.abort();
+                                return raise(ServiceCallError::Cancelled);
+                            }
+                            _ = &mut handle => {}
                         }
                     }
                     let value = match reply {
@@ -1401,6 +1475,147 @@ mod tests {
                     assert!(cell.get(), "guard must set allow_provider_reload = true inside scope");
                 }
                 assert!(!cell.get(), "guard must reset allow_provider_reload = false on drop");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn call_service_export_with_id_and_per_call_token_cancellation_and_update_drain() {
+        use std::cell::RefCell;
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let caller = k.open_owner("caller", "user").unwrap();
+                let provider = k.open_owner("provider", "user").unwrap();
+                let work_fn: RefCell<Option<Function>> = RefCell::new(None);
+                let holder = Rc::new(work_fn);
+                let holder_for_reg = holder.clone();
+                let reg_fn = k
+                    .lua()
+                    .create_function(move |lua, (_self, opts): (Value, Table)| {
+                        let cb: Function = opts.get("cb")?;
+                        *holder_for_reg.borrow_mut() = Some(cb);
+                        lua.create_function(|_, ()| Ok(()))
+                    })
+                    .unwrap();
+                let value = k.lua().create_table().unwrap();
+                value.set("reg", reg_fn).unwrap();
+                let options: Table = k
+                    .lua()
+                    .load(
+                        r#"{ contract = { methods = {
+                            reg = {
+                                doc = "register cb",
+                                expose = "both",
+                                registration = true,
+                                order = { "..." },
+                                callbacks = {
+                                    cb = {
+                                        type = "fun(v: string): { ok: boolean }",
+                                        params = { type = "object", properties = { v = { type = "string" } }, required = { "v" }, additionalProperties = false },
+                                        order = { "v" },
+                                        result = { type = "object", properties = { ok = { type = "boolean" } }, required = { "ok" }, additionalProperties = false },
+                                        update = { type = "object", properties = { chunk = { type = "string" } }, required = { "chunk" }, additionalProperties = false },
+                                    },
+                                },
+                            },
+                        } } }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                let admitted = k.admit_service(provider, "cb-svc", &Value::Table(value.clone()), Some(options), false).unwrap();
+                let _seq = k.register_admitted(provider, "cb-svc", Value::Table(value), admitted).unwrap();
+
+                #[derive(Default)]
+                struct MockChannel {
+                    seen_reg: RefCell<Option<String>>,
+                    drop_hang: std::rc::Rc<std::cell::Cell<bool>>,
+                }
+                struct DropFlag(std::rc::Rc<std::cell::Cell<bool>>);
+                impl Drop for DropFlag {
+                    fn drop(&mut self) {
+                        self.0.set(true);
+                    }
+                }
+                impl CallbackChannel for MockChannel {
+                    fn call(
+                        &self,
+                        registration_id: String,
+                        _callback: String,
+                        _call_id: Option<String>,
+                        arguments: Json,
+                        update: Option<tokio::sync::mpsc::Sender<Json>>,
+                    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Json, ServiceCallError>>>> {
+                        *self.seen_reg.borrow_mut() = Some(registration_id);
+                        let v = arguments.get("v").and_then(Json::as_str).unwrap_or_default().to_owned();
+                        let drop_hang = self.drop_hang.clone();
+                        Box::pin(async move {
+                            if v == "hang" {
+                                let _guard = DropFlag(drop_hang);
+                                std::future::pending::<Result<Json, ServiceCallError>>().await
+                            } else {
+                                if let Some(tx) = update {
+                                    let _ = tx.send(json!({ "chunk": "u1" })).await;
+                                    let _ = tx.send(json!({ "chunk": "u2" })).await;
+                                }
+                                Ok(json!({ "ok": true }))
+                            }
+                        })
+                    }
+                }
+                let ch = Rc::new(MockChannel::default());
+                k.set_callback_channel(caller, Some(ch.clone()));
+
+                let out = k
+                    .call_service_export_with_id(
+                        caller,
+                        None,
+                        "cb-svc",
+                        "reg",
+                        json!({ "callbacks": ["cb"] }),
+                        CancellationToken::new(),
+                        Some("logical-42".into()),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(out["registration_id"], "logical-42");
+
+                let cb = holder.borrow().clone().unwrap();
+                let seen_updates = Rc::new(RefCell::new(Vec::<String>::new()));
+                let seen_updates_fn = seen_updates.clone();
+                let on_update = k
+                    .lua()
+                    .create_function(move |_, partial: Table| {
+                        seen_updates_fn.borrow_mut().push(partial.get::<String>("chunk")?);
+                        Ok(())
+                    })
+                    .unwrap();
+                let token = mare_shared::lua::Token(CancellationToken::new());
+                let res: Table = cb.call_async(("run", on_update.clone(), token.clone())).await.unwrap();
+                assert!(res.get::<bool>("ok").unwrap());
+                assert_eq!(*seen_updates.borrow(), vec!["u1", "u2"]);
+                assert_eq!(ch.seen_reg.borrow().as_deref(), Some("logical-42"));
+
+                // Per-call Token cancels an in-flight callback cleanly without cancelling registration.
+                let call_cancel = CancellationToken::new();
+                let call_token = mare_shared::lua::Token(call_cancel.clone());
+                let fut = cb.call_async::<Table>(("hang", on_update, call_token));
+                tokio::pin!(fut);
+                let wake = tokio::time::sleep(std::time::Duration::from_millis(20));
+                tokio::pin!(wake);
+                tokio::select! {
+                    _ = &mut fut => panic!("hang callback should still be pending"),
+                    _ = &mut wake => {}
+                }
+                call_cancel.cancel();
+                let err = fut.await.unwrap_err();
+                assert!(err.to_string().contains("cancelled"), "{err}");
+                assert!(ch.drop_hang.get(), "cancelled callback future must drop promptly");
+
+                // Registration remains alive for a subsequent call (including trailing nil optional args).
+                let res2: Table = cb.call_async(("after", Value::Nil, Value::Nil)).await.unwrap();
+                assert!(res2.get::<bool>("ok").unwrap());
             })
             .await;
     }

@@ -47,9 +47,9 @@ async fn provider_empty_oauth_key_is_rejected_without_affecting_valid_providers(
               name = "oauth-key-probe", inject = { "llm" },
               providers = { "empty-oauth", "valid-oauth", "without-oauth" },
               apply = function(ctx)
-                ctx.llm:register_provider({ name = "empty-oauth", oauth_key = "" })
-                ctx.llm:register_provider({ name = "valid-oauth", oauth_key = "valid-oauth-key" })
-                ctx.llm:register_provider({ name = "without-oauth" })
+                ctx.llm:register_provider({ provider = "empty-oauth", oauth_key = "" })
+                ctx.llm:register_provider({ provider = "valid-oauth", oauth_key = "valid-oauth-key" })
+                ctx.llm:register_provider({ provider = "without-oauth" })
               end,
             }"#,
         )

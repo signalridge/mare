@@ -152,7 +152,19 @@ async fn c11_llm_and_usage_contracts_expose_only_remote_methods() {
         let llm_methods = llm["methods"].as_object().expect("llm methods object");
         let names: Vec<&str> = llm_methods.keys().map(String::as_str).collect();
         // only the contract's remote methods; lua and spi methods (auth_get, auth_set, stream …) never are
-        assert_eq!(names, ["get_model", "list_models", "list_providers", "login", "logout", "set_effort", "set_model"]);
+        assert_eq!(
+            names,
+            [
+                "get_model",
+                "list_models",
+                "list_providers",
+                "login",
+                "logout",
+                "register_provider",
+                "set_effort",
+                "set_model"
+            ]
+        );
         assert_eq!(llm_methods["login"]["access"], "primary", "credentials are never grantable to a peer");
         assert_eq!(llm_methods["set_model"]["scope"], "session");
 
@@ -185,12 +197,12 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
             &host,
             r#"
             LLM:register_provider({
-                name = "probe",
+                provider = "probe",
                 label = "Probe",
                 no_key = true,
                 models = {
                     {
-                        id = "ready-model",
+                        model_id = "ready-model",
                         name = "Ready Model",
                         context_window = 64000,
                         max_output = 4096,
@@ -199,11 +211,11 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
                         efforts = { "low", "custom_max" },
                     },
                     {
-                        id = "down-model",
+                        model_id = "down-model",
                         name = "Down Model",
                         unavailable = "maintenance window",
                     },
-                    { id = "secret-model", name = "Secret Model", hidden = true, reasoning = true },
+                    { model_id = "secret-model", name = "Secret Model", hidden = true, reasoning = true },
                 },
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
             })
@@ -311,11 +323,11 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
             &host,
             r#"
             LLM:register_provider({
-                name = "probe",
+                provider = "probe",
                 no_key = true,
                 models = {
-                    { id = "m1", reasoning = true, efforts = { "low", "medium", "high" } },
-                    { id = "m2", reasoning = true, efforts = { "low", "medium", "high" } },
+                    { model_id = "m1", reasoning = true, efforts = { "low", "medium", "high" } },
+                    { model_id = "m2", reasoning = true, efforts = { "low", "medium", "high" } },
                 },
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
             })
@@ -398,9 +410,9 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
             r#"
             local fake_secret = "sk-fake-secret-9876543210"
             LLM:register_provider({
-                name = "fakeauth",
+                provider = "fakeauth",
                 label = "Fake Auth",
-                models = { { id = "m1" } },
+                models = { { model_id = "m1" } },
                 is_configured = function()
                     return LLM:auth_get("fakeauth") ~= nil
                 end,
@@ -487,11 +499,11 @@ fn c11_get_model_by_ref_over_real_rpc() {
         r#"
         return { name = "probe", inject = { "llm" }, apply = function(ctx)
             ctx.llm:register_provider({
-                name = "probe", no_key = true,
+                provider = "probe", no_key = true,
                 models = {
-                    { id = "ready-model", context_window = 64000, max_output = 4096 },
-                    { id = "selected-model", context_window = 128000, max_output = 4096 },
-                    { id = "secret-model", hidden = true, reasoning = true },
+                    { model_id = "ready-model", context_window = 64000, max_output = 4096 },
+                    { model_id = "selected-model", context_window = 128000, max_output = 4096 },
+                    { model_id = "secret-model", hidden = true, reasoning = true },
                 },
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
             })
@@ -578,9 +590,9 @@ fn c11_headless_login_and_usage_over_real_rpc() {
         r#"
         return { name = "probe", inject = { "llm", "usage" }, apply = function(ctx)
             ctx.llm:register_provider({
-                name = "fakeauth",
+                provider = "fakeauth",
                 label = "Fake Auth",
-                models = { { id = "m1" } },
+                models = { { model_id = "m1" } },
                 is_configured = function() return ctx.llm:auth_get("fakeauth") ~= nil end,
                 login = function(io) ctx.llm:login_api_key("fakeauth", "Fake API key", io) end,
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,

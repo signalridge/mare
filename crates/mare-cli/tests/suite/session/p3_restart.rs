@@ -163,8 +163,8 @@ return {{
         "expected switch prep failure after queue edit, got: {switch_res}"
     );
 
-    let state1 = rpc1.call_raw("state.get", json!({}), |_| json!(null));
-    assert_eq!(state1["result"]["session_id"], old_id, "{state1}");
+    let state1 = rpc1.call_raw("session.list", json!({ "loaded": true }), |_| json!(null));
+    assert_eq!(state1["result"]["data"][0]["session_id"], old_id, "{state1}");
     assert_eq!(std::fs::read(&target_path).unwrap(), target_before, "target session file must remain unmodified");
     assert!(!std::path::Path::new(&target_attachments).exists(), "target attachments dir must not be created");
 
@@ -181,7 +181,7 @@ return {{
     let mut rpc2 = RpcClient::spawn_cmd(&mut cmd2);
     rpc2.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
 
-    let state2 = rpc2.call_raw("state.get", json!({}), |_| json!(null));
+    let state2 = rpc2.call_raw("agent.get", json!({ "session_id": old_id }), |_| json!(null));
     assert_eq!(state2["result"]["session_id"], old_id, "{state2}");
 
     let mut cursor = None;

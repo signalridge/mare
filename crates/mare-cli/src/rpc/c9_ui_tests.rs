@@ -881,9 +881,9 @@ async fn c9_legacy_unknown_fields_are_rejected_without_default_session_fallback(
             for (idx, (method, params)) in [
                 ("ui.attach", json!({ "sessionId": s2, "responder": true })),
                 ("ui.attach", json!({ "session_id": s2, "responder": true, "legacyTakeover": true })),
-                ("ui.select.highlight", json!({ "sessionId": s2, "selectId": "sel-1", "index": 0 })),
+                ("ui.get_select_preview", json!({ "sessionId": s2, "selectId": "sel-1", "index": 0 })),
                 ("events.subscribe", json!({ "sessionId": s2 })),
-                ("state.get", json!({ "sessionId": s2 })),
+                ("agent.get", json!({ "sessionId": s2 })),
                 ("ui.update_editor", json!({ "sessionId": s2, "text": "legacy-leak" })),
                 ("ui.set_external_editor", json!({ "sessionId": s2, "action": "start" })),
             ]

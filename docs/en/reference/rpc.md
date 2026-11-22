@@ -342,6 +342,8 @@ Result:
 | `name` | `string` | yes |  |
 | `replace` | `boolean` |  |  |
 | `callbacks` | `"complete" \| "run"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -524,10 +526,10 @@ Result: `object`
 |---|---|---|---|
 | `event` | `string` | yes |  |
 | `prepend` | `boolean` |  |  |
-| `scope` | `"all" \| "session"` |  |  |
-| `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"handle"[]` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -686,6 +688,24 @@ Result:
 | `kept` | `string[]` | yes |  |
 | `removed` | `string[]` | yes |  |
 | `warnings` | `string[]` | yes |  |
+
+#### `llm.register_provider`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `default_model` | `string` |  |  |
+| `models` | `object[]` |  |  |
+| `provider` | `string` | yes |  |
+| `replace` | `boolean` |  |  |
+| `callbacks` | `"stream"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
 
 #### `llm.set_effort`
 
@@ -875,20 +895,14 @@ Result:
 |---|---|---|---|
 | `type` | `string` | yes |  |
 | `callbacks` | `"render" \| "validate"[]` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `registration_id` | `string` | yes |  |
-
-### models
-
-#### `models.list`
-
-No parameters.
-
-Result: `ModelsListResult`
 
 ### options
 
@@ -996,21 +1010,6 @@ Result:
 | `log` | `string[]` | yes |  |
 | `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
-### providers
-
-#### `providers.register`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `name` | `string` | yes |  |
-| `default_model` | `string \| null` |  |  |
-| `models` | `ProviderModelSpec[]` | yes |  |
-| `replace` | `boolean` |  | (default `false`) |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-Result: `ProviderRegistration`
-
 ### query
 
 #### `query.call`
@@ -1088,7 +1087,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `durable` | `boolean` | yes |  |
-| `record_id` | `string` | yes |  |
+| `item_id` | `string` | yes |  |
 
 #### `session.archive`
 
@@ -1156,7 +1155,6 @@ Result: `mare.Session`
 | `item_id` | `string` | yes |  |
 | `max_bytes` | `integer` |  |  |
 | `offset` | `integer` |  |  |
-| `session_id` | `string` | yes |  |
 
 Result:
 
@@ -1164,14 +1162,14 @@ Result:
 |---|---|---|---|
 | `chunk` | `string` |  |  |
 | `chunk_offset` | `integer` |  |  |
+| `event` | `any` |  |  |
 | `generation` | `string` | yes |  |
-| `item` | `object` |  |  |
-| `item_id` | `string` | yes |  |
-| `neighbors` | `{ item_id: string, type: string }[]` | yes |  |
+| `neighbors` | `{ event_id: string, seq: integer, summary: string, type: string }[]` | yes |  |
 | `next_offset` | `integer` |  |  |
 | `seq` | `integer` | yes |  |
 | `session_id` | `string` | yes |  |
 | `total_bytes` | `integer` |  |  |
+| `truncated` | `boolean` |  |  |
 
 #### `session.label_item`
 
@@ -1195,7 +1193,6 @@ Result:
 |---|---|---|---|
 | `all` | `boolean` |  |  |
 | `archived` | `boolean` |  |  |
-| `cursor` | `string` |  |  |
 | `cwd` | `string` |  |  |
 | `limit` | `integer` |  |  |
 | `loaded` | `boolean` |  |  |
@@ -1206,14 +1203,12 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `mare.Session[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `session.list_items`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `branch` | `"current" \| "all"` |  |  |
-| `cursor` | `string` |  |  |
 | `direction` | `"asc" \| "desc"` |  |  |
 | `limit` | `integer` |  |  |
 | `types` | `string[]` |  |  |
@@ -1226,16 +1221,13 @@ Result:
 |---|---|---|---|
 | `data` | `object[]` | yes |  |
 | `leaf_id` | `string` |  |  |
-| `next_cursor` | `string` |  |  |
 
 #### `session.list_records`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `branch` | `"current" \| "all"` |  |  |
-| `cursor` | `string` |  |  |
 | `kind` | `string` | yes |  |
-| `limit` | `integer` |  |  |
 | `session_id` | `string` | yes |  |
 | `expected_epoch` | `string` |  |  |
 
@@ -1244,7 +1236,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `any[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `session.load`
 
@@ -1275,7 +1266,6 @@ Result: `mare.LiveSession`
 | `cursor` | `string` |  |  |
 | `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
 | `filters` | `object` |  |  |
-| `limit` | `integer` |  |  |
 | `query` | `string` |  |  |
 | `sort_direction` | `"asc" \| "desc"` |  |  |
 | `sort_key` | `"relevance" \| "created_at" \| "updated_at"` |  |  |
@@ -1286,10 +1276,10 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | `object[]` | yes |  |
+| `cursor` | `string` |  |  |
 | `generation` | `string` | yes |  |
+| `hits` | `object[]` | yes |  |
 | `incomplete` | `boolean` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `session.search_items`
 
@@ -1298,7 +1288,6 @@ Result:
 | `cursor` | `string` |  |  |
 | `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
 | `filters` | `object` |  |  |
-| `limit` | `integer` |  |  |
 | `query` | `string` |  |  |
 | `session_id` | `string` | yes |  |
 | `sort_direction` | `"asc" \| "desc"` |  |  |
@@ -1310,10 +1299,10 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | `object[]` | yes |  |
+| `cursor` | `string` |  |  |
 | `generation` | `string` | yes |  |
+| `hits` | `object[]` | yes |  |
 | `incomplete` | `boolean` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `session.snapshot`
 
@@ -1353,8 +1342,9 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `item_id` | `string` | yes |  |
-| `session_id` | `string` | yes |  |
+| `event_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -1363,12 +1353,11 @@ Result:
 | `availability` | `string` | yes |  |
 | `derived_event_seqs` | `integer[]` | yes |  |
 | `entry_id` | `string` |  |  |
+| `event_id` | `string` | yes |  |
 | `incomplete` | `boolean` | yes |  |
-| `item_id` | `string` | yes |  |
 | `replaced_by` | `integer` |  |  |
 | `replaced_event_seqs` | `integer[]` | yes |  |
 | `replacement_chain` | `integer[]` | yes |  |
-| `result_entry_id` | `string` |  |  |
 | `role` | `string` |  |  |
 | `seq` | `integer` | yes |  |
 | `session_id` | `string` | yes |  |
@@ -1478,19 +1467,9 @@ Strict JSON preserves null and empty containers; deletion requires `null` and re
 
 Result: `StateCompareExchangeResult`
 
-#### `state.get`
-
-Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-
-Result: `object`
-
 #### `state.snapshot`
 
-Read isolated durable application state (distinct from agent `state.get`).
+Read isolated durable application state (distinct from `agent.get`).
 Absent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.
 
 | Field | Type | Required | Description |
@@ -1803,7 +1782,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `theme` | `string` | yes |  |
+| `name` | `string` | yes |  |
 
 Result: `mare.ThemeSnapshot`
 
@@ -1812,6 +1791,8 @@ Result: `mare.ThemeSnapshot`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `definition` | `object` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -1825,6 +1806,8 @@ Result:
 |---|---|---|---|
 | `layer_id` | `string` | yes |  |
 | `styles` | `map&lt;string, object&gt;` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -1845,15 +1828,27 @@ Result: `mare.ThemeSnapshot`
 
 #### `tools.register`
 
-Atomically register a batch of host tools alongside built-ins (removed on disconnect).
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `concurrency_safe` | `boolean` |  |  |
+| `description` | `string` | yes |  |
+| `exposure` | `"direct" \| "deferred" \| "nested"` |  |  |
+| `guidelines` | `string[]` |  |  |
+| `idempotent` | `boolean` |  |  |
+| `name` | `string` | yes |  |
+| `parameters` | `object` | yes |  |
+| `side_effect` | `"read" \| "write" \| "external"` |  |  |
+| `snippet` | `string` |  |  |
+| `timeout_ms` | `integer` |  |  |
+| `callbacks` | `"execute"[]` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
+
+Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `tools` | `ToolSpec[]` | yes | Each tool may declare `access` entries with `kind = "file"`, `op = "read" \| "write" \| "create" \| "delete"`, `path_arg` naming a required string property, and `recursive = false`. |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-Result: `ToolsRegisterResult`
+| `registration_id` | `string` | yes |  |
 
 ### ui
 
@@ -1960,6 +1955,22 @@ Result:
 
 Result: `mare.MarkdownSnapshot`
 
+#### `ui.get_select_preview`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `index` | `integer` | yes |  |
+| `select_id` | `string` | yes |  |
+| `tab` | `integer` |  |  |
+| `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `preview` | `string \| mare.Node` |  |  |
+
 #### `ui.invalidate`
 
 | Field | Type | Required | Description |
@@ -1987,6 +1998,8 @@ Result:
 |---|---|---|---|
 | `kind` | `string` | yes |  |
 | `callbacks` | `"render"[]` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -2000,6 +2013,8 @@ Result:
 |---|---|---|---|
 | `message_types` | `"user" \| "assistant" \| "assistant-thinking" \| "custom" \| "summary" \| "changelog"[]` |  |  |
 | `callbacks` | `"transform"[]` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -2020,17 +2035,6 @@ Result:
 | `expected_epoch` | `string` |  |  |
 
 Result: `mare.MarkdownSnapshot`
-
-#### `ui.select.highlight`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `select_id` | `string` | yes |  |
-| `index` | `integer ≥ 0` | yes | 0-based item index |
-| `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
-
-Result: `UiSelectHighlightResult`
 
 #### `ui.send_editor`
 
@@ -2176,6 +2180,8 @@ Result:
 | `provider_id` | `string` | yes |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"fetch"[]` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -2190,6 +2196,8 @@ Result:
 | `provider_id` | `string` | yes |  |
 | `unconfined` | `boolean` |  |  |
 | `callbacks` | `"search"[]` | yes |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 
 Result:
 
@@ -2325,7 +2333,7 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 | `session_id` | `string \| null` |  | session the event belongs to |
 | `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
 | `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |
-| `turn_id` | `string \| null` |  | run (prompt) the event belongs to — matches `agent.prompt` `turn_id` |
+| `turn_id` | `string \| null` |  | run (prompt) the event belongs to — matches `PromptResult.turnId` |
 | `ignorable` | `boolean \| null` |  | whether a client that does not recognize this event type may skip it |
 | `data` | `any` |  |  |
 
@@ -2367,7 +2375,7 @@ with `mode = "baseline"`, and immediately after `lagged` when a live cursor is e
 | `session_id` | `string \| null` |  |  |
 | `session_epoch` | `string` | yes |  |
 | `seq` | `integer ≥ 0` | yes | Ring tail sequence number `S` at the moment of the non-yielding cut; following events start at `S + 1`. |
-| `baseline_id` | `string \| null` |  | Opaque handle for paging `parts` via `baseline.read`. |
+| `baseline_id` | `string` | yes | Opaque handle for paging `parts` via `baseline.read`. |
 | `retained` | `object` |  | Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions). (default `{}`) |
 | `parts` | `string[]` |  | Baseline parts available to page via `baseline.read` (e.g. `["entries", "active_items"]`). (default `[]`) |
 
@@ -2589,7 +2597,7 @@ Result: `UiConfirmResult`
 | `title` | `string` |  | (default `""`) |
 | `prefill` | `string` |  | (default `""`) |
 
-Result: `UiEditorResult`
+Result: `UiTextPromptResult`
 
 ### `ui.input`
 
@@ -2601,7 +2609,7 @@ Result: `UiEditorResult`
 | `default` | `string \| null` |  |  |
 | `secret` | `boolean` |  | (default `false`) |
 
-Result: `UiInputResult`
+Result: `UiTextPromptResult`
 
 ### `ui.questions`
 

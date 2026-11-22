@@ -50,14 +50,14 @@ return {
 		end
 
 		ctx.llm:register_provider({
-			name = "faux",
+			provider = "faux",
 			default_model = "echo",
 			is_configured = function()
 				return mare.env("MARE_FAUX_SCRIPT") ~= nil or cfg.script_json ~= nil
 			end,
 			models = {
 				{
-					id = "echo",
+					model_id = "echo",
 					name = "Faux Echo",
 					context_window = 100000,
 					max_output = 4096,
@@ -66,7 +66,7 @@ return {
 					cost = { input = 1, output = 2 },
 				},
 				-- a second model, for tests that switch models
-				{ id = "echo2", name = "Faux Echo 2", context_window = 100000, max_output = 4096 },
+				{ model_id = "echo2", name = "Faux Echo 2", context_window = 100000, max_output = 4096 },
 			},
 			stream = function(req, sink)
 				turn = turn + 1
@@ -107,7 +107,7 @@ return {
 				end
 				for n, tc in ipairs(step.tool_calls or {}) do
 					local id = "call_" .. turn .. "_" .. n
-					sink({ type = "tool_call_start", id = id, name = tc.name })
+					sink({ type = "tool_call_start", tool_call_id = id, name = tc.name })
 					table.insert(content, {
 						type = "tool_call",
 						id = id,

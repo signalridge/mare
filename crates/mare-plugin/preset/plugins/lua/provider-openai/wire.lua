@@ -569,7 +569,7 @@ function M.new_parser(sink, on_error)
 				if d.output_index ~= nil then
 					P.tools_by_index[d.output_index] = rec
 				end
-				sink({ type = "tool_call_start", id = item.call_id, name = item.name })
+				sink({ type = "tool_call_start", tool_call_id = item.call_id, name = item.name })
 			elseif item.type == "web_search_call" then
 				sink({ type = "web_search_start", id = item.id, status = item.status, action = item.action })
 			end
@@ -611,7 +611,7 @@ function M.new_parser(sink, on_error)
 			local tc = P.tools[d.item_id] or (d.output_index ~= nil and P.tools_by_index[d.output_index])
 			if tc then
 				stream.stream_append(tc, "args", d.delta or "")
-				sink({ type = "tool_call_delta", id = tc.id, delta = d.delta })
+				sink({ type = "tool_call_delta", tool_call_id = tc.id, delta = d.delta })
 			end
 		elseif t == "response.output_item.done" then
 			local item = d.item or {}

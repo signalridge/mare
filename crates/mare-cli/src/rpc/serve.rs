@@ -237,6 +237,7 @@ pub(crate) async fn serve_with_io<R>(
         session_ctxs: RefCell::new(HashMap::new()),
         anchor_ctx: RefCell::new(None),
         global_registrations: RefCell::new(GlobalRegistrations::default()),
+        reg_gate: Rc::new(tokio::sync::Semaphore::new(1)),
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
         cap_revision: Cell::new(0),
@@ -250,7 +251,6 @@ pub(crate) async fn serve_with_io<R>(
         subscriptions: RefCell::new(HashMap::new()),
         tracking_failures: RefCell::new(HashMap::new()),
         sub_wake: Arc::new(tokio::sync::Notify::new()),
-        ctx_id: conn_id.0,
         fiber_uid: Cell::new(None),
         handshake: Cell::new(HandshakeState::Uninitialized),
         shutdown_requested: Cell::new(false),
@@ -631,8 +631,10 @@ pub(crate) async fn serve_with_io<R>(
     if owns_process_lifecycle {
         if rpc.shutdown_on_drop {
             let _ = rpc.manager.shutdown_all_no_abort().await;
+            rpc.shutdown_fallback_host(None).await;
         } else {
             host.shutdown().await;
+            rpc.shutdown_fallback_host(Some(&host)).await;
         }
     }
     if let Some(code) = &ws_close_code

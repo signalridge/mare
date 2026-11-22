@@ -474,7 +474,7 @@ return function(M)
 							if fc.name ~= nil then
 								finalize_active_tool(true)
 								local id = next_call_id(fc)
-								sink({ type = "tool_call_start", id = id, name = fc.name })
+								sink({ type = "tool_call_start", tool_call_id = id, name = fc.name })
 								P.active_tool = {
 									id = id,
 									name = fc.name,
@@ -511,7 +511,7 @@ return function(M)
 						else
 							finalize_active_tool(true)
 							local id = next_call_id(fc)
-							sink({ type = "tool_call_start", id = id, name = fc.name })
+							sink({ type = "tool_call_start", tool_call_id = id, name = fc.name })
 							local arguments = lfc.args
 							if arguments == nil then
 								arguments = {}

@@ -325,191 +325,6 @@
       },
       "access": "peer"
     },
-    "providers.register": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "ProviderRegisterParams",
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "default_model": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "models": {
-            "type": "array",
-            "items": {
-              "$ref": "#/methods/providers.register/params/$defs/ProviderModelSpec"
-            }
-          },
-          "replace": {
-            "type": "boolean",
-            "default": false
-          },
-          "scope": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/providers.register/params/$defs/RegistrationScopeKind"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "name",
-          "models"
-        ],
-        "$defs": {
-          "ProviderModelSpec": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "name": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "context_window": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "format": "uint64",
-                "minimum": 0
-              },
-              "max_output": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "format": "uint64",
-                "minimum": 0
-              },
-              "reasoning": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "efforts": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              },
-              "vision": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "cost": {
-                "anyOf": [
-                  {
-                    "$ref": "#/methods/providers.register/params/$defs/ProviderModelCost"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "id"
-            ]
-          },
-          "ProviderModelCost": {
-            "type": "object",
-            "properties": {
-              "input": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "format": "double"
-              },
-              "output": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "format": "double"
-              },
-              "cache_read": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "format": "double"
-              },
-              "cache_write": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "format": "double"
-              }
-            },
-            "additionalProperties": false
-          },
-          "RegistrationScopeKind": {
-            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
-            "oneOf": [
-              {
-                "description": "Scoped to a single open session (`session_id` required).",
-                "type": "string",
-                "const": "session"
-              },
-              {
-                "description": "Host-wide across sessions (primary connection only).",
-                "type": "string",
-                "const": "all"
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "ProviderRegistration",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "name"
-        ]
-      },
-      "access": "primary"
-    },
     "initialize": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1014,6 +829,9 @@
                   "null"
                 ]
               },
+              "deprecated": {
+                "type": "boolean"
+              },
               "sensitive": {
                 "type": "boolean",
                 "default": false
@@ -1045,32 +863,11 @@
       },
       "access": "peer"
     },
-    "state.get": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionTargetParams",
-        "description": "Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.",
-        "type": "object",
-        "properties": {
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false
-      },
-      "result": {
-        "type": "object"
-      },
-      "access": "peer"
-    },
     "state.snapshot": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "StateSnapshotRequest",
-        "description": "Read isolated durable application state (distinct from agent `state.get`).\nAbsent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.",
+        "description": "Read isolated durable application state (distinct from `agent.get`).\nAbsent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.",
         "type": "object",
         "properties": {
           "namespace": {
@@ -1576,190 +1373,6 @@
       },
       "access": "peer_default"
     },
-    "tools.register": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "ToolsRegisterParams",
-        "description": "Atomically register a batch of host tools alongside built-ins (removed on disconnect).",
-        "type": "object",
-        "properties": {
-          "tools": {
-            "description": "Each tool may declare `access` entries with `kind = \"file\"`, `op = \"read\" | \"write\" | \"create\" | \"delete\"`,\n`path_arg` naming a required string property, and `recursive = false`.",
-            "type": "array",
-            "items": {
-              "$ref": "#/methods/tools.register/params/$defs/ToolSpec"
-            }
-          },
-          "scope": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/tools.register/params/$defs/RegistrationScopeKind"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "tools"
-        ],
-        "$defs": {
-          "ToolSpec": {
-            "description": "A tool implemented by the host; equal to built-in tools (same truncation, timeout, display).",
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "description": {
-                "type": "string"
-              },
-              "parameters": {
-                "description": "JSON Schema of the arguments"
-              },
-              "readonly": {
-                "description": "no side effects: may run in parallel with other read-only calls",
-                "type": "boolean",
-                "default": false
-              },
-              "snippet": {
-                "description": "one line for the system prompt's tool list",
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "default": null
-              },
-              "access": {
-                "description": "Complete static file access declarations, bound to required string arguments.",
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "$ref": "#/methods/tools.register/params/$defs/ToolFileAccess"
-                }
-              }
-            },
-            "required": [
-              "name",
-              "description",
-              "parameters"
-            ]
-          },
-          "ToolFileAccess": {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "$ref": "#/methods/tools.register/params/$defs/ToolAccessKind"
-              },
-              "op": {
-                "$ref": "#/methods/tools.register/params/$defs/ToolAccessOp"
-              },
-              "path_arg": {
-                "type": "string"
-              },
-              "recursive": {
-                "type": "boolean"
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "kind",
-              "op",
-              "path_arg",
-              "recursive"
-            ]
-          },
-          "ToolAccessKind": {
-            "type": "string",
-            "enum": [
-              "file"
-            ]
-          },
-          "ToolAccessOp": {
-            "type": "string",
-            "enum": [
-              "read",
-              "write",
-              "create",
-              "delete"
-            ]
-          },
-          "RegistrationScopeKind": {
-            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
-            "oneOf": [
-              {
-                "description": "Scoped to a single open session (`session_id` required).",
-                "type": "string",
-                "const": "session"
-              },
-              {
-                "description": "Host-wide across sessions (primary connection only).",
-                "type": "string",
-                "const": "all"
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "ToolsRegisterResult",
-        "description": "`tools.register` result (mare → host)",
-        "type": "object",
-        "properties": {
-          "ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "ids"
-        ]
-      },
-      "access": "peer"
-    },
-    "models.list": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object",
-        "additionalProperties": false
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "ModelsListResult",
-        "type": "object",
-        "properties": {
-          "models": {
-            "description": "`{ref, name?, provider, context_window?, ...}` per model",
-            "type": "array",
-            "items": true
-          },
-          "current": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "models"
-        ]
-      },
-      "access": "peer"
-    },
     "flags.list": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1975,8 +1588,7 @@
                 ],
                 "default": null
               }
-            },
-            "additionalProperties": false
+            }
           }
         }
       },
@@ -2001,51 +1613,6 @@
         ]
       },
       "access": "peer_default"
-    },
-    "ui.select.highlight": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "UiSelectHighlightParams",
-        "type": "object",
-        "properties": {
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "select_id": {
-            "type": "string"
-          },
-          "index": {
-            "description": "0-based item index",
-            "type": "integer",
-            "format": "uint",
-            "minimum": 0
-          },
-          "tab": {
-            "description": "0-based tab index",
-            "type": "integer",
-            "format": "uint",
-            "minimum": 0,
-            "default": 0
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "select_id",
-          "index"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "UiSelectHighlightResult",
-        "type": "object",
-        "properties": {
-          "preview": true
-        }
-      },
-      "access": "peer"
     },
     "ui.attach": {
       "params": {
@@ -2577,7 +2144,7 @@
           "default": 0
         },
         "turn_id": {
-          "description": "run (prompt) the event belongs to — matches `agent.prompt` `turn_id`",
+          "description": "run (prompt) the event belongs to — matches `PromptResult.turnId`",
           "type": [
             "string",
             "null"
@@ -4189,10 +3756,7 @@
         },
         "baseline_id": {
           "description": "Opaque handle for paging `parts` via `baseline.read`.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "retained": {
           "description": "Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions).",
@@ -4211,7 +3775,8 @@
       },
       "required": [
         "session_epoch",
-        "seq"
+        "seq",
+        "baseline_id"
       ]
     },
     "dropped": {
@@ -5099,7 +4664,7 @@
         ],
         "$defs": {
           "ApprovalDecision": {
-            "description": "An approval decision (Codex `ReviewDecision`): allow-class decisions run the call;\n`allow_session` / `allow_amend` are reported to the permissions plugin to cache / persist;\n`abort` denies and ends the current turn.",
+            "description": "An approval decision (Codex `ReviewDecision`): allow-class decisions run the call;\n`allowSession` / `allowAmend` are reported to the permissions plugin to cache / persist;\n`abort` denies and ends the current turn.",
             "type": "string",
             "enum": [
               "allow",
@@ -5488,7 +5053,8 @@
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "UiInputResult",
+        "title": "UiTextPromptResult",
+        "description": "Result of a text prompt dialog (`ui.input` / `ui.editor`).",
         "type": "object",
         "properties": {
           "text": {
@@ -5583,7 +5149,8 @@
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "UiEditorResult",
+        "title": "UiTextPromptResult",
+        "description": "Result of a text prompt dialog (`ui.input` / `ui.editor`).",
         "type": "object",
         "properties": {
           "text": {

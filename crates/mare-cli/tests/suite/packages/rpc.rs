@@ -543,7 +543,7 @@ fn rpc_pkg_reload_gate_and_remote_failure_keep_disk_consistent() {
     if checkout_dir.exists() {
         std::fs::remove_dir_all(&checkout_dir).unwrap();
     }
-    let sid = rpc.call("state.get", json!({}))["session_id"].as_str().unwrap().to_owned();
+    let sid = rpc.call("status.get", json!({}))["session"]["session_id"].as_str().unwrap().to_owned();
     let started = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "hold reload gate" }));
     assert_eq!(started["status"], "started", "{started}");
     let _ = rpc.wait_event("turn/started");

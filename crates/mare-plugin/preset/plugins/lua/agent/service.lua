@@ -403,6 +403,16 @@ end
 local function route_frontend(s, op, text, opts)
 	local routed = s.ctx.bus:bail("agent/frontend-route", { op = op, text = text, opts = opts })
 	if type(routed) == "table" and routed.handled then
+		if routed.error ~= nil then
+			if type(routed.error) == "table" and type(routed.error.code) == "string" then
+				require("mare_lib").fail(
+					routed.error.code,
+					routed.error.message or "rejected by active frontend",
+					routed.error.data
+				)
+			end
+			error(routed.error, 0)
+		end
 		return true, routed.result
 	end
 	return false
@@ -451,10 +461,6 @@ local function agent_prompt(s, _, _, raw_input, opts)
 	local failure = poison_reason()
 	if failure then
 		error(failure, 0)
-	end
-	local handled, routed = route_frontend(s, "prompt", text, run_opts)
-	if handled then
-		return routed
 	end
 
 	local skey, fp, pending_entry, pending_guard
@@ -550,6 +556,17 @@ local function agent_prompt(s, _, _, raw_input, opts)
 	if switching(s) then
 		fail_settled("busy", "session switch in progress; retry")
 	end
+
+	local ok_route, handled, routed = pcall(route_frontend, s, "prompt", text, run_opts)
+	if not ok_route then
+		settle_err(handled)
+		error(handled, 0)
+	end
+	if handled then
+		settle_ok(routed)
+		return routed
+	end
+
 	local session_op, session_replayed = begin_session_op(s, rid, "agent.prompt", fp, opts, settle_err)
 	local _release_op <close> = session_op and session_op.guard
 	if session_replayed then
@@ -1032,6 +1049,16 @@ local function agent_wait(s, _, _, turn_id, opts)
 		turn_id = opts.turn_id
 	end
 	opts = opts or {}
+	local has_main = turn_id ~= nil and turn_id ~= "" and (s.turns[turn_id] ~= nil or s.turns_live[turn_id] ~= nil)
+	if not has_main then
+		local handled, routed = route_frontend(s, "wait", nil, {
+			turn_id = turn_id,
+			timeout_ms = opts.timeout_ms,
+		})
+		if handled then
+			return routed
+		end
+	end
 	local target_id = turn_id or (s.A.busy and s.A.turn_id) or s.last_turn_id
 	if not target_id or target_id == "" then
 		require("mare_lib").fail("invalid_arguments", "no active or completed turn to wait on")

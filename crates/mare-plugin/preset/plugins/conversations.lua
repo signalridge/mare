@@ -25,6 +25,9 @@ return {
 		local side_calls = {}
 		local bypass_get_route = 0
 		local widget = "conversations:side"
+		local side_turns = {}
+		local side_turns_live = {}
+		local side_turn_order = {}
 
 		local function project_value(v)
 			if mare.projection and type(mare.projection.project) == "function" then
@@ -105,9 +108,59 @@ return {
 			pcall(mare.ui.set_widget, widget, "above-editor", mare.ui.Lines(rows), 100)
 		end
 
+		local function settle_side_turn(side, turn_id, res, started_at)
+			local live_turn = side_turns_live[turn_id]
+			side_turns_live[turn_id] = nil
+			local err_msg = res and res.error or nil
+			local status = err_msg == "cancelled" and "cancelled" or (err_msg ~= nil and "failed" or "completed")
+			local termination_reason = err_msg == "cancelled" and "aborted"
+				or (err_msg ~= nil and "error" or "completed")
+			local msgs = {}
+			if side and type(side.messages) == "table" then
+				for _, m in ipairs(side.messages) do
+					msgs[#msgs + 1] = project_value(lib.copy_deep(m))
+				end
+			end
+			local snap = {
+				turn_id = turn_id,
+				status = status,
+				termination_reason = termination_reason,
+				error = err_msg,
+				usage = res and res.usage and project_value(res.usage) or nil,
+				text = project_value((res and res.text) or ""),
+				messages = mare.json.array(msgs),
+				started_at = (live_turn and live_turn.started_at) or started_at or mare.task.now(),
+				completed_at = mare.task.now(),
+			}
+			side_turns[turn_id] = snap
+			while #side_turn_order > 128 do
+				local oldest = table.remove(side_turn_order, 1)
+				if side_turns_live[oldest] == nil then
+					side_turns[oldest] = nil
+				end
+			end
+			if live_turn then
+				for _, waiter in ipairs(live_turn.waiters) do
+					waiter:send(snap)
+				end
+			end
+			return snap
+		end
+
+		local function queue_item_view(item)
+			return {
+				input_id = item.input_id or item.turn_id,
+				lane = "follow_up",
+				text = type(item.text) == "string" and item.text or "",
+				images = mare.json.array({}),
+			}
+		end
+
 		local function drain_pending_queue(side, reason)
+			local removed = {}
 			while #side.queue > 0 do
 				local item = table.remove(side.queue, 1)
+				removed[#removed + 1] = queue_item_view(item)
 				ctx.bus:emit("conversation/settled", {
 					id = side.id,
 					session_id = side.owner,
@@ -116,27 +169,29 @@ return {
 					text = "",
 					error = reason,
 				})
-				item.reply:send({
-					text = "",
-					error = reason,
-					turn_id = item.turn_id,
-					side_id = side.id,
-				})
+				settle_side_turn(side, item.turn_id, { text = "", error = reason }, item.started_at)
 			end
+			return removed
 		end
 
 		local function close()
 			local side = current
 			current = nil
+			local removed = {}
+			local active_turn_id = side and side.turn_id or nil
 			if side then
 				side.cancel:cancel()
 				if side.turn_cancel then
 					side.turn_cancel:cancel()
 				end
-				drain_pending_queue(side, "cancelled")
+				removed = drain_pending_queue(side, "cancelled")
+				if active_turn_id and side_turns_live[active_turn_id] then
+					settle_side_turn(side, active_turn_id, { text = side.text or "", error = "cancelled" })
+				end
 				ctx.bus:emit("conversation/closed", { id = side.id, session_id = side.owner })
 			end
 			hide()
+			return active_turn_id, removed
 		end
 
 		ctx:effect(function()
@@ -259,6 +314,7 @@ return {
 				busy = false,
 				model = resolved_model,
 				params = resolved_params or {},
+				effort = effort,
 				system = system,
 				tool_names = tool_names,
 				messages = messages,
@@ -342,8 +398,6 @@ return {
 
 				local ok, result = pcall(loop.run, ctx, side, item.text, item.opts.images, draw, turn_cancel)
 				local res = ok and result or { error = project_value(tostring(result)), text = side.text }
-				res.turn_id = item.turn_id
-				res.side_id = side.id
 				side.turn_cancel = nil
 				side.turn_id = nil
 				if #side.queue == 0 or side.cancel:is_cancelled() or res.error ~= nil then
@@ -358,7 +412,7 @@ return {
 					message = res.final_message and project_value(res.final_message) or nil,
 					error = res.error,
 				})
-				item.reply:send(res)
+				settle_side_turn(side, item.turn_id, res, item.started_at)
 				if current == side then
 					side.text = res.text or side.text
 					if res.error then
@@ -377,36 +431,93 @@ return {
 			side.worker_running = false
 		end
 
-		function service.send(_, _, text, opts)
-			assert(type(text) == "string", "side text must be a string")
-			opts = opts or {}
-			assert(type(opts) == "table", "side options must be a table")
+		local function enqueue_side_turn(text, opts)
+			opts = type(opts) == "table" and opts or {}
 			local side = current
 			if not side or side.owner ~= session_id() or side.cancel:is_cancelled() then
-				return { error = "No side conversation is open" }
+				lib.fail("agent.rejected", "no side conversation is open")
 			end
-			if text:match("^%s*$") and not (opts.images and #opts.images > 0) then
-				return { error = "Empty side question" }
+			if side.busy and opts.when_busy == "reject" then
+				lib.fail("agent.rejected", "side conversation is busy")
+			end
+			local str_text = type(text) == "string" and text or ""
+			if
+				str_text:match("^%s*$")
+				and not (opts.images and #opts.images > 0)
+				and not (opts.content and #opts.content > 0)
+			then
+				lib.fail("invalid_arguments", "prompt input must not be empty")
 			end
 			local turn_id = (type(opts.turn_id) == "string" and opts.turn_id ~= "") and opts.turn_id
 				or mare.crypto.random_hex(8)
-			local tx, rx = mare.task.channel()
+			local input_id = mare.crypto.random_hex(8)
+			local was_busy = side.busy or side.worker_running
+			local now = mare.task.now()
+			side_turns_live[turn_id] = {
+				turn_id = turn_id,
+				started_at = now,
+				waiters = {},
+			}
+			side_turn_order[#side_turn_order + 1] = turn_id
 			side.queue[#side.queue + 1] = {
 				turn_id = turn_id,
-				text = text,
+				input_id = input_id,
+				started_at = now,
+				text = str_text,
 				opts = lib.copy_deep(opts),
-				reply = tx,
 			}
 			if not side.worker_running then
+				side.busy = true
+				side.turn_id = turn_id
 				ctx:spawn(function()
 					run_queue(side)
 				end)
 			end
-			local res = rx:recv()
-			if not res then
-				return { error = "cancelled", turn_id = turn_id, side_id = side.id }
+			local out = {
+				status = was_busy and "queued" or "started",
+				turn_id = turn_id,
+			}
+			if was_busy then
+				out.input_id = input_id
 			end
-			return res
+			return out
+		end
+
+		local function wait_side_turn(turn_id, opts)
+			opts = type(opts) == "table" and opts or {}
+			local target_id = (type(turn_id) == "string" and turn_id ~= "") and turn_id
+				or (current and (current.turn_id or side_turn_order[#side_turn_order]))
+			if not target_id or target_id == "" then
+				lib.fail("invalid_arguments", "no active or completed side turn to wait on")
+			end
+			local settled = side_turns[target_id]
+			if settled then
+				return settled
+			end
+			local live_turn = side_turns_live[target_id]
+			if not live_turn then
+				lib.fail("invalid_arguments", "unknown turn_id: " .. tostring(target_id))
+			end
+			local tx, rx = mare.task.channel()
+			live_turn.waiters[#live_turn.waiters + 1] = tx
+			if side_turns[target_id] then
+				return side_turns[target_id]
+			end
+			if type(opts.timeout_ms) == "number" then
+				local ok_wait, rec = mare.task.timeout(math.floor(opts.timeout_ms), function()
+					return rx:recv()
+				end)
+				if not ok_wait then
+					return {
+						turn_id = target_id,
+						status = "running",
+						timed_out = true,
+						started_at = live_turn.started_at,
+					}
+				end
+				return rec
+			end
+			return rx:recv()
 		end
 
 		-- Side-conversation tool policy: confined read-only tools only.
@@ -422,67 +533,126 @@ return {
 			end
 		end, { prepend = true })
 
-		-- Frontend routing interception (`prepend = true`): only claims when side is focused.
+		-- Frontend routing interception (`prepend = true`): only claims when side is focused
+		-- (or when waiting on a known side turn_id).
 		ctx:on("agent/frontend-route", function(req)
-			if not active() or type(req) ~= "table" then
+			if type(req) ~= "table" then
 				return
 			end
 			local op = req.op
+			if op == "wait" then
+				local opts = type(req.opts) == "table" and req.opts or {}
+				local tid = type(opts.turn_id) == "string" and opts.turn_id or nil
+				if
+					(tid ~= nil and (side_turns[tid] ~= nil or side_turns_live[tid] ~= nil))
+					or (tid == nil and active())
+				then
+					return { handled = true, result = wait_side_turn(tid, opts) }
+				end
+				return
+			end
+			if op == "cancel" then
+				local opts = type(req.opts) == "table" and req.opts or {}
+				local tid = type(opts.turn_id) == "string" and opts.turn_id ~= "" and opts.turn_id or nil
+				if tid ~= nil then
+					local side = current
+					local matches_live = side ~= nil and side.turn_id == tid
+					local queued_idx
+					if side then
+						for i, item in ipairs(side.queue) do
+							if item.turn_id == tid then
+								queued_idx = i
+								break
+							end
+						end
+					end
+					if matches_live or queued_idx ~= nil or side_turns_live[tid] ~= nil then
+						local removed = {}
+						if queued_idx ~= nil then
+							local item = table.remove(side.queue, queued_idx)
+							removed[#removed + 1] = queue_item_view(item)
+							ctx.bus:emit("conversation/settled", {
+								id = side.id,
+								session_id = side.owner,
+								turn_id = item.turn_id,
+								prompt = project_value(item.text),
+								text = "",
+								error = "cancelled",
+							})
+							settle_side_turn(side, item.turn_id, { text = "", error = "cancelled" }, item.started_at)
+						elseif matches_live then
+							if side.turn_cancel then
+								side.turn_cancel:cancel()
+							end
+							if opts.clear_queue ~= false then
+								removed = drain_pending_queue(side, "cancelled")
+							end
+						elseif side_turns_live[tid] ~= nil then
+							settle_side_turn(side, tid, { text = "", error = "cancelled" })
+						end
+						return {
+							handled = true,
+							result = {
+								turn_id = tid,
+								removed = mare.json.array(removed),
+							},
+						}
+					end
+					return
+				end
+			end
+			if not active() then
+				return
+			end
 			if op == "prompt" then
-				return { handled = true, result = service.send(service, ctx, req.text, req.opts) }
+				local ok, res = pcall(enqueue_side_turn, req.text, req.opts)
+				if not ok then
+					return { handled = true, error = res }
+				end
+				return { handled = true, result = res }
 			elseif op == "steer" or op == "follow_up" then
-				ctx:spawn(function()
-					service.send(service, ctx, req.text, req.opts)
-				end)
-				return { handled = true, result = true }
+				local ok, enq = pcall(enqueue_side_turn, req.text, req.opts)
+				if not ok then
+					return { handled = true, error = enq }
+				end
+				return { handled = true, result = { input_id = enq.input_id or enq.turn_id } }
 			elseif op == "busy" then
 				return { handled = true, result = current.busy }
 			elseif op == "state" or op == "get" then
 				if bypass_get_route > 0 then
 					return
 				end
-				local info = service.info(service, ctx)
 				return {
 					handled = true,
 					result = {
-						busy = info.busy,
-						turn_id = info.turn_id,
-						model = info.model,
-						message_count = info.message_count,
-						session_id = info.session_id,
-						side_id = info.id,
-						parent_status = info.parent_status,
-						params = info.params,
-						effort = info.params and info.params.effort or nil,
+						busy = current.busy,
+						turn_id = current.busy and current.turn_id or nil,
+						session_id = current.owner,
 						queued = #current.queue,
-						turn_cancelled = false,
+						message_count = #current.messages,
+						model = current.model and current.model.ref or nil,
+						effort = current.effort,
+						turn_cancelled = current.turn_cancel ~= nil and current.turn_cancel:is_cancelled() or false,
 						interrupted = false,
-						activity = {
-							extra = {},
-							extra_errors = {},
-						},
 					},
 				}
 			elseif op == "continue" then
 				return {
 					handled = true,
-					result = { error = "Send a side question, or /side back to leave the side conversation" },
+					error = {
+						code = "agent.rejected",
+						message = "Send a side question, or /side back to leave the side conversation",
+					},
 				}
 			elseif op == "cancel" then
-				local opts = req.opts
-				if type(opts) == "table" and opts.turn_id ~= nil then
-					if type(opts.turn_id) == "string" and current.turn_id == opts.turn_id then
-						if current.turn_cancel then
-							current.turn_cancel:cancel()
-						end
-						return { handled = true, result = true }
-					end
-					return
+				local cancelled_turn, removed = close()
+				local out = { removed = mare.json.array(removed or {}) }
+				if cancelled_turn ~= nil then
+					out.turn_id = cancelled_turn
 				end
-				close()
 				return {
 					handled = true,
-					result = { removed = mare.json.array({}), side_only = true },
+					result = out,
 				}
 			end
 		end, true)
@@ -491,9 +661,7 @@ return {
 			ctx:on(event, function(ev)
 				if type(ev) == "table" and not ev.handled and active() then
 					ev.handled = true
-					ctx:spawn(function()
-						service.send(service, ctx, ev.text or "", { images = ev.images })
-					end)
+					pcall(enqueue_side_turn, ev.text or "", { images = ev.images })
 				end
 			end, true)
 		end
@@ -531,7 +699,12 @@ return {
 					return true
 				end
 				ctx:spawn(function()
-					local r = service.send(service, ctx, trimmed, { images = ev.images })
+					local ok, started_or_err = pcall(enqueue_side_turn, trimmed, { images = ev.images })
+					if not ok then
+						notify_ui("Side conversation: " .. tostring(started_or_err), "warning")
+						return
+					end
+					local r = wait_side_turn(started_or_err.turn_id)
 					if type(r) == "table" and r.error and r.error ~= "cancelled" then
 						notify_ui("Side conversation: " .. tostring(r.error), "warning")
 					end
@@ -589,7 +762,12 @@ return {
 			end
 			if trimmed ~= "" then
 				ctx:spawn(function()
-					local r = service.send(service, ctx, trimmed)
+					local ok, started_or_err = pcall(enqueue_side_turn, trimmed)
+					if not ok then
+						notify_ui("Side conversation: " .. tostring(started_or_err), "warning")
+						return
+					end
+					local r = wait_side_turn(started_or_err.turn_id)
 					if type(r) == "table" and r.error and r.error ~= "cancelled" then
 						notify_ui("Side conversation: " .. tostring(r.error), "warning")
 					end

@@ -327,14 +327,14 @@ async fn side_usage_counts_returned_failed_attempt_and_fallback_once_each() {
         let (path, side, input): (String, i64, i64) = eval(
             &h,
             r#"
-            L:register_provider({ name = "side-first", is_configured = function() return true end,
-                models = { { id = "m", name = "First", context_window = 100000, max_output = 4096 } },
+            L:register_provider({ provider = "side-first", is_configured = function() return true end,
+                models = { { model_id = "m", name = "First", context_window = 100000, max_output = 4096 } },
                 stream = function()
                     error({ message = "quota exhausted", kind = "quota", retryable = false,
                         usage = { input = 101, output = 1, cache_read = 0, cache_write = 0 } })
                 end })
-            L:register_provider({ name = "side-fallback", is_configured = function() return true end,
-                models = { { id = "m", name = "Fallback", context_window = 100000, max_output = 4096 } },
+            L:register_provider({ provider = "side-fallback", is_configured = function() return true end,
+                models = { { model_id = "m", name = "Fallback", context_window = 100000, max_output = 4096 } },
                 stream = function()
                     return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } },
                         usage = { input = 202, output = 2, cache_read = 0, cache_write = 0 } }
@@ -373,8 +373,8 @@ async fn side_usage_keeps_reported_usage_from_an_empty_response_retry() {
             &h,
             r#"
             CALLS = 0
-            L:register_provider({ name = "retry-side", is_configured = function() return true end,
-                models = { { id = "m", name = "Retry", context_window = 100000, max_output = 4096 } },
+            L:register_provider({ provider = "retry-side", is_configured = function() return true end,
+                models = { { model_id = "m", name = "Retry", context_window = 100000, max_output = 4096 } },
                 stream = function()
                     CALLS = CALLS + 1
                     if CALLS == 1 then return { role = "assistant", stop_reason = "stop", content = {},

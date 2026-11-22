@@ -271,8 +271,8 @@ async fn new_cancels_and_drains_a_running_side_request_before_switching() {
         exec(&h, r#"
             SIDE_STARTED, SIDE_DONE, SIDE_CANCELLED = false, false, false
             L:register_provider({
-                name = "sideprobe", is_configured = function() return true end,
-                models = { { id = "m", name = "Side Probe", context_window = 100000, max_output = 4096 } },
+                provider = "sideprobe", is_configured = function() return true end,
+                models = { { model_id = "m", name = "Side Probe", context_window = 100000, max_output = 4096 } },
                 stream = function(req)
                     SIDE_STARTED = true
                     mare.task.sleep(150)
@@ -327,8 +327,8 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
             exec(&h, r#"
                 SIDE_STARTED, SIDE_DONE, SIDE_CANCELLED = false, false, false
                 L:register_provider({
-                    name = "sideprobe", is_configured = function() return true end,
-                    models = { { id = "m", name = "Side Probe", context_window = 100000, max_output = 4096 } },
+                    provider = "sideprobe", is_configured = function() return true end,
+                    models = { { model_id = "m", name = "Side Probe", context_window = 100000, max_output = 4096 } },
                     stream = function(req)
                         SIDE_STARTED = true
                         mare.task.sleep(150)
@@ -502,8 +502,8 @@ async fn new_refuses_to_switch_when_a_side_request_ignores_cancellation() {
         exec(&h, r#"
             SIDE_STARTED, SIDE_DONE = false, false
             L:register_provider({
-                name = "slow-side", is_configured = function() return true end,
-                models = { { id = "m", name = "Slow Side", context_window = 100000, max_output = 4096 } },
+                provider = "slow-side", is_configured = function() return true end,
+                models = { { model_id = "m", name = "Slow Side", context_window = 100000, max_output = 4096 } },
                 stream = function()
                     SIDE_STARTED = true
                     mare.task.sleep(1300)

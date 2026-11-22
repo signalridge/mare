@@ -55,7 +55,6 @@ return function(D)
 			type = "object",
 			properties = { server = { type = "string", description = "Only this MCP server" } },
 		},
-		readonly = true,
 		side_effect = "read",
 		unconfined = true,
 		execute = function(a)
@@ -89,7 +88,6 @@ return function(D)
 			type = "object",
 			properties = { server = { type = "string", description = "Only this MCP server" } },
 		},
-		readonly = true,
 		side_effect = "read",
 		unconfined = true,
 		execute = function(a)
@@ -123,7 +121,6 @@ return function(D)
 			},
 			required = { "server", "uri" },
 		},
-		readonly = true,
 		side_effect = "read",
 		unconfined = true,
 		execute = function(a)

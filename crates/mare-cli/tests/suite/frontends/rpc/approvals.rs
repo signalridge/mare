@@ -76,9 +76,9 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
             Err(err) => panic!("RPC stream closed while the approval was pending: {err:?}"),
         }
     }
-    send(&mut input, json!({"jsonrpc":"2.0", "id":99, "method":"state.get", "params":{}}));
+    send(&mut input, json!({"jsonrpc":"2.0", "id":99, "method":"agent.get", "params":{"session_id":sid}}));
     loop {
-        let m = next("state.get response while the approval is pending", Duration::from_secs(10));
+        let m = next("agent.get response while the approval is pending", Duration::from_secs(10));
         assert_ne!(m["method"], "$/cancelRequest", "approval.request was cancelled before abort");
         assert!(!(m["method"] == "event" && m["params"]["type"] == "turn/completed"), "the turn ended before abort");
         if m["id"] == 99 {
@@ -308,7 +308,7 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let reg = rpc.call_raw(
         "tools.register",
-        json!({"tools": [{"name": "host_echo", "description": "echo", "parameters": {"type": "object"}}]}),
+        json!({"name": "host_echo", "description": "echo", "parameters": {"type": "object"}, "callbacks": ["execute"]}),
         |_| panic!("unexpected callback"),
     );
     assert!(reg.get("error").is_none(), "{reg}");
@@ -344,9 +344,12 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
                     Some("handle") => json!({"value": {"decision": "ask", "reason": "needs approval"}}),
                     Some("execute") => {
                         let args = &m["params"]["arguments"];
-                        tool_call_id = args["call_id"].as_str().map(str::to_string);
-                        tool_idempotency_key = args["idempotency_key"].as_str().map(str::to_string);
-                        tool_cwd = args["cwd"].as_str().map(str::to_string);
+                        tool_call_id = m["params"]["call_id"]
+                            .as_str()
+                            .or_else(|| args["ctx"]["call_id"].as_str())
+                            .map(str::to_string);
+                        tool_idempotency_key = args["ctx"]["idempotency_key"].as_str().map(str::to_string);
+                        tool_cwd = args["ctx"]["cwd"].as_str().map(str::to_string);
                         tool_transport_id = m.get("id").cloned();
                         json!({"content": "from-host"})
                     }

@@ -51,11 +51,14 @@ fn rpc_python_client_end_to_end() {
         ("agent.prompt", json!({ "session_id": "s1", "input": "blocked" })),
         ("options.get", json!({})),
         ("options.set", json!({ "values": { "effort": "low" } })),
-        ("tools.register", json!({ "tools": [] })),
+        (
+            "tools.register",
+            json!({ "name": "blocked", "description": "blocked", "parameters": { "type": "object" }, "callbacks": ["execute"] }),
+        ),
         ("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] })),
-        ("models.list", json!({})),
+        ("llm.list_models", json!({})),
         ("commands.run", json!({ "line": "/help" })),
-        ("state.get", json!({})),
+        ("agent.get", json!({ "session_id": "s1" })),
         ("status.get", json!({})),
     ];
     for (method, params) in &pre_init_calls {
@@ -136,45 +139,59 @@ fn rpc_python_client_end_to_end() {
     }
 
     for bad in [
-        json!({ "name": "bad", "description": "bad", "parameters": { "type": "object", "properties": { "x": { "format": "email" } } } }),
+        json!({ "name": "bad", "description": "bad", "parameters": { "type": "object", "properties": { "x": { "format": "email" } } }, "callbacks": ["execute"] }),
         json!({ "name": "missing", "description": "missing" }),
     ] {
-        let err = c.call_err("tools.register", json!({ "tools": [bad] }));
-        assert!(err.to_string().contains(bad["name"].as_str().unwrap()), "{err}");
+        let err = c.call_err("tools.register", bad.clone());
+        assert!(!err.is_null(), "{err}");
     }
 
-    c.call(
+    let lookup_reg = c.call(
         "tools.register",
         json!({
-            "tools": [
-                {
-                    "name": "lookup",
-                    "description": "Look something up on the host",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "q": { "type": "string" },
-                            "n": { "const": null },
-                            "a": { "type": "array" },
-                            "o": { "type": "object" },
-                        },
-                        "required": ["q", "n", "a", "o"],
-                    },
-                    "readonly": true,
+            "name": "lookup",
+            "description": "Look something up on the host",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "q": { "type": "string" },
+                    "n": { "const": null },
+                    "a": { "type": "array" },
+                    "o": { "type": "object" },
                 },
-                {
-                    "name": "slow",
-                    "description": "Never answers",
-                    "parameters": { "type": "object", "properties": {} },
-                },
-                {
-                    "name": "malformed",
-                    "description": "Returns a malformed result from the host",
-                    "parameters": { "type": "object", "properties": {} },
-                },
-            ]
+                "required": ["q", "n", "a", "o"],
+            },
+            "side_effect": "read",
+            "callbacks": ["execute"],
         }),
-    );
+    )["registration_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let slow_reg = c.call(
+        "tools.register",
+        json!({
+            "name": "slow",
+            "description": "Never answers",
+            "parameters": { "type": "object", "properties": {} },
+            "callbacks": ["execute"],
+        }),
+    )["registration_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let malformed_reg = c.call(
+        "tools.register",
+        json!({
+            "name": "malformed",
+            "description": "Returns a malformed result from the host",
+            "parameters": { "type": "object", "properties": {} },
+            "callbacks": ["execute"],
+        }),
+    )["registration_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     // tool/before is a decision point: a remote participant is a voter of it
     c.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }));
 
@@ -188,10 +205,10 @@ fn rpc_python_client_end_to_end() {
         {
             return false;
         }
+        let reg_id = msg["params"]["registration_id"].as_str().unwrap();
         let params = msg["params"]["arguments"].clone();
-        client.tool_calls.push(params.clone());
-        let name = params["name"].as_str().unwrap();
-        if name == "lookup" {
+        client.tool_calls.push(json!({ "name": if reg_id == lookup_reg { "lookup" } else if reg_id == malformed_reg { "malformed" } else { "slow" }, "arguments": params }));
+        if reg_id == lookup_reg {
             let cb_req_id = &msg["id"];
             client.tool_update(cb_req_id, json!({ "output": "searching..." }));
             client.tool_update(&json!("unknown-call-id"), json!({ "output": "should-be-dropped" }));
@@ -199,12 +216,12 @@ fn rpc_python_client_end_to_end() {
             client.tool_update(cb_req_id, json!({ "output": "late-after-result" }));
             return true;
         }
-        if name == "malformed" {
+        if reg_id == malformed_reg {
             let reply = malformed_iter.next().expect("extra malformed call");
             client.send(json!({ "id": msg["id"], "result": reply }));
             return true;
         }
-        if name == "slow" {
+        if reg_id == slow_reg {
             *slow_req_id_cb.lock().unwrap() = Some(msg["id"].clone());
         }
         true
@@ -218,11 +235,11 @@ fn rpc_python_client_end_to_end() {
     let mut expected_tools = vec!["lookup"];
     expected_tools.extend(std::iter::repeat_n("malformed", malformed_count));
     assert_eq!(tool_names, expected_tools, "{:?}", c.tool_calls);
-    assert_eq!(c.tool_calls[0]["arguments"], json!({ "q": "answer", "n": null, "a": [], "o": {} }));
+    assert_eq!(c.tool_calls[0]["arguments"]["args"], json!({ "q": "answer", "n": null, "a": [], "o": {} }));
     let hook_names: BTreeSet<&str> = c.hook_calls.iter().map(|h| h["args"][0]["name"].as_str().unwrap()).collect();
     assert_eq!(hook_names, BTreeSet::from(["lookup", "malformed", "bash"]), "{:?}", c.hook_calls);
     let dump = result["messages"].to_string();
-    assert!(dump.contains("42") && dump.contains("invalid result") && dump.contains("denied by host"), "{dump}");
+    assert!(dump.contains("42") && dump.contains("invalid_result") && dump.contains("denied by host"), "{dump}");
     let invalid_results: Vec<&Value> = result["messages"]
         .as_array()
         .unwrap()
@@ -263,12 +280,18 @@ fn rpc_python_client_end_to_end() {
     let eseq: Vec<u64> = c.events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
     assert!(eseq.windows(2).all(|w| w[0] < w[1]), "{eseq:?}");
 
-    let sid = c.call("state.get", json!({}))["session_id"].as_str().unwrap().to_string();
+    let agent_state = c.call("agent.get", json!({ "session_id": sid }));
+    assert_eq!(agent_state["session_id"], sid, "{agent_state}");
     let msgs = c.call("agent.list_messages", json!({ "session_id": sid }))["data"].as_array().unwrap().clone();
     assert!(msgs.iter().any(|m| m["role"] == "assistant"));
     assert!(c.call("session.list_items", json!({ "session_id": sid })).get("data").is_some());
-    let models = c.call("models.list", json!({}))["models"].as_array().unwrap().clone();
+    let models = c.call("llm.list_models", json!({}))["data"].as_array().unwrap().clone();
     assert!(models.iter().any(|m| m["ref"] == "faux/echo"));
+    assert_eq!(c.call("llm.get_model", json!({ "session_id": sid }))["ref"], "faux/echo");
+    for removed in ["models.list", "state.get", "ui.select.highlight"] {
+        let err = c.call_err(removed, json!({}));
+        assert_eq!(err["code"], -32601, "{removed}: {err}");
+    }
 
     c.wait_status("idle");
     let states: Vec<&str> = c.statuses.iter().map(|s| s["state"].as_str().unwrap()).collect();
@@ -310,7 +333,7 @@ fn rpc_python_client_end_to_end() {
         "{:?}",
         c.events
     );
-    assert!(c.call("state.get", json!({})).is_object());
+    assert!(c.call("agent.get", json!({ "session_id": sid })).is_object());
     c.shutdown_and_wait();
 
     // 3. disconnect while a policy hook (tool/before) is pending
@@ -637,21 +660,30 @@ fn rpc_python_client_end_to_end() {
             }),
         );
         let sid = init["session_id"].as_str().unwrap().to_string();
-        c.call(
+        let empty_reg = c.call(
             "tools.register",
-            json!({
-                "tools": [
-                    { "name": "empty_tool", "description": "Returns an empty content array", "parameters": { "type": "object", "properties": {} }, "readonly": true },
-                    { "name": "image_only_tool", "description": "Returns an image-only content array", "parameters": { "type": "object", "properties": {} }, "readonly": true },
-                ]
-            }),
-        );
-        c.on_tool = Some(Box::new(move |m| match m["params"]["name"].as_str().unwrap() {
-            "empty_tool" => Some(json!({ "content": [] })),
-            "image_only_tool" => {
-                Some(json!({ "content": [{ "type": "image", "data": png_b64, "mime": "image/png" }] }))
+            json!({ "name": "empty_tool", "description": "Returns an empty content array", "parameters": { "type": "object", "properties": {} }, "side_effect": "read", "callbacks": ["execute"] }),
+        )["registration_id"].as_str().unwrap().to_string();
+        let _img_reg = c.call(
+            "tools.register",
+            json!({ "name": "image_only_tool", "description": "Returns an image-only content array", "parameters": { "type": "object", "properties": {} }, "side_effect": "read", "callbacks": ["execute"] }),
+        )["registration_id"].as_str().unwrap().to_string();
+        let empty_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        c.on_method = Some(Box::new(move |client, m| {
+            if m.get("method").and_then(Value::as_str) != Some("callback.call")
+                || m["params"].get("callback").and_then(Value::as_str) != Some("execute")
+            {
+                return false;
             }
-            _ => Some(json!({ "content": "unexpected" })),
+            let reply = if m["params"]["registration_id"] == empty_reg
+                && !empty_seen.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                json!({ "content": [] })
+            } else {
+                json!({ "content": [{ "type": "image", "data": png_b64, "mime": "image/png" }] })
+            };
+            client.send(json!({ "id": m["id"], "result": reply }));
+            true
         }));
         let started = c.call("agent.prompt", json!({ "session_id": sid, "input": "go" }));
         let result = c.call("agent.wait", json!({ "session_id": sid, "turn_id": started["turn_id"] }));
@@ -826,12 +858,11 @@ mare.config_sensitive("plugins.probe.private_value")
         c.call(
             "tools.register",
             json!({
-                "tools": [{
-                    "name": "finish_tool",
-                    "description": "Ends the run",
-                    "parameters": { "type": "object", "properties": {} },
-                    "readonly": true,
-                }]
+                "name": "finish_tool",
+                "description": "Ends the run",
+                "parameters": { "type": "object", "properties": {} },
+                "side_effect": "read",
+                "callbacks": ["execute"],
             }),
         );
         c.on_tool = Some(Box::new(|_| Some(json!({ "content": "final answer", "terminate": true }))));

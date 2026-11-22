@@ -469,9 +469,9 @@ async fn remote_tool_result_hook_projects_run_cancel_token_on_defer_tool_call() 
                 })
                 local call_n = 0
                 defer_llm:register_provider({
-                    name = "defer-prov",
+                    provider = "defer-prov",
                     is_configured = function() return true end,
-                    models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                    models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
                     stream = function()
                         call_n = call_n + 1
                         if call_n == 1 then
@@ -626,18 +626,18 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
                 r#"
                 SEEN_SYSTEMS = {}
                 rb_llm:register_provider({
-                    name = "primary-probe",
+                    provider = "primary-probe",
                     is_configured = function() return true end,
-                    models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                    models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
                     stream = function(req)
                         SEEN_SYSTEMS[#SEEN_SYSTEMS + 1] = "primary:" .. tostring(req.system)
                         error({ message = "quota exhausted", kind = "quota", retryable = false })
                     end,
                 })
                 rb_llm:register_provider({
-                    name = "fallback-probe",
+                    provider = "fallback-probe",
                     is_configured = function() return true end,
-                    models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                    models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
                     stream = function(req)
                         SEEN_SYSTEMS[#SEEN_SYSTEMS + 1] = "fallback:" .. tostring(req.system)
                         return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "ok-from-fallback" } } }

@@ -42,6 +42,16 @@ pub enum Scope {
     Session,
 }
 
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Workspace => "workspace",
+            Self::Session => "session",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MethodSpec {
     pub doc: String,
@@ -83,6 +93,10 @@ pub struct MethodSpec {
     pub confined: bool,
     /// SPI method called synchronously (non-yielding) during a baseline snapshot cut.
     pub baseline: bool,
+    /// Remote `Scope::Host` registration whose effect is inherently single-host (not replicated across sessions via `scope = "all"`).
+    pub host_local: bool,
+    /// Skip JSON-schema parameter checks on the in-process Lua guard when the Lua implementation validates & reports problems itself.
+    pub lua_unchecked: bool,
 }
 
 /// A callback a JSON caller can implement: its LuaLS function type, named parameters schema (mapped
@@ -140,14 +154,13 @@ impl MethodSpec {
         }
     }
     pub fn scope_name(&self) -> &'static str {
-        match self.scope {
-            Scope::Host => "host",
-            Scope::Workspace => "workspace",
-            Scope::Session => "session",
-        }
+        self.scope.as_str()
     }
-    /// The arguments as an RPC caller sends them: a session method also names its session, and a
-    /// method with remote callbacks adds `callbacks: [...]`.
+    pub fn supports_registration_scope(&self) -> bool {
+        self.remote() && self.registration && self.scope == Scope::Host && !self.host_local
+    }
+    /// The arguments as an RPC caller sends them: a session method also names its session, a
+    /// scoped host registration adds `{scope, session_id}`, and a method with remote callbacks adds `callbacks: [...]`.
     pub fn wire_params(&self) -> Json {
         fn add_field(params: &mut Json, key: &str, schema: Json, mark_required: bool) {
             let Some(object) = params.as_object_mut() else { return };
@@ -170,6 +183,10 @@ impl MethodSpec {
                 json!({"type":"array","items":{"enum":names},"uniqueItems":true}),
                 self.remote_callbacks.values().any(|cb| !cb.optional),
             );
+        }
+        if self.supports_registration_scope() {
+            add_field(&mut params, "scope", json!({"type":"string","enum":["all", Scope::Session.as_str()]}), false);
+            add_field(&mut params, "session_id", json!({"type":"string"}), false);
         }
         if self.scope == Scope::Session {
             // `expected_session` is an internal Lua fencing option; RPC uses `session_id` + `expected_epoch`.
@@ -383,6 +400,8 @@ struct MethodAttrs {
     poisoned: Json,
     confined: Option<bool>,
     baseline: Option<bool>,
+    host_local: Option<bool>,
+    lua_unchecked: Option<bool>,
 }
 
 fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::Result<MethodSpec> {
@@ -447,11 +466,20 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     let optional = attrs.optional.unwrap_or(false);
     let confined = attrs.confined.unwrap_or(false);
     let baseline = attrs.baseline.unwrap_or(false);
+    let host_local = attrs.host_local.unwrap_or(false);
+    let lua_unchecked = attrs.lua_unchecked.unwrap_or(false);
     if baseline && expose != Expose::Spi {
         return Err(error(service, format!("`{method}`: `baseline = true` requires `expose = \"spi\"`")));
     }
     if baseline && optional {
         return Err(error(service, format!("`{method}`: `baseline = true` cannot be `optional`")));
+    }
+    let remote_flag = matches!(expose, Expose::Both | Expose::Remote);
+    if host_local && !(remote_flag && registration && scope == Scope::Host) {
+        return Err(error(
+            service,
+            format!("`{method}`: `host_local = true` requires remote registration with `scope = \"host\"`"),
+        ));
     }
     let params = match table.get::<Value>("params")? {
         Value::Nil => json!({"type":"object","additionalProperties":false}),
@@ -488,7 +516,11 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         _ => BTreeSet::new(),
     };
     let properties = validate_order_schema(service, &what, &params, &order, rest, &lua_names, true)?;
-    if scope == Scope::Session && properties.contains("session_id") {
+    let scoped_reg = remote && registration && scope == Scope::Host && !host_local;
+    if scoped_reg && properties.contains("scope") {
+        return Err(error(service, format!("`{method}`: scope is added by the RPC adapter")));
+    }
+    if (scope == Scope::Session || scoped_reg) && properties.contains("session_id") {
         return Err(error(service, format!("`{method}`: session_id is added by the RPC adapter")));
     }
     if scope == Scope::Workspace && properties.contains("cwd") {
@@ -542,16 +574,16 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     match table.get::<Value>("lua")? {
         Value::Nil => {}
         Value::Table(map) => {
-            if remote {
-                return Err(error(
-                    service,
-                    format!("`{method}` is exported to JSON callers; Lua-only parameters have no wire form"),
-                ));
-            }
             for pair in map.pairs::<String, String>() {
                 let (name, kind) = pair.map_err(|_| {
                     error(service, format!("`{method}` lua maps each Lua-only parameter to its LuaLS type"))
                 })?;
+                if remote && (!rest || order.contains(&name)) {
+                    return Err(error(
+                        service,
+                        format!("`{method}` is exported to JSON callers; Lua-only parameters have no wire form"),
+                    ));
+                }
                 if !rest && !order.contains(&name) {
                     return Err(error(
                         service,
@@ -603,6 +635,8 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         poisoned,
         confined,
         baseline,
+        host_local,
+        lua_unchecked,
     })
 }
 
@@ -1063,7 +1097,38 @@ fn mark_arguments_with(
 }
 
 pub fn positional_object(lua: &Lua, spec: &MethodSpec, args: mlua::MultiValue) -> mlua::Result<Json> {
-    positional_fields(lua, &spec.order, spec.rest, &spec.callbacks, args)
+    let props = spec.params.get("properties").and_then(Json::as_object);
+    let prop_names: BTreeSet<&str> = props.map(|map| map.keys().map(String::as_str).collect()).unwrap_or_default();
+    let mut obj = positional_fields(lua, &spec.order, spec.rest, &spec.callbacks, &prop_names, args.clone())?;
+    // If a hybrid `table|fun(...)` parameter in `params.required` (like `tools.register`'s
+    // `parameters`) was passed as a Lua function in trailing opts, satisfy required-object presence
+    // for contract parameter validation while keeping the original Lua function intact.
+    if spec.rest
+        && let Some(props) = props
+        && let Some(required) = spec.params.get("required").and_then(Json::as_array)
+        && let Some(Value::Table(options)) = args.get(spec.order.len())
+        && let Some(map) = obj.as_object_mut()
+    {
+        for (name, kind) in &spec.callbacks {
+            if required.iter().any(|v| v.as_str() == Some(name.as_str()))
+                && kind.contains("fun(")
+                && props.contains_key(name)
+                && !map.contains_key(name)
+                && matches!(options.get::<Value>(name.as_str())?, Value::Function(_))
+            {
+                let placeholder = match props.get(name).and_then(|s| s.get("type")).and_then(Json::as_str) {
+                    Some("string") => json!("_"),
+                    Some("array") => json!([]),
+                    Some("boolean") => json!(false),
+                    Some("integer") => json!(1),
+                    Some("number") => json!(0),
+                    _ => json!({}),
+                };
+                map.insert(name.clone(), placeholder);
+            }
+        }
+    }
+    Ok(obj)
 }
 
 pub(crate) fn positional_fields(
@@ -1071,6 +1136,7 @@ pub(crate) fn positional_fields(
     order: &[String],
     rest: bool,
     callbacks: &BTreeMap<String, String>,
+    wire_props: &BTreeSet<&str>,
     args: mlua::MultiValue,
 ) -> mlua::Result<Json> {
     let limit = order.len() + usize::from(rest);
@@ -1086,15 +1152,19 @@ pub(crate) fn positional_fields(
         if order.get(index).is_some_and(|key| callbacks.contains_key(key)) {
             continue;
         }
-        // Lua-only callback fields of the opts table stay out of the encoded arguments
+        // Lua-only callback fields of the opts table stay out of the encoded arguments; hybrid
+        // fields declared in `params.properties` keep their non-function wire value.
         let value = match (&value, order.get(index)) {
             (Value::Table(options), None) if !callbacks.is_empty() => {
                 let copy = lua.create_table()?;
                 for pair in options.pairs::<Value, Value>() {
                     let (key, field) = pair?;
-                    // a callback field when it is a function; a Lua-only field (non-`fun` type) always
-                    let callback = matches!(&key, Value::String(k) if callbacks.iter().any(|(c, kind)| k.as_bytes().as_ref() == c.as_bytes()
-                        && (!kind.starts_with("fun(") || matches!(field, Value::Function(_)))));
+                    let callback = matches!(&key, Value::String(k) if callbacks.iter().any(|(c, kind)| {
+                        k.as_bytes().as_ref() == c.as_bytes()
+                            && (!wire_props.contains(c.as_str())
+                                || !kind.contains("fun(")
+                                || matches!(field, Value::Function(_)))
+                    }));
                     if !callback {
                         copy.raw_set(key, field)?;
                     }

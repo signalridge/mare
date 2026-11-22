@@ -137,7 +137,7 @@ async fn llm_stream_keeps_a_providers_native_error_code_and_kind() {
             &host,
             r#"
             local llm = C.cordis:get('llm')
-            llm:register_provider({ name = 'native-code', models = { { id = 'm', name = 'M' } },
+            llm:register_provider({ provider = 'native-code', models = { { model_id = 'm', name = 'M' } },
                 is_configured = function() return true end,
                 stream = function()
                     return require('mare_lib').with_response(llm, {}, function()

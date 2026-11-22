@@ -16,16 +16,16 @@ async fn fixture(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
     exec(&h, r#"
         MODE='normal'; PREPARES=0; MAIN_SENT=0; REVIEW_SENT=0; BUILDS=0; CLOSED=0
         ENTER_TX,ENTER_RX=mare.task.channel(); HOLD_TX,HOLD_RX=mare.task.channel()
-        L:register_provider({name='prepare-primary', login={}, is_configured=function() return true end,
-            models={{id='main',context_window=100000,max_output=1024}},
+        L:register_provider({provider='prepare-primary', login={}, is_configured=function() return true end,
+            models={{model_id='main',context_window=100000,max_output=1024}},
             prepare=function() PRIMARY_PREPARED=true end,
             stream=function()
                 assert(PRIMARY_PREPARED and PREPARES > 0)
                 MAIN_SENT=MAIN_SENT+1
                 return {role='assistant',stop_reason='stop',content={{type='text',text='primary response'}}}
             end})
-        L:register_provider({name='prepare-review', login={}, is_configured=function() return true end,
-            models={{id='review',context_window=100000,max_output=1024}},
+        L:register_provider({provider='prepare-review', login={}, is_configured=function() return true end,
+            models={{model_id='review',context_window=100000,max_output=1024}},
             prepare=function(model)
                 assert(model.ref == 'prepare-review/review')
                 PREPARES=PREPARES+1
@@ -158,16 +158,16 @@ async fn builtin_reviewer_fixture(env: &TestEnv, timeout_ms: u64) -> std::sync::
         r#"
         MODE='normal'; PREPARES=0; MAIN_SENT=0; REVIEW_SENT=0; BUILDS=0; CLOSED=0
         ENTER_TX,ENTER_RX=mare.task.channel(); HOLD_TX,HOLD_RX=mare.task.channel()
-        L:register_provider({name='prepare-primary', login={}, is_configured=function() return true end,
-            models={{id='main',context_window=100000,max_output=1024}},
+        L:register_provider({provider='prepare-primary', login={}, is_configured=function() return true end,
+            models={{model_id='main',context_window=100000,max_output=1024}},
             prepare=function() PRIMARY_PREPARED=true end,
             stream=function()
                 assert(PRIMARY_PREPARED and PREPARES > 0)
                 MAIN_SENT=MAIN_SENT+1
                 return {role='assistant',stop_reason='stop',content={{type='text',text='primary response'}}}
             end})
-        L:register_provider({name='prepare-review', login={}, is_configured=function() return true end,
-            models={{id='review',context_window=100000,max_output=1024}},
+        L:register_provider({provider='prepare-review', login={}, is_configured=function() return true end,
+            models={{model_id='review',context_window=100000,max_output=1024}},
             prepare=function(model)
                 assert(model.ref == 'prepare-review/review')
                 PREPARES=PREPARES+1
@@ -247,8 +247,8 @@ async fn side_model_prepare_success_does_not_clear_primary_model_prepare_failure
             &h,
             r#"
             PRIMARY_FAIL = true; SIDE_PREPARED = 0; MAIN_SENT = 0; BUILDS = 0
-            L:register_provider({name='primary-auth', login={}, is_configured=function() return true end,
-                models={{id='main',context_window=100000,max_output=1024}},
+            L:register_provider({provider='primary-auth', login={}, is_configured=function() return true end,
+                models={{model_id='main',context_window=100000,max_output=1024}},
                 prepare=function()
                     if PRIMARY_FAIL then error({kind='auth', message='primary credential revoked'}, 0) end
                 end,
@@ -256,8 +256,8 @@ async fn side_model_prepare_success_does_not_clear_primary_model_prepare_failure
                     MAIN_SENT = MAIN_SENT + 1
                     return {role='assistant',stop_reason='stop',content={{type='text',text='primary response'}}}
                 end})
-            L:register_provider({name='side-auth', login={}, is_configured=function() return true end,
-                models={{id='side',context_window=100000,max_output=1024}},
+            L:register_provider({provider='side-auth', login={}, is_configured=function() return true end,
+                models={{model_id='side',context_window=100000,max_output=1024}},
                 prepare=function() SIDE_PREPARED = SIDE_PREPARED + 1 end,
                 stream=function() error('side model must not stream') end})
             L:set_model('primary-auth/main', {save=false})

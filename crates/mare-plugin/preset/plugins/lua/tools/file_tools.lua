@@ -37,7 +37,6 @@ return function(D)
 		access = function(a)
 			return { { kind = "file", op = "read", path = a.path, recursive = false } }
 		end,
-		readonly = true,
 		side_effect = "read",
 		idempotent = true,
 		snippet = "Read file contents",
@@ -347,7 +346,7 @@ return function(D)
 			access = function(a)
 				return { { kind = "file", op = "read", path = a.path or ".", recursive = false } }
 			end,
-			readonly = true,
+			side_effect = "read",
 			snippet = "List directory contents",
 			description = "List a directory (dirs end with /). Includes dotfiles; up to "
 				.. cfg.ls_limit

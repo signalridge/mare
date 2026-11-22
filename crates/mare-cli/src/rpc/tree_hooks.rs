@@ -110,51 +110,6 @@ pub(super) fn connection_table_on(host: &Host, ctx_id: u64) -> mlua::Result<Tabl
         .ok_or_else(|| mlua::Error::runtime("the connection is closed"))
 }
 
-/// A registration's release as a plain function: the Lua release of a tree registration is the
-/// effect's disposer, a callable table (ck2-interface §14.x), which Rust keeps and calls later.
-pub(super) fn release_fn(lua: &mlua::Lua, release: mlua::Value) -> mlua::Result<Function> {
-    match release {
-        mlua::Value::Function(f) => Ok(f),
-        mlua::Value::Nil => Err(mlua::Error::runtime("the registration returned no release")),
-        other => lua.load("local r = ... return function() return r() end").set_name("=release").call(other),
-    }
-}
-
-/// `name:method(...)` as the connection on `host`: the service is read through the connection's fiber.
-pub(super) async fn connection_call_on<R: mlua::FromLuaMulti>(
-    host: &Host,
-    ctx_id: u64,
-    name: &str,
-    method: &str,
-    args: impl mlua::IntoLuaMulti,
-) -> mlua::Result<R> {
-    let unavailable = || mlua::Error::runtime(format!("service `{name}` is not available"));
-    let ctx = connection_ctx_on(host, ctx_id).ok_or_else(unavailable)?;
-    // compiled once per VM; a traced method is a callable table, so the call is made in Lua
-    const KEY: &str = "mare.rpc_connection_call";
-    let lua = host.lua();
-    let call: Function = match lua.named_registry_value::<Function>(KEY) {
-        Ok(f) => f,
-        Err(_) => {
-            let f = lua.load(CONNECTION_CALL).set_name("=rpc-connection-call").into_function()?;
-            lua.set_named_registry_value(KEY, f.clone())?;
-            f
-        }
-    };
-    let mut call_args = args.into_lua_multi(lua)?;
-    call_args.push_front(mlua::Value::String(lua.create_string(method)?));
-    call_args.push_front(mlua::Value::String(lua.create_string(name)?));
-    call_args.push_front(ctx);
-    call.call_async(call_args).await
-}
-
-const CONNECTION_CALL: &str = r#"
-local ctx, name, method = ...
-local service = ctx:get(name)
-if service == nil then error(("service `%s` is not available"):format(name), 0) end
-return service[method](service, select(4, ...))
-"#;
-
 /// `services.register` on the tree for `host`/`ctx_id`.
 pub(super) async fn provide_on(
     host: &Host,
@@ -194,7 +149,8 @@ mod tests {
             )
             .eval()
             .unwrap();
-        let release = release_fn(&lua, disposer).unwrap();
+        let release: Function =
+            lua.load("local r = ... return function() return r() end").set_name("=release").call(disposer).unwrap();
         mare_kernel::release_disposer(&lua, release).await.unwrap();
         assert!(lua.globals().get::<bool>("CLEANED").unwrap(), "the disposer future was not awaited");
     }

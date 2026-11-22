@@ -27,7 +27,6 @@ return function(D)
 		self.register(self, caller, def.name, {
 			snippet = def.snippet or def.description,
 			-- safe default: a command may have side effects unless it declares readonly = true
-			readonly = def.readonly == true,
 			side_effect = def.side_effect or (def.readonly == true and "read" or "external"),
 			idempotent = def.idempotent,
 			command_tool = true,

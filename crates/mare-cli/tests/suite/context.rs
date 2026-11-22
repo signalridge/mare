@@ -604,8 +604,8 @@ async fn llm_ready_prewarm_empty_override_uses_provider_and_closes_response() {
                end
                local llm = C.cordis:get('llm')
                local registered, why = llm:register_provider({
-                 name = 'warm-test', no_key = true, replace = true,
-                 models = { { id = 'only', name = 'Only' } },
+                 provider = 'warm-test', no_key = true, replace = true,
+                 models = { { model_id = 'only', name = 'Only' } },
                  warm_url = function() WARM_CHECKED = true; return 'http://example.test/private' end,
                })
                assert(registered, tostring(why))
@@ -724,8 +724,8 @@ async fn llm_ready_prewarm_honors_a_provider_that_declines_warming() {
             r#"WARM_CHECKED = false
                local llm = C.cordis:get('llm')
                local registered, why = llm:register_provider({
-                 name = 'cold-test', no_key = true, replace = true,
-                 models = { { id = 'only', name = 'Only' } },
+                 provider = 'cold-test', no_key = true, replace = true,
+                 models = { { model_id = 'only', name = 'Only' } },
                  warm_url = function() WARM_CHECKED = true; return nil end,
                })
                assert(registered, tostring(why))

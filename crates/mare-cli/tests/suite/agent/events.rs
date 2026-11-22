@@ -31,7 +31,7 @@ async fn refused_tool_still_reports_a_model_visible_terminal_result() {
         exec(
             &h,
             r#"RAN = false
-            T:register("probe_refusal", { parameters = { type = "object" },
+            T:register("probe_refusal", { description = "probe", parameters = { type = "object" },
               execute = function() RAN = true; return "ran" end })
             C.cordis:get("policy"):voter("tool/before", function(call)
               if call.name == "probe_refusal" then return {decision = "deny", reason = "test refusal"} end
@@ -67,7 +67,7 @@ async fn cancelled_tool_result_does_not_claim_execution_state() {
         exec(
             &h,
             r#"STARTED = false
-            T:register("slow_result_probe", { parameters = { type = "object" },
+            T:register("slow_result_probe", { description = "probe", parameters = { type = "object" },
               execute = function() STARTED = true; mare.task.sleep(60000); return "done" end })"#,
         )
         .await;
@@ -331,8 +331,8 @@ async fn model_changed_is_json_and_model_routes_stay_process_local() {
                 SAW_MAPPING = type(e.model.params.custom.wire.responses) == "function"
               end
             end)
-            L:register_provider({ name = "map-probe", is_configured = function() return true end,
-              models = { { id = "m", context_window = 100000, max_output = 4096,
+            L:register_provider({ provider = "map-probe", is_configured = function() return true end,
+              models = { { model_id = "m", context_window = 100000, max_output = 4096,
                 extra = "kept", params = { custom = { default = true,
                   wire = { responses = function() end, chat = { ["custom"] = "$value" } },
                   options = { { value = "one", wire = { responses = function() end, chat = { x = true } } } } } } } },

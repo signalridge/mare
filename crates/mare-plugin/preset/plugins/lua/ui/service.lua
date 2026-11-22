@@ -339,6 +339,29 @@ return function(D)
 		lib.fail("unavailable", "external editor control is only available on an RPC host")
 	end
 
+	--- get_select_preview(select_id, index, tab?) -> { preview? }
+	function service.get_select_preview(_, caller, select_id, index, tab)
+		local lib = require("mare_lib")
+		if type(select_id) ~= "string" or select_id == "" or math.type(index) ~= "integer" or index < 0 then
+			lib.fail("invalid_arguments", "select_id must be a non-empty string and index a non-negative integer")
+		end
+		if tab ~= nil and (math.type(tab) ~= "integer" or tab < 0) then
+			lib.fail("invalid_arguments", "tab must be a non-negative integer")
+		end
+		local caller_id = lib.rpc_caller_id(caller)
+		local res = caller_id
+			and U._rpc_shell
+			and U._rpc_shell.get_select_preview
+			and U._rpc_shell.get_select_preview(caller_id, select_id, index, tab or 0)
+		if type(res) ~= "table" or not res.found then
+			lib.fail("ui.unknown_select", "unknown or inactive select: " .. tostring(select_id))
+		end
+		if res.preview ~= nil then
+			return { preview = res.preview }
+		end
+		return {}
+	end
+
 	--- action(name, fn, opts) — a plugin-scoped named action (mare.keymap.action), gone when
 	--- the plugin is disposed; any default `opts.keys` bound by the plugin are removed with it.
 	function service.action(_, caller, name, fn, opts)

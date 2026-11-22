@@ -44,7 +44,7 @@ return {
         return "effect ok"
       end })
     ctx.tools:register("peek", { description = "read", parameters = obj(), side_effect = "read",
-      readonly = true, execute = function() return "peeked" end })
+      execute = function() return "peeked" end })
     ctx.policy:voter("tool/before", function(call) if call.name == "effect" then park("prepared") end end)
     ctx:on("item/started", function(ev)
       local it = ev.item

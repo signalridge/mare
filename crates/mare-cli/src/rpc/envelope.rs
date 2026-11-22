@@ -50,7 +50,7 @@ impl Members {
 /// ("configuration reload is in progress": the request gate, SPEC §3.6). Replies to the server's
 /// own callbacks are not requests at all.
 pub(super) const RELOAD_EXEMPT: &[&str] =
-    &[methods::INITIALIZE, methods::SHUTDOWN, "agent.prompt", "agent.cancel", methods::STATE_GET, "status.get"];
+    &[methods::INITIALIZE, methods::SHUTDOWN, "agent.prompt", "agent.cancel", "agent.get", "status.get"];
 
 /// Wait until no reload is in progress before `method` runs (not for [`RELOAD_EXEMPT`]); a
 /// cancelled request stops waiting with a cancelled error.

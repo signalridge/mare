@@ -256,10 +256,10 @@ async fn cli_print_cd_spaced_file_ref_and_policy_matrix() {
                     end
                 end)
                 ctx.llm:register_provider({
-                    name = "inspect",
+                    provider = "inspect",
                     default_model = "echo",
                     is_configured = function() return true end,
-                    models = { { id = "echo", name = "Inspect", context_window = 128000, max_output = 4096 } },
+                    models = { { model_id = "echo", name = "Inspect", context_window = 128000, max_output = 4096 } },
                     stream = function(req, sink)
                         local parts = {}
                         for i = #req.messages, 1, -1 do

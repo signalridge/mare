@@ -1190,15 +1190,10 @@ fn cli_continue_and_resume_with_fork_session_succeed_without_resume_error() {
         .unwrap();
     let mut s_out = BufReader::new(seed.stdout.take().unwrap());
     let mut s_in = seed.stdin.take().unwrap();
-    assert!(
-        rpc_call(&mut s_out, &mut s_in, 1, "initialize", json!({ "protocol_version": "3.0", "capabilities": {} }))
-            .get("error")
-            .is_none()
-    );
-    let orig_sid = rpc_call(&mut s_out, &mut s_in, 2, "state.get", json!({}))["result"]["session_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let s_init =
+        rpc_call(&mut s_out, &mut s_in, 1, "initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
+    assert!(s_init.get("error").is_none());
+    let orig_sid = s_init["result"]["session_id"].as_str().unwrap().to_string();
     let seed_start =
         rpc_call(&mut s_out, &mut s_in, 3, "agent.prompt", json!({ "session_id": orig_sid, "input": "hello seed" }));
     assert!(seed_start.get("error").is_none(), "{seed_start}");
@@ -1234,14 +1229,11 @@ fn cli_continue_and_resume_with_fork_session_succeed_without_resume_error() {
             .unwrap();
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let mut stdin = child.stdin.take().unwrap();
-        assert!(
-            rpc_call(&mut out, &mut stdin, 1, "initialize", json!({ "protocol_version": "3.0", "capabilities": {} }))
-                .get("error")
-                .is_none()
-        );
-        let st = rpc_call(&mut out, &mut stdin, 2, "state.get", json!({}))["result"].clone();
-        let forked_sid = st["session_id"].as_str().unwrap().to_string();
-        assert_ne!(forked_sid, orig_sid, "{label} --fork-session must create a new session: {st}");
+        let init_reply =
+            rpc_call(&mut out, &mut stdin, 1, "initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
+        assert!(init_reply.get("error").is_none());
+        let forked_sid = init_reply["result"]["session_id"].as_str().unwrap().to_string();
+        assert_ne!(forked_sid, orig_sid, "{label} --fork-session must create a new session: {init_reply}");
         let snap =
             rpc_call(&mut out, &mut stdin, 3, "session.get", json!({ "session_id": forked_sid }))["result"].clone();
         assert_eq!(snap["parent_session_id"], orig_sid, "{label} --fork-session parent_session_id: {snap}");

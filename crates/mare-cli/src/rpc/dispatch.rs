@@ -2,7 +2,6 @@
 //! prompt admission, and stream subscriptions to dedicated submodules.
 
 use super::access::{has_method, protocol_methods};
-use super::host_tools::register_tools_batch;
 use super::inbound::inbound_message;
 use super::options::{config_describe, options_get, options_set};
 use super::stream_pump::{handle_events_subscribe, maybe_finish_session_switch};
@@ -315,9 +314,6 @@ async fn handle(
         methods::SERVICES_LIST | methods::SERVICES_REGISTER | methods::REGISTRATIONS_RELEASE => {
             super::services::handle(conn, method, p).await
         }
-        methods::PROVIDERS_REGISTER => super::providers::handle(conn, method, p)
-            .await
-            .map_err(|(code, message)| proto::RpcError::coded(code, message)),
         methods::INITIALIZE => {
             if conn.handshake.get() != HandshakeState::Uninitialized {
                 return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection already initialized"));
@@ -470,11 +466,6 @@ async fn handle(
             let dp: proto::ConfigDescribeParams = params(p).map_err(invalid)?;
             config_describe(&anchor, dp.keys).await.map_err(internal)
         }
-        methods::STATE_GET => {
-            let st: proto::SessionTargetParams = params(p).map_err(invalid)?;
-            let (rt, _) = resolve_session_target(conn, st.session_id.as_deref(), None).await?;
-            Ok(rt.host.state().await)
-        }
         methods::STATE_SNAPSHOT => serde_json::to_value(
             mare_binding::state_namespace::snapshot(anchor.lua(), p.clone().unwrap_or(J::Null)).await,
         )
@@ -483,16 +474,6 @@ async fn handle(
             mare_binding::state_namespace::compare_exchange(anchor.lua(), p.clone().unwrap_or(J::Null), None).await,
         )
         .map_err(|e| internal(e.into())),
-        methods::MODELS_LIST => {
-            let m = call_service(&anchor, "llm", "models", vec![]).await.map_err(internal)?;
-            let cur = call_service(&anchor, "llm", "current", vec![]).await.unwrap_or(J::Null);
-            let models = match m {
-                J::Array(a) => a,
-                _ => vec![],
-            };
-            let current = cur.get("ref").and_then(|v| v.as_str()).map(str::to_string);
-            Ok(serde_json::to_value(proto::ModelsListResult { models, current }).unwrap_or(J::Null))
-        }
         methods::SHUTDOWN => {
             conn.cancel_pending(None, "shutdown");
             conn.shutdown_requested.set(true);
@@ -511,19 +492,6 @@ async fn handle(
             }
             let res = handle_events_subscribe(conn, ep, activations).await?;
             Ok(serde_json::to_value(res).unwrap_or_else(|_| ok()))
-        }
-        methods::TOOLS_REGISTER => {
-            let tp: proto::ToolsRegisterParams = params_req(p).map_err(invalid)?;
-            let scope = validate_registration_scope(conn, tp.scope, tp.session_id.as_deref()).await?;
-            if matches!(scope, ResolvedRegistrationScope::All) {
-                for rt in resolve_registration_targets(conn, &scope)? {
-                    if !conn.allowed_on(&rt.host, methods::TOOLS_REGISTER) {
-                        return Err(proto::RpcError::coded("denied", "`tools.register` requires remote_admin"));
-                    }
-                }
-            }
-            let ids = register_tools_batch(conn, &scope, tp.tools).await?;
-            Ok(serde_json::to_value(proto::ToolsRegisterResult { ids }).unwrap_or_else(|_| ok()))
         }
         methods::PEER_INFO => {
             let me = mare_binding::peers::self_entry().unwrap_or(J::Null);
@@ -549,18 +517,6 @@ async fn handle(
         }
         methods::FLAGS_LIST => Ok(super::packages::flags_list(&anchor)),
         methods::FLAGS_GET => super::packages::flags_get(&anchor, p),
-        methods::UI_SELECT_HIGHLIGHT => {
-            let hp: proto::UiSelectHighlightParams = params_req(p).map_err(invalid)?;
-            let (rt, _) = resolve_session_target(conn, hp.session_id.as_deref(), None).await?;
-            let cb = rt.host.answerer.get_active_select(conn.id, &hp.select_id);
-            let Some(cb) = cb else {
-                return Ok(serde_json::to_value(proto::UiSelectHighlightResult { preview: None }).unwrap_or(J::Null));
-            };
-            let v: Value = cb.call_async((hp.index + 1, hp.tab + 1)).await.map_err(|e| internal(e.into()))?;
-            let preview =
-                mare_binding::ui_wire::encode_node_or_string_json(rt.host.lua(), v).map_err(|e| internal(e.into()))?;
-            Ok(serde_json::to_value(proto::UiSelectHighlightResult { preview }).unwrap_or(J::Null))
-        }
         methods::UI_ATTACH => ui_bridge::handle_ui_attach(conn, p).await,
         methods::UI_DETACH => ui_bridge::handle_ui_detach(conn, p).await,
         other => Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{other}`"))),

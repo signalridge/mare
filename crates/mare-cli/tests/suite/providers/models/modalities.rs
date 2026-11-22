@@ -175,7 +175,7 @@ async fn catalog_listed_images_false_is_preserved_over_input_modalities() {
             &h,
             r#"
 LLM:register_provider({
-  name = "listed-images-test",
+  provider = "listed-images-test",
   is_configured = function() return true end,
   list_models = function()
     return {

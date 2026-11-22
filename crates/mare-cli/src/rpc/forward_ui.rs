@@ -77,12 +77,6 @@ fn dismiss_reason(reason: Option<&str>) -> &'static str {
     }
 }
 
-#[derive(Default, serde::Deserialize)]
-struct TextPromptResult {
-    text: Option<String>,
-    reason: Option<String>,
-}
-
 async fn rpc_text_prompt(
     conn: Option<Rc<Conn>>,
     host: Option<Arc<Host>>,
@@ -94,7 +88,7 @@ async fn rpc_text_prompt(
     match call_ui(conn.as_ref(), host.as_ref(), session_id, method, params, cancel.as_ref()).await {
         Err(reason) => (None, Some(reason.to_string())),
         Ok(v) => {
-            let TextPromptResult { text, reason } = serde_json::from_value(v).unwrap_or_default();
+            let proto::UiTextPromptResult { text, reason } = serde_json::from_value(v).unwrap_or_default();
             match text {
                 Some(text) => (Some(text), None),
                 None => (None, Some(dismiss_reason(reason.as_deref()).to_string())),
@@ -550,6 +544,36 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
             json_to_lua(lua, &res)
         })?,
     )?;
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    rpc_shell.set(
+        "get_select_preview",
+        lua.create_async_function(
+            move |lua, (caller_id, select_id, index, tab): (Option<u64>, String, usize, usize)| {
+                let wr = wr.clone();
+                let wh = wh.clone();
+                async move {
+                    let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) else {
+                        return Ok(Value::Nil);
+                    };
+                    let Some(cb) = caller_id
+                        .and_then(|cid| rpc.conn_id_for_ctx(&host, cid))
+                        .and_then(|conn_id| host.answerer.get_active_select(conn_id, &select_id))
+                    else {
+                        return Ok(Value::Nil);
+                    };
+                    let v: Value = cb.call_async((index + 1, tab + 1)).await?;
+                    let preview = mare_binding::ui_wire::encode_node_or_string_json(&lua, v)?;
+                    let out = lua.create_table()?;
+                    out.set("found", true)?;
+                    if let Some(p) = preview {
+                        out.set("preview", json_to_lua(&lua, &p)?)?;
+                    }
+                    Ok(Value::Table(out))
+                }
+            },
+        )?,
+    )?;
     ui.set("_rpc_shell", rpc_shell)?;
 
     Ok(())
@@ -940,7 +964,7 @@ mod tests {
             UiCmd::Notify { .. } => RpcUiBoundary::RpcNotification(methods::UI_NOTIFY),
             UiCmd::Select { .. } => RpcUiBoundary::RpcRequest(methods::UI_SELECT),
             UiCmd::SelectUpdate { .. } => RpcUiBoundary::RpcNotification(methods::UI_SELECT_UPDATE),
-            UiCmd::SelectPreview { .. } => RpcUiBoundary::RpcRequest(methods::UI_SELECT_HIGHLIGHT),
+            UiCmd::SelectPreview { .. } => RpcUiBoundary::RpcRequest("ui.get_select_preview"),
             UiCmd::Input { .. } => RpcUiBoundary::RpcRequest(methods::UI_INPUT),
             UiCmd::CancelModal { .. } => RpcUiBoundary::RpcNotification(methods::UI_SELECT_CLOSE),
             UiCmd::SetEditor { .. } => RpcUiBoundary::RpcNotification(methods::UI_SET_EDITOR),

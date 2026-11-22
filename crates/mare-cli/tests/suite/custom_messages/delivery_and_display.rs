@@ -237,7 +237,7 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
             T:register("slow_gate", {
                 description = "blocks until released",
                 parameters = { type = "object", properties = {} },
-                readonly = true,
+                side_effect = "read",
                 execute = function()
                     TOOL_STARTED = true
                     tx:send(true)
@@ -324,7 +324,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
             T:register("slow_gate", {
                 description = "blocks until released",
                 parameters = { type = "object", properties = {} },
-                readonly = true,
+                side_effect = "read",
                 execute = function()
                     tx:send(true)
                     rrx:recv()
@@ -403,7 +403,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
         let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
         let reg = rpc.call_raw(
             "tools.register",
-            json!({ "tools": [{ "name": "host_gate", "description": "gate", "parameters": { "type": "object", "properties": {} }, "readonly": true }] }),
+            json!({ "name": "host_gate", "description": "gate", "parameters": { "type": "object", "properties": {} }, "side_effect": "read", "callbacks": ["execute"] }),
             |_| json!(null),
         );
         assert!(reg["error"].is_null(), "{reg}");

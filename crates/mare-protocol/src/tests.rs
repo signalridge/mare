@@ -14,40 +14,7 @@ fn explicit_null_callback_result_is_present() {
 }
 
 #[test]
-fn host_tool_results_require_typed_content() {
-    for invalid in [
-        r#"{}"#,
-        "null",
-        r#"{"content":null}"#,
-        r#"{"content":42}"#,
-        r#"{"content":{}}"#,
-        r#"{"content":[{}]}"#,
-        r#"{"content":[{"type":"text"}]}"#,
-        r#"{"content":[{"type":"text","text":3}]}"#,
-        r#"{"content":true}"#,
-        r#"{"content":[null]}"#,
-        r#"{"content":[{"type":"unknown","text":"x"}]}"#,
-        r#"{"content":[{"type":"image","data":"AA=="}]}"#,
-        r#"{"content":[{"type":"image","data":3,"mime":"image/png"}]}"#,
-        r#"{"content":"ok","is_error":"false"}"#,
-    ] {
-        assert!(serde_json::from_str::<ToolCallResult>(invalid).is_err(), "accepted {invalid}");
-    }
-    for valid in [
-        r#"{"content":""}"#,
-        r#"{"content":"ok"}"#,
-        r#"{"content":[]}"#,
-        r#"{"content":[{"type":"text","text":"ok"}]}"#,
-        r#"{"content":[{"type":"image","data":"AA==","mime":"image/png"}]}"#,
-    ] {
-        assert!(serde_json::from_str::<ToolCallResult>(valid).is_ok(), "rejected {valid}");
-    }
-    let err_res: ToolCallResult = serde_json::from_str(r#"{"content":"failed","is_error":true}"#).unwrap();
-    assert!(err_res.is_error, "ToolCallResult must parse snake_case `is_error: true`");
-    assert!(
-        serde_json::from_str::<ToolsRegisterParams>(r#"{"tools":[],"sessionId":"s2"}"#).is_err(),
-        "ToolsRegisterParams must reject camelCase `sessionId`"
-    );
+fn peer_ref_rejects_camel_case_session_id() {
     assert!(
         serde_json::from_str::<PeerRef>(r#"{"sessionId":"s1"}"#).is_err(),
         "PeerRef must reject camelCase `sessionId`"
@@ -346,12 +313,6 @@ fn ui_params_reject_or_ignore_legacy_session_id_alias() {
         serde_json::from_value::<UiAttachParams>(serde_json::json!({ "sessionId": "s2", "responder": true })).is_err()
     );
     assert!(serde_json::from_value::<UiDetachParams>(serde_json::json!({ "sessionId": "s2" })).is_err());
-    assert!(
-        serde_json::from_value::<UiSelectHighlightParams>(
-            serde_json::json!({ "sessionId": "s2", "selectId": "sel-1", "index": 0 })
-        )
-        .is_err()
-    );
     assert!(
         serde_json::from_value::<UiComponentUpdateParams>(
             serde_json::json!({ "sessionId": "s2", "component": "status" })

@@ -1521,6 +1521,16 @@
             ]
           },
           "uniqueItems": true
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "session"
+          ]
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
@@ -1865,16 +1875,6 @@
         "prepend": {
           "type": "boolean"
         },
-        "scope": {
-          "enum": [
-            "all",
-            "session"
-          ],
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        },
         "timeout_ms": {
           "minimum": 1,
           "type": "integer"
@@ -1887,6 +1887,16 @@
             ]
           },
           "uniqueItems": true
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "session"
+          ]
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
@@ -2625,6 +2635,184 @@
         "kept"
       ],
       "type": "object"
+    }
+  },
+  "llm.register_provider": {
+    "description": "Register an LLM provider (`provider`, `default_model?`, `models?`, `replace?`) and optional remote `stream` callback; released on disposer/release or disconnect.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "default_model": {
+          "type": "string"
+        },
+        "models": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "adaptive": {
+                "type": "boolean"
+              },
+              "context_window": {
+                "minimum": 1,
+                "type": "number"
+              },
+              "context_window_measured": {
+                "type": "boolean"
+              },
+              "cost": {
+                "additionalProperties": false,
+                "properties": {
+                  "cache_read": {
+                    "type": "number"
+                  },
+                  "cache_write": {
+                    "type": "number"
+                  },
+                  "input": {
+                    "type": "number"
+                  },
+                  "output": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "defer_loading": {
+                "type": "boolean"
+              },
+              "edit_tool": {
+                "type": "string"
+              },
+              "effort_map": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "efforts": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "hidden": {
+                "type": "boolean"
+              },
+              "images": {
+                "type": "boolean"
+              },
+              "input": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "max_output": {
+                "minimum": 1,
+                "type": "number"
+              },
+              "max_output_default": {
+                "type": "boolean"
+              },
+              "model_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "protocol": {
+                "type": "string"
+              },
+              "reasoning": {
+                "type": "boolean"
+              },
+              "reasoning_default": {
+                "type": "boolean"
+              },
+              "reasoning_summary": {
+                "type": "boolean"
+              },
+              "replay_unsigned_thinking": {
+                "type": "boolean"
+              },
+              "route": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "thinking_level": {
+                "type": "boolean"
+              },
+              "truncation": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "unavailable": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "verbosity": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "model_id"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "provider": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "replace": {
+          "type": "boolean"
+        },
+        "callbacks": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "stream"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "session"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
     }
   },
   "llm.set_effort": {
@@ -3385,6 +3573,16 @@
             ]
           },
           "uniqueItems": true
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "session"
+          ]
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
@@ -7731,6 +7929,16 @@
             "name"
           ],
           "type": "object"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "session"
+          ]
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
@@ -7791,6 +7999,16 @@
             "type": "object"
           },
           "type": "object"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "session"
+          ]
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
@@ -7887,6 +8105,100 @@
       ],
       "title": "mare.ThemeSnapshot",
       "type": "object"
+    }
+  },
+  "tools.register": {
+    "description": "Register a tool owned by the caller; released on disposer/release or disconnect. Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "concurrency_safe": {
+          "type": "boolean"
+        },
+        "description": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "exposure": {
+          "enum": [
+            "direct",
+            "deferred",
+            "nested"
+          ],
+          "type": "string"
+        },
+        "guidelines": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "idempotent": {
+          "type": "boolean"
+        },
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "side_effect": {
+          "enum": [
+            "read",
+            "write",
+            "external"
+          ],
+          "type": "string"
+        },
+        "snippet": {
+          "type": "string"
+        },
+        "timeout_ms": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "callbacks": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "execute"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "session"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "parameters",
+        "callbacks"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
     }
   },
   "ui.call_keymap": {
@@ -8334,6 +8646,56 @@
       "type": "object"
     }
   },
+  "ui.get_select_preview": {
+    "description": "Evaluate the active `ui.select` preview callback for the highlighted item and tab.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "select_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "tab": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "select_id",
+        "index",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "preview": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "additionalProperties": true,
+              "title": "mare.Node",
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
   "ui.invalidate": {
     "description": "Invalidate a rendered widget or status segment, or update viewport dimensions and trigger resize.",
     "params": {
@@ -8443,6 +8805,16 @@
             ]
           },
           "uniqueItems": true
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "session"
+          ]
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
@@ -8491,6 +8863,16 @@
             ]
           },
           "uniqueItems": true
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "session"
+          ]
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "type": "object",
@@ -9234,6 +9616,16 @@
             ]
           },
           "uniqueItems": true
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "session"
+          ]
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
@@ -9276,6 +9668,16 @@
             ]
           },
           "uniqueItems": true
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "session"
+          ]
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [

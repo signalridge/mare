@@ -431,7 +431,7 @@ function M.new_parser(sink, on_error, opts)
 				-- https://github.com/anthropics/anthropic-sdk-python/blob/5139cf2e7d07aa618a6c30b7e0c712f10ccb5ad9/src/anthropic/lib/streaming/_messages.py#L451-L475
 				local original = mare.json.decode_lossless(ev.data).content_block.input
 				b = { type = "tool_call", id = cb.id, name = cb.name, json = "", initial_input = original }
-				sink({ type = "tool_call_start", id = cb.id, name = cb.name })
+				sink({ type = "tool_call_start", tool_call_id = cb.id, name = cb.name })
 			elseif cb.type then
 				-- server-side tool blocks: kept raw for replay
 				b = { type = "provider_raw", provider = "anthropic", raw = cb, json = "" }
@@ -455,7 +455,7 @@ function M.new_parser(sink, on_error, opts)
 				b.input_delta = true
 				stream.stream_append(b, "json", delta.partial_json, true)
 				if b.type == "tool_call" then
-					sink({ type = "tool_call_delta", id = b.id, delta = delta.partial_json })
+					sink({ type = "tool_call_delta", tool_call_id = b.id, delta = delta.partial_json })
 				end
 			end
 		elseif t == "content_block_stop" then

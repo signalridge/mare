@@ -87,10 +87,10 @@ return function(D)
 			end
 			last.text = last.text .. (ev.delta or "")
 		elseif ev.type == "tool_call_start" then
-			streaming[#streaming + 1] = { type = "tool_call", id = ev.id, name = ev.name, raw_arguments = "" }
+			streaming[#streaming + 1] = { type = "tool_call", id = ev.tool_call_id, name = ev.name, raw_arguments = "" }
 		elseif ev.type == "tool_call_delta" then
 			for _, b in ipairs(streaming) do
-				if b.type == "tool_call" and b.id == ev.id then
+				if b.type == "tool_call" and b.id == ev.tool_call_id then
 					b.raw_arguments = b.raw_arguments .. (ev.delta or "")
 					break
 				end

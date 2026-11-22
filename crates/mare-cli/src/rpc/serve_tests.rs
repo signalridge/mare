@@ -339,11 +339,14 @@ async fn uninitialized_requests_and_failed_initialize_are_rejected_until_valid_h
                 ("agent.prompt", json!({"session_id":"x","input":"hi"})),
                 ("options.get", json!({})),
                 ("options.set", json!({"values":{"effort":"low"}})),
-                ("tools.register", json!({"tools":[]})),
+                (
+                    "tools.register",
+                    json!({"name":"t","description":"d","parameters":{"type":"object"},"callbacks":["execute"]}),
+                ),
                 ("hooks.subscribe", json!({"event":"status/changed","callbacks":["handle"]})),
-                ("models.list", json!({})),
+                ("llm.list_models", json!({})),
                 ("commands.run", json!({"line":"/help"})),
-                ("state.get", json!({})),
+                ("agent.get", json!({"session_id":"x"})),
                 ("status.get", json!({})),
             ] {
                 let (id, req) = call(method, params);
@@ -376,16 +379,29 @@ async fn uninitialized_requests_and_failed_initialize_are_rejected_until_valid_h
             rpc_send(&mut cw, req).await;
             let msg = read_reply(&mut cr, id).await;
             assert!(msg.get("result").is_some(), "{msg}");
+            let sid = msg["result"]["session_id"].clone();
 
             let (id, req) = call("options.get", json!({}));
             rpc_send(&mut cw, req).await;
             let msg = read_reply(&mut cr, id).await;
             assert!(msg.get("result").is_some(), "{msg}");
 
-            let (id, req) = call("models.list", json!({}));
+            let (id, req) = call("llm.list_models", json!({}));
+            rpc_send(&mut cw, req).await;
+            let msg = read_reply(&mut cr, id).await;
+            assert!(msg["result"]["data"].is_array(), "{msg}");
+
+            let (id, req) = call("agent.get", json!({ "session_id": sid }));
             rpc_send(&mut cw, req).await;
             let msg = read_reply(&mut cr, id).await;
             assert!(msg.get("result").is_some(), "{msg}");
+
+            for removed in ["models.list", "state.get", "ui.select.highlight"] {
+                let (id, req) = call(removed, json!({}));
+                rpc_send(&mut cw, req).await;
+                let msg = read_reply(&mut cr, id).await;
+                assert_eq!(msg["error"]["code"], codes::METHOD_NOT_FOUND, "{removed}: {msg}");
+            }
 
             // Clean shutdown works and terminates the connection loop.
             let (id, req) = call("shutdown", json!({}));
@@ -2234,7 +2250,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 ),
                 (
                     "tools.register",
-                    json!({ "tools": [{ "name": "p4t", "description": "d", "parameters": { "type": "object", "properties": {} } }], "scope": "session", "session_id": "missing-session" }),
+                    json!({ "name": "p4t", "description": "d", "parameters": { "type": "object", "properties": {} }, "callbacks": ["execute"], "scope": "session", "session_id": "missing-session" }),
                 ),
             ]
             .into_iter()
@@ -2270,7 +2286,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut p_cw,
                 22,
                 "tools.register",
-                json!({ "tools": [{ "name": "p4_t", "description": "d", "parameters": { "type": "object", "properties": {} } }], "scope": "session" }),
+                json!({ "name": "p4_t", "description": "d", "parameters": { "type": "object", "properties": {} }, "callbacks": ["execute"], "scope": "session" }),
             )
             .await;
             assert!(p_sess_missing_sid.get("error").is_some(), "scope=session without session_id must fail: {p_sess_missing_sid}");

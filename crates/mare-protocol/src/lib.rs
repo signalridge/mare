@@ -57,10 +57,7 @@ mod registrations;
 pub mod tools;
 pub use registrations::*;
 
-pub use tools::{
-    ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdatePartial, ToolsRegisterParams,
-    ToolsRegisterResult,
-};
+pub use tools::{ToolResultBlock, ToolResultContent};
 /// Typed option and config introspection payloads (`options.get`, `options.set`, `config.describe`).
 pub mod options;
 
@@ -344,21 +341,16 @@ pub mod methods {
     pub const CALLBACK_CALL: &str = "callback.call";
     /// client → server notification: partial update for an in-flight `callback.call` (A7-1a, SPEC 5.8.1)
     pub const CALLBACK_UPDATE: &str = "callback.update";
-    pub const PROVIDERS_REGISTER: &str = "providers.register";
     pub const WORKSPACE_GET: &str = "workspace.get";
     pub const WORKSPACE_SET_TRUST: &str = "workspace.set_trust";
     pub const OPTIONS_GET: &str = "options.get";
     pub const OPTIONS_SET: &str = "options.set";
     pub const CONFIG_DESCRIBE: &str = "config.describe";
-    pub const STATE_GET: &str = "state.get";
     pub const STATE_SNAPSHOT: &str = "state.snapshot";
     pub const STATE_COMPARE_EXCHANGE: &str = "state.compare_exchange";
     pub const SHUTDOWN: &str = "shutdown";
     pub const EVENTS_LIST: &str = "events.list";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
-    pub const TOOLS_REGISTER: &str = "tools.register";
-    /// available models and the current one (pi `get_available_models`)
-    pub const MODELS_LIST: &str = "models.list";
     /// list registered extension CLI flags and their resolved values
     pub const FLAGS_LIST: &str = "flags.list";
     /// read a registered extension CLI flag value
@@ -367,7 +359,6 @@ pub mod methods {
     pub const PEER_INFO: &str = "peer.info";
     /// peer socket: the only entry point for messages from other sessions
     pub const PEER_MESSAGE: &str = "peer.message";
-    pub const UI_SELECT_HIGHLIGHT: &str = "ui.select.highlight";
 
     /// host → mare notifications
     pub const MARKDOWN_CHANGED: &str = "ui.markdown_changed";
@@ -522,14 +513,6 @@ pub enum RegistrationScopeKind {
     Session,
     /// Host-wide across sessions (primary connection only).
     All,
-}
-
-/// Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SessionTargetParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
 }
 
 /// `workspace.get` params (`SPEC §5.8.1`).
@@ -901,25 +884,6 @@ pub struct UiSelectCloseParams {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UiSelectHighlightParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    pub select_id: String,
-    /// 0-based item index
-    pub index: usize,
-    /// 0-based tab index
-    #[serde(default)]
-    pub tab: usize,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct UiSelectHighlightResult {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preview: Option<Value>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct UiInputParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -933,8 +897,9 @@ pub struct UiInputParams {
     pub secret: bool,
 }
 
+/// Result of a text prompt dialog (`ui.input` / `ui.editor`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct UiInputResult {
+pub struct UiTextPromptResult {
     /// null when cancelled
     #[serde(default)]
     pub text: Option<String>,
@@ -980,16 +945,6 @@ pub struct UiEditorParams {
     pub title: String,
     #[serde(default)]
     pub prefill: String,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct UiEditorResult {
-    /// null when cancelled
-    #[serde(default)]
-    pub text: Option<String>,
-    /// Dismissal reason when cancelled (`"cancelled"` | `"interrupted"`)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1420,12 +1375,4 @@ pub struct ApprovalRequestResult {
     /// shown to the model when denied
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct ModelsListResult {
-    /// `{ref, name?, provider, context_window?, ...}` per model
-    pub models: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current: Option<String>,
 }

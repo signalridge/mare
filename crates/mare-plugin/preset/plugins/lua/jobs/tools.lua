@@ -60,7 +60,7 @@ return function(D)
 			},
 			required = { "job_id" },
 		},
-		readonly = true,
+		side_effect = "read",
 		timeout_ms = cfg.max_wait_ms + 60000,
 		summary = function(a)
 			local extra = (a["until"] and (", until " .. a["until"])) or (a.tail and (", tail " .. a.tail))
@@ -149,7 +149,7 @@ return function(D)
 		snippet = "List background jobs",
 		description = "List your background jobs, one per line: <id> [<kind>] <status> — <description>.",
 		parameters = { type = "object", properties = {} },
-		readonly = true,
+		side_effect = "read",
 		summary = function()
 			return "JobList"
 		end,
