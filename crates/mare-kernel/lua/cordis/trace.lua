@@ -1,7 +1,7 @@
 -- Ported from cordis packages/core/src/utils.ts (`:86-298`) (MIT, (c) Shigma)
 --
 -- Traceable services: a service value carrying a tracker is wrapped in a proxy
--- that remembers the context it was reached from (deviation D3).
+-- that remembers the context it was reached from.
 local proto = require("cordis.proto")
 local class = require("cordis.class")
 local symbols = require("cordis.symbols")
@@ -20,7 +20,7 @@ local function isObject(value)
 end
 M.isObject = isObject
 
--- (deviation D4) a component is a constructor when it is a cordis.class
+-- a component is a constructor when it is a cordis.class
 function M.isConstructor(fn)
   return class.isClass(fn)
 end
@@ -33,7 +33,7 @@ function M.getTraceable(ctx, value)
   if type(value) ~= "table" then
     return value
   end
-  -- P7: a plain table or a class instance keeps its own fields in the table itself, where
+  -- a plain table or a class instance keeps its own fields in the table itself, where
   -- `proto.hasOwn` and `proto.get` read them (a class instance's inherited fields through its
   -- class chain), so they are read directly; proto objects, symbols and null take the general path
   local mt = getmetatable(value)
@@ -123,7 +123,7 @@ end
 
 -- own or inherited plain (non-getter) value of `prop` on `target`
 local function getDataValue(target, prop)
-  -- P7: a class instance (the receiver of a service method) is read in place: its own field, then
+  -- a class instance (the receiver of a service method) is read in place: its own field, then
   -- its class chain, as the loop below does for it
   local mt = type(target) == "table" and getmetatable(target)
   if type(mt) == "table" and mt ~= OBJ and rawget(mt, "__class") == true then
@@ -175,13 +175,13 @@ end
 
 -- the result of a traced call: upstream traces its single result; a Lua method
 -- may return several values, the first is traced and the rest pass through
--- (deviation D2)
+--
 local function traceResults(ctx, first, ...)
   return M.getTraceable(ctx, first), ...
 end
 
 -- a traced method: calling it with the outer proxy as receiver substitutes
--- the shadow (deviation D2: the receiver is the first argument). A plain Lua
+-- the shadow (the receiver is the first argument). A plain Lua
 -- function stays a function (upstream's Proxy of a function is still
 -- `typeof === "function"`; consumers check methods with `type(m) ==
 -- "function"`); a callable table keeps its other properties through a proxy
@@ -215,7 +215,7 @@ end
 -- `ctx` may be a shadow, i.e. a pair of:
 -- - def site: where the accessing code was defined, governs service resolution
 -- - use site: where the service is consumed, governs intercept, isolate and effects
--- P3: one traceable per (value, ctx, tracker). Upstream builds a new proxy on
+-- one traceable per (value, ctx, tracker). Upstream builds a new proxy on
 -- every read; the proxy holds no state of its own beyond these three, so a
 -- cached one behaves the same. Weak keys on both levels (ephemerons): the cache
 -- keeps neither the value nor the context alive.
@@ -241,14 +241,14 @@ end
 function buildTraceable(ctx, value, tracker)
   local defSite = get(ctx, S.shadow, ctx) or ctx
   local useSite = get(ctx, S.shadow, ctx) and proto.getPrototypeOf(ctx) or ctx
-  -- P4: the shadow method of a data property, per receiver and name; reused while
+  -- the shadow method of a data property, per receiver and name; reused while
   -- the method and the def site it shadows (the value of `tracker.property`) are
   -- unchanged. Upstream builds a shadow context and two proxies on every read.
   local methods = setmetatable({}, { __mode = "k" })
-  -- P4: the use site's accessor table (`reflect.props`, one table for the life of
+  -- the use site's accessor table (`reflect.props`, one table for the life of
   -- the reflect service, so later accessors are still seen), read once instead of
   -- through the context proxy on every property read
-  -- P4: the shadow of a receiver, reused while the def site it carries (the value
+  -- the shadow of a receiver, reused while the def site it carries (the value
   -- of `tracker.property`) is unchanged; upstream builds a new shadow context and
   -- proxy on every getter read, write, method read and call
   local shadows = setmetatable({}, { __mode = "k" })
@@ -267,7 +267,7 @@ function buildTraceable(ctx, value, tracker)
   end
   local assocPrefix = tracker.associate and (tracker.associate .. ".")
   local assocProps
-  -- P7: the associated key of the last property read (repeated reads of one method build it once;
+  -- the associated key of the last property read (repeated reads of one method build it once;
   -- the props table is still read live)
   local lastProp, lastKey
   local function associated(prop)
@@ -280,7 +280,7 @@ function buildTraceable(ctx, value, tracker)
     end
     return assocProps[lastKey] ~= nil
   end
-  -- the def site a method's shadow carries: the value of `tracker.property`. P7: an own field is
+  -- the def site a method's shadow carries: the value of `tracker.property`. An own field is
   -- what getDataValue returns first, so it is read raw (a proto object's raw table is empty)
   local function siteOf(target)
     local key = tracker.property
@@ -293,7 +293,7 @@ function buildTraceable(ctx, value, tracker)
     end
     return site
   end
-  -- a new shadow method, remembered for the receiver and name (P4)
+  -- a new shadow method, remembered for the receiver and name
   local function newShadowMethod(target, receiver, prop, innerValue, site, byName)
     local method = createShadowMethod(useSite, innerValue, receiver, shadowOf(target, receiver))
     if not byName then
@@ -334,9 +334,9 @@ function buildTraceable(ctx, value, tracker)
       end
       local shadow, innerValue
       local v, isData = getDataValue(target, prop)
-      -- P7: a method that is a Lua function (the common case) goes straight to its shadow method;
+      -- a method that is a Lua function (the common case) goes straight to its shadow method;
       -- the general path below reaches the same branch (a function has no tracker, is callable
-      -- and is not a symbol). The P4 hit is checked here (a function compares raw with `==`).
+      -- and is not a symbol). The cached shadow hit is checked here (a function compares raw with `==`).
       if isData and type(v) == "function" and not tracker.noShadow and type(receiver) == "table" then
         local site = siteOf(target)
         local byName = methods[receiver]
@@ -394,7 +394,7 @@ function buildTraceable(ctx, value, tracker)
   return proxy
 end
 
--- composeError / buildOuterStack (`:236-298`): best-effort long tracebacks (D9)
+-- composeError / buildOuterStack (`:236-298`): best-effort long tracebacks
 
 function M.buildOuterStack(offset)
   local tb = errors.traceback("", 3 + (offset or 0))

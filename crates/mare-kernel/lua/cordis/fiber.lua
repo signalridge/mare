@@ -2,7 +2,7 @@
 --
 -- Async methods follow one rule: the synchronous prefix of the upstream
 -- `async` function runs synchronously, the rest continues in host tasks or
--- Future reactions, and the method returns a Future (deviation D1).
+-- Future reactions, and the method returns a Future.
 local proto = require("cordis.proto")
 local class = require("cordis.class").class
 local construct = require("cordis.class").construct
@@ -32,7 +32,7 @@ local PENDING, LOADING, ACTIVE, FAILED, DISPOSED, UNLOADING = 0, 1, 2, 3, 4, 5
 
 local INACTIVE = "__INACTIVE__"
 
--- effect iterators (deviation D5) ---------------------------------------------
+-- effect iterators  ---------------------------------------------
 
 local Iter = { __name = "cordis.Iter" }
 Iter.__index = Iter
@@ -73,7 +73,7 @@ end
 local Fiber = class("Fiber")
 M.Fiber = Fiber
 
--- extension X1: a user disposer runs in the execution context it was collected
+-- a user disposer runs in the execution context it was collected
 -- in. Each registration gets its own entry (a library-internal closure over the
 -- disposer and that scope), so one function collected from two contexts keeps
 -- both. Library disposers (effect wrappers, internal closures) are kept as is.
@@ -129,7 +129,7 @@ function Fiber:constructor(parent, config, inject, runtime, getOuterStack)
     self.uid = parent.registry.counter
     self.ctx = parent:extend({ fiber = self })
     self.context = self.ctx
-    -- extension X1: the component runs in the context of `use()`
+    -- the component runs in the context of `use()`
     self._scope = future.capture(parent.host)
 
     self._runner = {
@@ -142,17 +142,17 @@ function Fiber:constructor(parent, config, inject, runtime, getOuterStack)
       collect = collect,
     }
 
-    -- F3: the fiber gets its parent-owned disposer before it is published
+    -- the fiber gets its parent-owned disposer before it is published
     self.dispose = parent.fiber:effect(function()
       this._remove = runtime.fibers:push(this)
       return future.internal(function()
         this.uid = nil
         local host = this.ctx.host
-        -- F4: observers on the teardown path are isolated from one another
+        -- observers on the teardown path are isolated from one another
         this.context.events:_emitIsolated(function(err)
           this.ctx.logger:error(err)
         end, "internal/plugin", this)
-        -- extension X3: a fiber disposed while its component is still applying cancels that
+        -- a fiber disposed while its component is still applying cancels that
         -- task, where the host can cancel it (otherwise the unload waits for it, as upstream)
         local cancel = this._cancelApply
         if cancel then
@@ -166,7 +166,7 @@ function Fiber:constructor(parent, config, inject, runtime, getOuterStack)
           this.ctx.registry:_unregister(rt)
         end
         this:_setEpoch(INACTIVE)
-        -- A7 (dsh V6): a PENDING fiber can already own effects (an
+        -- a PENDING fiber can already own effects (an
         -- internal/plugin observer, `fiber.ctx:effect`). Its epoch was already
         -- INACTIVE, so `_setEpoch()` drove no transition: unload that
         -- pre-activation work explicitly before reporting disposal complete.
@@ -265,7 +265,7 @@ function Fiber:_executeComponent()
   local cfg = self:_resolve(self.config)
   local host = self.ctx.host
   if trace.isConstructor(callback) then
-    -- not `callback.new`: a class may define a method named `new` (D4)
+    -- not `callback.new`: a class may define a method named `new`
     local instance = construct(callback, self.ctx, cfg)
     local hooks = instance and require("cordis.registry").initHooks(instance)
     for _, hook in ipairs(hooks or {}) do
@@ -313,7 +313,7 @@ function Fiber:_execute(runner)
       return nil
     elseif mt == AsyncIter then
       local f, resolve, reject = Future.withResolvers(host)
-      -- extension X1: the iterator body runs in the context of its effect
+      -- the iterator body runs in the context of its effect
       future.spawnIn(host, runner.scope, function()
         -- force async stack trace
         future.tick(host)
@@ -344,7 +344,7 @@ end
 function Fiber:effect(execute, lbl)
   lbl = lbl or "anonymous"
   self:assertActive()
-  -- F2: effects created during unload would escape the unload snapshot
+  -- effects created during unload would escape the unload snapshot
   if self.state == UNLOADING then
     error(errors.CordisError.new("INACTIVE_EFFECT"), 2)
   end
@@ -353,7 +353,7 @@ function Fiber:effect(execute, lbl)
 
   local disposables = {}
   local unregister
-  -- A7 (dsh V6): a cleanup in progress; the wrapper stays registered until it
+  -- a cleanup in progress; the wrapper stays registered until it
   -- settles, so an unload of the fiber joins it instead of skipping it
   local inFlight
   local function remove()
@@ -407,7 +407,7 @@ function Fiber:effect(execute, lbl)
   end
 
   local meta = { label = lbl, children = {} }
-  -- extension X1: disposers collected by this effect run in this context
+  -- disposers collected by this effect run in this context
   local scope = future.capture(host)
   local runner = {
     execute = function()
@@ -428,7 +428,7 @@ function Fiber:effect(execute, lbl)
 
   local task
   local settingUp = true
-  local deferred -- a dispose requested while setup is still running (F1)
+  local deferred -- a dispose requested while setup is still running
 
   local wrapper = setmetatable({}, Disposer)
   rawset(wrapper, S.effect, meta)
@@ -465,7 +465,7 @@ function Fiber:effect(execute, lbl)
     end)
   end
 
-  -- F1: register the wrapper before running setup
+  -- register the wrapper before running setup
   unregister = self._disposables:push(wrapper)
 
   local ok, result = pcall(self._execute, self, runner)
@@ -586,7 +586,7 @@ function Fiber:_replace(runtime, inject)
   end
   self.inject = inject
   injectIndex.set(self, inject)
-  -- P6: `locate` reads runtime and inject
+  -- `locate` reads runtime and inject
   resolveEpoch.bump()
   self.context:emit("internal/replace", self)
   self._store = proto.create(nil)
@@ -641,7 +641,7 @@ end
 function Fiber:_reload()
   local host = self.ctx.host
   self.committed = proto.create(nil, self._store)
-  resolveEpoch.bump() -- P6: `locate` reads committed
+  resolveEpoch.bump() -- `locate` reads committed
   for _, name in ipairs(proto.ownKeys(self.committed)) do
     local impl = self.committed[name]
     if impl.ctx.fiber ~= self then
@@ -653,12 +653,12 @@ function Fiber:_reload()
   return Future.resolve(host, nil)
     :_next(function()
       if self._runner.epoch == oldEpoch then
-        -- extension X1: the component (and the effect shapes it returns, which
+        -- the component (and the effect shapes it returns, which
         -- run user code) runs in the context of `use()`, not in the drainer
         local function execute()
           return self:_execute(self._runner)
         end
-        -- extension X3: in a drainer the component starts as its own task; keep its
+        -- in a drainer the component starts as its own task; keep its
         -- canceller while it runs (dispose of a LOADING fiber cancels it)
         if self._scope and future.inDrainer() then
           local f, cancel = future.start(host, self._scope, execute)
@@ -678,7 +678,7 @@ function Fiber:_reload()
       end
     end)
     :_next(function() end, function(err)
-      -- X3: a cancelled apply is the dispose that cancelled it, not a failure
+      -- a cancelled apply is the dispose that cancelled it, not a failure
       if err == future.CANCELLED then
         return
       end
@@ -723,7 +723,7 @@ function Fiber:_unload()
       end
     end
     self.committed = nil
-    resolveEpoch.bump() -- P6: `locate` reads committed
+    resolveEpoch.bump() -- `locate` reads committed
     self:_updateState(function()
       if self._runner.epoch == INACTIVE then
         self.inertia = nil

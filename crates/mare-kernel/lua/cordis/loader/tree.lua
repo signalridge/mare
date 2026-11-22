@@ -1,8 +1,8 @@
 -- Ported from cordis packages/loader/src/config/tree.ts (MIT, (c) Shigma)
 --
--- Deviations (docs/deviations.md, loader section): LD-3 components are loaded
--- with `require`; LD-6 `cordis.null` moves an entry to the root group; LD-7
--- positions count from 1; LD-9 Futures; LD-12 random ids.
+-- Deviations (docs/deviations.md, loader section): components are loaded
+-- with `require`; `cordis.null` moves an entry to the root group;
+-- positions count from 1; Futures; random ids.
 local cordis = require("cordis")
 local utils = require("cordis.loader.utils")
 local proto = cordis.proto
@@ -184,7 +184,7 @@ function EntryTree:resolveGroup(id)
   return entry.subgroup
 end
 
--- `array.splice(position ?? Infinity, 0, item)` with 1-based positions (LD-7)
+-- `array.splice(position ?? Infinity, 0, item)` with 1-based positions
 local function insert(list, item, position)
   if position == nil or position > #list + 1 then
     position = #list + 1
@@ -218,7 +218,7 @@ function EntryTree:remove(id)
 end
 
 -- `async update(id, options, parent?, position?)`; `parent` nil: do not move,
--- `cordis.null`: move to the root group (LD-6)
+-- `cordis.null`: move to the root group
 function EntryTree:update(id, options, parent, position)
   return utils.try(self.ctx.host, function()
     local entry = self:resolve(id)
@@ -273,7 +273,7 @@ function EntryTree:update(id, options, parent, position)
   end)
 end
 
--- Load a component module (LD-3): through `loader.internal:import(name)` when
+-- Load a component module: through `loader.internal:import(name)` when
 -- the host installed one, else `require(name)`. Returns a Future.
 function EntryTree:import(name, getOuterStack)
   local host = self.ctx.host

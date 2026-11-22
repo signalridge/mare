@@ -42,7 +42,7 @@ local function isSequence(t)
 end
 
 ---`Inject.resolve(inject, result)`: name -> config (`cordis.null` for none),
----in declaration order (deviation D8; a plain-table dict is ordered by key).
+---in declaration order (a plain-table dict is ordered by key).
 function Inject.resolve(inject, result)
   result = result or proto.create(nil)
   if not inject or inject == symbols.null then
@@ -77,7 +77,7 @@ function Inject.resolve(inject, result)
   return result
 end
 
----`@Inject(name, config)` on a class (deviation D4: called as a function).
+---`@Inject(name, config)` on a class (called as a function).
 function Inject.class(cls, name, config)
   if rawget(cls, "inject") == nil or not proto.is(rawget(cls, "inject")) then
     local parent = rawget(cls, "super")

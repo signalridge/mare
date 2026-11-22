@@ -1,4 +1,4 @@
--- Performance deviation P6: a counter of the changes that can alter what a
+-- Resolution epoch: a counter of the changes that can alter what a
 -- context property read resolves to (docs/deviations.md).
 --
 -- `reflect.lua` handler.get remembers the provision a (context, property) read

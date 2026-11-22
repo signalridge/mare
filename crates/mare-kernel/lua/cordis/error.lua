@@ -1,4 +1,4 @@
--- Error objects (deviation D9): `{ name, message, traceback, ... }` tables.
+-- Error objects: `{ name, message, traceback, ... }` tables.
 local class = require("cordis.class").class
 
 -- `debug.traceback` when the `debug` library exists; sandboxed embedders

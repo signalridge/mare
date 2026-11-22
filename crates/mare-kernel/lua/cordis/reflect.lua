@@ -35,12 +35,12 @@ end
 -- - is a symbol (or not a string)
 -- - is a number string (0, 1, 2, ...)
 -- - starts with `_`
--- (deviation D7: the JS reserved words `then` and `prototype` are not special)
+-- (the JS reserved words `then` and `prototype` are not special)
 local function isSpecialProperty(prop)
   if type(prop) ~= "string" then
     return true
   end
-  -- P5: the first byte decides without building a substring; only a property that can start a
+  -- the first byte decides without building a substring; only a property that can start a
   -- number (a digit, a sign, a dot or a space, which tonumber skips) is converted
   local b = string.byte(prop, 1)
   if b == 95 then -- "_"
@@ -99,7 +99,7 @@ function M.locate(ctx, name)
 end
 local locate = M.locate
 
--- P6: the provision a property read through a context resolved to, per reader
+-- the provision a property read through a context resolved to, per reader
 -- (`ctx`, weak) and property: { target, epoch, hooks, impl }. Reused while the
 -- resolution epoch is unchanged (cordis/resolve_epoch.lua lists what bumps it)
 -- and no `internal/get` listener exists; the value is read from the provision
@@ -126,7 +126,7 @@ end
 
 M.handler = {
   get = function(target, prop, ctx)
-    -- P6: a remembered read first (only a non-special property is ever remembered)
+    -- a remembered read first (only a non-special property is ever remembered)
     local byProp = resolved[ctx]
     local hit = byProp and byProp[prop]
     local impl = hit and hit[4]
@@ -147,7 +147,7 @@ M.handler = {
 
     local err = createAccessError(string.format('cannot get property "%s" without inject', prop))
 
-    -- P1 (performance, same semantics): an accessor (mixins such as `emit`, `waterfall`) is
+    -- an accessor (mixins such as `emit`, `waterfall`) is
     -- called without building a closure for the pcall
     local def = target.reflect.props[prop]
     if def and def.type == "accessor" then
@@ -171,7 +171,7 @@ M.handler = {
           error(err, 0)
         end
         if r.impl then
-          -- P6: remember what the read resolved to (only from the plain lookup, never from an
+          -- remember what the read resolved to (only from the plain lookup, never from an
           -- `internal/get` listener's answer)
           if resolveEpoch.n == epoch then
             byProp = resolved[ctx]
@@ -186,7 +186,7 @@ M.handler = {
         err.message = string.format('cannot get required service "%s" in inactive context', prop)
         error(err, 0)
       end
-      -- P1: with no `internal/get` listener the waterfall's result is the fallback's (an
+      -- with no `internal/get` listener the waterfall's result is the fallback's (an
       -- internal event is never dispatched to `internal/dispatch`), so it is called directly
       local hooks = allHooks["internal/get"]
       if hooks == nil or #hooks == 0 then
@@ -341,7 +341,7 @@ function ReflectService:provide(name, value, check)
     end
     this.store[key] = impl
     ctx.fiber.provisions:add(impl)
-    resolveEpoch.bump() -- P6: `locate` reads provisions
+    resolveEpoch.bump() -- `locate` reads provisions
     if ctx.fiber.state == state().ACTIVE then
       this:notify({ name })
     end
@@ -369,14 +369,14 @@ function ReflectService:provide(name, value, check)
           impl.release = nil
           -- ensure self access before dependencies cleanup
           ctx.fiber.provisions:delete(impl)
-          resolveEpoch.bump() -- P6
+          resolveEpoch.bump() -- invalidate cached lookups
         end)
     end)
   end, label("ctx.provide(%s)", name))
 end
 
 function ReflectService:notify(names, filter)
-  -- P2: no names, nothing to notify
+  -- no names, nothing to notify
   if #names == 0 then
     return
   end
@@ -384,7 +384,7 @@ function ReflectService:notify(names, filter)
   filter = filter or function(ctx, name)
     return ctx[S.isolate][name] == this.ctx[S.isolate][name]
   end
-  -- P2: the walk (in upstream order) only when some fiber injects one of the
+  -- the walk (in upstream order) only when some fiber injects one of the
   -- names, and only those fibers are checked (cordis/inject_index.lua)
   if injectIndex.any(names) then
     for _, runtime in ipairs(self.ctx.registry:values()) do
@@ -471,7 +471,7 @@ function ReflectService:mixin(source, mixins)
             if not proto.callable(value) or symbols.isSymbol(value) then
               return value
             end
-            -- bound method (deviation D2): the receiver passed by the caller is replaced
+            -- bound method: the receiver passed by the caller is replaced
             return function(_, ...)
               return value(mixin or service, ...)
             end

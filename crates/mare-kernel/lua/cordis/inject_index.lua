@@ -1,4 +1,4 @@
--- Performance deviation P2: which fibers inject a service name.
+-- Index of fibers by the service names they inject.
 --
 -- ReflectService:notify(names) walks every fiber of every runtime and checks
 -- `has(fiber.inject, name)`; upstream does the same. This index lets it skip the

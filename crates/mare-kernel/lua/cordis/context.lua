@@ -28,7 +28,7 @@ function Context.is(value)
   return not not proto.get(value, IS, value)
 end
 
----`name in ctx` (deviation D3)
+---`name in ctx`
 function Context.has(ctx, name)
   return proto.has(ctx, name)
 end
@@ -36,7 +36,7 @@ end
 function Context.new(options)
   local host = options and options.host
   assert(type(host) == "table" and host.spawn and host.latch, "Context.new: options.host (cordis.Host) is required")
-  -- fidelity B2-1: contexts carry the host's facade (future.facade), not the host
+  -- contexts carry the host's facade (future.facade), not the host
   host = require("cordis.future").facade(host)
   local Fiber = require("cordis.fiber").Fiber
   local reflect = require("cordis.reflect")
@@ -88,7 +88,7 @@ proto.defineOwn(ContextProto, "extend", function(self, meta)
   return outer
 end)
 
--- extension X2 (docs/deviations.md): a terminal close of the root context.
+-- a terminal close of the root context.
 -- Upstream's root dispose is a restart: the root stays usable. `close` marks
 -- the root fiber disposed first, so nothing can register on it any more (not
 -- even cleanup that runs during the close), unloads it like any fiber (every

@@ -23,7 +23,7 @@ function Service:constructor(ctx, name)
     name = self.provide
   end
   local tracker = { associate = name, property = "ctx" }
-  -- (deviation D3) a service with `[Service.invoke]` is callable through the
+  -- a service with `[Service.invoke]` is callable through the
   -- class `__call` metamethod; no replacement object is needed
   rawset(self, "ctx", ctx)
   rawset(self, "name", name)

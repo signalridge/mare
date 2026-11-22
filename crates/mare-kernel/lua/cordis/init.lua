@@ -8,14 +8,14 @@ local config = require("cordis.config")
 
 local cordis = {}
 
--- async primitives (D1)
+-- async primitives
 cordis.Future = future.Future
 cordis.future = future
 cordis.async = future.async
 cordis.await = future.await
 cordis.tick = future.tick
 
--- symbols and null (D6, D7)
+-- symbols and null
 cordis.symbol = symbols.symbol
 cordis.symbolFor = symbols.symbolFor
 cordis.isSymbol = symbols.isSymbol
@@ -23,7 +23,7 @@ cordis.symbols = symbols.symbols
 cordis.null = symbols.null
 cordis.isNullable = symbols.isNullable
 
--- classes and objects (D3, D4, D8)
+-- classes and objects
 cordis.class = setmetatable({ is = class.isClass }, {
   __call = function(_, name, parent)
     return class.class(name, parent)
@@ -33,7 +33,7 @@ cordis.proto = proto
 cordis.ordered = require("cordis.ordered")
 cordis.DisposableList = require("cordis.list")
 
--- errors (D9)
+-- errors
 cordis.Error = errors.Error
 cordis.TypeError = errors.TypeError
 cordis.AggregateError = errors.AggregateError

@@ -111,7 +111,7 @@ local function isError(x)
   return type(x) == "table" and errors.Error.is(x)
 end
 
--- `JSON.stringify` (best effort, deviation D9)
+-- `JSON.stringify` (best effort)
 local function stringify(value, seen)
   local t = type(value)
   if t == "nil" or value == symbols.null then
@@ -335,7 +335,7 @@ function Logger:constructor(options, service)
   self.debug = self:_method("debug", LoggerLevel.DEBUG)
 end
 
--- logger methods are arrow functions upstream; they drop the receiver (D2)
+-- logger methods are arrow functions upstream; they drop the receiver
 function Logger:_method(type_, level)
   local this = self
   return function(_, ...)

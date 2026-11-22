@@ -1,6 +1,6 @@
 -- Ported from cordis packages/loader/src/config/group.ts (MIT, (c) Shigma)
 --
--- Deviations: LD-5 symbols; LD-7 sequences; LD-9 Futures, `cordis.asyncIter`.
+-- Deviations: symbols; sequences; Futures, `cordis.asyncIter`.
 local cordis = require("cordis")
 local utils = require("cordis.loader.utils")
 local proto = cordis.proto
@@ -126,7 +126,7 @@ function EntryGroup:update(config)
   local host = self.ctx.host
   local oldConfig = self.data
   self.data = config
-  -- ids in `Reflect.ownKeys({ ...oldMap, ...newMap })` order (LD-9)
+  -- ids in `Reflect.ownKeys({ ...oldMap, ...newMap })` order
   local ids, oldMap, newMap = {}, {}, {}
   local function add(id)
     if oldMap[id] == nil and newMap[id] == nil then
@@ -181,7 +181,7 @@ function Group:constructor(ctx, config)
   self.config = config
   -- The entry list is shared with the group from the start, so entries that
   -- the tree inserts before `init` has run are not lost when `init` reconciles
-  -- the list (upstream starts from `[]` and relies on microtask order, LD-9).
+  -- the list (upstream starts from `[]` and relies on microtask order).
   self.data = config
   ctx:on("internal/update", function(_, config)
     return self:update(config)

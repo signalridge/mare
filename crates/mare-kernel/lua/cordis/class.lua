@@ -1,4 +1,4 @@
--- Minimal class convention (deviation D4): JS `class` / `new` / `instanceof`.
+-- Minimal class convention: JS `class` / `new` / `instanceof`.
 --
 --   local Foo = class("Foo", Parent)
 --   function Foo:constructor(...) end
@@ -111,7 +111,7 @@ end
 ---Construct an instance of `cls` (upstream `new Class(...)`). The library constructs components
 ---through this, never through `cls.new`: `new` is an ordinary field, so a class may define a
 ---method named `new` (a service contract may require one), which then shadows the convenience
----`Class.new` but not construction (deviation D4).
+---`Class.new` but not construction.
 M.construct = new
 
 local function is(cls, x)

@@ -110,7 +110,7 @@ function Loader:constructor(ctx)
     local Config = fiber.runtime and fiber.runtime.Config
     local entry = fiber.entry
     local legacy = copy(entry.options)
-    -- the receiver is kept (LD-F1)
+    -- the receiver is kept
     if type(Config) == "table" and Config.simplify ~= nil then
       entry.options.config = Config:simplify(config)
     else

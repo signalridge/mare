@@ -1,4 +1,4 @@
--- Insertion-ordered Map and Set (deviation D8: Lua `pairs` has no defined order,
+-- Insertion-ordered Map and Set (Lua `pairs` has no defined order,
 -- while JS Map / Set / object keys iterate in insertion order).
 --
 -- Implemented as a doubly linked list plus an index. As with JS Map, entries

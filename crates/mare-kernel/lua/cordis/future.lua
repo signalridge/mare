@@ -1,4 +1,4 @@
--- Future: the Lua counterpart of a JS Promise (deviation D1).
+-- Future: the Lua counterpart of a JS Promise.
 --
 -- A Future is bound to a `cordis.Host`. Reactions (`next` / `catch` / `finally`)
 -- never run synchronously inside `resolve` / `reject`: they are queued on a
@@ -24,7 +24,7 @@ M.isFuture = isFuture
 
 local queues = setmetatable({}, { __mode = "k" })
 
--- extension X1 (fidelity B2-1): the host a context or a Future exposes is a
+-- the host a context or a Future exposes is a
 -- facade whose `spawn` starts work in the caller's own context, never in the
 -- host's root context; only this module reaches the real host (the job queue's
 -- own tasks), through this private map
@@ -131,10 +131,10 @@ end
 M.release = release
 M.queueMicrotask = enqueueJob
 
--- extension X1: execution contexts -------------------------------------------
+-- execution contexts -------------------------------------------
 
----The execution context of the running code, if the host has `capture`
----(extension X1): `host.capture() -> scope`, where `scope.run(fn, ...)` calls
+---The execution context of the running code, if the host has `capture`:
+---`host.capture() -> scope`, where `scope.run(fn, ...)` calls
 ---`fn` right away in the captured context and returns its results (the
 ---caller waits), and `scope.spawn(fn)` starts `fn` as a task in that context.
 function M.capture(host)
@@ -178,7 +178,7 @@ function M.run(host, scope, fn, ...)
   return M.start(host, scope, fn, ...)
 end
 
--- extension X3: the rejection reason of a cancelled task's Future
+-- the rejection reason of a cancelled task's Future
 M.CANCELLED = setmetatable({}, {
   __tostring = function()
     return "cordis: task cancelled"
@@ -186,7 +186,7 @@ M.CANCELLED = setmetatable({}, {
 })
 
 ---Start a user callback as its own task in `scope` and return a Future of its
----result (with `scope` nil: call it inline, as `M.call`). Extension X3: when the
+---result (with `scope` nil: call it inline, as `M.call`). When the
 ---scope's `spawn` returns a handle with `cancel`, a second value is returned, a
 ---function that cancels the task if it has started and not finished, and then
 ---rejects the Future with `M.CANCELLED`.
@@ -423,7 +423,7 @@ function Future:_next(onFulfilled, onRejected)
 end
 
 ---`then` is a Lua keyword, so it is spelled `next`. On a host with `capture`
----(extension X1) the handlers run in the execution context captured here.
+---the handlers run in the execution context captured here.
 function Future:next(onFulfilled, onRejected)
   local host = self._host
   local scope = M.capture(host)
@@ -559,8 +559,8 @@ end
 -- ambient host ----------------------------------------------------------------
 
 ---Spawn `fn` as a host task that knows its host. On a host with `capture` it
----starts in the caller's context (fidelity B2-1: public, so it never reaches
----the host's root context).
+---starts in the caller's context through the public host facade, never in
+---the host's root context.
 function M.spawn(host, fn)
   local real = root(host)
   local spawn = real.capture and function(body)
@@ -619,7 +619,7 @@ function AsyncFunction:spawn(host, ...)
   local args = table.pack(...)
   local fn = self.fn
   local f, resolve, reject = Future.withResolvers(host)
-  -- extension X1: the body runs in the execution context of the call
+  -- the body runs in the execution context of the call
   local scope = M.capture(host)
   local spawn = scope
       and function(body)

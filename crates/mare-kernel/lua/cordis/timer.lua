@@ -1,23 +1,23 @@
 -- Ported from cordis packages/timer/src/index.ts (MIT, (c) Shigma)
 --
--- Deviations (docs/deviations.md, timer section): TD-1 timers are built on
--- `host.spawn` + `host.sleep`, throttling reads `host.now`; TD-2 `timeout(delay)`
--- returns a Future; TD-3 `interval(delay)` returns a table with `next` /
--- `return` / `throw`; TD-4 a first argument that is not a number is the
--- callback; TD-5 scheduled wrappers are callable tables with `dispose`.
+-- Deviations (docs/deviations.md, timer section): timers are built on
+-- `host.spawn` + `host.sleep`, throttling reads `host.now`; `timeout(delay)`
+-- returns a Future; `interval(delay)` returns a table with `next` /
+-- `return` / `throw`; a first argument that is not a number is the
+-- callback; scheduled wrappers are callable tables with `dispose`.
 local cordis = require("cordis")
 local Future = cordis.Future
 
 local unpack = table.unpack
 local future = require("cordis.future")
 
--- extension X1: a timer task runs in `scope`, the execution context its callback was handed in
+-- a timer task runs in `scope`, the execution context its callback was handed in
 -- (captured when the timer was scheduled, or when throttle / debounce was created)
 local function spawn(host, scope, fn)
   future.spawnIn(host, scope, fn)
 end
 
--- Node's timers run a delay below 1 ms (0, negative) at 1 ms (TD-1)
+-- Node's timers run a delay below 1 ms (0, negative) at 1 ms
 local function delayOf(ms)
   if type(ms) ~= "number" or ms ~= ms or ms < 1 then
     return 1
@@ -26,7 +26,7 @@ local function delayOf(ms)
 end
 
 -- A timer callback that raises is an uncaught exception upstream; here it is
--- reported through the logger of the context that scheduled it (TD-1).
+-- reported through the logger of the context that scheduled it.
 local function invoke(ctx, fn, ...)
   local ok, err = pcall(fn, ...)
   if not ok then
@@ -40,8 +40,8 @@ local TimerService = cordis.class("TimerService", cordis.Service)
 -- timer is registered, as with `setTimeout`, since a host may start the task
 -- that waits for it later.
 -- A deadline already reached still yields one turn of the host (`sleep(0)`), so a timer whose
--- callback overruns its period cannot keep the task from yielding (fidelity B1-4). The handle's
--- latch ends the sleep early when the timer is cleared, on a host whose sleep takes it (B1-5).
+-- callback overruns its period cannot keep the task from yielding. The handle's
+-- latch ends the sleep early when the timer is cleared, on a host whose sleep takes it.
 local function sleepUntil(host, deadline, latch)
   local rest = deadline - host.now()
   host.sleep(rest > 0 and rest or 0, latch)
@@ -273,7 +273,7 @@ function TimerService:_schedule(label, trigger)
   }, Scheduled)
 end
 
--- extension X1 (b60 #5): the callback runs in the context it was handed in, captured here; the
+-- the callback runs in the context it was handed in, captured here; the
 -- leading call runs in it synchronously, trailing calls start as tasks in it
 function TimerService:throttle(callback, delay, noTrailing)
   local host = self.ctx.host

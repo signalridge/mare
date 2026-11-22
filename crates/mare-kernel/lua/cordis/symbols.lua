@@ -1,6 +1,6 @@
 -- Ported from cordis packages/core/src/utils.ts (symbols, `:60-85`) (MIT, (c) Shigma)
 --
--- Symbols (deviation D6): unique tables with a marker metatable.
+-- Symbols: unique tables with a marker metatable.
 local M = {}
 
 local Symbol = { __name = "cordis.Symbol" }
@@ -59,7 +59,7 @@ M.symbols = {
   resolveIntercept = S("cordis.resolveIntercept"),
 }
 
--- `cordis.null` (deviation D7): the stored counterpart of JS `null`
+-- `cordis.null`: the stored counterpart of JS `null`
 M.null = setmetatable({}, {
   __name = "cordis.null",
   __tostring = function()

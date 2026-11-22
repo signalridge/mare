@@ -10,7 +10,7 @@ local DisposableList = require("cordis.list")
 
 local M = {}
 
--- (deviation D7) `null` is `nil` or `cordis.null`
+-- `null` is `nil` or `cordis.null`
 local function isBailed(value)
   return value ~= nil and value ~= false and value ~= symbols.null
 end
@@ -118,7 +118,7 @@ local function invoke(host, hook, thisArg, args, ...)
     all[n + i] = (select(i, ...))
   end
   n = n + extra
-  -- extension X1: a listener runs in the context it was registered in, called
+  -- a listener runs in the context it was registered in, called
   -- synchronously as upstream (`scope.run`) so dispatch results are unchanged
   return future.runSync(host, hook.scope, hook.callback, table.unpack(all, 1, n))
 end
@@ -138,7 +138,7 @@ function EventsService:dispatch(mode, args)
         end
         return nil
       end
-      -- upstream (events.ts:96-106) passes only the closure's own arguments (fidelity B1-3)
+      -- upstream (events.ts:96-106) passes only the closure's own arguments
       return invoke(host, hook, thisArg, table.pack(...))
     end
   end
@@ -160,7 +160,7 @@ local function parallel(self, ...)
     if hook.removed then
       tasks[i] = nil
     elseif hook.scope then
-      -- extension X1: each listener starts as its own task in its registrant's
+      -- each listener starts as its own task in its registrant's
       -- context, so one that blocks natively does not delay the others
       local ok, result = pcall(future.start, host, hook.scope, function()
         -- tasks start in order: one removed by an earlier listener is skipped
@@ -218,8 +218,8 @@ function EventsService:emit(...)
   end
 end
 
--- emit on a teardown path: every listener runs even if another one fails
--- (fix-type deviation F4); errors are reported through `onError`
+-- emit on a teardown path: every listener runs even if another one fails;
+-- errors are reported through `onError`
 function EventsService:_emitIsolated(onError, ...)
   local thisArg, hooks, _, args = self:_resolve("emit", ...)
   local host = self.ctx.host
@@ -284,7 +284,7 @@ function EventsService:waterfall(...)
   local host = self.ctx.host
   local inner = args[args.n]
   args = table.pack(table.unpack(args, 1, args.n - 1))
-  -- extension X1: the terminal `inner` belongs to the caller of `waterfall`; it
+  -- the terminal `inner` belongs to the caller of `waterfall`; it
   -- runs in the caller's context, not in the last listener's
   local callerScope = future.capture(host)
   local index = 0
@@ -312,7 +312,7 @@ function EventsService:waterfall(...)
 end
 
 -- `parallel` / `serial` are async upstream (events.ts:108, :126): an error while
--- resolving the dispatch rejects the returned Future (fidelity B1-2)
+-- resolving the dispatch rejects the returned Future
 function EventsService:parallel(...)
   local ok, result = pcall(parallel, self, ...)
   if ok then
@@ -381,7 +381,7 @@ function EventsService:on(name, listener, options)
   -- handle special events
   self.ctx.fiber:assertActive()
   listener = self.ctx.reflect:bind(listener)
-  -- extension X1: a listener handed to `internal/listener` (e.g. the per-fiber
+  -- a listener handed to `internal/listener` (e.g. the per-fiber
   -- `internal/update` hooks) still runs in its registrant's context
   local host = self.ctx.host
   local scope = future.capture(host)

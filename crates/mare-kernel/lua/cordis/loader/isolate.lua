@@ -1,7 +1,7 @@
 -- Ported from cordis packages/loader/src/config/isolate.ts (MIT, (c) Shigma)
 --
--- Isolate maps are JS-like objects (`cordis.proto`, LD-4); service symbols come
--- from `cordis.symbol` / `cordis.symbolFor` (LD-5).
+-- Isolate maps are JS-like objects (`cordis.proto`); service symbols come
+-- from `cordis.symbol` / `cordis.symbolFor`.
 local cordis = require("cordis")
 local utils = require("cordis.loader.utils")
 local proto = cordis.proto
@@ -54,7 +54,7 @@ local function within(table, boundary, name)
 end
 
 -- `Object.entries(entry.options.isolate ?? {})`; a plain table has no key
--- order, so its names are sorted (D8)
+-- order, so its names are sorted
 local function isolateEntries(isolate)
   local result = {}
   if isolate == nil or isolate == cordis.null then
@@ -154,7 +154,7 @@ function M.patchIsolate(entry, next)
     -- The entry's isolate map is swapped in place, so `oldMap` is still the
     -- boundary; a context is affected if it lies on the other side of it.
     local keys = diff:keys()
-    -- LD-P2: no name moved, nothing to notify (a notify walks every fiber)
+    -- no name moved, nothing to notify (a notify walks every fiber)
     if #keys == 0 then
       return
     end

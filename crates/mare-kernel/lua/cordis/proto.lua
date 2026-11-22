@@ -1,4 +1,4 @@
--- JS-like objects (deviations D3, D8): prototype chains, insertion-ordered own
+-- JS-like objects: prototype chains, insertion-ordered own
 -- keys, and proxies with get / set / has / apply traps.
 --
 -- An object is an empty Lua table whose state lives in a hidden side table, so
@@ -8,7 +8,7 @@
 -- the receiver, like JS accessors.
 local class = require("cordis.class")
 local Map = require("cordis.ordered").Map
--- P6: every write to an existing object bumps the resolution epoch (cordis/resolve_epoch.lua)
+-- every write to an existing object bumps the resolution epoch (cordis/resolve_epoch.lua)
 local epoch = require("cordis.resolve_epoch")
 
 local M = {}
@@ -45,7 +45,7 @@ local get, set, has, defineOwn
 
 function get(o, k, receiver)
   local s = state[o]
-  -- P5: the plain prototype chain is walked in a loop (the same lookups in the same order as
+  -- the plain prototype chain is walked in a loop (the same lookups in the same order as
   -- the recursive form: own, then the prototype's), without a call per level
   while s and s.kind == "plain" do
     local node = s.own._index[k]
@@ -416,7 +416,7 @@ end
 M.apply = apply
 
 OBJ.__index = function(o, k)
-  -- P7: a proxy's get trap is called here, as `get` would as its first step
+  -- a proxy's get trap is called here, as `get` would as its first step
   local s = state[o]
   if s.kind == "proxy" then
     local trap = s.handler.get

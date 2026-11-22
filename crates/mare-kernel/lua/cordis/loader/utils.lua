@@ -1,9 +1,9 @@
 -- Ported from cordis packages/loader/src/config/utils.ts (MIT, (c) Shigma)
 --
--- Deviations (docs/deviations.md, loader section): LD-1 expressions are Lua
--- (`{ __luaExpr = "..." }`); LD-2 evaluation errors are traced by line only;
--- LD-7 sequences and issue paths count from 1, an empty table is both an
--- array and a plain object; LD-10 error tables.
+-- Deviations (docs/deviations.md, loader section): expressions are Lua
+-- (`{ __luaExpr = "..." }`); evaluation errors are traced by line only;
+-- sequences and issue paths count from 1, an empty table is both an
+-- array and a plain object; error tables.
 local cordis = require("cordis")
 -- `errors.traceback` degrades to the bare message without the `debug` library
 local errors = require("cordis.error")
@@ -33,7 +33,7 @@ function ReferenceError:constructor(message)
 end
 
 -- `with (ctx) { ... }`: names resolve on `ctx` first, then on the globals; a
--- name bound in neither raises, as an unbound identifier does in JS (LD-1)
+-- name bound in neither raises, as an unbound identifier does in JS
 local function scope(ctx)
   return setmetatable({}, {
     __index = function(_, k)
@@ -64,7 +64,7 @@ local function compile(ctx, expr, chunkname)
   return fn
 end
 
--- `SourceLocation`: 1-based; columns in bytes (LD-2)
+-- `SourceLocation`: 1-based; columns in bytes
 function M.formatLocation(location)
   return string.format("%s:%d:%d", location.filename, location.line, location.column)
 end
@@ -153,7 +153,7 @@ function M.evaluate(ctx, expr, trace)
     end
     err = result
   end
-  -- error values that are strings cannot carry a traceback (D9)
+  -- error values that are strings cannot carry a traceback
   if type(err) == "string" then
     err = cordis.Error.new(err)
   end
@@ -161,7 +161,7 @@ function M.evaluate(ctx, expr, trace)
 end
 
 -- own keys of an options table: a JS-like object by its own keys, a plain
--- table by `next` (LD-4)
+-- table by `next`
 function M.ownKeys(t)
   if proto.is(t) then
     return proto.ownKeys(t)
@@ -189,7 +189,7 @@ function M.copy(t)
   return result
 end
 
--- a sequence (keys exactly 1..#t); the empty table counts (LD-7)
+-- a sequence (keys exactly 1..#t); the empty table counts
 function M.isArray(value)
   if type(value) ~= "table" or getmetatable(value) ~= nil then
     return false
@@ -433,7 +433,7 @@ function M.validateOptions(options, sep, deep)
   return issues
 end
 
--- async helpers (D1) ------------------------------------------------------------
+-- async helpers  ------------------------------------------------------------
 --
 -- An upstream `async` function runs synchronously up to its first `await`;
 -- the loader relies on that (e.g. `Entry.update` assigns the options before it

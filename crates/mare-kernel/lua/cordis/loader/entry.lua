@@ -1,9 +1,9 @@
 -- Ported from cordis packages/loader/src/config/entry.ts (MIT, (c) Shigma)
 --
--- Deviations (docs/deviations.md, loader section): LD-1 Lua expressions;
--- LD-6 `cordis.null` deletes an option; LD-8 no key sorting; LD-9 the part of
+-- Deviations (docs/deviations.md, loader section): Lua expressions;
+-- `cordis.null` deletes an option; no key sorting; the part of
 -- each upstream `async` method before its first `await` runs in the caller,
--- the rest in a host task or a Future chain; LD-11 getters through `__get`.
+-- the rest in a host task or a Future chain; getters through `__get`.
 local cordis = require("cordis")
 local utils = require("cordis.loader.utils")
 local isolate = require("cordis.loader.isolate")
@@ -15,7 +15,7 @@ local M = {}
 
 local copy = utils.copy
 
--- JS `!!value` with Lua truthiness (LD-1)
+-- JS `!!value` with Lua truthiness
 local function truthy(v)
   return v ~= nil and v ~= false and v ~= cordis.null
 end
@@ -384,7 +384,7 @@ function Entry:_reportImport(err)
   self.ctx.logger:error(err)
 end
 
--- LD-P1: per loader (keyed by its store, the same table whichever proxy reads
+-- per loader (keyed by its store, the same table whichever proxy reads
 -- it), the entries whose init settled and whose fibers are still settling
 local settling = setmetatable({}, { __mode = "k" })
 
@@ -405,7 +405,7 @@ function Entry:init(disposeTask)
   return task:next(function()
     release()
     -- failures are already reported by the fiber; we only need it to settle
-    -- LD-P1: upstream walks every entry (`loader.getTasks()`) after each one
+    -- upstream walks every entry (`loader.getTasks()`) after each one
     -- settles; here only the last of the entries settling at once walks them
     local loader = self.loader
     local key = loader.store
