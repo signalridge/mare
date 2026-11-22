@@ -603,7 +603,11 @@ async fn p0_peer_authorization_uses_the_target_host_in_both_directions() {
             let peer_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr, sw, None));
             let (pr, mut pw) = tokio::io::split(peer);
             let mut pr = BufReader::new(pr);
-            rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(
+                &mut pw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}}),
+            )
+            .await;
             assert!(read_reply(&mut pr, 1).await.get("error").is_none());
 
             rpc_send(
@@ -657,7 +661,7 @@ async fn p0_ignored_session_id_cannot_retarget_host_scoped_protocol_authorizatio
         let peer_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr, sw, None));
         let (pr, mut pw) = tokio::io::split(peer);
         let mut pr = BufReader::new(pr);
-        rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+        rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}})).await;
         assert!(read_reply(&mut pr, 1).await.get("error").is_none());
         // config.describe ignores session_id and executes on the default host.
         rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":2,"method":"config.describe","params":{"session_id":rt2.session_id,"keys":["model"]}})).await;
@@ -710,7 +714,11 @@ async fn p0_ignored_session_id_cannot_retarget_host_scoped_contract_authorizatio
             let peer_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr, sw, None));
             let (pr, mut pw) = tokio::io::split(peer);
             let mut pr = BufReader::new(pr);
-            rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(
+                &mut pw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}}),
+            )
+            .await;
             assert!(read_reply(&mut pr, 1).await.get("error").is_none());
 
             // Host-scoped contract methods without `session_id` in their schema must authorize against
@@ -765,7 +773,7 @@ async fn p0_cross_host_baseline_handle_ownership_and_revocation() {
         let peer1_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr1, sw1, None));
         let (pr1, mut pw1) = tokio::io::split(peer1);
         let mut pr1 = BufReader::new(pr1);
-        rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+        rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}})).await;
         assert!(read_reply(&mut pr1, 1).await.get("error").is_none());
 
         rpc_send(&mut pw1, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":s2,"session_epoch":"old","last_seq":0}})).await;
@@ -785,7 +793,7 @@ async fn p0_cross_host_baseline_handle_ownership_and_revocation() {
         let peer2_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr2, sw2, None));
         let (pr2, mut pw2) = tokio::io::split(peer2);
         let mut pr2 = BufReader::new(pr2);
-        rpc_send(&mut pw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+        rpc_send(&mut pw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}})).await;
         assert!(read_reply(&mut pr2, 1).await.get("error").is_none());
         rpc_send(&mut pw2, json!({"jsonrpc":"2.0","id":2,"method":"baseline.read","params":{"baseline_id":bid2,"part":"entries"}})).await;
         let stolen = read_reply(&mut pr2, 2).await;
@@ -842,7 +850,7 @@ async fn p0_remote_admin_scope_all_denied_when_any_target_host_forbids_it() {
         ));
         let (reader, mut writer) = tokio::io::split(client);
         let mut reader = BufReader::new(reader);
-        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}})).await;
+        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}})).await;
         assert!(read_reply(&mut reader, 1).await.get("error").is_none());
 
         rpc_send(
@@ -897,7 +905,7 @@ async fn p0_remote_admin_is_checked_on_the_target_host() {
         ));
         let (reader, mut writer) = tokio::io::split(client);
         let mut reader = BufReader::new(reader);
-        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}})).await;
         assert!(read_reply(&mut reader, 1).await.get("error").is_none());
         rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":2,"method":"options.set","params":{"session_id":s1,"values":{"effort":"high"}}})).await;
         let allowed = read_reply(&mut reader, 2).await;
@@ -3125,7 +3133,7 @@ async fn tdd_peer_session_single_host_five_restrictions() {
             let t2 = tokio::task::spawn_local(super::serve::serve(h2.clone(), osr, osw, true, std::future::pending()));
             let (ocr, mut ocw) = tokio::io::split(oc);
             let mut ocr = BufReader::new(ocr);
-            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}})).await;
             let init2 = read_reply(&mut ocr, 1).await;
             assert!(init2.get("error").is_none(), "{init2}");
             let s_other_id = init2["result"]["session_id"].as_str().unwrap().to_string();
@@ -3169,7 +3177,7 @@ async fn tdd_peer_session_single_host_five_restrictions() {
             let primary_task = tokio::task::spawn_local(super::serve::serve(host.clone(), s1r, s1w, true, std::future::pending()));
             let (cr1, mut cw1) = tokio::io::split(c1);
             let mut cr1 = BufReader::new(cr1);
-            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}})).await;
             let init1 = read_reply(&mut cr1, 1).await;
             assert!(init1.get("error").is_none(), "{init1}");
             let s_a = init1["result"]["session_id"].as_str().unwrap().to_string();
@@ -3207,7 +3215,7 @@ async fn tdd_peer_session_single_host_five_restrictions() {
             let peer_task = tokio::task::spawn_local(super::serve::serve_peer(host.clone(), psr, psw, None));
             let (pcr, mut pcw) = tokio::io::split(pc);
             let mut pcr = BufReader::new(pcr);
-            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}})).await;
             assert!(read_reply(&mut pcr, 1).await.get("error").is_none());
 
             // Restriction 1 (`lifecycle.lua:484,512`): session.load by path or path-like selector refused,
@@ -3294,7 +3302,7 @@ async fn tdd_peer_session_single_host_five_restrictions() {
             let peer_task2 = tokio::task::spawn_local(super::serve::serve_peer(host2.clone(), ps2r, ps2w, None));
             let (pc2r, mut pc2w) = tokio::io::split(pc2);
             let mut pc2r = BufReader::new(pc2r);
-            rpc_send(&mut pc2w, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            rpc_send(&mut pc2w, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}})).await;
             assert!(read_reply(&mut pc2r, 1).await.get("error").is_none());
 
             rpc_send(&mut pc2w, json!({"jsonrpc":"2.0","id":40,"method":"session.list","params":{"all":true}})).await;
@@ -3364,7 +3372,7 @@ async fn tdd_peer_session_multi_host_target_restrictions() {
             let peer_task = tokio::task::spawn_local(super::serve::serve_peer_manager(rpc.clone(), psr, psw, None));
             let (pcr, mut pcw) = tokio::io::split(pc);
             let mut pcr = BufReader::new(pcr);
-            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}})).await;
             assert!(read_reply(&mut pcr, 1).await.get("error").is_none());
 
             // Cross-project live session on another Host (`s_other`) MUST be rejected with `unknown_session`
@@ -3498,7 +3506,7 @@ async fn tdd_remote_owner_runtime_remote_admin_toggle_updates_permitted_for_call
             ));
             let (rcr, mut rcw) = tokio::io::split(rc);
             let mut rcr = BufReader::new(rcr);
-            rpc_send(&mut rcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}})).await;
+            rpc_send(&mut rcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}})).await;
             assert!(read_reply(&mut rcr, 1).await.get("error").is_none());
 
             rpc_send(

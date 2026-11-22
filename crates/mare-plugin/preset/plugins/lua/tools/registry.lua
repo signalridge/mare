@@ -190,6 +190,7 @@ return function(D)
 				if type(def.access) ~= "table" then
 					fail("invalid_arguments", "tool access must be an array of declarations")
 				end
+				local access_specs = def.access --[[@as table[] ]]
 				local decls = {}
 				local props = type(def.parameters.properties) == "table" and def.parameters.properties or nil
 				local req_set = {}
@@ -200,7 +201,7 @@ return function(D)
 						end
 					end
 				end
-				for i, item in ipairs(def.access) do
+				for i, item in ipairs(access_specs) do
 					if
 						type(item) ~= "table"
 						or item.kind ~= "file"

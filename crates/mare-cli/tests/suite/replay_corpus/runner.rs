@@ -146,7 +146,9 @@ pub(super) async fn run_rpc_compact_async(
 
     let run_result: Result<std::process::ExitStatus, String> = async {
         stdin
-            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n")
+            .write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocol_version\":\"3.0\"}}\n",
+            )
             .await
             .map_err(|e| format!("failed writing initialize: {e}"))?;
         stdin.flush().await.map_err(|e| format!("failed flushing initialize: {e}"))?;

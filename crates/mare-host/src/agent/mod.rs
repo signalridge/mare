@@ -473,7 +473,11 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // Only bindings minted by this host are eligible to join a live row to a transcript.
     t.set(
         "identity",
-        lua.create_function(|lua, id: String| {
+        lua.create_function(|lua, id: Value| {
+            let Value::String(id) = id else {
+                return Err(rt_err("subagent identity id must be a string"));
+            };
+            let id = id.to_str()?.to_owned();
             let scope = current_session_scope(lua)?;
             let binding = lua.app_data_ref::<ChildBindings>().and_then(|b| {
                 let guard = b.0.lock().ok()?;

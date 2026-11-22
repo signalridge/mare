@@ -90,6 +90,9 @@ return {
 		-- The visible disclosure state survives normal history replay and prevents
 		-- repeated reminders until the available catalog actually changes.
 		ctx:inject({ "agent", "llm" }, function(sub)
+			if not sub.agent.step_participant then
+				return
+			end
 			sub.agent:step_participant("subagent.models", function(previous, step)
 				local selected, reason, active = cli_type()
 				if

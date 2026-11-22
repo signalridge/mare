@@ -1037,7 +1037,7 @@ fn live_session_epoch_roundtrips_and_stale_blocks_mutation() {
     let items = rpc.call_raw("session.list_items", json!({ "session_id": s1_id }), |_| json!(null));
     let first_id = items["result"]["data"]
         .as_array()
-        .and_then(|arr| arr.iter().find_map(|entry| entry["id"].as_str()))
+        .and_then(|arr| arr.iter().find_map(|entry| entry["item_id"].as_str()))
         .unwrap_or_else(|| panic!("missing item id in session.list_items: {items}"))
         .to_string();
 

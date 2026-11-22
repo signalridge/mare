@@ -297,18 +297,18 @@ fn search_indexes_forked_history_only_under_its_source_session() {
         incomplete: false,
     };
     let inherited = search(corpus(), search_args("inheriteduniquetext", None, None), false).unwrap();
-    let inherited_hits = inherited["hits"].as_array().unwrap();
+    let inherited_hits = inherited["data"].as_array().unwrap();
     assert_eq!(inherited_hits.len(), 1, "inherited content must not be indexed twice: {inherited}");
     assert_eq!(inherited_hits[0]["session_id"], "parent");
     let own = search(corpus(), search_args("childuniquetext", None, None), false).unwrap();
-    assert_eq!(own["hits"].as_array().unwrap().len(), 1, "nested fork must not reindex child history: {own}");
-    assert_eq!(own["hits"][0]["session_id"], "child");
+    assert_eq!(own["data"].as_array().unwrap().len(), 1, "nested fork must not reindex child history: {own}");
+    assert_eq!(own["data"][0]["session_id"], "child");
     let newest = search(corpus(), search_args("grandchilduniquetext", None, None), false).unwrap();
-    assert_eq!(newest["hits"][0]["session_id"], "grandchild");
+    assert_eq!(newest["data"][0]["session_id"], "grandchild");
     let mut only_child = corpus();
     only_child.sessions.remove(0);
     assert!(
-        search(only_child, search_args("inheriteduniquetext", None, None), false).unwrap()["hits"]
+        search(only_child, search_args("inheriteduniquetext", None, None), false).unwrap()["data"]
             .as_array()
             .unwrap()
             .is_empty(),
@@ -316,7 +316,7 @@ fn search_indexes_forked_history_only_under_its_source_session() {
     );
     let grandchild_only = Corpus { sessions: vec![grandchild], live_ids: HashSet::new(), incomplete: false };
     assert!(
-        search(grandchild_only, search_args("childuniquetext", None, None), false).unwrap()["hits"]
+        search(grandchild_only, search_args("childuniquetext", None, None), false).unwrap()["data"]
             .as_array()
             .unwrap()
             .is_empty(),
@@ -345,8 +345,8 @@ fn search_skips_corrupt_or_untrusted_fork_origins_without_losing_healthy_results
         let c = Corpus { sessions: vec![healthy.clone(), bad], live_ids: HashSet::new(), incomplete: false };
         let result = search(c, search_args("needle", None, None), false).unwrap();
         assert_eq!(result["incomplete"], true, "{result}");
-        assert_eq!(result["hits"].as_array().unwrap().len(), 1, "{result}");
-        assert_eq!(result["hits"][0]["session_id"], "healthy", "{result}");
+        assert_eq!(result["data"].as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(result["data"][0]["session_id"], "healthy", "{result}");
     }
 }
 

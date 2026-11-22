@@ -12,7 +12,7 @@ fn rpc_subagent_types_are_owned_and_isolated_by_parent_session() {
         .current_dir(home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
     let s1 = init["result"]["session_id"].as_str().unwrap().to_string();
     let created = rpc.call_raw("session.create", json!({}), |_| json!(null));
     let s2 = created["result"]["session_id"].as_str().unwrap().to_string();
@@ -67,10 +67,10 @@ fn rpc_peer_needs_a_grant_to_list_and_cannot_register_subagent_types() {
     let home = root.path().join("home");
     let env = std::collections::BTreeMap::from([("MARE_HOME".to_string(), home.display().to_string())]);
     let mut owner = crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--no-session"], &env, root.path());
-    let init = owner.call("initialize", json!({"capabilities":{}}));
+    let init = owner.call("initialize", json!({"protocol_version":"3.0","capabilities":{}}));
     let session_id = init["session_id"].as_str().unwrap().to_string();
     let mut peer = crate::common::rpc::PeerClient::connect(&home, owner.pid());
-    let connected = peer.call("initialize", json!({"protocolVersion":init["protocolVersion"]}));
+    let connected = peer.call("initialize", json!({"protocol_version":init["protocol_version"]}));
     assert!(
         !connected["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "subagent.list_types")
     );

@@ -1005,7 +1005,7 @@ async fn dual_runtime_lagged_old_session_cursor_does_not_receive_other_runtime_s
             ));
             let (cr1, mut cw1) = tokio::io::split(c1);
             let mut cr1 = BufReader::new(cr1);
-            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}})).await;
             let (init1, _) = read_reply_and_pre(&mut cr1, 1).await;
             assert!(init1.get("error").is_none(), "{init1}");
 
@@ -1021,7 +1021,7 @@ async fn dual_runtime_lagged_old_session_cursor_does_not_receive_other_runtime_s
             ));
             let (cr2, mut cw2) = tokio::io::split(c2);
             let mut cr2 = BufReader::new(cr2);
-            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}})).await;
             let (init2, _) = read_reply_and_pre(&mut cr2, 1).await;
             assert!(init2.get("error").is_none(), "{init2}");
 

@@ -61,8 +61,8 @@ async fn cross_provider_fallback_never_calls_openai_remote_compaction() {
                 REMOTE_CALLS = REMOTE_CALLS + 1
                 return nil, 'remote should not run for another provider', 'server'
             end
-            L:register_provider({name = 'cmpfb', is_configured = function() return true end,
-                models = {{id = 'one', context_window = 100000, max_output = 4096, reasoning = true, efforts = {'low', 'medium', 'high'}}},
+            L:register_provider({provider = 'cmpfb', is_configured = function() return true end,
+                models = {{model_id = 'one', context_window = 100000, max_output = 4096, reasoning = true, efforts = {'low', 'medium', 'high'}}},
                 stream = function(req, sink)
                     FALLBACK_REQUEST = mare.json.encode(req.messages)
                     FALLBACK_EFFORT = req.effort
@@ -434,9 +434,9 @@ async fn fallback_requests_rebuild_once_and_share_only_committed_history() {
                 REQUESTS[req.model.ref] = mare.json.encode({ system = req.system, messages = req.messages })
                 error({ message = "quota", kind = "quota", retryable = false })
             end
-            L:register_provider({ name = "cmpfb", is_configured = function() return true end,
-                models = { { id = "one", context_window = 100000, max_output = 4096 },
-                           { id = "two", context_window = 100000, max_output = 4096 } },
+            L:register_provider({ provider = "cmpfb", is_configured = function() return true end,
+                models = { { model_id = "one", context_window = 100000, max_output = 4096 },
+                           { model_id = "two", context_window = 100000, max_output = 4096 } },
                 stream = function(req, sink)
                     REQUESTS[req.model.ref] = mare.json.encode({ system = req.system, messages = req.messages })
                     if req.model.id == "one" then error({ message = "quota", kind = "quota", retryable = false }) end

@@ -130,9 +130,12 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
     let no_cap = client.call_err("cb-demo.watch", json!({ "prefix": "hi", "callbacks": ["greet"] }));
     assert_eq!(no_cap["data"]["code"], json!("unsupported"), "{no_cap}");
 
-    let init = client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true } }));
-    assert_eq!(init["capabilities"]["callbacks"]["callbacks"], json!(true), "{init}");
-    let session = init["session_id"].as_str().expect("session_id").to_string();
+    let session = init0["session_id"].as_str().expect("session_id").to_string();
+    let init = client.call(
+        "connection.set_capabilities",
+        json!({ "capabilities": { "callbacks": true, "ui": false, "approvals": false, "elicitation": false } }),
+    );
+    assert_eq!(init["capabilities"]["callbacks"], json!(true), "{init}");
 
     // `services.list` exposes `callbacks` parameter & schema catalog (`SPEC.md` §5.8.1).
     let listed = client.call("services.list", json!({}));
@@ -224,7 +227,7 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
         let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
         let peer_init = peer.call(
             "initialize",
-            json!({ "protocol_version": init["protocol_version"], "capabilities": { "callbacks": true } }),
+            json!({ "protocol_version": init0["protocol_version"], "capabilities": { "callbacks": true } }),
         );
         assert_eq!(peer_init["result"]["capabilities"]["callbacks"]["callbacks"], json!(true), "{peer_init}");
         let peer_reg = peer.call("cb-demo.watch", json!({ "prefix": "peer", "callbacks": ["greet"] }));
@@ -578,21 +581,39 @@ fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers()
     }
 
     // 5. Timeout (`timed_out`) + `$/cancelRequest` when client stays silent.
-    client.call(
-        "initialize",
-        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 50 }),
-    );
-    *mode.lock().unwrap() = "hang";
-    seen_calls.lock().unwrap().clear();
-    cancelled_ids.lock().unwrap().clear();
-    let to_res = client.call("cb-sec.fire", json!({ "which": "greet", "arg": "silent" }));
-    assert_eq!(to_res["code"], json!("timed_out"), "{to_res}");
-    let timed_id = seen_calls.lock().unwrap().last().unwrap()["id"].clone();
-    assert!(cancelled_ids.lock().unwrap().contains(&timed_id), "timeout must send $/cancelRequest");
-    client.call(
-        "initialize",
-        json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 5000 }),
-    );
+    {
+        let mut to_client = crate::common::rpc::RpcClient::spawn(
+            &["--rpc", "--yolo", "--peer", "--model", "faux/echo"],
+            &env,
+            root.path(),
+        );
+        to_client.call(
+            "initialize",
+            json!({ "protocol_version": "3.0", "capabilities": { "callbacks": true }, "callback_timeout_ms": 50 }),
+        );
+        to_client.call("cb-sec.watch", json!({ "callbacks": ["greet", "done", "list_cb", "obj_cb", "open_cb"] }));
+        let to_seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![]));
+        let to_cancelled: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![]));
+        let to_seen_c = to_seen.clone();
+        let to_canc_c = to_cancelled.clone();
+        to_client.on_method = Some(Box::new(move |_c, msg| {
+            let m = msg.get("method").and_then(Value::as_str);
+            if m == Some("callback.call") {
+                to_seen_c.lock().unwrap().push(msg.clone());
+                return true;
+            }
+            if m == Some("$/cancelRequest") {
+                to_canc_c.lock().unwrap().push(msg["params"]["id"].clone());
+                return true;
+            }
+            false
+        }));
+        let to_res = to_client.call("cb-sec.fire", json!({ "which": "greet", "arg": "silent" }));
+        assert_eq!(to_res["code"], json!("timed_out"), "{to_res}");
+        let timed_id = to_seen.lock().unwrap().last().unwrap()["id"].clone();
+        assert!(to_cancelled.lock().unwrap().contains(&timed_id), "timeout must send $/cancelRequest");
+        to_client.shutdown_and_wait();
+    }
 
     // 6. Cross-connection isolation: primary cannot see, spoof-reply, or release peer's registration.
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());

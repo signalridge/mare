@@ -231,7 +231,7 @@ async fn explicit_read_grant_extends_only_requested_read_roots() {
             local r = C.cordis:get("tools"):execute({ id = "read-request", name = "request_permissions", arguments = {
                 additional_permissions = { read = { mare.cwd .. "/read-grant" } }, justification = "inspect public output"
             } }, { approve = function() return { decision = "allow", scope = "turn" } end })
-            C.cordis:get("tools"):register("read_probe", { side_effect = "read", parameters = { type = "object" }, execute = function()
+            C.cordis:get("tools"):register("read_probe", { description = "probe", side_effect = "read", parameters = { type = "object" }, execute = function()
                 local public = pcall(mare.fs.read, mare.cwd .. "/read-grant/public")
                 local secret = pcall(mare.fs.read, mare.cwd .. "/read-grant/secret")
                 local other = pcall(mare.fs.read, mare.cwd .. "/other/private")
@@ -288,7 +288,7 @@ async fn partial_legacy_escalation_limits_actual_execution_and_does_not_cache_th
         std::fs::create_dir_all(env.cwd.join("out/sub")).unwrap();
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         let (first, second, prompts): (String, String, i64) = eval(&h, r#"
-            C.cordis:get("tools"):register("scoped_probe", { side_effect = "external", parameters = { type = "object", properties = {
+            C.cordis:get("tools"):register("scoped_probe", { description = "probe", side_effect = "external", parameters = { type = "object", properties = {
                 sandbox_permissions = { type = "string" }, justification = { type = "string" }
             } }, execute = function()
                 local yes = pcall(mare.fs.write, mare.cwd .. "/out/sub/yes", "yes")
@@ -439,7 +439,7 @@ async fn generic_structured_calls_keep_both_sandbox_and_prompt_rule_categories()
         let safe: bool = eval(
             &h,
             r#"
-            C.cordis:get("tools"):register("grant_probe", { side_effect = "read", parameters = { type = "object", properties = {
+            C.cordis:get("tools"):register("grant_probe", { description = "probe", side_effect = "read", parameters = { type = "object", properties = {
                 additional_permissions = { type = "object" }, justification = { type = "string" }
             } }, execute = function() return { content = "ran" } end })
             local q = C.cordis:get("approvals")
@@ -477,7 +477,7 @@ async fn partial_permissions_cannot_be_ignored_when_the_permissions_service_is_a
             &h,
             r#"
             local ran = false
-            C.cordis:get("tools"):register("opaque_probe", { side_effect = "external", parameters = { type = "object" },
+            C.cordis:get("tools"):register("opaque_probe", { description = "probe", side_effect = "external", parameters = { type = "object" },
                 execute = function() ran = true; return { content = "ran" } end })
             C.cordis:get("policy"):voter("tool/before", function() return { decision = "ask", reason = "review" } end)
             local r = C.cordis:get("tools"):execute({ id = "no-resolver", name = "opaque_probe", arguments = {} }, {
@@ -559,7 +559,7 @@ async fn allowing_one_legacy_call_does_not_turn_it_into_a_turn_grant() {
         let safe: bool = eval(
             &h,
             r#"
-            C.cordis:get("tools"):register("once_probe", { side_effect = "external", parameters = { type = "object", properties = {
+            C.cordis:get("tools"):register("once_probe", { description = "probe", side_effect = "external", parameters = { type = "object", properties = {
                 sandbox_permissions = { type = "string" }, justification = { type = "string" }
             } }, execute = function() return { content = "ran" } end })
             local n = 0
@@ -669,7 +669,7 @@ async fn a_partial_profile_cannot_pretend_to_confine_an_external_tool() {
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         let safe: bool = eval(&h, r#"
             local ran = false
-            C.cordis:get("tools"):register("external_probe", { side_effect = "external", unconfined = true,
+            C.cordis:get("tools"):register("external_probe", { description = "probe", side_effect = "external", unconfined = true,
                 parameters = { type = "object", properties = { additional_permissions = { type = "object" }, justification = { type = "string" } } },
                 execute = function() ran = true; return { content = "ran" } end })
             local r = C.cordis:get("tools"):execute({ id = "external", name = "external_probe", arguments = {
@@ -692,7 +692,7 @@ async fn an_explicit_turn_scope_caps_legacy_session_decisions_and_command_caches
         let safe: bool = eval(
             &h,
             r#"
-            C.cordis:get("tools"):register("turn_probe", { side_effect = "external", parameters = { type = "object", properties = {
+            C.cordis:get("tools"):register("turn_probe", { description = "probe", side_effect = "external", parameters = { type = "object", properties = {
                 sandbox_permissions = { type = "string" }, justification = { type = "string" }
             } }, execute = function() return { content = "ran" } end })
             local n = 0
@@ -724,7 +724,7 @@ async fn explicit_session_scope_is_independent_of_the_legacy_command_cache_decis
         let env = TestEnv::new().await;
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         let safe: bool = eval(&h, r#"
-            C.cordis:get("tools"):register("session_probe", { side_effect = "external", parameters = { type = "object", properties = {
+            C.cordis:get("tools"):register("session_probe", { description = "probe", side_effect = "external", parameters = { type = "object", properties = {
                 sandbox_permissions = { type = "string" }, justification = { type = "string" }
             } }, execute = function() return { content = "ran" } end })
             local n = 0
@@ -829,7 +829,7 @@ async fn policy_views_cannot_relabel_the_execution_identity_to_skip_review() {
         let h = host(&env, true, json!({ "preset": "full-access" }), json!({ "no_session": true })).await;
         let safe: bool = eval(&h, r#"
             local ran, answered, intact, field, current_id = 0, 0, 0, "name", ""
-            C.cordis:get("tools"):register("bash", { side_effect = "external", command_tool = true,
+            C.cordis:get("tools"):register("bash", { description = "probe", side_effect = "external", command_tool = true,
                 command = { shell = "bash", arg = "command" },
                 parameters = { type = "object", properties = { command = { type = "string" } } },
                 execute = function() ran = ran + 1; return { content = "ran" } end })

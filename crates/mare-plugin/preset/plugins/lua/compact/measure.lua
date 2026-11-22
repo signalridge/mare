@@ -73,7 +73,13 @@ function M.create(ctx, cfg, S)
 	--- The exact request-side cost outside the persisted history, including hook additions.
 	function m.request_tokens(req)
 		assert(type(req.system or "") == "string", "compaction: request system must be text")
-		mare.json.encode_strict(req.messages)
+		assert(type(req.messages) == "table", "compaction: request messages must be an array")
+		local msg_count = #req.messages
+		for k in pairs(req.messages) do
+			if math.type(k) ~= "integer" or k < 1 or k > msg_count then
+				error("compaction: request messages must be an array", 0)
+			end
+		end
 		mare.json.encode_strict(req.tools or {})
 		if req.output_schema ~= nil then
 			mare.json.encode_strict(req.output_schema)
@@ -85,6 +91,7 @@ function M.create(ctx, cfg, S)
 			total = total + tokens(req.output_schema)
 		end
 		for _, message in ipairs(req.messages) do
+			mare.json.encode_strict(message)
 			total = total + msg_tokens(message)
 		end
 		return total, breakdown

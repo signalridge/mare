@@ -1841,6 +1841,7 @@ async fn apply_connection_capabilities(
             Some(methods::CALLBACK_CALL),
             proto::RpcError::coded("unsupported", "this connection no longer answers callback.call"),
         );
+        tokio::task::yield_now().await;
         conn.global_registrations.borrow_mut().take_withdrawn_callback_ids()
     } else {
         Vec::new()

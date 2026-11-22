@@ -28,6 +28,8 @@ return {
 					.. "later `provider/request` changes to the output cap are not included.",
 				expose = "lua",
 				optional = true,
+				lua_unchecked = true,
+				history_result = true,
 				params = object({
 					request = { type = "object", additionalProperties = true },
 					history = { type = "array", items = { type = "object", additionalProperties = true } },

@@ -135,8 +135,8 @@ def rpc(home, pid, method, params):
                         if "error" in obj: raise RuntimeError(f"{name}: {obj['error']}")
                         return obj["result"]
                 raise RuntimeError("too many unrelated peer messages")
-            init = call(1, "initialize", {"protocolVersion": "3.0", "capabilities": {}})
-            if init.get("protocolVersion") != "3.0": raise RuntimeError("peer did not negotiate protocol 3.0")
+            init = call(1, "initialize", {"protocol_version": "3.0", "capabilities": {}})
+            if init.get("protocol_version") != "3.0": raise RuntimeError("peer did not negotiate protocol 3.0")
             return call(2, method, params)
 def check_idle(home, pid):
     st = rpc(home, pid, "status.get", {})

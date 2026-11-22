@@ -1415,7 +1415,7 @@ fn multihost_session_list_loaded_pagination_and_stale_cursor() {
         .env("MARE_FAUX_SCRIPT", &faux)
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);
-    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0" }), |_| json!(null));
     let s0 = init["result"]["session_id"].as_str().unwrap().to_string();
     let p0 = rpc.call_raw("agent.prompt", json!({ "session_id": s0, "input": "one" }), |_| json!(null));
     assert!(
@@ -1540,7 +1540,7 @@ fn rpc_pagination_cursors_bind_caller_owner_under_identical_policy() {
         ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
     ]);
     let mut owner = RpcClient::spawn(&["--rpc", "--peer", "--yolo", "--model", "faux/echo"], &env, &work);
-    let init = owner.call("initialize", json!({}));
+    let init = owner.call("initialize", json!({ "protocol_version": "3.0" }));
     let sid = init["session_id"].as_str().unwrap().to_string();
     for prompt in ["shared_owner_needle p1", "shared_owner_needle p2"] {
         let p = owner.call("agent.prompt", json!({ "session_id": sid, "input": prompt }));
@@ -1554,9 +1554,9 @@ fn rpc_pagination_cursors_bind_caller_owner_under_identical_policy() {
     }
 
     let mut peer_a = crate::common::rpc::PeerClient::connect(&home, owner.pid());
-    peer_a.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    peer_a.call("initialize", json!({ "protocol_version": init["protocol_version"] }));
     let mut peer_b = crate::common::rpc::PeerClient::connect(&home, owner.pid());
-    peer_b.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    peer_b.call("initialize", json!({ "protocol_version": init["protocol_version"] }));
 
     for (method, params) in [
         ("session.list", json!({ "limit": 2 })),
@@ -1612,7 +1612,7 @@ fn rpc_pagination_cursors_bind_caller_owner_under_identical_policy() {
             }
         };
         let ws_init =
-            ws_call("initialize", json!({ "protocolVersion": init["protocolVersion"], "capabilities": {} })).await;
+            ws_call("initialize", json!({ "protocol_version": init["protocol_version"], "capabilities": {} })).await;
         assert!(ws_init.get("error").is_none(), "WS owner initialize failed: {ws_init}");
 
         for (method, params) in [

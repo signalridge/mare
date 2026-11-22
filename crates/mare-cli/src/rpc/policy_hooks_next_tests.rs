@@ -169,7 +169,7 @@ async fn rpc_llm_register_provider_streams_deltas_cancels_and_replaces() {
                 json!({
                     "provider": "streamprov",
                     "default_model": "s1",
-                    "models": [{ "model_id": "s1", "name": "Stream 1", "context_window": 32768, "max_output": 2048, "images": false }],
+                    "models": [{ "model_id": "s1", "name": "Stream 1", "context_window": 128000, "max_output": 2048, "images": false }],
                     "callbacks": ["stream"]
                 }),
             )

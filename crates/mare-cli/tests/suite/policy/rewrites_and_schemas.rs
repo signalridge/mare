@@ -212,7 +212,7 @@ async fn tool_schema_registration_and_snapshots_fail_closed() {
             }, required = { "item" } }, execute = function() RAN = RAN + 1 return "ran" end }
             T:register("strict_probe", def)
             local generation = T:generation()
-            local a, ea = pcall(T.register, T, "strict_probe", { parameters = { type = "object", properties = { x = { format = "uuid" } } }, execute = function() end })
+            local a, ea = pcall(T.register, T, "strict_probe", { description = "probe", parameters = { type = "object", properties = { x = { format = "uuid" } } }, execute = function() end })
             local b = pcall(T.register, T, "missing_probe", { execute = function() end })
             local intact = T:generation() == generation and T:get("missing_probe") == nil
             def.parameters.properties.item.properties.n.type = "string"
@@ -274,7 +274,7 @@ async fn original_schema_and_order_hint_are_validated_before_copying() {
         let (static_rejected, dynamic_rejected, hints_rejected, preserved): (bool, bool, bool, bool) = policy_eval(r#"
             local generation = T:generation()
             local function register(name, params, order)
-                return pcall(T.register, T, name, { parameters = params, param_order = order, execute = function() end })
+                return pcall(T.register, T, name, { description = "probe", parameters = params, param_order = order, execute = function() end })
             end
             local bad_annotation = { type = "object", ["x-mare-order"] = false }
             local bad_meta = setmetatable({ type = "object" }, {})
