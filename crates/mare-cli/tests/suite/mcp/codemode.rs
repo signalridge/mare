@@ -17,7 +17,7 @@ async fn mcp_codemode_tier_isolates_top_level_and_obeys_disabled_list() {
                 }),
             ),
         }));
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp", "lua-console", "sandbox"]).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "M", h.service_table("mcp").unwrap());
         global(&h, "SB", h.service_table("cells").unwrap());
@@ -92,7 +92,7 @@ async fn mcp_codemode_tier_falls_back_to_deferred_without_executor() {
                 }
             }
         });
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp", "lua-console", "sandbox"]).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "M", h.service_table("mcp").unwrap());
 

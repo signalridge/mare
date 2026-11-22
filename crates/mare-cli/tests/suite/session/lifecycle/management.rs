@@ -6,7 +6,7 @@ use super::*;
 async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "a" }, { "text": "b" }])).build().await;
+        let h = env.host().builtins(&["changes"]).faux(json!([{ "text": "a" }, { "text": "b" }])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -90,7 +90,7 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
 async fn archive_unarchive_and_rename_go_through_the_session_file() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "a" }, { "text": "b" }])).build().await;
+        let h = env.host().builtins(&["changes"]).faux(json!([{ "text": "a" }, { "text": "b" }])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -171,7 +171,7 @@ async fn resuming_an_archived_session_by_id_is_refused_with_a_hint() {
                 json!({ "type": "archive", "archived": true, "timestamp": 5 }),
             ],
         );
-        let h = env.host().build().await;
+        let h = env.host().builtins(&["changes"]).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -200,7 +200,7 @@ async fn commands_that_move_the_session_refuse_while_a_turn_runs() {
     local(async {
         let env = TestEnv::new().await;
         let script = json!([{ "text": "one" }, { "text": "x".repeat(40_000), "delay_ms": 10 }]);
-        let h = env.host().faux(script).build().await;
+        let h = env.host().builtins(&["changes"]).faux(script).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -251,7 +251,7 @@ async fn a_new_sessions_snapshot_journal_is_kept_next_to_it() {
             { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": "A" } }] },
             { "text": "wrote it" }
         ]);
-        let h = env.host().faux(script).build().await;
+        let h = env.host().builtins(&["changes"]).faux(script).build().await;
         expose(&h);
         h.prompt("write a file", json!({})).await.unwrap();
         let path: String = eval(&h, "return S:info().path").await;
@@ -278,7 +278,7 @@ async fn disposed_session_cannot_publish_a_previously_prepared_load() {
             1,
         );
         std::fs::write(&target, &body).unwrap();
-        let h = env.host().build().await;
+        let h = env.host().builtins(&["changes"]).build().await;
         expose(&h);
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(
@@ -327,7 +327,7 @@ async fn deferred_notification_wakes_after_session_provider_is_replaced() {
             1,
         );
         std::fs::write(&target, &body).unwrap();
-        let h = env.host().faux(json!([{ "text": "WAKE-AFTER-RELOAD" }])).build().await;
+        let h = env.host().builtins(&["changes"]).faux(json!([{ "text": "WAKE-AFTER-RELOAD" }])).build().await;
         expose(&h);
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(

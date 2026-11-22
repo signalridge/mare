@@ -15,6 +15,7 @@ async fn the_update_check_sends_nothing_when_off_and_only_asks_releases_when_on(
         // off (`mare.o.update_check = false`): no request at all
         let h = env
             .host()
+            .builtins(&["update-check"])
             .config(json!({ "update_check": false, "plugins": { "update-check": { "url": url } } }))
             .no_session()
             .build()
@@ -26,7 +27,13 @@ async fn the_update_check_sends_nothing_when_off_and_only_asks_releases_when_on(
         assert_eq!(mock.count("/releases"), 0, "no network when off");
 
         // on: one GET to the releases endpoint, nothing identifying in it
-        let h = env.host().config(json!({ "plugins": { "update-check": { "url": url } } })).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["update-check"])
+            .config(json!({ "plugins": { "update-check": { "url": url } } }))
+            .no_session()
+            .build()
+            .await;
         global(&h, "UC", h.service_table("update-check").unwrap());
         let (latest, newer): (String, bool) = eval(&h, "local r = UC:check() return r.latest, r.newer").await;
         assert_eq!((latest.as_str(), newer), ("v99.0.0", true));
@@ -49,7 +56,7 @@ async fn login_takes_the_key_masked_and_stores_it_0600() {
         let env = TestEnv::new().await;
         #[cfg(windows)]
         mare_shared::private::testing::open_to_everyone(env.home.path());
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["update-check"]).no_session().build().await;
         global(&h, "LLM", h.service_table("llm").unwrap());
         let secret: bool = eval(
             &h,

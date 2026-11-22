@@ -43,7 +43,7 @@ async fn mark_probe_records_a_call_that_runs() {
             ],
         )
         .await;
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &[]).await;
         register_probes(&h).await;
         let res = h.prompt("mark", json!({})).await.unwrap();
         assert_eq!(res["text"], "marked it", "{res}");
@@ -62,7 +62,7 @@ async fn abort_during_the_first_of_three_calls_answers_each_call_once(wire: Wire
         let mock =
             ScriptedModel::start(wire, vec![Step::Reply(three_calls()), Step::Reply(vec![Part::Text("fine".into())])])
                 .await;
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &[]).await;
         register_probes(&h).await;
         let run = {
             let h = h.clone();
@@ -109,7 +109,7 @@ async fn two_steers_during_a_tool_follow_its_result_in_order(wire: Wire) {
             ],
         )
         .await;
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &[]).await;
         exec(
             &h,
             r#"STARTED, RELEASE = false, false
@@ -183,7 +183,7 @@ async fn abort_during_a_tool_then_follow_up_carries_its_output_and_one_marker(wi
             rounds
         };
 
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &[]).await;
         register_probes(&h).await;
         let run = {
             let h = h.clone();
@@ -206,7 +206,7 @@ async fn abort_during_a_tool_then_follow_up_carries_its_output_and_one_marker(wi
         assert_eq!(sent.len(), 2, "{wire}: {sent:?}");
         let before = check(&sent[1].json(), "follow-up");
 
-        let h = mock.host(&mut env, true).await;
+        let h = mock.host(&mut env, true, &[]).await;
         register_probes(&h).await;
         let third = h.prompt("third", json!({})).await.unwrap();
         assert_eq!(third["text"], "third answer", "{wire}: {third}");
@@ -258,7 +258,7 @@ async fn a_tool_call_in_a_cut_attempt_is_not_run_and_the_retry_answers(wire: Wir
             ],
         )
         .await;
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &[]).await;
         register_probes(&h).await;
         exec(&h, r#"RETRIES = 0; C.cordis:on("step/completed", function(e) if e.will_retry then RETRIES = RETRIES + 1 end end)"#).await;
         let res = h.prompt("go", json!({})).await.unwrap();

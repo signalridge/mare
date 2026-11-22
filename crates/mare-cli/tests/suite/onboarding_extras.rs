@@ -9,7 +9,14 @@ async fn start(env: TestEnv, load_init: bool) -> Term {
 }
 
 async fn start_with(env: TestEnv, load_init: bool, config: Value, args: Value) -> Term {
-    let mut b = env.host().faux(json!([])).user_plugins().config(json!({ "logo": false })).config(config).args(args);
+    let mut b = env
+        .host()
+        .builtins(&["onboarding", "pkg"])
+        .faux(json!([]))
+        .user_plugins()
+        .config(json!({ "logo": false }))
+        .config(config)
+        .args(args);
     b.opts.load_init = load_init;
     b.opts.mode = Mode::Tui;
     let owned = OwnedVt::new(env, b.opts, 110, 32).await;

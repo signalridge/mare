@@ -9,7 +9,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "auto": false, "keep_recent_tokens": 1, "stages": ["local"] } } });
         let h = env
-            .host()
+            .host().builtins(&["compact", "usage"])
             .faux(json!([
                 { "text": "first summary" },
                 { "text": "slow second summary ".repeat(150), "delay_ms": 20 }
@@ -109,7 +109,7 @@ async fn cancel_during_compact_before_hook_skips_pruning_and_stages() {
                 }
             }
         });
-        let h = env.host().faux(json!([{ "text": "unused" }])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "unused" }])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         exec(
@@ -165,7 +165,7 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "auto": false, "keep_recent_tokens": 1, "stages": ["local"] } } });
         let h = env
-            .host()
+            .host().builtins(&["compact", "usage"])
             .faux(json!([{ "text": "slow summary ".repeat(150), "delay_ms": 20 }]))
             .config(cfg)
             .no_session()

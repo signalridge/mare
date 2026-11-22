@@ -510,6 +510,7 @@ async fn child_transcript_disk_failure_after_tool_start_is_reported_without_clai
         let env = TestEnv::new().await;
         let mut b = env
             .host()
+            .builtins(&["subagent", "agents"])
             .faux(write_script("fault-side-effect.txt"))
             .config(json!({ "plugins": { "permissions": { "enabled": true } } }))
             .args(json!({ "permission": "auto" }));
@@ -714,6 +715,7 @@ async fn core_agent_admission_and_shutdown_cover_unawaited_children() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(&["subagent", "agents"])
             .faux(json!([{ "text": "done", "delay_ms": 60000 }]))
             .config(json!({"agents":{"max_active":1,"max_depth":1}}))
             .build()
@@ -771,6 +773,7 @@ async fn shutdown_drains_real_grandchildren_and_child_config_cannot_raise_depth(
         .unwrap();
         let h = env
             .host()
+            .builtins(&["subagent", "agents"])
             .faux(json!([{ "text": "done", "delay_ms": 60000 }]))
             .config(json!({"agents":{"max_active":4,"max_depth":2}}))
             .build()
@@ -794,7 +797,13 @@ async fn shutdown_drains_real_grandchildren_and_child_config_cannot_raise_depth(
 async fn cancelling_first_real_child_wait_preserves_later_and_repeated_results() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "child completed", "delay_ms": 200 }])).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["subagent", "agents"])
+            .faux(json!([{ "text": "child completed", "delay_ms": 200 }]))
+            .no_session()
+            .build()
+            .await;
         let (text, repeated, cancelled): (String, String, bool) = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             eval(
@@ -842,7 +851,7 @@ async fn model_subagent_tool_wait_round_trip() {
             { "text": "parent done" }
         ]);
         let h = env
-            .host()
+            .host().builtins(&["subagent", "agents"])
             .faux(script)
             .config(json!({ "agents": { "max_depth": 1 } }))
             .no_session()
@@ -876,7 +885,7 @@ async fn model_subagent_tool_list_steer_and_cancel() {
             { "tool_calls": [{ "name": "subagent_wait", "arguments": { "id": "slow-worker" } }] },
             { "text": "controlled" }
         ]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["subagent", "agents"]).faux(script).no_session().build().await;
         exec(
             &h,
             r#"
@@ -915,7 +924,7 @@ async fn model_subagent_wait_returns_only_the_childs_last_answer() {
             { "text": "FINAL-ANSWER" },
             { "text": "parent done" }
         ]);
-        let h = env.host().faux(script).config(json!({ "agents": { "max_depth": 1 } })).no_session().build().await;
+        let h = env.host().builtins(&["subagent"]).faux(script).config(json!({ "agents": { "max_depth": 1 } })).no_session().build().await;
         expose(&h);
         exec(
             &h,

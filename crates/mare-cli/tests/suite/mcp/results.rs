@@ -15,7 +15,7 @@ async fn mcp_resources_prompts_instructions_and_result_shaping() {
             fake.entry(json!({ "rich": true, "tools": ["echo", "big"], "instructions": "Docs search.\nMore detail." })),
             json!({ "tier": "direct" }),
         );
-        let h = env.host().config(servers(json!({ "fake": entry }))).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(servers(json!({ "fake": entry }))).no_session().build().await;
         expose(&h);
         wait_until(15, "the tools", || {
             let h = h.clone();
@@ -66,7 +66,7 @@ async fn mcp_large_result_spill_failure_is_a_tool_error() {
         let env = TestEnv::new().await;
         let fake = Fake::new(&env, "spill-failure");
         let entry = with(fake.entry(json!({ "rich": true, "tools": ["big"] })), json!({ "tier": "direct" }));
-        let h = env.host().config(servers(json!({ "fake": entry }))).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(servers(json!({ "fake": entry }))).no_session().build().await;
         expose(&h);
         wait_until(15, "the tool", || {
             let h = h.clone();
@@ -94,7 +94,7 @@ async fn mcp_resource_errors_and_prompt_unregistration() {
         let fake = Fake::new(&env, "rich");
         let entry = with(fake.entry(json!({ "rich": true, "tools": ["echo"] })), json!({ "tier": "direct" }));
         let broken = json!({ "command": "/nonexistent/mcp-binary-that-fails", "tier": "direct" });
-        let h = env.host().config(servers(json!({ "fake": entry, "broken": broken }))).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(servers(json!({ "fake": entry, "broken": broken }))).no_session().build().await;
         expose(&h);
         wait_until(15, "fake ready", || {
             let h = h.clone();
@@ -134,7 +134,7 @@ async fn mcp_progress_notification_forwards_through_progress_option_and_tool_upd
         let fake = Fake::new(&env, "progress");
         let entry = with(fake.entry(json!({ "tools": ["progress"] })), json!({ "tier": "direct" }));
         let spec_json = entry.to_string();
-        let h = env.host().config(servers(json!({ "fake": entry }))).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(servers(json!({ "fake": entry }))).no_session().build().await;
         expose(&h);
         wait_until(15, "the progress tool", || {
             let h = h.clone();
@@ -228,7 +228,7 @@ async fn mcp_prompt_image_preserves_type_and_reaches_provider_request() {
                 "plugins": { "provider-openai": { "base_url": format!("{}/openai", server.base) } }
             }),
         );
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
         expose(&h);
         wait_until(15, "img_prompt command", || {
             let h = h.clone();
@@ -278,7 +278,7 @@ async fn mcp_progress_burst_delivers_all_notifications() {
         let fake = Fake::new(&env, "burst");
         let entry = with(fake.entry(json!({ "rich": true, "tools": ["progress_burst"] })), json!({ "tier": "direct" }));
         let spec_json = entry.clone();
-        let h = env.host().config(servers(json!({ "fake": entry }))).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(servers(json!({ "fake": entry }))).no_session().build().await;
         expose(&h);
         wait_until(15, "progress_burst tool", || {
             let h = h.clone();
@@ -320,7 +320,13 @@ async fn list_mcp_resources_and_templates_without_server_surface_connection_fail
             json!({ "command": "/nonexistent/mcp-binary-that-fails", "tier": "direct", "startup_timeout_ms": 500 });
         {
             let env = TestEnv::new().await;
-            let h = env.host().config(servers(json!({ "dead": offline.clone() }))).no_session().build().await;
+            let h = env
+                .host()
+                .builtins(&["mcp"])
+                .config(servers(json!({ "dead": offline.clone() })))
+                .no_session()
+                .build()
+                .await;
             expose(&h);
             let (res_err, res_msg, tpl_err, tpl_msg): (bool, String, bool, String) = eval(
                 &h,
@@ -342,7 +348,13 @@ async fn list_mcp_resources_and_templates_without_server_surface_connection_fail
         let env2 = TestEnv::new().await;
         let fake = Fake::new(&env2, "partial");
         let live = with(fake.entry(json!({ "rich": true, "tools": ["echo"] })), json!({ "tier": "direct" }));
-        let h2 = env2.host().config(servers(json!({ "live": live, "dead": offline }))).no_session().build().await;
+        let h2 = env2
+            .host()
+            .builtins(&["mcp"])
+            .config(servers(json!({ "live": live, "dead": offline })))
+            .no_session()
+            .build()
+            .await;
         expose(&h2);
         wait_until(15, "live mcp tool", || {
             let h2 = h2.clone();

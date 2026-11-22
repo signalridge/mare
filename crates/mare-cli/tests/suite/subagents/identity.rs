@@ -8,6 +8,7 @@ async fn same_named_children_keep_their_transcript_and_approval_identity() {
         let env = TestEnv::new().await;
         let mut b = env
             .host()
+            .builtins(&["subagent", "agents"])
             .faux(write_script("identity.txt"))
             .config(json!({ "plugins": { "permissions": { "enabled": true } } }))
             .args(json!({ "permission": "auto" }));
@@ -89,7 +90,7 @@ async fn approval_without_identity_is_shown_separately_and_cleared_by_request_id
 async fn duplicate_workflow_coordinates_do_not_merge_or_assign_outcomes() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().build().await;
+        let h = env.host().builtins(&["subagent", "agents"]).build().await;
         expose(&h);
         exec(
             &h,
@@ -169,6 +170,7 @@ async fn host_records_and_binds_same_named_concurrent_children() {
         let env = TestEnv::new().await;
         let mut b = env
             .host()
+            .builtins(&["subagent", "agents"])
             .faux(write_script("bound.txt"))
             .config(json!({ "plugins": { "permissions": { "enabled": true } } }))
             .args(json!({ "permission": "auto" }));
@@ -227,6 +229,7 @@ async fn real_child_approval_and_end_do_not_cross_a_session_switch() {
         let env = TestEnv::new().await;
         let mut b = env
             .host()
+            .builtins(&["subagent", "agents"])
             .faux(write_script("switch.txt"))
             .config(json!({ "plugins": { "permissions": { "enabled": true } } }))
             .args(json!({ "permission": "auto" }));

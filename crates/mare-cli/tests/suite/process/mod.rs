@@ -18,7 +18,7 @@ pub(super) fn alive(pid: &str) -> bool {
 /// records its pid; assert every named grandchild dies.
 pub(super) async fn assert_trees_die(snippet: &str, names: &[&str]) {
     let env = TestEnv::new().await;
-    let h = env.host().no_session().build().await;
+    let h = env.host().builtins(&["jobs"]).no_session().build().await;
     let dir = env.cwd.to_string_lossy().to_string();
     global(&h, "DIR", dir);
     exec(

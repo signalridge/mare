@@ -222,7 +222,7 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
             { "text": "after-tool" },
             {}
         ]);
-        let h = env.host().faux(script).build().await;
+        let h = env.host().builtins(&["message"]).faux(script).build().await;
         expose(&h);
         global(&h, "M", h.service_table("message").unwrap());
 
@@ -310,7 +310,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
             { "tool_calls": [{ "id": "c_steer", "name": "slow_gate", "arguments": {} }] },
             {}
         ]);
-        let h = env.host().faux(script).build().await;
+        let h = env.host().builtins(&["message"]).faux(script).build().await;
         expose(&h);
         global(&h, "M", h.service_table("message").unwrap());
 
@@ -515,7 +515,7 @@ async fn custom_message_and_entry_renderers_populate_expanded_nodes_and_ctrl_t_t
 
         // Real TUI Vt: wait for startup, render compact custom message & entry, then press Ctrl+T.
         let env2 = TestEnv::new().await;
-        let mut b = env2.host().faux(json!([])).config(json!({
+        let mut b = env2.host().builtins(&["message"]).faux(json!([])).config(json!({
             "logo": false,
             "plugins": { "permissions": { "enabled": true }, "onboarding": { "extras": false } }
         }));

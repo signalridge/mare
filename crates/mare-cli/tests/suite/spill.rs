@@ -5,7 +5,7 @@ use crate::common::*;
 async fn public_output_registry_routes_owned_backends_and_withdraws_disposed_ones() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["spill"]).no_session().build().await;
         expose(&h);
         let valid: bool = eval(
             &h,
@@ -576,7 +576,7 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
 async fn rich_spill_metadata_and_retrieval_hint_preserve_owner_isolation() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["spill"]).no_session().build().await;
         expose(&h);
         let passed: bool = eval(
             &h,
@@ -621,7 +621,7 @@ async fn raw_spill_handles_read_through_the_output_service_and_ui_images() {
     local(async {
         let env = TestEnv::new().await;
         // an ephemeral session: the image resolver below reads outside any tool call
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["spill"]).no_session().build().await;
         expose(&h);
         exec(
             &h,

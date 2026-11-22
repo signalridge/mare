@@ -437,6 +437,7 @@ async fn child_auto_review_preserves_empty_arrays_and_null_fields_end_to_end() {
         ]);
         let mut b = env
             .host()
+            .builtins(&["subagent", "agents"])
             .faux(script)
             .config(json!({
                 "plugins": {

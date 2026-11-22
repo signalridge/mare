@@ -5,7 +5,7 @@ use crate::common::*;
 async fn artifact_image_loads_bytes_saved_by_spill_service() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["spill"]).no_session().build().await;
         expose(&h);
         exec(
             &h,

@@ -16,6 +16,7 @@ async fn a_peers_input_stays_a_peers_when_peer_is_a_registered_value() {
         std::fs::write(env.cwd.join("notes.txt"), "notes-secret-body").unwrap();
         let mut b = env
             .host()
+            .builtins(&["file-ref"])
             .faux(json!([{ "text": "ok" }]))
             .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "auto" } } }));
         b.opts.project_trusted = true;

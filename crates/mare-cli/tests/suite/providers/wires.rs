@@ -71,6 +71,7 @@ async fn wire_host(env: &mut TestEnv, server: &MockServer, extra: Value) -> Arc<
     let base = &server.base;
     let h = env
         .host()
+        .builtins(&["compact", "usage"])
         .config(json!({ "plugins": {
             "llm": { "retries": 0 },
             "provider-opencode-go": {

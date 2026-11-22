@@ -497,8 +497,13 @@ async fn child_tui_approval_and_status_never_expose_unregistered_rewritten_senti
         let script = json!([
             {"tool_calls":[{"name":"spawn_rewrite_child","arguments":{}}]},{"text":"done"}
         ]);
-        let mut t =
-            Term::with(script, json!({"plugins":{"permissions":{"enabled":true,"preset":"read-only"}}}), 100, 30).await;
+        let mut t = Term::with(
+            script,
+            json!({"plugins":{"permissions":{"enabled":true,"preset":"read-only"}, "status": {"enabled":true}}}),
+            100,
+            30,
+        )
+        .await;
         let plugins = t._env.config_dir().join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(

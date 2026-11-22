@@ -26,7 +26,7 @@ async fn refused_tool_still_reports_a_model_visible_terminal_result() {
             { "tool_calls": [{ "name": "probe_refusal", "arguments": {} }] },
             { "text": "done" }
         ]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["jobs", "usage"]).faux(script).no_session().build().await;
         expose(&h);
         exec(
             &h,
@@ -62,7 +62,7 @@ async fn cancelled_tool_result_does_not_claim_execution_state() {
     local(async {
         let env = TestEnv::new().await;
         let script = json!([{ "tool_calls": [{ "name": "slow_result_probe", "arguments": {} }] }]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["jobs", "usage"]).faux(script).no_session().build().await;
         expose(&h);
         exec(
             &h,
@@ -102,7 +102,7 @@ async fn real_faux_tool_events_can_be_strictly_serialized() {
             { "tool_calls": [{ "name": "read", "arguments": { "path": "a.txt" } }] },
             { "text": "done" }
         ]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["jobs", "usage"]).faux(script).no_session().build().await;
         let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|e| {
             (mare_protocol::event_registry::is_protocol_event(e) || e == "usage/changed").then_some(true)
         }));
@@ -234,7 +234,7 @@ async fn message_lifecycle_events_emit_in_order_and_listener_calls_are_timed() {
 async fn background_job_uses_private_handle_and_public_json_events() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs", "usage"]).no_session().build().await;
         expose(&h);
         global(&h, "JOBS", h.service_table("jobs").unwrap());
 		exec(
@@ -289,7 +289,7 @@ async fn non_json_public_plugin_extension_fails_its_subscription() {
             }"#,
         )
         .unwrap();
-        let h = env.host().user_plugins().no_session().build().await;
+        let h = env.host().builtins(&["jobs", "usage"]).user_plugins().no_session().build().await;
         expose(&h);
         let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|name| (name == "myplugin/event").then_some(true)));
         exec(&h, r#"C.cordis:get("bus"):emit("myplugin/event", { extra = { answer = 42 }, kept = "value" })"#).await;
@@ -320,7 +320,7 @@ async fn non_json_public_plugin_extension_fails_its_subscription() {
 async fn model_changed_is_json_and_model_routes_stay_process_local() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs", "usage"]).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(
@@ -363,7 +363,7 @@ async fn model_changed_is_json_and_model_routes_stay_process_local() {
 async fn exception_fallback_has_an_empty_messages_array() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "unused" }])).no_session().build().await;
+        let h = env.host().builtins(&["jobs", "usage"]).faux(json!([{ "text": "unused" }])).no_session().build().await;
         let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let result = h.prompt("go", json!({"messages": 42})).await.unwrap();
         assert!(result["error"].is_string(), "{result}");

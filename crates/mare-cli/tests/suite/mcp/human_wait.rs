@@ -7,7 +7,7 @@ async fn mcp_human_input_pauses_both_budgets_and_resumes_the_idle_timer() {
         let env = TestEnv::new().await;
         let fake = Fake::new(&env, "human-wait");
         let spec = with(fake.entry(json!({"tools": ["elicit", "elicit_slow"]})), json!({"name": "human-wait"}));
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).no_session().build().await;
         global(&h, "SPEC", mare_shared::lua::json_to_lua(h.lua(), &spec).unwrap());
         exec(
             &h,
@@ -100,7 +100,7 @@ async fn registered_mcp_tool_keeps_agent_tui_input_outside_outer_timeout() {
             {"tool_calls":[{"name":"mcp__human__elicit", "arguments":{}}]},
             {"text":"completed"}
         ]);
-        let mut opts = env.host().faux(script).config(cfg).no_session().opts;
+        let mut opts = env.host().builtins(&["mcp"]).faux(script).config(cfg).no_session().opts;
         opts.mode = mare_shared::ui::Mode::Tui;
         let ui = mare_shared::ui::UiShared::new();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -236,7 +236,7 @@ async fn aborting_agent_releases_registered_tool_input_before_next_turn() {
             {"tool_calls":[{"name":"mcp__human__slow","arguments":{}}]},
             {"text":"second done"}
         ]);
-        let mut opts = env.host().faux(script).config(cfg).no_session().opts;
+        let mut opts = env.host().builtins(&["mcp"]).faux(script).config(cfg).no_session().opts;
         opts.mode = mare_shared::ui::Mode::Tui;
         let ui = mare_shared::ui::UiShared::new();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

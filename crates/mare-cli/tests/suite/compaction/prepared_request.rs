@@ -11,7 +11,7 @@ async fn cross_provider_fallback_never_calls_openai_remote_compaction() {
             "llm": { "retries": 0, "overloaded_retries": 0 },
             "compact": { "threshold_tokens": base + 5000, "keep_recent_tokens": 1, "recent_user_tokens": 0 }
         } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         let (offloads, reason): (i64, String) = eval(&h, r#"
@@ -102,7 +102,7 @@ async fn request_build_additions_trigger_compaction_once_and_reach_provider() {
             "threshold_tokens": base + 2700, "keep_recent_tokens": 1,
             "recent_user_tokens": 0, "stages": ["remote", "local"]
         } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());
@@ -181,7 +181,7 @@ async fn each_prepared_input_contributes_once_to_pressure() {
                 "threshold_tokens": base + 3500, "keep_recent_tokens": 1,
                 "recent_user_tokens": 0, "stages": ["local"]
             } } });
-            let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+            let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
             expose(&h);
             global(&h, "L", h.service_table("llm").unwrap());
             global(&h, "MODE", mode);
@@ -234,6 +234,7 @@ async fn rewritten_or_ambiguous_history_is_sent_without_compaction() {
         for mode in ["rewrite", "reorder", "delete", "duplicate", "transform"] {
             let h = env
                 .host()
+                .builtins(&["compact", "usage"])
                 .faux(json!([]))
                 .config(json!({ "plugins": { "compact": {
                 "threshold_tokens": base + 3000, "keep_recent_tokens": 1, "stages": ["local"]
@@ -300,7 +301,7 @@ async fn prepared_compaction_rejects_history_changed_after_admission() {
     local(async {
         let env = TestEnv::new().await;
         let base = super::stages::overhead(&env).await;
-        let h = env.host().faux(json!([])).config(json!({ "plugins": { "compact": {
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(json!({ "plugins": { "compact": {
             "threshold_tokens": base + 2700, "keep_recent_tokens": 1,
             "recent_user_tokens": 0, "stages": ["local"]
         } } })).no_session().build().await;
@@ -349,6 +350,7 @@ async fn cancelling_prepared_compaction_does_not_publish_a_partial_summary() {
         let base = super::stages::overhead(&env).await;
         let h = env
             .host()
+            .builtins(&["compact", "usage"])
             .faux(json!([]))
             .config(json!({ "plugins": { "compact": {
             "threshold_tokens": base + 2700, "keep_recent_tokens": 1,
@@ -404,7 +406,7 @@ async fn fallback_requests_rebuild_once_and_share_only_committed_history() {
             "compact": { "threshold_tokens": base + 3500, "keep_recent_tokens": 1,
                          "recent_user_tokens": 0, "stages": ["local"] }
         } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, &long_history(4)).await;
@@ -465,7 +467,7 @@ async fn fallback_requests_rebuild_once_and_share_only_committed_history() {
 async fn network_retry_reuses_the_prepared_request_and_build_hook() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).config(json!({ "plugins": {
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(json!({ "plugins": {
             "llm": { "retries": 1, "retry_base_ms": 1 }, "compact": { "auto": false }
         } })).no_session().build().await;
         expose(&h);
@@ -494,7 +496,7 @@ async fn network_retry_reuses_the_prepared_request_and_build_hook() {
 async fn default_headroom_keeps_a_full_64k_output_reserve_with_a_128k_window() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
         global(&h, "K", h.service_table("compact").unwrap());
         let (threshold, err): (Option<i64>, String) = eval(
             &h,
@@ -515,7 +517,7 @@ async fn budgets_honor_output_cap_and_reject_nonfinite_values() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
-            .host()
+            .host().builtins(&["compact", "usage"])
             .faux(json!([]))
             .config(json!({ "plugins": { "compact": {
             "threshold_ratio": 1, "headroom_tokens": 10000, "stages": ["local"]
@@ -580,7 +582,7 @@ async fn prepared_request_rejects_exhausted_pressure_and_unserializable_messages
     local(async {
         for mode in ["budget", "unserializable"] {
             let env = TestEnv::new().await;
-            let h = env.host().faux(json!([])).no_session().build().await;
+            let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
             expose(&h);
             global(&h, "L", h.service_table("llm").unwrap());
             global(&h, "K", h.service_table("compact").unwrap());
@@ -630,7 +632,7 @@ async fn prepared_request_rejects_exhausted_pressure_and_unserializable_messages
 async fn long_history_can_be_matched_rebuilt_and_measured_without_stack_expansion() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
         let (count, first, last, tokens, found): (i64, String, String, i64, i64) = eval(
             &h,
             r#"

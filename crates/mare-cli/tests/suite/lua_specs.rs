@@ -55,13 +55,18 @@ async fn try_run_spec_dir(dir: &Path) -> Result<usize, String> {
     }
 
     let env = TestEnv::new().await;
-    let host = env.host().build().await;
+    let is_web_fetch = dir.file_name().and_then(|name| name.to_str()) == Some("web_fetch_http");
+    let mut builder = env.host();
+    if is_web_fetch {
+        builder = builder.builtins(&["web", "web-fetch-http"]);
+    }
+    let host = builder.build().await;
     // the kernel's cordis_host specs (crates/mare-kernel/lua-specs): kernel libraries on
     if dir.file_name().is_some_and(|n| n == "cordis_host") {
         host.kernel.expose_test_boot();
     }
 
-    if dir.file_name().and_then(|name| name.to_str()) == Some("web_fetch_http") {
+    if is_web_fetch {
         // Specs are audited as public API consumers, so load this private built-in module here.
         let plugin = host.kernel.def("web-fetch-http").ok_or("missing web-fetch-http definition")?;
         let lua = host.lua();

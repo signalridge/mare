@@ -229,7 +229,7 @@ async fn mcp_client_exposes_public_schema_error_and_is_current() {
         let fake = Fake::new(&env, "public-fields");
         let entry = fake.entry(json!({ "tools": ["echo", "huge"], "invalid_large": true }));
         let cfg = servers(json!({ "fake": with(entry, json!({ "tier": "direct", "required": true })) }));
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
         expose(&h);
         global(
             &h,

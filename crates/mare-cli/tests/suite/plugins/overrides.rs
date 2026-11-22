@@ -25,7 +25,7 @@ async fn a_user_plugin_colliding_with_a_builtin_is_refused_without_override() {
     local(async {
         let env = TestEnv::new().await;
         user_review(&env, "");
-        let opts = env.host().user_plugins().no_session().opts;
+        let opts = env.host().builtins(&["review"]).user_plugins().no_session().opts;
         let h = mare_host::Host::new(opts).await.expect("a refused definition must not stop startup");
         assert_eq!(status_of(&h, "review"), ("builtin".to_string(), true), "the built-in stays active");
         assert!(!eval::<bool>(&h, "return mare.g.user_review == true").await, "the user plugin didn't run");
@@ -46,6 +46,7 @@ async fn a_user_plugin_colliding_with_a_builtin_is_refused_without_override() {
         // closing the slot turns off both definitions: no "disable the built-in, then take its name"
         let h = env
             .host()
+            .builtins(&["review"])
             .user_plugins()
             .no_session()
             .config(serde_json::json!({ "plugins": { "review": { "enabled": false } } }))
@@ -65,7 +66,7 @@ async fn a_user_plugin_with_override_replaces_the_builtin_and_is_listed() {
     local(async {
         let env = TestEnv::new().await;
         user_review(&env, "override = true,");
-        let h = env.host().user_plugins().no_session().build().await;
+        let h = env.host().builtins(&["review"]).user_plugins().no_session().build().await;
         assert_eq!(status_of(&h, "review"), ("user".to_string(), true));
         assert!(eval::<bool>(&h, "return mare.g.user_review == true").await);
         assert!(h.startup_notices().is_empty(), "{:?}", h.startup_notices());

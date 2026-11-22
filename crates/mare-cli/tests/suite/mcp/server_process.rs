@@ -11,7 +11,7 @@ async fn disconnected_client_does_not_restart_inside_deny_read_tool() {
         let fake = Fake::new(&env, "deny-reconnect");
         let spec =
             with(fake.entry(json!({"tools": ["echo", "crash"], "rich": true})), json!({"name": "deny-reconnect"}));
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).no_session().build().await;
         global(&h, "SPEC", mare_shared::lua::json_to_lua(h.lua(), &spec).unwrap());
         global(&h, "SECRET", secret.to_string_lossy().to_string());
         exec(&h, "CL = mare.mcp.connect(SPEC)").await;
@@ -69,7 +69,7 @@ async fn mcp_reconnects_after_a_stdio_server_crash() {
         let cfg = servers(
             json!({ "fake": with(fake.entry(json!({ "tools": ["echo", "crash"] })), json!({ "tier": "direct" })) }),
         );
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
         expose(&h);
         wait_until(15, "the tools", || {
             let h = h.clone();
@@ -129,7 +129,7 @@ async fn mcp_environment_policy_expansion_and_values() {
                          "D": "${MCPT_MISSING}", "OVERRIDDEN": "env" },
             }),
         );
-        let h = env.host().config(servers(json!({ "fake": entry }))).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(servers(json!({ "fake": entry }))).no_session().build().await;
         expose(&h);
         wait_until(15, "the env dump", || {
             let d = dump.clone();
@@ -178,7 +178,7 @@ async fn mcp_stderr_is_captured_and_cancellation_is_sent() {
             fake.entry(json!({ "tools": ["echo", "slow"], "stderr": ["booting fake", "token=abc123secretvalue"] })),
             json!({ "name": "fake" }),
         );
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).no_session().build().await;
         expose(&h);
         global(&h, "SPEC", mare_shared::lua::json_to_lua(h.lua(), &spec).unwrap());
         exec(&h, "CL = mare.mcp.connect(SPEC)").await;

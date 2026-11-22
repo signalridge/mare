@@ -25,7 +25,7 @@ fn lua_terminal_service_owner_isolation_and_dispose_cleanup() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
         let env = TestEnv::new().await;
         ctx_probes(&env, &["a", "b"]);
-        let host = env.host().user_plugins().no_session().build().await;
+        let host = env.host().builtins(&["terminal"]).user_plugins().no_session().build().await;
         let lua = host.lua();
 
         let proxy_a = terminal_of(&host, "a").await;
@@ -87,7 +87,7 @@ fn lua_terminal_read_offset_truncation_and_exit_status() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
         let env = TestEnv::new().await;
         ctx_probes(&env, &["a"]);
-        let host = env.host().user_plugins().no_session().build().await;
+        let host = env.host().builtins(&["terminal"]).user_plugins().no_session().build().await;
         let lua = host.lua();
 
         let proxy = terminal_of(&host, "a").await;
@@ -163,7 +163,7 @@ fn lua_terminal_oversized_chunk_preserves_tail_without_dropping_whole_chunk() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
         let env = TestEnv::new().await;
         ctx_probes(&env, &["a"]);
-        let host = env.host().user_plugins().no_session().build().await;
+        let host = env.host().builtins(&["terminal"]).user_plugins().no_session().build().await;
         let lua = host.lua();
 
         let proxy = terminal_of(&host, "a").await;
@@ -205,7 +205,7 @@ fn lua_terminal_multibyte_utf8_pagination_with_max_bytes_one_advances_cursor() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
         let env = TestEnv::new().await;
         ctx_probes(&env, &["a"]);
-        let host = env.host().user_plugins().no_session().build().await;
+        let host = env.host().builtins(&["terminal"]).user_plugins().no_session().build().await;
         let lua = host.lua();
 
         let proxy = terminal_of(&host, "a").await;
@@ -673,7 +673,7 @@ fn kernel_reload_terminal_closes_running_pty() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
         let env = TestEnv::new().await;
         ctx_probes(&env, &["a"]);
-        let host = env.host().user_plugins().no_session().build().await;
+        let host = env.host().builtins(&["terminal"]).user_plugins().no_session().build().await;
         let lua = host.lua();
 
         let proxy = terminal_of(&host, "a").await;
@@ -821,7 +821,7 @@ fn lua_terminal_close_failure_retains_session_in_bucket() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
         let env = TestEnv::new().await;
         ctx_probes(&env, &["a"]);
-        let host = env.host().user_plugins().no_session().build().await;
+        let host = env.host().builtins(&["terminal"]).user_plugins().no_session().build().await;
         let lua = host.lua();
 
         let proxy = terminal_of(&host, "a").await;

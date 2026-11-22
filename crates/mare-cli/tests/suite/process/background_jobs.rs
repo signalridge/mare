@@ -13,7 +13,7 @@ async fn background_job_completion_wakes_the_idle_agent() {
             { "text": "started" },
             { "text": "noted" }
         ]);
-        let h = env.host().faux(script).build().await;
+        let h = env.host().builtins(&["jobs"]).faux(script).build().await;
         expose(&h);
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res.to_string().contains("Started background job bash-"), "{res}");
@@ -47,7 +47,7 @@ async fn foreground_timeout_moves_the_command_to_the_background() {
             { "tool_calls": [{ "name": "job_list", "arguments": {} }] },
             { "text": "listed" }
         ]);
-        let h = env.host().faux(script).build().await;
+        let h = env.host().builtins(&["jobs"]).faux(script).build().await;
         expose(&h);
         let started = std::time::Instant::now();
         let res = h.prompt("slow", json!({})).await.unwrap();
@@ -96,7 +96,7 @@ async fn sandboxed_background_acceptance(timeout_ms: Option<u64>) {
             { "text": "waiting for the background job" },
             { "text": "background job completion received" }
         ]);
-        let h = env.host().faux(script).config(json!({ "plugins": { "permissions": { "enabled": true } } })).build().await;
+        let h = env.host().builtins(&["jobs"]).faux(script).config(json!({ "plugins": { "permissions": { "enabled": true } } })).build().await;
         expose(&h);
         global(&h, "PERMS", h.service_table("permissions").expect("UNVERIFIED: permissions service unavailable"));
         let (preset, level): (String, String) = eval(&h, r#"local p = mare.proc.sandbox.current()
@@ -169,7 +169,13 @@ async fn sandboxed_background_acceptance(timeout_ms: Option<u64>) {
 async fn finished_jobs_beyond_the_cap_are_pruned_least_recently_used_first() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().config(json!({ "plugins": { "jobs": { "max_jobs": 2 } } })).build().await;
+        let h = env
+            .host()
+            .builtins(&["jobs"])
+            .no_session()
+            .config(json!({ "plugins": { "jobs": { "max_jobs": 2 } } }))
+            .build()
+            .await;
         global(&h, "J", h.service_table("jobs").unwrap());
         expose(&h);
         let (kept, first_gone, recent_kept): (i64, bool, bool) = eval(
@@ -256,7 +262,7 @@ async fn a_resume_tells_the_model_which_background_jobs_were_lost() {
                 job("end", "bash-done1"),
             ],
         );
-        let h = env.host().faux(json!([{ "text": "ok" }, { "text": "ok" }])).resume().build().await;
+        let h = env.host().builtins(&["jobs"]).faux(json!([{ "text": "ok" }, { "text": "ok" }])).resume().build().await;
         expose(&h);
         h.prompt("are they up?", json!({})).await.unwrap();
         let ctx_text: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
@@ -280,6 +286,7 @@ async fn a_backgrounded_persistent_command_ends_with_the_command() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(&["jobs"])
             .no_session()
             .faux(json!([{ "text": "noted" }]))
             .config(json!({ "plugins": { "tools": { "stall_ms": 400 } } }))
@@ -328,7 +335,13 @@ async fn a_backgrounded_persistent_command_ends_with_the_command() {
 async fn silent_or_ctrl_b_commands_move_to_the_background() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().config(json!({ "plugins": { "tools": { "stall_ms": 400 } } })).build().await;
+        let h = env
+            .host()
+            .builtins(&["jobs"])
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "stall_ms": 400 } } }))
+            .build()
+            .await;
         expose(&h);
         let r = call_tool(&h, "bash", json!({ "command": "sleep 5", "workdir": "." })).await;
         let t = content(&r);
@@ -367,7 +380,7 @@ async fn peer_prompts_do_not_reset_the_wakeup_limit() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
-            .host()
+            .host().builtins(&["jobs"])
             .no_session()
             .faux(json!([{ "text": "woke" }, { "text": "woke again" }]))
             .config(json!({ "plugins": { "jobs": { "max_wakeups": 1 } } }))
@@ -402,7 +415,7 @@ async fn peer_prompts_do_not_reset_the_wakeup_limit() {
 async fn a_timed_out_shell_keeps_running_as_a_job_beyond_the_cap() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().faux(json!([{ "text": "noted" }])).build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().faux(json!([{ "text": "noted" }])).build().await;
         expose(&h);
         global(&h, "J", h.service_table("jobs").unwrap());
         let max: i64 = eval(
@@ -438,7 +451,7 @@ async fn a_timed_out_shell_keeps_running_as_a_job_beyond_the_cap() {
 async fn cancelling_bash_job_tool_call_cancels_the_job() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         expose(&h);
         global(&h, "J", h.service_table("jobs").unwrap());
         let raw: String = eval(

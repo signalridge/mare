@@ -5,8 +5,11 @@ async fn web_service_contract_runs_in_child_headless_and_rpc_hosts() {
     local(async {
         for mode in [mare_shared::ui::Mode::Child, mare_shared::ui::Mode::Print, mare_shared::ui::Mode::Rpc] {
             let env = TestEnv::new().await;
-            let mut builder =
-                env.host().no_session().config(json!({"plugins": {"web-fetch-http": {"enabled": false}}}));
+            let mut builder = env
+                .host()
+                .builtins(&["web"])
+                .no_session()
+                .config(json!({"plugins": {"web-fetch-http": {"enabled": false}}}));
             builder.opts.mode = mode;
             let h = builder.build().await;
             expose(&h);
@@ -39,7 +42,13 @@ async fn web_service_contract_runs_in_child_headless_and_rpc_hosts() {
 async fn web_queries_deduplicate_run_concurrently_and_merge_fairly() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().config(json!({"plugins": {"web": {"search_max_results": 3}}})).build().await;
+        let h = env
+            .host()
+            .builtins(&["web"])
+            .no_session()
+            .config(json!({"plugins": {"web": {"search_max_results": 3}}}))
+            .build()
+            .await;
         expose(&h);
         let ok: bool = eval(
             &h,
@@ -133,7 +142,7 @@ async fn web_registry_selects_at_execution_and_revokes_inflight_calls() {
         )
         .unwrap();
         let h = env
-            .host()
+            .host().builtins(&["web"])
             .user_plugins()
             .no_session()
             .config(json!({"plugins": {"web-fetch-http": {"enabled": false}}}))
@@ -180,7 +189,7 @@ async fn web_configured_selection_and_backend_reload_are_explicit() {
         )
         .unwrap();
         let h = env
-            .host()
+            .host().builtins(&["web", "web-fetch-http"])
             .user_plugins()
             .no_session()
             .config(json!({"plugins": {"web": {"fetch_provider": "chosen", "web_search": "disabled"}}}))
@@ -204,7 +213,7 @@ async fn web_remote_backend_refused_inside_sandbox_execution() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
-            .host()
+            .host().builtins(&["web", "web-fetch-http"])
             .no_session()
             .config(json!({"plugins": {"web": {"fetch_provider": "remote", "search_provider": "remote-search"}}}))
             .build()
@@ -385,7 +394,7 @@ async fn web_builtin_http_text_is_available_without_extras_and_extracts_content(
 
         let env = TestEnv::new().await;
         let h = env
-            .host()
+            .host().builtins(&["web", "web-fetch-http"])
             .no_session()
             .config(json!({"plugins": {"web-fetch-http": {"max_output_bytes": 100}}}))
             .build()
@@ -441,7 +450,7 @@ async fn web_builtin_http_text_respects_netauth_ssrf_and_offline_guard() {
         server.route("/plain", vec![resp_with(200, "text/plain; charset=utf-8", "loopback-ok")]);
 
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["web", "web-fetch-http"]).no_session().build().await;
         expose(&h);
         global(&h, "BASE", server.base.clone());
         let (ok_priv, err_priv, ok_fake, err_fake, ok_allow, allow_content): (

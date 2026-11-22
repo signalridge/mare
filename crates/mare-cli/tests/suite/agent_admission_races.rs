@@ -73,7 +73,7 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
     for fail in [false, true] {
         local(async {
             let env = TestEnv::new().await;
-            let h = env.host().faux(json!([])).no_session().build().await;
+            let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
             expose(&h);
             global(&h, "K", h.service_table("compact").unwrap());
             global(&h, "L", h.service_table("llm").unwrap());

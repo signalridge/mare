@@ -5,6 +5,7 @@
 //! in a private environment; [`TestEnv`] serializes temporary overrides within that process.
 #![allow(dead_code)]
 
+mod builtins;
 mod pty;
 pub use pty::{MareCmd, PtySession, render_screen, tail};
 pub mod cassette;
@@ -116,8 +117,11 @@ impl TestEnv {
             opts: HostOptions {
                 cwd: self.cwd.clone(),
                 mode: Mode::Print,
-                // the built-in permissions plugin is off unless a test turns it on (suite::permissions)
-                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                // Tests opt in to non-minimal plugins; permissions remains off unless explicitly enabled.
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "preset": "minimal", "permissions": { "enabled": false } }
+                }),
                 load_init: false,
                 project_trusted: false,
                 args: json!({}),

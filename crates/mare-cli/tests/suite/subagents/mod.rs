@@ -27,6 +27,7 @@ async fn parent_with(env: &TestEnv, preset: &str, script: Value, disabled: Value
     }
     let mut b = env
         .host()
+        .builtins(&["subagent", "agents"])
         .faux(script)
         .config(json!({ "plugins": plugins }))
         .args(json!({ "no_session": true, "permission": preset }));

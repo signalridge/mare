@@ -12,7 +12,7 @@ async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() 
         let script = json!([{ "text": "a1" }, { "text": "a2" },
             { "text": "previous summary ".repeat(500) }, { "text": "turn prefix" },
             { "text": "SHORT-SUMMARY" }]);
-        let h = env.host().faux(script).config(cfg.clone()).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg.clone()).build().await;
         h.prompt(&"first ".repeat(2000), json!({})).await.unwrap();
         h.prompt(&"second ".repeat(1700), json!({})).await.unwrap();
         expose(&h);
@@ -49,7 +49,7 @@ async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() 
             entries[1]["summary"].as_str().unwrap().contains(old_id),
             "the recovery footer points to the old checkpoint"
         );
-        let h = env.host().faux(json!([])).config(cfg).resume().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).resume().build().await;
         expose(&h);
         let resumed: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert!(resumed.contains("SHORT-SUMMARY") && resumed.contains(old_id), "{resumed}");
@@ -67,7 +67,7 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
         let summary = json!({ "text": "large but valid summary ".repeat(1000) });
         let cfg = json!({ "plugins": { "compact": { "threshold_tokens": (base + 2200) * 10 / 9,
             "keep_recent_tokens": 1, "recent_user_tokens": 100, "stages": ["local", "rescue"] } } });
-        let h = env.host().faux(json!([summary, summary, summary])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([summary, summary, summary])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
@@ -115,7 +115,7 @@ async fn register_stage_out_of_order_disposal_does_not_resurrect_or_leak_summary
     local(async {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "stages": ["custom", "tail"] } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         let (r1, r2, r3, r4, r5): (String, String, String, String, String) = eval(
@@ -194,7 +194,7 @@ async fn overflow_retries_when_prune_persisted_progress_even_if_summary_fails() 
             summary_fail,
             { "text": "after-prune-retry" }
         ]);
-        let h = env.host().faux(script).config(cfg).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).build().await;
         expose(&h);
         h.prompt("read big.txt", json!({})).await.unwrap();
         let res = h.prompt("continue", json!({})).await.unwrap();
@@ -236,7 +236,7 @@ async fn overflow_reports_a_stage_exception_even_after_persisted_progress() {
             overflow,
             { "text": "MUST NOT BE SENT AGAIN" }
         ]);
-        let h = env.host().faux(script).config(cfg).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
@@ -286,6 +286,7 @@ async fn overflow_does_not_loop_when_no_progress_is_persisted() {
         let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
         let h = env
             .host()
+            .builtins(&["compact", "usage"])
             .faux(json!([overflow, overflow, { "text": "must-not-reach" }]))
             .config(cfg)
             .no_session()
@@ -319,7 +320,7 @@ async fn overflow_does_not_loop_when_no_progress_is_persisted() {
 async fn measure_propagates_error_instead_of_returning_zero() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "CTX", h.service_table("context").unwrap());
@@ -353,7 +354,7 @@ async fn compaction_clears_busy_when_post_stage_measure_throws_and_allows_retry(
         let env = TestEnv::new().await;
         let script = json!([{ "text": "a1" }, { "text": "a2" }, { "text": "## Summary\nRETRY-AFTER-MEASURE-FAIL" }]);
         let h = env
-            .host()
+            .host().builtins(&["compact", "usage"])
             .faux(script)
             .config(json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } }))
             .no_session()
@@ -419,7 +420,7 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
             "prune_min_saving_tokens": 1,
             "stages": ["prune"]
         } } });
-        let h = env.host().faux(json!([])).config(cfg_grew).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg_grew).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "U", h.service_table("usage").unwrap());
@@ -456,7 +457,7 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
             "auto": false,
             "stages": ["same_proj"]
         } } });
-        let h2 = env.host().faux(json!([])).config(cfg_same).no_session().build().await;
+        let h2 = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg_same).no_session().build().await;
         expose(&h2);
         global(&h2, "K", h2.service_table("compact").unwrap());
         global(&h2, "U", h2.service_table("usage").unwrap());
@@ -493,7 +494,7 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
             "prune_min_saving_tokens": 1,
             "stages": ["prune"]
         } } });
-        let h3 = env.host().faux(json!([])).config(cfg_shrank).no_session().build().await;
+        let h3 = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg_shrank).no_session().build().await;
         expose(&h3);
         global(&h3, "K", h3.service_table("compact").unwrap());
         global(&h3, "U", h3.service_table("usage").unwrap());

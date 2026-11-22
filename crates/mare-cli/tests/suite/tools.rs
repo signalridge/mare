@@ -34,7 +34,7 @@ pub(super) fn text(r: &serde_json::Value) -> String {
 }
 
 pub(super) async fn host(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
-    env.host().no_session().build_exposed().await
+    env.host().builtins(&["tools-apply-patch"]).no_session().build_exposed().await
 }
 
 /// The tool list (prompt `<tools>`, request declarations) follows the plugin rows, not the order

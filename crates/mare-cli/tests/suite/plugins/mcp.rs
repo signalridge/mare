@@ -7,7 +7,7 @@ async fn mcp_servers_tools_are_registered_and_callable() {
     local(async {
         let env = TestEnv::new().await;
         let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": { "command": fake_mcp_bin(), "args": ["simple"], "tier": "direct" } } } } });
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
         expose(&h);
         wait_until(15, "the MCP tool to be registered", || {
             let h = h.clone();
@@ -52,7 +52,7 @@ async fn mcp_deferred_tools_stay_hidden_until_tool_search_loads_them() {
         let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
             "command": server, "args": ["tiered", log.to_string_lossy(), "0"],
             "tools": { "shout": "hidden" } } } } } });
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
         expose(&h);
         let (hidden, search): (bool, bool) =
             eval(&h, "return T:get('mcp__fake__echo') == nil, T:get('tool_search') ~= nil").await;
@@ -90,7 +90,7 @@ async fn mcp_non_direct_servers_connect_on_first_use() {
         let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
             "command": server, "args": ["tiered", log.to_string_lossy(), "0"] } } } } });
         // first run: the search connects and the tool list is cached before the next request
-        let h = env.host().config(cfg.clone()).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg.clone()).no_session().build().await;
         expose(&h);
         exec(
             &h,
@@ -101,7 +101,7 @@ async fn mcp_non_direct_servers_connect_on_first_use() {
         h.shutdown().await;
         assert_eq!(starts(&log), 1);
         // second run: the search uses the cache; the call starts the server
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
         expose(&h);
         let out: String = eval(
             &h,
@@ -144,7 +144,7 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
                 "args": ["tiered", log.to_string_lossy(), "0", release.to_string_lossy()],
                 "tier": "direct", "required": required } } } } });
             let script = serde_json::json!([{ "text": "first" }, { "text": "second" }]);
-            let h = env.host().faux(script).config(cfg).no_session().build().await;
+            let h = env.host().builtins(&["mcp"]).faux(script).config(cfg).no_session().build().await;
             expose(&h);
             // what each request saw when it was built: (server state, mcp tool declared)
             exec(
@@ -218,7 +218,7 @@ async fn mcp_http_servers_tools_are_registered_and_callable() {
         let env = TestEnv::new().await;
         let mcp = FakeHttpMcp::spawn(env.home.path());
         let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "web": { "url": mcp.url(), "headers": { "x-team": "blue" }, "tier": "direct" } } } } });
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
         expose(&h);
         wait_until(15, "the HTTP MCP tool to be registered", || {
             let h = h.clone();
@@ -262,7 +262,7 @@ async fn mcp_server_disabled_while_tool_search_connects_stays_unfindable() {
         let release = env.home.path().join("tiered_release");
         let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
             "command": server, "args": ["tiered", log.to_string_lossy(), "0", release.to_string_lossy()] } } } } });
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
         expose(&h);
         let (found, ()) = tokio::join!(eval::<String>(&h, SEARCH_ECHO), async {
             wait_until(15, "the deferred server to start", || async { starts(&log) > 0 }).await;
@@ -294,7 +294,7 @@ async fn mcp_reenabled_deferred_server_is_found_from_its_cache() {
         let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
             "command": server, "args": ["tiered", log.to_string_lossy(), "0"] } } } } });
         // first run caches the tool list
-        let h = env.host().config(cfg.clone()).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg.clone()).no_session().build().await;
         expose(&h);
         exec(
             &h,
@@ -304,7 +304,7 @@ async fn mcp_reenabled_deferred_server_is_found_from_its_cache() {
         .await;
         h.shutdown().await;
         assert_eq!(starts(&log), 1);
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
         expose(&h);
         assert_eq!(eval::<i64>(&h, &mcp_cli("disable")).await, 0);
         let off: String = eval(&h, SEARCH_ECHO).await;

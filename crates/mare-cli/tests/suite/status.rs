@@ -204,7 +204,7 @@ async fn waiting_for_an_approval_is_blocked_with_what_is_awaited() {
     // SPEC §5.10: an approval dialog (ui/wait-start kind = "approval") makes the session blocked
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["status", "notify"]).no_session().build().await;
         let (kinds, seen): (Vec<String>, Vec<String>) = eval(
             &h,
             r#"local kinds, seen = {}, {}
@@ -230,7 +230,7 @@ async fn waiting_for_an_approval_is_blocked_with_what_is_awaited() {
 async fn overlapping_waits_end_their_own_entry() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["status", "notify"]).no_session().build().await;
         let (during, after, ids, focus): (String, String, i64, bool) = eval(
             &h,
             r#"local last = ""
@@ -269,6 +269,7 @@ async fn notify_cmd_receives_the_event_as_json_on_stdin() {
         let cmd = json!([fake_mcp_bin(), "sink", out.to_string_lossy()]);
         let h = env
             .host()
+            .builtins(&["status", "notify"])
             .faux(json!([{ "text": "all done" }]))
             .config(json!({ "plugins": { "notify": { "cmd": cmd } } }))
             .build()

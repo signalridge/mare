@@ -8,7 +8,7 @@ async fn optional_image_offload_preserves_the_provider_error_and_diagnoses_inval
         for invalid in [false, true] {
             let env = TestEnv::new().await;
             let refused = json!({ "error": "Too many images in request", "kind": "image_limit" });
-            let h = env.host().faux(json!([refused])).no_session().build().await;
+            let h = env.host().builtins(&["compact", "usage"]).faux(json!([refused])).no_session().build().await;
             expose(&h);
             global(&h, "K", h.service_table("compact").unwrap());
             exec(&h, r#"NOTICES = {} C.cordis:on("notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
@@ -30,7 +30,13 @@ async fn an_image_limit_error_offloads_images_and_sends_again() {
     local(async {
         let env = TestEnv::new().await;
         let refused = json!({ "error": "Too many images in request", "kind": "image_limit" });
-        let h = env.host().faux(json!([refused, { "text": "seen them" }])).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([refused, { "text": "seen them" }]))
+            .no_session()
+            .build()
+            .await;
         expose(&h);
         exec(
             &h,
@@ -70,7 +76,7 @@ async fn older_images_are_offloaded_to_files_not_dropped() {
     local(async {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "stages": ["offload"] } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         assert!(!eval::<bool>(&h, "return package.loaded['compact.projection'] ~= nil").await);
         // four images (base64 of "PNG-<n>"); the two most recent stay inline
@@ -121,7 +127,7 @@ async fn offloaded_images_from_reused_positions_keep_their_own_contents() {
     local(async {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "stages": ["offload"], "offload_keep_images": 0 } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         let (first_path, second_path, first, second): (String, String, String, String) = eval(
@@ -152,7 +158,7 @@ async fn image_offload_failures_stop_before_summary_and_leave_context_intact() {
     local(async {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "stages": ["local"], "keep_recent_tokens": 1 } } });
-        let h = env.host().faux(json!([{ "text": "must not be requested" }])).config(cfg).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "must not be requested" }])).config(cfg).build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
@@ -192,7 +198,7 @@ async fn image_offload_failures_stop_before_summary_and_leave_context_intact() {
 async fn the_estimate_counts_images_as_a_constant_cjk_by_bytes_and_matches_the_context_breakdown() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         let (empty, with_image, cjk, total, measured): (i64, i64, i64, i64, i64) = eval(
@@ -221,7 +227,7 @@ async fn the_estimate_counts_images_as_a_constant_cjk_by_bytes_and_matches_the_c
 async fn context_estimate_tracks_changes_to_same_named_tool_declarations() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "T", h.service_table("tools").unwrap());
@@ -251,7 +257,7 @@ async fn pruning_keeps_images_and_still_prunes_results_whose_images_were_offload
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "stages": ["prune"], "prune_tool_result_chars": 2000,
             "prune_head_chars": 500, "prune_tail_chars": 100, "prune_protect_tokens": 10, "prune_min_saving_tokens": 10 } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         exec(
             &h,

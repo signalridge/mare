@@ -264,7 +264,7 @@ async fn a_four_method_compact_replacement_preserves_the_statusline_after_a_repl
         let env = TestEnv::new().await;
         prepare(&env);
         let mut b = env
-            .host()
+            .host().builtins(&["compact", "mcp", "usage"])
             .user_plugins()
             .faux(json!([{ "text": "ACK" }]))
             .config(json!({ "logo": false, "plugins": { "permissions": { "enabled": true }, "onboarding": { "extras": false } } }));

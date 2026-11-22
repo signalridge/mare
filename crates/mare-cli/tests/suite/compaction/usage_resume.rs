@@ -15,7 +15,7 @@ async fn resumed_provider_usage_triggers_auto_compaction_and_stays_with_its_mode
         } } });
         let mut initial_cfg = cfg.clone();
         initial_cfg["plugins"]["compact"]["auto"] = json!(false);
-        let h = env.host().faux(json!([])).config(initial_cfg).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(initial_cfg).build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"
@@ -32,7 +32,7 @@ async fn resumed_provider_usage_triggers_auto_compaction_and_stays_with_its_mode
         let path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
 
-        let h = env.host().faux(json!([])).config(cfg).args(json!({ "resume": path })).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).args(json!({ "resume": path })).build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());
@@ -114,7 +114,7 @@ async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
             { "text": "## Summary\nCOMPACTED-SUMMARY" },
             { "text": "post-resume answer" }
         ]);
-        let h = env.host().faux(script).config(cfg.clone()).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg.clone()).build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "U", h.service_table("usage").unwrap());
@@ -147,7 +147,7 @@ async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
         h.shutdown().await;
 
         // Resume before any new model request: usage.get must NOT report the stale pre-compaction context size.
-        let h = env.host().faux(json!([{ "text": "post-resume answer" }])).config(cfg).resume().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "post-resume answer" }])).config(cfg).resume().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "U", h.service_table("usage").unwrap());
@@ -191,7 +191,7 @@ async fn resume_after_prune_invalidates_stale_pre_prune_usage() {
             { "tool_calls": [{ "name": "read", "arguments": { "path": "big.txt" } }] },
             { "text": "done reading" }
         ]);
-        let h = env.host().faux(script).config(cfg.clone()).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg.clone()).build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "U", h.service_table("usage").unwrap());
@@ -207,7 +207,7 @@ async fn resume_after_prune_invalidates_stale_pre_prune_usage() {
         assert!(post_prune_usage < pre_prune_context, "{post_prune_usage} < {pre_prune_context}");
         h.shutdown().await;
 
-        let h = env.host().faux(json!([{ "text": "after prune resume" }])).config(cfg).resume().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "after prune resume" }])).config(cfg).resume().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "U", h.service_table("usage").unwrap());
@@ -238,7 +238,7 @@ async fn fork_after_prune_then_reply_keeps_the_reply_usage() {
             { "text": "done reading" },
             { "text": "reply after the prune" }
         ]);
-        let h = env.host().faux(script).config(cfg.clone()).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg.clone()).build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "U", h.service_table("usage").unwrap());
@@ -263,7 +263,7 @@ async fn fork_after_prune_then_reply_keeps_the_reply_usage() {
         assert_eq!(forked, reply_usage, "fork must keep the post-prune reply's provider usage");
         h.shutdown().await;
 
-        let h = env.host().faux(json!([])).config(cfg).resume().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).resume().build().await;
         global(&h, "U", h.service_table("usage").unwrap());
         let resumed: i64 = eval(&h, "return U:get().context_tokens").await;
         assert_eq!(resumed, reply_usage, "resumed fork must keep the post-prune reply's provider usage");
@@ -287,7 +287,7 @@ async fn resume_after_compaction_without_compact_plugin_estimates_context() {
             { "text": format!("kept recent answer {}", "kept ".repeat(200)) },
             { "text": "## Summary\nCOMPACTED-SUMMARY" }
         ]);
-        let h = env.host().faux(script).config(cfg).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "U", h.service_table("usage").unwrap());
@@ -300,7 +300,7 @@ async fn resume_after_compaction_without_compact_plugin_estimates_context() {
         h.shutdown().await;
 
         let off = json!({ "plugins": { "compact": { "enabled": false } } });
-        let h = env.host().faux(json!([])).config(off).resume().build().await;
+        let h = env.host().builtins(&["usage"]).faux(json!([])).config(off).resume().build().await;
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         assert!(h.service_table("compact").is_none(), "precondition: compact plugin is off");

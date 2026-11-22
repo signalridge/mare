@@ -17,7 +17,7 @@ async fn background_output_cannot_escape_its_data_boundary() {
             { "text": "started" },
             { "text": "noted" }
         ]);
-        let h = env.host().faux(script).build().await;
+        let h = env.host().builtins(&["jobs"]).faux(script).build().await;
         expose(&h);
         h.prompt("go", json!({})).await.unwrap();
         wait_until(WAIT_SECS, "the completion notification", || {
@@ -45,7 +45,7 @@ async fn background_output_cannot_escape_its_data_boundary() {
 async fn job_output_until_tail_and_max_bytes() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         expose(&h);
         let r = call_tool(
             &h,
@@ -105,8 +105,13 @@ async fn completion_notice_states_dropped_bytes() {
             { "text": "started" },
             { "text": "noted" }
         ]);
-        let h =
-            env.host().faux(script).config(json!({ "plugins": { "jobs": { "buffer_bytes": 4096 } } })).build().await;
+        let h = env
+            .host()
+            .builtins(&["jobs"])
+            .faux(script)
+            .config(json!({ "plugins": { "jobs": { "buffer_bytes": 4096 } } }))
+            .build()
+            .await;
         expose(&h);
         h.prompt("go", json!({})).await.unwrap();
         wait_until(WAIT_SECS, "the completion notification", || {
@@ -126,7 +131,13 @@ async fn completion_notice_states_dropped_bytes() {
 async fn bash_per_call_tty_allocates_a_pty_and_supports_job_write() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().config(json!({ "plugins": { "tools": { "stall_ms": 500 } } })).build().await;
+        let h = env
+            .host()
+            .builtins(&["jobs"])
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "stall_ms": 500 } } }))
+            .build()
+            .await;
         expose(&h);
 
         // Per-call tty = true allocates a real PTY and returns normally when the command finishes.
@@ -179,7 +190,7 @@ async fn bash_per_call_tty_allocates_a_pty_and_supports_job_write() {
 async fn job_write_pty_eof_writes_zero_bytes_on_error() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         expose(&h);
 
         let r = call_tool(
@@ -215,7 +226,7 @@ async fn job_write_pty_eof_writes_zero_bytes_on_error() {
 async fn bash_with_stdin_supports_job_write_and_eof() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         expose(&h);
 
         let r = call_tool(&h, "bash", json!({ "command": "cat", "stdin": true, "run_in_background": true })).await;
@@ -246,7 +257,7 @@ async fn bash_with_stdin_supports_job_write_and_eof() {
 async fn job_write_enforces_ownership_and_supports_cancellation() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         expose(&h);
 
         let r = call_tool(&h, "bash", json!({ "command": "cat", "stdin": true, "run_in_background": true })).await;
@@ -319,7 +330,7 @@ async fn job_write_enforces_ownership_and_supports_cancellation() {
 async fn job_write_does_not_lose_output_when_background_watcher_finishes_first() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         expose(&h);
         global(&h, "J", h.service_table("jobs").unwrap());
 
@@ -396,7 +407,7 @@ async fn job_write_does_not_lose_output_when_background_watcher_finishes_first()
 async fn force_cancelled_blocking_job_write_releases_reader_guard_and_delivers_completion_notification() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         expose(&h);
         global(&h, "J", h.service_table("jobs").unwrap());
 
@@ -465,7 +476,7 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
             { "text": "idle" },
             { "text": "woken-ok" }
         ]);
-        let h = env.host().no_session().faux(script).build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().faux(script).build().await;
         expose(&h);
         global(&h, "J", h.service_table("jobs").unwrap());
 

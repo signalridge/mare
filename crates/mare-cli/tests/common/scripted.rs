@@ -500,7 +500,7 @@ impl ScriptedModel {
     }
 
     /// Build a host configured for this scripted model's wire (with fake API keys and exposed test globals).
-    pub async fn host(&self, env: &mut TestEnv, resume: bool) -> Arc<Host> {
+    pub async fn host(&self, env: &mut TestEnv, resume: bool, builtins: &[&str]) -> Arc<Host> {
         for (k, v) in [
             ("OPENAI_API_KEY", "test-openai"),
             ("ANTHROPIC_API_KEY", "test-anthropic"),
@@ -509,7 +509,7 @@ impl ScriptedModel {
         ] {
             env.set_var(k, v);
         }
-        let b = env.host().config(self.host_config());
+        let b = env.host().builtins(builtins).config(self.host_config());
         let h = if resume { b.resume() } else { b }.build().await;
         expose(&h);
         h

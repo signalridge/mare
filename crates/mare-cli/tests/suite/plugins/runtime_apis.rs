@@ -223,7 +223,7 @@ async fn loader_reset_and_prune_clear_the_bytecode_cache() {
 async fn images_render_lazily_and_reload_discards_the_module() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["images"]).no_session().build().await;
         global(&h, "IMG", h.service_table("images").unwrap());
         assert!(!eval::<bool>(&h, "return package.loaded['images.render'] ~= nil").await);
         exec(&h, "IMG:show({ { type = 'image', data = 'aW1hZ2U=' } })").await;
@@ -266,7 +266,7 @@ async fn images_render_lazily_and_reload_discards_the_module() {
 async fn builtin_implementation_modules_load_on_first_use() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage", "images"]).no_session().build().await;
         global(&h, "CMD", h.service_table("commands").unwrap());
         let loaded = |m: &'static str| {
             let h = h.clone();

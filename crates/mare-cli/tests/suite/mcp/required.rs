@@ -10,7 +10,7 @@ async fn required_server_failure_blocks_every_request_before_provider() {
         let cfg = json!({ "plugins": { "mcp": { "servers": { "required_test": {
             "command": missing.to_string_lossy(), "tier": "direct", "required": true
         } } } } });
-        let h = env.host().faux(json!([{ "text": "provider must not run" }])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).faux(json!([{ "text": "provider must not run" }])).config(cfg).no_session().build().await;
         expose(&h);
         exec(&h, "REQUEST_BUILDS = 0; C.cordis:on('request/build', function(req, next) REQUEST_BUILDS = REQUEST_BUILDS + 1; return next() end)").await;
         for text in ["first", "second"] {
@@ -36,7 +36,7 @@ async fn required_server_failure_blocks_the_first_tui_prompt_before_ui_ready() {
         let cfg = json!({ "plugins": { "mcp": { "servers": { "required_test": {
             "command": missing.to_string_lossy(), "tier": "direct", "required": true
         } } } } });
-        let mut b = env.host().faux(json!([{ "text": "provider must not run" }])).config(cfg).no_session();
+        let mut b = env.host().builtins(&["mcp"]).faux(json!([{ "text": "provider must not run" }])).config(cfg).no_session();
         b.opts.mode = mare_shared::ui::Mode::Tui;
         let h = mare_host::Host::new(b.opts).await.unwrap();
         expose(&h);
@@ -137,7 +137,7 @@ async fn slow_direct_mcp_does_not_delay_first_request_and_joins_later() {
 async fn readiness_listener_error_fails_closed_before_provider() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "must not run" }])).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).faux(json!([{ "text": "must not run" }])).no_session().build().await;
         expose(&h);
         exec(
             &h,
@@ -190,7 +190,7 @@ async fn cancelling_while_required_mcp_connects_stops_before_provider() {
 async fn request_preparation_failure_blocks_provider_request() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "must not run" }])).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).faux(json!([{ "text": "must not run" }])).no_session().build().await;
         expose(&h);
         exec(
             &h,
@@ -211,7 +211,7 @@ async fn request_preparation_failure_blocks_provider_request() {
 async fn request_preparation_listener_timeout_blocks_provider() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "must not run" }])).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).faux(json!([{ "text": "must not run" }])).no_session().build().await;
         expose(&h);
         exec(
             &h,

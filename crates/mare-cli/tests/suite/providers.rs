@@ -81,6 +81,8 @@ async fn provider_host(env: &mut TestEnv, server: &MockServer, extra: Value) -> 
     let base = &server.base;
     let h = env
         .host()
+        // `"jobs"` avoids `shell_tools.lua:220-226` re-registering `bash` on `app/ready` and dropping `user-config` shadow (tracked in closeout).
+        .builtins(&["tools-apply-patch", "mcp", "usage", "compact", "user-config", "jobs"])
         .config(json!({ "plugins": {
             "provider-openai": { "base_url": format!("{base}/openai") },
             "provider-anthropic": { "base_url": format!("{base}/anthropic") },

@@ -9,7 +9,7 @@ async fn tool_owned_cwd_and_background_job_records_are_persisted() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::create_dir(env.cwd.join("sub")).unwrap();
-        let h = env.host().faux(json!([
+        let h = env.host().builtins(&["jobs"]).faux(json!([
             { "tool_calls": [{ "name": "bash", "arguments": { "command": "cd sub" } }] },
             { "tool_calls": [{ "name": "bash", "arguments": { "command": "sleep 0.2", "run_in_background": true } }] },
             { "text": "done" }, { "text": "noted" }
@@ -60,6 +60,7 @@ async fn child_session_from_tool_uses_the_host_writer_without_escaping_sandbox()
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(&["jobs"])
             .faux(json!([
                 { "tool_calls": [{ "name": "child_probe", "arguments": {} }] }, { "text": "done" }
             ]))
@@ -109,7 +110,7 @@ async fn an_ephemeral_session_refuses_a_child_transcript_without_blocking_tools(
             { "tool_calls": [{ "name": "write", "arguments": { "path": "ephemeral-child.txt", "content": "ok" } }] },
             { "text": "done" }
         ]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).faux(script).no_session().build().await;
         expose(&h);
         let (ok, err): (bool, String) = eval(
             &h,
@@ -131,7 +132,7 @@ async fn an_ephemeral_session_refuses_a_child_transcript_without_blocking_tools(
 async fn sub_session_is_a_normal_session_readable_while_written() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().build().await;
+        let h = env.host().builtins(&["jobs"]).build().await;
         expose(&h);
         global(&h, "U", h.service_table("ui").unwrap());
         let (path, listed, roles, parent, mh): (String, usize, String, String, i64) = eval(

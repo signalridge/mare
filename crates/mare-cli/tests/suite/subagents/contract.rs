@@ -1821,7 +1821,13 @@ fn larger_history_result_budget_is_confined_to_typed_lua_methods() {
 async fn subagent_service_methods_paginate_and_raise_coded_errors() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "alpha-ok" }, { "text": "beta-ok" }])).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["subagent"])
+            .faux(json!([{ "text": "alpha-ok" }, { "text": "beta-ok" }]))
+            .no_session()
+            .build()
+            .await;
         expose(&h);
         let summary: String = eval(
             &h,
@@ -1879,6 +1885,7 @@ async fn subagent_service_cancel_zero_timeout_steer_full_and_identity_by_session
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(&["subagent"])
             .faux(json!([
                 { "tool_calls": [{ "name": "slow_hold", "arguments": {} }] },
                 { "text": "finished" }

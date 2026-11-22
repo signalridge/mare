@@ -49,6 +49,7 @@ async fn the_first_request_declares_a_tool_another_plugins_backend_enables() {
         write_plugin(&env, "probe-tool", PROBE_TOOL);
         let b = env
             .host()
+            .builtins(&["query", "query-disk"])
             .faux(json!([{ "tool_calls": [{ "name": "probe_read", "arguments": {} }] }, { "text": "done" }]))
             .user_plugins()
             .no_session();
@@ -74,6 +75,7 @@ async fn a_query_backend_arriving_mid_prompt_reaches_the_next_requests_tools() {
         write_plugin(&env, "probe-tool", PROBE_TOOL);
         let b = env
             .host()
+            .builtins(&["query"])
             .faux(json!([
                 { "tool_calls": [{ "name": "enable_backend", "arguments": {} }] },
                 { "tool_calls": [{ "name": "probe_read", "arguments": {} }] },

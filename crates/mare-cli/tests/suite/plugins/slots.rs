@@ -192,7 +192,7 @@ async fn two_same_name_definitions_from_one_source_both_stay_out() {
             "return { name = 'review', override = true, apply = function() mare.g.dup_b = true end }",
         )
         .unwrap();
-        let opts = env.host().user_plugins().no_session().opts;
+        let opts = env.host().builtins(&["review"]).user_plugins().no_session().opts;
         let h = mare_host::Host::new(opts).await.expect("a duplicate must not stop startup");
         assert!(!eval::<bool>(&h, "return mare.g.dup_a or mare.g.dup_b or false").await, "neither definition ran");
         assert_eq!(slot(&h, "review"), Some(("builtin".to_string(), true)), "the built-in stays");
@@ -359,6 +359,7 @@ async fn a_project_trusted_mid_session_obeys_slots_and_reserved_names() {
         .unwrap();
         let mut b = env
             .host()
+            .builtins(&["review"])
             .faux(json!([]))
             .user_plugins()
             .config(json!({ "plugins": { "jobs": { "enabled": false } } }))

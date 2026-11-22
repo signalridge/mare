@@ -29,7 +29,7 @@ async fn auth_json_beats_the_environment_variable() {
         let mut env = TestEnv::new().await;
         env.set_var("OPENAI_API_KEY", "ENV-KEY-0000");
         write_auth(&env, json!({ "openai": { "key": "FILE-KEY-1111" } }));
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage", "subagent", "status", "profile"]).no_session().build().await;
         global(&h, "L", h.service_table("llm").unwrap());
         let (key, src): (String, String) = eval(
             &h,
@@ -151,7 +151,7 @@ fn doctor_identifies_a_replacement_permission_provider_without_claiming_its_guar
 async fn approval_records_are_redacted_in_the_session_file() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
+        let h = env.host().builtins(&["compact", "usage", "subagent", "status", "profile"]).faux(json!([{ "text": "ok" }])).build().await;
         h.prompt("hi", json!({})).await.unwrap();
         expose(&h);
         let path: String = eval(
@@ -176,7 +176,12 @@ async fn pasted_images_are_stored_as_session_attachments() {
         let env = TestEnv::new().await;
         let data = "UE5HLUJZVEVTLTEyMzQ1Ng=="; // base64 of "PNG-BYTES-123456"
         let img = json!([{ "type": "image", "mime": "image/png", "data": data }]);
-        let h = env.host().faux(json!([{ "text": "seen" }])).build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage", "subagent", "status", "profile"])
+            .faux(json!([{ "text": "seen" }]))
+            .build()
+            .await;
         let res = h.prompt("look", json!({ "images": img })).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         expose(&h);
@@ -193,7 +198,13 @@ async fn pasted_images_are_stored_as_session_attachments() {
         assert_eq!(std::fs::read(&stored[0]).unwrap(), b"PNG-BYTES-123456");
         assert!(files.contains(&dir), "the attachments go with the session: {files:?}");
 
-        let h = env.host().faux(json!([])).resume().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage", "subagent", "status", "profile"])
+            .faux(json!([]))
+            .resume()
+            .build()
+            .await;
         expose(&h);
         let back: String = eval(
             &h,
@@ -214,7 +225,7 @@ async fn pasted_images_are_stored_as_session_attachments() {
 async fn context_breakdown_counts_each_source() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage", "subagent", "status", "profile"]).faux(json!([])).no_session().build().await;
         expose(&h);
         exec(
             &h,
@@ -258,7 +269,13 @@ async fn branch_summaries_drop_the_oldest_units_on_overflow() {
     local(async {
         let env = TestEnv::new().await;
         let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
-        let h = env.host().faux(json!([overflow, { "text": "BRANCH-SUMMARY" }])).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage", "subagent", "status", "profile"])
+            .faux(json!([overflow, { "text": "BRANCH-SUMMARY" }]))
+            .no_session()
+            .build()
+            .await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         let (summary, dropped, live): (String, i64, i64) = eval(
@@ -285,7 +302,7 @@ async fn branch_summaries_drop_the_oldest_units_on_overflow() {
 async fn branch_summary_rejects_a_tool_call_without_its_result() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "should not be requested" }])).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage", "subagent", "status", "profile"]).faux(json!([{ "text": "should not be requested" }])).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
@@ -315,7 +332,7 @@ async fn branch_summary_interrupt_cancels_the_request_and_allows_another_run() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
-            .host()
+            .host().builtins(&["compact", "usage", "subagent", "status", "profile"])
             .faux(json!([{ "text": "a slow branch summary ".repeat(50), "delay_ms": 100 }, { "text": "NEXT-SUMMARY" }]))
             .no_session()
             .build()
@@ -346,7 +363,13 @@ async fn branch_summary_interrupt_cancels_the_request_and_allows_another_run() {
 async fn status_is_working_while_sub_agents_and_workflows_run() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage", "subagent", "status", "profile"])
+            .faux(json!([]))
+            .no_session()
+            .build()
+            .await;
         expose(&h);
         let seen: Vec<String> = eval(
             &h,
@@ -375,7 +398,13 @@ async fn status_is_working_while_sub_agents_and_workflows_run() {
 async fn tool_table_changes_are_recorded_for_profile() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "a" }, { "text": "b" }])).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage", "subagent", "status", "profile"])
+            .faux(json!([{ "text": "a" }, { "text": "b" }]))
+            .no_session()
+            .build()
+            .await;
         expose(&h);
         exec(&h, r#"CHANGES = {} C.cordis:on("profile/tools-changed", function(r) CHANGES[#CHANGES + 1] = r end)"#)
             .await;
@@ -397,7 +426,7 @@ async fn runtime_info_lists_what_is_already_allowed() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
-            .host()
+            .host().builtins(&["compact", "usage", "subagent", "status", "profile"])
             .faux(json!([]))
             .config(json!({ "plugins": { "permissions": { "enabled": true } } }))
             .no_session()
@@ -437,6 +466,7 @@ async fn spill_housekeeping_is_not_a_sandbox_denial() {
         ]);
         let h = env
             .host()
+            .builtins(&["compact", "usage", "subagent", "status", "profile"])
             .faux(script)
             .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "auto" } } }))
             .no_session()
@@ -526,7 +556,7 @@ async fn corrupt_auth_json_is_kept_backed_up_and_reported() {
         let env = TestEnv::new().await;
         let auth = env.config_dir().join("auth.json");
         write_auth(&env, json!({}));
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage", "subagent", "status", "profile"]).no_session().build().await;
         std::fs::write(&auth, "{\"anthropic\": {\"key\": \"KEEP-ME\"").unwrap(); // truncated
         global(&h, "L", h.service_table("llm").unwrap());
         let (ok, err): (bool, String) =

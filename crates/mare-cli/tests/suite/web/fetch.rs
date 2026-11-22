@@ -24,7 +24,7 @@ async fn web_fetch_model_tool_enforces_readonly_approvals_ssrf_and_redirects() {
                 { "text": "done" }
             ]);
             let h = env
-                .host()
+                .host().builtins(&["web", "web-fetch-http"])
                 .faux(script)
                 .args(json!({ "no_session": true }))
                 .config(json!({
@@ -51,7 +51,7 @@ async fn web_fetch_model_tool_enforces_readonly_approvals_ssrf_and_redirects() {
                 { "text": "allowed-turn" }
             ]);
             let mut b = env
-                .host()
+                .host().builtins(&["web", "web-fetch-http"])
                 .faux(script)
                 .args(json!({ "no_session": true }))
                 .config(json!({
@@ -119,7 +119,7 @@ async fn web_fetch_model_tool_enforces_readonly_approvals_ssrf_and_redirects() {
                     { "text": "ssrf-fake-host" }
                 ]);
                 let mut b = env
-                    .host()
+                    .host().builtins(&["web", "web-fetch-http"])
                     .faux(script)
                     .args(json!({ "no_session": true }))
                     .config(json!({
@@ -180,7 +180,7 @@ async fn web_fetch_model_tool_enforces_readonly_approvals_ssrf_and_redirects() {
                     { "text": "redir-rebind" }
                 ]);
                 let mut b2 = env2
-                    .host()
+                    .host().builtins(&["web", "web-fetch-http"])
                     .faux(script2)
                     .args(json!({ "no_session": true }))
                     .config(json!({
@@ -444,7 +444,7 @@ async fn web_fetch_rpc_blocks_allowlisted_redirect_to_private_ip_via_proxy() {
         let proxy_url = format!("http://127.0.0.1:{proxy_port}");
         let _env_guard = EnvVarGuard::set(&[("HTTP_PROXY", &proxy_url), ("NO_PROXY", "")]);
 
-        let mut b = env.host().no_session().config(json!({
+        let mut b = env.host().builtins(&["web", "web-fetch-http"]).no_session().config(json!({
             "plugins": {
                 "permissions": {
                     "enabled": true,
@@ -554,7 +554,7 @@ async fn web_fetch_proxy_pins_ip_across_http_https_redirects_and_fake_ip() {
             { "text": "fake-blocked" }
         ]);
         let mut b = env
-            .host()
+            .host().builtins(&["web", "web-fetch-http"])
             .faux(script)
             .args(json!({ "no_session": true }))
             .config(json!({

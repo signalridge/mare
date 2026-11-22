@@ -28,7 +28,7 @@ async fn resumed_session_in_another_directory_keeps_its_children_with_the_parent
         let parent_path = env.write_session("foreign.jsonl", &[]);
         let other = env.work.path().join("other");
         std::fs::create_dir(&other).unwrap();
-        let mut b = env.host().faux(json!([{ "text": "done" }]));
+        let mut b = env.host().builtins(&["subagent", "agents"]).faux(json!([{ "text": "done" }]));
         b.opts.cwd = other.clone();
         let h = b.build().await;
         expose(&h);
@@ -176,7 +176,7 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
             "#,
         )
         .unwrap();
-        let h = env.host().faux(json!([{ "text": "default" }])).build().await;
+        let h = env.host().builtins(&["subagent", "agents"]).faux(json!([{ "text": "default" }])).build().await;
         expose(&h);
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
         let order: String = eval(
@@ -240,7 +240,12 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
 async fn failed_same_named_child_status_survives_session_reload() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "done", "delay_ms": 1000 }])).build().await;
+        let h = env
+            .host()
+            .builtins(&["subagent", "agents"])
+            .faux(json!([{ "text": "done", "delay_ms": 1000 }]))
+            .build()
+            .await;
         expose(&h);
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
         let parent_path: String = eval(
@@ -259,7 +264,7 @@ async fn failed_same_named_child_status_survives_session_reload() {
         .await;
         h.shutdown().await;
         drop(h);
-        let resumed = env.host().build().await;
+        let resumed = env.host().builtins(&["subagent", "agents"]).build().await;
         expose(&resumed);
         global(&resumed, "PARENT_PATH", parent_path);
         let states: String = eval(
@@ -287,7 +292,7 @@ async fn failed_same_named_child_status_survives_session_reload() {
 async fn child_creation_holds_the_parent_lock_until_the_child_exists() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().build().await;
+        let h = env.host().builtins(&["subagent", "agents"]).build().await;
         expose(&h);
         exec(
             &h,
@@ -327,7 +332,7 @@ async fn a_locked_parent_cannot_gain_a_child_from_its_read_only_view() {
             drop(guard);
         });
         locked_rx.recv().unwrap();
-        let h = env.host().build().await;
+        let h = env.host().builtins(&["subagent", "agents"]).build().await;
         expose(&h);
         global(&h, "PARENT_PATH", parent.to_string_lossy().to_string());
         exec(
@@ -353,7 +358,12 @@ async fn a_locked_parent_cannot_gain_a_child_from_its_read_only_view() {
 async fn duplicate_child_session_identity_never_selects_a_transcript() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "done", "delay_ms": 1000 }])).build().await;
+        let h = env
+            .host()
+            .builtins(&["subagent", "agents"])
+            .faux(json!([{ "text": "done", "delay_ms": 1000 }]))
+            .build()
+            .await;
         expose(&h);
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
         exec(
@@ -404,7 +414,7 @@ async fn real_agent_tool_can_spawn_with_saved_and_ephemeral_parent_sessions() {
                 { "tool_calls": [{ "name": "delegate_probe", "arguments": {} }] },
                 { "text": "parent done" }
             ]);
-            let mut builder = env.host().faux(script);
+            let mut builder = env.host().builtins(&["subagent", "agents"]).faux(script);
             if ephemeral {
                 builder = builder.no_session();
             }
@@ -467,6 +477,7 @@ async fn real_agent_tool_spawn_in_read_only_parent_does_not_create_a_transcript(
         let guard = mare_store::lock_session(&parent).unwrap();
         let h = env
             .host()
+            .builtins(&["subagent", "agents"])
             .faux(json!([
                 { "tool_calls": [{ "name": "delegate_probe", "arguments": {} }] },
                 { "text": "parent done" }
@@ -513,7 +524,7 @@ async fn real_agent_tool_spawn_in_read_only_parent_does_not_create_a_transcript(
 async fn direct_tool_without_saved_parent_rejects_recorded_spawn_without_creating_files() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        let h = env.host().builtins(&["subagent", "agents"]).faux(json!([{ "text": "done" }])).build().await;
         expose(&h);
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
         let (result, children, path): (String, usize, Option<String>) = eval(
@@ -568,7 +579,7 @@ async fn child_transcript_input_error_is_not_accepted_by_the_ephemeral_recorder(
         "#,
         )
         .unwrap();
-        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        let h = env.host().builtins(&["subagent", "agents"]).faux(json!([{ "text": "done" }])).build().await;
         expose(&h);
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
         let (accepted, error): (bool, String) = eval(

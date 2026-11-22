@@ -239,7 +239,7 @@ async fn anthropic_deferred_mcp_tool_search_preserves_tools_array_and_cache() {
             }
         });
         // Warm the disk tool-list cache in an initial host (just like a prior session).
-        let warm = env.host().config(mcp_cfg.clone()).no_session().build().await;
+        let warm = env.host().builtins(&["mcp"]).config(mcp_cfg.clone()).no_session().build().await;
         expose(&warm);
         exec(
             &warm,

@@ -6,7 +6,12 @@ use super::*;
 async fn side_request_usage_is_restored_from_the_session_log() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "initial reply" }, { "text": "side reply" }])).build().await;
+        let h = env
+            .host()
+            .builtins(&["usage"])
+            .faux(json!([{ "text": "initial reply" }, { "text": "side reply" }]))
+            .build()
+            .await;
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
@@ -38,7 +43,7 @@ async fn side_request_usage_is_restored_from_the_session_log() {
             (Some("btw"), Some("faux"), Some("echo"))
         );
         assert!(records[0].get("id").is_none(), "a side record must not become a tree node");
-        let h = env.host().faux(json!([])).resume().build().await;
+        let h = env.host().builtins(&["usage"]).faux(json!([])).resume().build().await;
         global(&h, "U", h.service_table("usage").unwrap());
         let after: String = eval(&h, "return mare.json.encode(U:totals())").await;
         let before: Value = serde_json::from_str(&before).unwrap();
@@ -55,7 +60,7 @@ async fn side_request_usage_is_restored_from_the_session_log() {
 async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "first answer" }, { "text": "second answer" }])).build().await;
+        let h = env.host().builtins(&["usage"]).faux(json!([{ "text": "first answer" }, { "text": "second answer" }])).build().await;
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         exec(
@@ -112,7 +117,7 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
         let entries: Vec<Value> = forked.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
         let root = entries.iter().find(|e| e["kind"] == "usage/side-v1" && e["data"]["usage"]["input"] == 77).unwrap();
         assert!(root["data"]["at"].is_null(), "root-anchored usage remains rooted");
-        let h = env.host().faux(json!([])).resume().build().await;
+        let h = env.host().builtins(&["usage"]).faux(json!([])).resume().build().await;
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         global(&h, "FORK_PATH", fork_path);
@@ -127,7 +132,7 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
 async fn a_late_side_usage_event_is_not_attributed_to_the_new_session() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "old answer" }])).build().await;
+        let h = env.host().builtins(&["usage"]).faux(json!([{ "text": "old answer" }])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "U", h.service_table("usage").unwrap());
@@ -160,7 +165,7 @@ async fn a_late_side_usage_event_is_not_attributed_to_the_new_session() {
 async fn failed_side_usage_write_retries_warns_and_allows_session_exit() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).build().await;
+        let h = env.host().builtins(&["usage"]).faux(json!([])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "U", h.service_table("usage").unwrap());
@@ -206,7 +211,7 @@ async fn failed_side_usage_write_retries_warns_and_allows_session_exit() {
 async fn transient_side_usage_write_failure_retries_once_without_duplicate() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).build().await;
+        let h = env.host().builtins(&["usage"]).faux(json!([])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "U", h.service_table("usage").unwrap());
@@ -240,7 +245,7 @@ async fn transient_side_usage_write_failure_retries_once_without_duplicate() {
 async fn ephemeral_side_usage_stays_in_memory_without_a_session_file() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env.host().builtins(&["usage"]).faux(json!([])).no_session().build().await;
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         exec(
@@ -291,7 +296,7 @@ async fn read_only_side_usage_does_not_write_to_the_locked_session() {
             .open(mare_store::lock_path(&path))
             .unwrap();
         lock.try_lock().unwrap();
-        let h = env.host().faux(json!([])).build().await;
+        let h = env.host().builtins(&["usage"]).faux(json!([])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "U", h.service_table("usage").unwrap());
@@ -319,7 +324,7 @@ async fn side_usage_counts_returned_failed_attempt_and_fallback_once_each() {
     local(async {
         let env = TestEnv::new().await;
         let cfg = json!({ "fallback_models": ["side-fallback/m"] });
-        let h = env.host().faux(json!([{ "text": "initial reply" }])).config(cfg).build().await;
+        let h = env.host().builtins(&["usage"]).faux(json!([{ "text": "initial reply" }])).config(cfg).build().await;
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
@@ -364,7 +369,7 @@ async fn side_usage_keeps_reported_usage_from_an_empty_response_retry() {
     local(async {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 1 } } });
-        let h = env.host().faux(json!([{ "text": "initial reply" }])).config(cfg).build().await;
+        let h = env.host().builtins(&["usage"]).faux(json!([{ "text": "initial reply" }])).config(cfg).build().await;
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());

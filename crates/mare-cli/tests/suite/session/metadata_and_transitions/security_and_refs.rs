@@ -201,6 +201,7 @@ async fn file_ref_directory_filters_deny_read_and_respects_budget() {
 
         let h = env
             .host()
+            .builtins(&["file-ref"])
             .faux(json!([{"text": "ok"}]))
             .config(json!({
                 "plugins": {

@@ -266,7 +266,7 @@ async fn verify_contract(id: ArtifactId) {
         ArtifactId::SessionAttachment => {
             let env = TestEnv::new().await;
             let cfg = serde_json::json!({ "plugins": { "compact": { "stages": ["offload"] } } });
-            let h = env.host().faux(serde_json::json!([])).config(cfg).build().await;
+            let h = env.host().builtins(&["compact", "usage"]).faux(serde_json::json!([])).config(cfg).build().await;
             expose(&h);
             exec(
                 &h,
@@ -299,7 +299,7 @@ async fn verify_contract(id: ArtifactId) {
                 { "tool_calls": [{ "name": "edit", "arguments": { "path": "snap.txt", "old_string": "before", "new_string": "after" } }] },
                 { "text": "done" }
             ]);
-            let h = env.host().faux(script).build().await;
+            let h = env.host().builtins(&["changes"]).faux(script).build().await;
             let res = h.prompt("edit snap.txt", serde_json::json!({})).await.unwrap();
             assert!(res["error"].is_null(), "{res}");
             h.shutdown().await;
@@ -490,7 +490,8 @@ async fn verify_contract(id: ArtifactId) {
             )
             .unwrap();
             mare_config::trust::set_dir(&env.cwd, true).unwrap();
-            let mut hb = env.host().args(serde_json::json!({ "no_session": true, "approve_mcps": true }));
+            let mut hb =
+                env.host().builtins(&["mcp"]).args(serde_json::json!({ "no_session": true, "approve_mcps": true }));
             hb.opts.project_trusted = true;
             let h = hb.build().await;
             expose(&h);
@@ -505,7 +506,7 @@ async fn verify_contract(id: ArtifactId) {
             assert_file_mode(&p, meta.mode);
             for bad in ["{broken", "[1]"] {
                 std::fs::write(&p, bad).unwrap();
-                let mut hb = env.host().no_session();
+                let mut hb = env.host().builtins(&["mcp"]).no_session();
                 hb.opts.project_trusted = true;
                 let h = hb.build().await;
                 expose(&h);
@@ -534,7 +535,7 @@ async fn verify_contract(id: ArtifactId) {
             let mut entry = fake.entry(serde_json::json!({}));
             entry["tier"] = serde_json::json!("direct");
             std::fs::write(&cfg_p, serde_json::json!({ "mcpServers": { "usr": entry } }).to_string()).unwrap();
-            let h = env.host().no_session().build().await;
+            let h = env.host().builtins(&["mcp"]).no_session().build().await;
             expose(&h);
             wait_until(15, "usr server", || {
                 let h = h.clone();
@@ -552,7 +553,7 @@ async fn verify_contract(id: ArtifactId) {
             assert_file_mode(&p, meta.mode);
             for bad in ["{broken", "[1]"] {
                 std::fs::write(&p, bad).unwrap();
-                let h = env.host().no_session().build().await;
+                let h = env.host().builtins(&["mcp"]).no_session().build().await;
                 expose(&h);
                 let code: i64 = eval(
                     &h,
@@ -584,7 +585,7 @@ async fn verify_contract(id: ArtifactId) {
             let fake = Fake::new(&env, "c1-mcp-cache");
             let first = fake.entry(serde_json::json!({ "tools": ["echo"] }));
             let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": first } } } });
-            let h = env.host().config(cfg.clone()).no_session().build().await;
+            let h = env.host().builtins(&["mcp"]).config(cfg.clone()).no_session().build().await;
             expose(&h);
             exec(&h, r#"T:execute({ id = "s", name = "tool_search", arguments = { query = "select:echo" } }, {})"#)
                 .await;
@@ -594,7 +595,7 @@ async fn verify_contract(id: ArtifactId) {
             assert_file_mode(&p, meta.mode);
             for bad in ["{broken", "[1]", r#"{"version":99,"tools":[]}"#] {
                 std::fs::write(&p, bad).unwrap();
-                let h = env.host().config(cfg.clone()).no_session().build().await;
+                let h = env.host().builtins(&["mcp"]).config(cfg.clone()).no_session().build().await;
                 expose(&h);
                 exec(
                     &h,
@@ -951,7 +952,7 @@ async fn subagent_session_closure_matches_registry() {
             { "tool_calls": [{ "name": "subagent", "arguments": { "prompt": "child work", "name": "c2-worker", "wait": true } }] },
             { "text": "parent done" }
         ]);
-        let h = env.host().faux(script).config(serde_json::json!({ "agents": { "max_depth": 1 } })).build().await;
+        let h = env.host().builtins(&["subagent"]).faux(script).config(serde_json::json!({ "agents": { "max_depth": 1 } })).build().await;
         let res = h.prompt("delegate", serde_json::json!({})).await.unwrap();
         assert_eq!(res["text"], "parent done");
         h.shutdown().await;

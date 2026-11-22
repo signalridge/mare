@@ -9,7 +9,7 @@ async fn mcp_tools_list_is_capped_at_16_pages_and_bounded_by_the_startup_timeout
     local(async {
         let env = TestEnv::new().await;
         let fake = Fake::new(&env, "pages");
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).no_session().build().await;
         global(
             &h,
             "SPEC",
@@ -46,7 +46,7 @@ async fn mcp_tool_names_are_hashed_and_colliding_servers_rejected() {
             "a-b": with(entry.clone(), json!({ "tier": "direct" })),
             "a_b": with(entry, json!({ "tier": "direct" })),
         }));
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
         expose(&h);
         wait_until(15, "the a-b tools", || {
             let h = h.clone();
@@ -89,7 +89,7 @@ async fn mcp_service_status_reports_state_tools_and_last_error() {
             "broken": { "command": "/nonexistent/mare-mcp-server", "tier": "direct" },
             "lazy": fake.entry(json!({})),
         }));
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
         global(&h, "M", h.service_table("mcp").unwrap());
         wait_until(15, "both direct servers settle", || {
             let h = h.clone();
@@ -148,7 +148,7 @@ async fn mcp_direct_tools_of_a_deferred_server_are_declared_at_startup() {
         let env = TestEnv::new().await;
         let fake = Fake::new(&env, "mixed");
         let entry = with(fake.entry(json!({ "tools": ["echo", "other"] })), json!({ "tools": { "echo": "direct" } }));
-        let h = env.host().config(servers(json!({ "fake": entry }))).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(servers(json!({ "fake": entry }))).no_session().build().await;
         expose(&h);
         let (echo, other): (bool, bool) = eval(
             &h,
