@@ -573,7 +573,12 @@ end }"#,
     assert_eq!(started["status"], "started", "{started}");
     // the turn is in its long bash tool (it no longer holds the request lease) before /reload; the
     // timings are measured from t0 after this
-    rpc.wait_event("item/started");
+    loop {
+        let ev = rpc.wait_event("item/started");
+        if ev["data"]["item"]["type"] == "tool_call" {
+            break;
+        }
+    }
     let t0 = std::time::Instant::now();
     rpc.call("commands.run", json!({ "line": "/reload" }));
     rpc.call("agent.cancel", json!({ "session_id": sid }));

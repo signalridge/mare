@@ -65,7 +65,7 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
     assert_eq!(forked["result"]["session_id"], "fork-3", "{forked}");
     let entries = c.call_raw("session.list_items", json!({ "session_id": "fork-3" }), |_| json!(null));
     assert_eq!(entries["result"]["leaf_id"], "e1", "{entries}");
-    assert_eq!(entries["result"]["data"][0]["from"], "fork-3", "{entries}");
+    assert_eq!(entries["result"]["data"][0]["session_id"], "fork-3", "{entries}");
     c.shutdown_and_wait();
 }
 

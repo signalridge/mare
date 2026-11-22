@@ -58,7 +58,7 @@ return {
         return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
       end,
       entries = function() return { { id = "e1", type = "message", from = cur.id } } end,
-      list_items = function() return { data = { { item_id = "e1", entry_id = "e1", type = "assistant_message", from = cur.id } }, leaf_id = "e1" } end,
+      list_items = function() return { data = { { item_id = "e1", entry_id = "e1", type = "assistant_message", session_id = cur.id } }, leaf_id = "e1" } end,
       add_record = function() return { record_id = "r1", durable = false } end,
       list_records = function() return { data = {} } end,
       leaf = function() return "e1" end,
