@@ -414,12 +414,30 @@ async fn verify_contract(id: ArtifactId) {
             let cfg = serde_json::json!({ "plugins": { "permissions": { "enabled": true } } });
             let h = env.host().config(cfg).no_session().build().await;
             expose(&h);
+            let bash_call = r#"
+                local tools = C.cordis:get("tools")
+                local def = tools and tools:get("bash")
+                local info = {
+                    side_effect = def and def.side_effect or "external",
+                    idempotent = def and def.idempotent,
+                    unconfined = def and def.unconfined,
+                    command_tool = def and def.command_tool == true or true,
+                    command = def and def.command,
+                }
+                local function decide(id, cmd)
+                    local c = { id = id, name = "bash", arguments = { command = cmd, sandbox_permissions = "all", justification = "t" }, summary = "t" }
+                    return c, C.cordis:get("policy"):decide("tool/before", { c, info })
+                end
+            "#;
             let wrote: bool = eval(
                 &h,
-                r#"local bus = C.cordis:get("bus")
-                   local c = { id = "1", name = "bash", arguments = { command = "git push origin main" }, scope = "all", summary = "push" }
-                   bus:emit("pipeline/approval-decided", { call = c, decision = "allow_amend", amendment = { argv = { "git", "push" }, decision = "allow" } })
-                   return mare.fs.exists(mare.paths.state .. "/permissions.json")"#,
+                &format!(
+                    r#"{bash_call}
+                       local c, v = decide("1", "git push origin main")
+                       assert(v and v.amendment, "expected pending amendment")
+                       C.cordis:get("bus"):emit("pipeline/approval-decided", {{ call = c, decision = "allow_amend", amendment = v.amendment }})
+                       return mare.fs.exists(mare.paths.state .. "/permissions.json")"#
+                ),
             )
             .await;
             assert!(wrote, "permissions.json written via production bus event");
@@ -430,8 +448,12 @@ async fn verify_contract(id: ArtifactId) {
                 std::fs::write(&perm_p, bad).unwrap();
                 exec(
                     &h,
-                    r#"local c = { id = "2", name = "bash", arguments = { command = "cargo test" }, scope = "all", summary = "t" }
-                       C.cordis:get("bus"):emit("pipeline/approval-decided", { call = c, decision = "allow_amend", amendment = { argv = { "cargo" }, decision = "allow" } })"#,
+                    &format!(
+                        r#"{bash_call}
+                           local c, v = decide("2", "cargo test")
+                           assert(v and v.decision == "deny", "corrupt permissions.json must fail closed")
+                           C.cordis:get("bus"):emit("pipeline/approval-decided", {{ call = c, decision = "allow_amend", amendment = {{ argv = {{ "cargo" }}, decision = "allow" }} }})"#
+                    ),
                 )
                 .await;
                 assert_eq!(

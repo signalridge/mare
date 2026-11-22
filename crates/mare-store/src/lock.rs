@@ -307,6 +307,12 @@ pub fn file_identity(path: &Path) -> Option<String> {
 
 /// [`file_id`] of the file currently at `path`.
 pub(crate) fn path_id(path: &Path) -> std::io::Result<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path)?;
+        Ok((m.dev(), m.ino()))
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -314,7 +320,7 @@ pub(crate) fn path_id(path: &Path) -> std::io::Result<(u64, u64)> {
         let file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
         file_id(&file)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(unix, windows)))]
     {
         file_id(&File::open(path)?)
     }

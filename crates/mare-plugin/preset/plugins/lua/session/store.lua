@@ -297,7 +297,11 @@ return function(D)
 					-- A pathname is not proof of a complete object. Always atomically replace
 					-- from the verified bytes, syncing the object and its parent directories
 					-- before a message may durably refer to it (dsh attachment-local).
-					wrote = mare.fs.write(path, bytes, { mode = 384, atomic = true, sync_boundary = dir .. "/.." })
+					wrote = mare.fs.write(
+						path,
+						bytes,
+						{ mode = 384, atomic = true, sync_boundary = (dir:match("^(.*)[/\\][^/\\]+$") or ".") }
+					)
 				end
 				if valid and not valid() then
 					return nil

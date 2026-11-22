@@ -224,10 +224,10 @@ return function(D)
 		local program_value
 		local not_durable
 		local which, ok, res = mare.task.select(function()
+			if not approval_current() then
+				return true, changed_refusal()
+			end
 			local entered, a, b = pcall(mare.exec.run, ectx, function()
-				if not approval_current() then
-					return true, changed_refusal()
-				end
 				if tok:is_cancelled() or run_cancel:is_cancelled() then
 					return true, { content = "Tool call cancelled", is_error = true, cancelled = true }
 				end

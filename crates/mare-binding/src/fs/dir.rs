@@ -174,17 +174,18 @@ pub(super) fn list_dir_entries_checked(
             Err(_) => continue,
         };
         let path = entry.path();
-        if host_protected(policies, &path) {
-            continue;
-        }
-        if super::read::check_read_with_symlink(policies, &path, policy_cwd).is_err() {
-            if strict && !filter_denied {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!("read_dir blocked by policy for {}", path.display()),
-                ));
+        match list_entry_allowed(policies, &path, policy_cwd) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(_) => {
+                if strict && !filter_denied {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("read_dir blocked by policy for {}", path.display()),
+                    ));
+                }
+                continue;
             }
-            continue;
         }
         if v.len() >= cap {
             truncated = true;
@@ -198,6 +199,51 @@ pub(super) fn list_dir_entries_checked(
         v.push((entry.file_name().to_string_lossy().into_owned(), kind));
     }
     Ok((v, truncated))
+}
+
+fn lexical_dangling_target(path: &Path, raw_target: std::path::PathBuf) -> std::path::PathBuf {
+    let joined = if raw_target.is_absolute() {
+        raw_target
+    } else if let Some(parent) = path.parent() {
+        parent.join(raw_target)
+    } else {
+        raw_target
+    };
+    let lexical = crate::realpath::lexical(&joined);
+    if let (Some(parent), Some(name)) = (lexical.parent(), lexical.file_name())
+        && let Ok(resolved_parent) = crate::realpath::resolve(parent)
+    {
+        return resolved_parent.join(name);
+    }
+    lexical
+}
+
+fn list_entry_allowed(policies: &[crate::ossandbox::Policy], path: &Path, policy_cwd: &Path) -> std::io::Result<bool> {
+    if host_protected(policies, path) {
+        return Ok(false);
+    }
+    match super::read::check_read_with_symlink(policies, path, policy_cwd) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let Ok(meta) = std::fs::symlink_metadata(path) else {
+                return Ok(false);
+            };
+            if !meta.file_type().is_symlink() {
+                return Ok(false);
+            }
+            let Ok(raw_target) = std::fs::read_link(path) else {
+                return Ok(false);
+            };
+            let target = lexical_dangling_target(path, raw_target);
+            if host_protected(policies, &target) {
+                return Ok(false);
+            }
+            super::read::check_policies_read(policies, path, policy_cwd)?;
+            super::read::check_policies_read(policies, &target, policy_cwd)?;
+            Ok(true)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(unix)]
@@ -250,17 +296,18 @@ fn list_dir_entries_from_fd(
         }
         let name = String::from_utf8_lossy(bytes).into_owned();
         let child_path = opened_dir.join(&name);
-        if host_protected(policies, &child_path) {
-            continue;
-        }
-        if super::read::check_read_with_symlink(policies, &child_path, policy_cwd).is_err() {
-            if strict && !filter_denied {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!("read_dir blocked by policy for {}", child_path.display()),
-                ));
+        match list_entry_allowed(policies, &child_path, policy_cwd) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(_) => {
+                if strict && !filter_denied {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("read_dir blocked by policy for {}", child_path.display()),
+                    ));
+                }
+                continue;
             }
-            continue;
         }
         if v.len() >= cap {
             truncated = true;

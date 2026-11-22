@@ -216,6 +216,23 @@ return function(D, projection)
 					access = frozen_access,
 				}
 				snap.hash = snapshot_hash(snap)
+				local function stable_access_key(acc)
+					if type(acc) ~= "table" or acc.state ~= "declared" then
+						return acc
+					end
+					local entries = mare.json.array()
+					for i, item in ipairs(acc.entries or {}) do
+						entries[i] = {
+							kind = item.kind,
+							op = item.op,
+							path = item.path,
+							logical = item.logical,
+							physical = item.physical,
+							recursive = item.recursive,
+						}
+					end
+					return { state = acc.state, entries = entries }
+				end
 				-- the same call independent of policy changes: a sub-agent's approved escalation
 				-- (answered by the parent) is recorded against it by the host (SPEC §5.9 part six)
 				local approval_key = snapshot_hash({
@@ -228,7 +245,7 @@ return function(D, projection)
 					schema = schema_fingerprint,
 					projection_version = snap.projection_version,
 					input_policy = snap.input_policy,
-					access = snap.access,
+					access = stable_access_key(snap.access),
 				})
 				-- the frozen call: one table for the vote, the approval and its result event
 				local frozen = {
