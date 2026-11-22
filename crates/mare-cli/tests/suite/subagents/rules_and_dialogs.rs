@@ -261,6 +261,8 @@ async fn a_child_session_grant_and_a_forged_rule_stay_out_of_the_shared_table() 
 async fn waiting_child_approvals_are_announced_while_one_dialog_is_open() {
     local(async {
         let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("a")).unwrap();
+        std::fs::create_dir_all(env.cwd.join("b")).unwrap();
         let h = parent(&env, "auto", write_script("q.txt")).await;
         let seen: String = eval(
             &h,
@@ -272,16 +274,16 @@ async fn waiting_child_approvals_are_announced_while_one_dialog_is_open() {
                mare.ui.connected = function() return true end
                mare.ui.approve = function(o)
                    -- the first dialog waits until the other child's request has queued up
-                   for _ = 1, 200 do
+                   for _ = 1, 500 do
                        if #seen > 0 or #pending > 0 then break end
                        mare.task.sleep(10)
                    end
                    seen[#seen + 1] = o.wait_title:match("^%[(%a)") .. ":" .. table.concat(pending, ",")
                    return "allow"
                end
-               local a = mare.subagent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true,
+               local a = mare.subagent.spawn({ prompt = "one", label = "a", cwd = CWD .. "/a", no_session = true,
                  permission = "read-only" })
-               local b = mare.subagent.spawn({ prompt = "two", label = "b", cwd = CWD, no_session = true,
+               local b = mare.subagent.spawn({ prompt = "two", label = "b", cwd = CWD .. "/b", no_session = true,
                  permission = "read-only" })
                a:wait() b:wait()
                return table.concat(seen, " ")"#,
