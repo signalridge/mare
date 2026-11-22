@@ -330,3 +330,82 @@ async fn cli_print_cd_spaced_file_ref_and_policy_matrix() {
     assert!(stdout_matrix.contains("over the 64-byte limit"), "{stdout_matrix}");
     assert!(stdout_matrix.contains("invalid UTF-8"), "{stdout_matrix}");
 }
+
+#[tokio::test]
+async fn projection_sink_separates_concurrent_text_delta_stream_ids_with_secrets() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.home.path().join("config/plugins")).unwrap();
+        std::fs::write(
+            env.home.path().join("config/plugins/split_stream_probe.lua"),
+            r#"return {
+                name = "split-stream-probe",
+                inject = { "llm" },
+                apply = function(ctx)
+                    _G.KEEP_PROJ_LEASE_1 = mare.projection.register("SECRETONE_VALUE_123")
+                    _G.KEEP_PROJ_LEASE_2 = mare.projection.register("SECRETTWO_VALUE_456")
+                    ctx.llm:register_provider({
+                        provider = "split",
+                        default_model = "echo",
+                        is_configured = function() return true end,
+                        models = { { model_id = "echo", name = "Split", context_window = 128000, max_output = 4096 } },
+                        stream = function(_req, sink)
+                            sink({ type = "text_delta", id = "t", delta = "first:SECRETONE_" })
+                            sink({ type = "text_delta", id = "t2", delta = "second:SECRETTWO_" })
+                            sink({ type = "text_delta", id = "t", delta = "VALUE_123!" })
+                            sink({ type = "text_delta", id = "t2", delta = "VALUE_456!" })
+                            return {
+                                role = "assistant",
+                                content = { { type = "text", text = "done" } },
+                                stop_reason = "stop",
+                                usage = { input = 1, output = 1 },
+                            }
+                        end,
+                    })
+                end,
+            }"#,
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_plugins()
+            .no_session()
+            .config(json!({ "model": "split/echo", "plugins": { "permissions": { "enabled": false } } }))
+            .build()
+            .await;
+        expose(&h);
+        let report_json: String = eval(
+            &h,
+            r#"
+            local llm = C.cordis:get("llm")
+            local seen = {}
+            local res = llm:stream({
+                messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+            }, function(ev)
+                if ev.type == "text_delta" then
+                    local id = tostring(ev.id)
+                    seen[id] = (seen[id] or "") .. ev.delta
+                end
+            end)
+            assert(res and res.stop_reason == "stop", "stream failed")
+            return mare.json.encode(seen)
+            "#,
+        )
+        .await;
+        let seen: serde_json::Value = serde_json::from_str(&report_json).unwrap();
+        let t1 = seen["t"].as_str().unwrap_or_default();
+        let t2 = seen["t2"].as_str().unwrap_or_default();
+        assert!(!t1.contains("SECRETONE_VALUE_123"), "t1 leaked secret one: {seen}");
+        assert!(!t2.contains("SECRETTWO_VALUE_456"), "t2 leaked secret two: {seen}");
+        assert!(
+            t1.contains("first:") && t1.contains("[[mare-value:") && !t1.contains("second:"),
+            "t1 mixed channels: {seen}"
+        );
+        assert!(
+            t2.contains("second:") && t2.contains("[[mare-value:") && !t2.contains("first:"),
+            "t2 mixed channels: {seen}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}

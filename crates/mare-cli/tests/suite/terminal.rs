@@ -853,3 +853,51 @@ fn lua_terminal_close_failure_retains_session_in_bucket() {
         assert!(!pid_alive(pid));
     }));
 }
+
+#[test]
+fn session_set_sandbox_mode_pty_policy_busy_does_not_poison_session_and_keeps_terminal_usable() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
+        let env = TestEnv::new().await;
+        ctx_probes(&env, &["a"]);
+        let host = env.host().user_plugins().build().await;
+        let lua = host.lua();
+
+        let proxy = terminal_of(&host, "a").await;
+        let opts = lua.create_table().unwrap();
+        opts.set("name", "keep-alive-on-sandbox-busy").unwrap();
+        opts.set("cmd", "sh").unwrap();
+        opts.set("emulate", false).unwrap();
+        opts.set("args", vec!["-c", "while IFS= read -r l; do printf 'ECHO:%s\\n' \"$l\"; done"]).unwrap();
+        let opened = call_proxy(&proxy, "create", Some(opts)).await.unwrap();
+        let tid: String = opened.get("terminal_id").unwrap();
+
+        let err: String = eval(
+            &host,
+            r#"
+            local S = mare._pctx.a:get("session")
+            local ok, err = pcall(function() return S:set_sandbox_mode("read-only") end)
+            assert(not ok, "expected set_sandbox_mode to fail while persistent terminal is open")
+            assert(mare.task.session_error() == nil, "session must not be poisoned: " .. tostring(mare.task.session_error()))
+            local rec_ok, rec_err = pcall(function() return S:record("probe/after-busy", { ok = true }) end)
+            assert(rec_ok, "session record must still succeed after PTY_POLICY_BUSY: " .. tostring(rec_err))
+            return tostring(err)
+            "#,
+        )
+        .await;
+        assert!(err.contains("PTY_POLICY_BUSY"), "expected PTY_POLICY_BUSY error, got: {err}");
+
+        let send_arg = lua.create_table().unwrap();
+        send_arg.set("terminal_id", tid.as_str()).unwrap();
+        send_arg.set("text", "still-alive").unwrap();
+        send_arg.set("submit", true).unwrap();
+        send_arg.set("wait_ms", 5000).unwrap();
+        let sent = call_proxy(&proxy, "send", Some(send_arg)).await.unwrap();
+        let out = sent.get::<String>("output").unwrap();
+        assert!(out.contains("ECHO:still-alive"), "terminal_send must remain usable: {out:?}");
+
+        let close_arg = lua.create_table().unwrap();
+        close_arg.set("terminal_id", tid.as_str()).unwrap();
+        let _ = call_proxy(&proxy, "close", Some(close_arg)).await.unwrap();
+        host.shutdown().await;
+    }));
+}

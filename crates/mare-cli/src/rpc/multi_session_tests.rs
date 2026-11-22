@@ -3603,3 +3603,341 @@ async fn tdd_remote_owner_runtime_remote_admin_toggle_updates_permitted_for_call
         })
         .await;
 }
+
+#[tokio::test]
+async fn rpc_load_locked_session_cancelled_select_returns_cancelled_not_session_id_mismatch() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            let faux_path = home.path().join("faux.json");
+            std::fs::write(&faux_path, json!([{ "text": "owner idle" }]).to_string()).unwrap();
+            let _faux_guard = EnvGuard::set("MARE_FAUX_SCRIPT", &faux_path);
+
+            let owner_opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let owner_mgr = mare_host::HostManager::new();
+            let owner_rt = owner_mgr.create_session(owner_opts.clone()).await.unwrap();
+            let owner_sid = owner_rt.session_id.clone();
+            // Run and persist a turn on `owner_rt` so the session is indexed on disk while holding the lock.
+            let owner_started =
+                call_service(&owner_rt.host, "agent", "prompt", vec![json!("create locked session")]).await.unwrap();
+            let owner_turn_id = owner_started["turn_id"].as_str().unwrap().to_owned();
+            let _ = call_service(&owner_rt.host, "agent", "wait", vec![json!(owner_turn_id)]).await.unwrap();
+
+            let reader_mgr = mare_host::HostManager::new();
+            let reader_rt = reader_mgr.create_session(owner_opts.clone()).await.unwrap();
+            let reader_sid = reader_rt.session_id.clone();
+            let reader_rpc = RpcRuntime::new(reader_mgr, owner_opts, reader_rt.host.clone(), Some(reader_sid), false);
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task =
+                tokio::task::spawn_local(serve_manager(reader_rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocol_version": "3.0",
+                        "capabilities": { "ui": true, "callbacks": true }
+                    }
+                }),
+            )
+            .await;
+            let init = read_reply(&mut cr, 1).await;
+            assert!(init.get("error").is_none(), "{init}");
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.load",
+                    "params": { "session_id": owner_sid }
+                }),
+            )
+            .await;
+
+            let mut saw_view_readonly = false;
+            let load_reply = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "ui.select" {
+                    let items = msg["params"]["items"].as_array().cloned().unwrap_or_default();
+                    if items.iter().any(|i| i["label"] == "View read-only") {
+                        saw_view_readonly = true;
+                    }
+                    rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": msg["id"], "result": { "index": null } })).await;
+                } else if msg["id"] == 2 {
+                    break msg;
+                }
+            };
+            assert!(saw_view_readonly, "locked session.load must present View read-only ui.select");
+            assert_eq!(
+                load_reply["error"]["data"]["code"], "cancelled",
+                "cancelling View read-only select must return cancelled, not invalid_arguments/mismatch: {load_reply}"
+            );
+            assert!(
+                load_reply["error"]["message"].as_str().unwrap_or_default().contains("session switch cancelled"),
+                "unexpected error message: {load_reply}"
+            );
+            assert!(reader_rpc.manager.session(&owner_sid).is_err(), "failed load must not stay registered");
+            assert!(!reader_rpc.manager.is_loading(&owner_sid), "failed load must release loading reservation");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = reader_rpc.manager.shutdown_all().await;
+            let _ = owner_mgr.shutdown_all().await;
+            drop(host_guard);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_session_in_place_new_transition_updates_host_manager_so_original_reloads_from_disk() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (home, _home_guard, _dir, _guard, rpc, mut cr, mut cw, task, _s0) =
+                setup_manager_rpc_mode(mare_plugin::Mode::Rpc).await;
+            let faux_path = home.path().join("faux.json");
+            std::fs::write(&faux_path, json!([{ "text": "orig turn" }]).to_string()).unwrap();
+            let _faux_guard = EnvGuard::set("MARE_FAUX_SCRIPT", &faux_path);
+
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 2, "method": "session.create", "params": {} })).await;
+            let created = read_reply(&mut cr, 2).await;
+            assert!(created.get("error").is_none(), "{created}");
+            let orig_id = created["result"]["session_id"].as_str().unwrap().to_string();
+            let p_res = prompt_and_wait(&mut cr, &mut cw, 20, &orig_id, json!("persist orig")).await;
+            assert!(p_res.get("error").is_none(), "{p_res}");
+
+            let orig_rt = rpc.manager.session(&orig_id).unwrap();
+            call_service(
+                &orig_rt.host,
+                "session",
+                "record",
+                vec![json!("ui/card"), json!({ "kind": "proposed_plan", "title": "Plan", "markdown": "# Orig Plan" })],
+            )
+            .await
+            .unwrap();
+
+            let recs_before = call_service(
+                &orig_rt.host,
+                "session",
+                "list_records",
+                vec![json!("ui/card")],
+            )
+            .await
+            .unwrap();
+            assert_eq!(recs_before["data"].as_array().map(|a| a.len()), Some(1), "{recs_before}");
+
+            // Trigger an in-place session:transition({ mode = "new" }) on the same Host.
+            let session_svc = orig_rt.host.service_table("session").unwrap();
+            orig_rt.host.lua().globals().set("TRANSITION_SVC", session_svc).unwrap();
+            let trans_res = orig_rt
+                .host
+                .lua()
+                .load(
+                    r#"
+                    local info = TRANSITION_SVC:info()
+                    return TRANSITION_SVC:transition({ mode = "new" }, { session_id = info.id, generation = info.generation })
+                    "#,
+                )
+                .call_async::<mlua::Table>(())
+                .await
+                .unwrap();
+            assert_eq!(trans_res.get::<String>("status").unwrap(), "applied");
+
+            let new_info = rpc
+                .manager
+                .active_ids()
+                .into_iter()
+                .filter_map(|id| rpc.manager.session(&id).ok())
+                .find(|rt| std::ptr::eq(Arc::as_ptr(&rt.host), Arc::as_ptr(&orig_rt.host)))
+                .expect("transitioned host must stay registered in HostManager");
+            assert_ne!(
+                new_info.session_id, orig_id,
+                "HostManager must rekey runtime from {orig_id} to the new transitioned session id"
+            );
+            assert!(
+                rpc.manager.session(&orig_id).is_err(),
+                "HostManager must not keep transitioned host indexed under old id {orig_id}"
+            );
+
+            // Loading orig_id over RPC must reload orig_id from disk and read its persisted ui/card.
+            rpc_send(
+                &mut cw,
+                json!({ "jsonrpc": "2.0", "id": 3, "method": "session.load", "params": { "session_id": orig_id } }),
+            )
+            .await;
+            let loaded = read_reply(&mut cr, 3).await;
+            assert!(loaded.get("error").is_none(), "{loaded}");
+            assert_eq!(loaded["result"]["session_id"], orig_id, "{loaded}");
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "session.list_records",
+                    "params": { "session_id": orig_id, "kind": "ui/card" }
+                }),
+            )
+            .await;
+            let recs_after = read_reply(&mut cr, 4).await;
+            assert!(recs_after.get("error").is_none(), "{recs_after}");
+            let data = recs_after["result"]["data"].as_array().unwrap();
+            assert_eq!(data.len(), 1, "reloaded {orig_id} must expose its persisted ui/card: {recs_after}");
+            assert_eq!(data[0]["markdown"], "# Orig Plan", "{recs_after}");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_session_load_connects_ui_before_session_loaded_without_duplicate_notify() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            let probe_log = home.path().join("loaded-ui-states.txt");
+            std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
+            std::fs::write(
+                home.path().join("config/plugins/replay_notify_probe.lua"),
+                format!(
+                    r#"return {{
+    name = "replay-notify-probe",
+    inject = {{ "session" }},
+    apply = function(ctx)
+        ctx:on("session/loaded", function()
+            local connected = mare.ui.connected()
+            local f = assert(io.open({log:?}, "a"))
+            f:write(tostring(connected) .. "\n")
+            f:close()
+            if connected then
+                mare.ui.notify("Replayed 1 hook audit entry(s)", "info")
+            end
+        end)
+    end,
+}}"#,
+                    log = probe_log.to_string_lossy()
+                ),
+            )
+            .unwrap();
+
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: false,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let s0 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s0.clone()), false);
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocol_version": "3.0",
+                        "capabilities": { "ui": true, "callbacks": true }
+                    }
+                }),
+            )
+            .await;
+            let init = read_reply(&mut cr, 1).await;
+            assert!(init.get("error").is_none(), "{init}");
+
+            // Create and persist session s1, then close it so session.load reloads it via Host::new.
+            let faux_path = home.path().join("faux.json");
+            std::fs::write(&faux_path, json!([{ "text": "replay setup" }]).to_string()).unwrap();
+            let _faux_guard = EnvGuard::set("MARE_FAUX_SCRIPT", &faux_path);
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 2, "method": "session.create", "params": {} })).await;
+            let s1 = read_reply(&mut cr, 2).await["result"]["session_id"].as_str().unwrap().to_string();
+            let p_res = prompt_and_wait(&mut cr, &mut cw, 20, &s1, json!("persist s1")).await;
+            assert!(p_res.get("error").is_none(), "{p_res}");
+            let s1_rt = rpc.manager.session(&s1).unwrap();
+            call_service(&s1_rt.host, "session", "record", vec![json!("ui/probe"), json!({ "ok": true })])
+                .await
+                .unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({ "jsonrpc": "2.0", "id": 3, "method": "session.close", "params": { "session_id": s1 } }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+
+            let _ = std::fs::remove_file(&probe_log);
+            rpc_send(
+                &mut cw,
+                json!({ "jsonrpc": "2.0", "id": 4, "method": "session.load", "params": { "session_id": s1 } }),
+            )
+            .await;
+
+            let mut notifies = Vec::new();
+            let loaded = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "ui.notify" {
+                    notifies.push(msg["params"].clone());
+                } else if msg["id"] == 4 {
+                    break msg;
+                }
+            };
+            assert!(loaded.get("error").is_none(), "{loaded}");
+            let states = std::fs::read_to_string(&probe_log).unwrap_or_default();
+            assert_eq!(states.trim(), "true", "mare.ui.connected() must be true during session/loaded: {states:?}");
+            let replay_notifies: Vec<_> = notifies
+                .iter()
+                .filter(|n| n["text"].as_str().is_some_and(|t| t.contains("Replayed 1 hook audit")))
+                .collect();
+            assert_eq!(replay_notifies.len(), 1, "expected exactly 1 replay notify, got: {notifies:?}");
+            assert_eq!(replay_notifies[0]["session_id"], s1, "{replay_notifies:?}");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+            drop(host_guard);
+        })
+        .await;
+}

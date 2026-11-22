@@ -166,6 +166,18 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
     )?;
     let weak: Weak<Host> = Arc::downgrade(host);
     host.kernel.register_host_internal(
+        "check_sandbox_set",
+        lua.create_function(move |lua, spec: Value| {
+            let Some(host) = weak.upgrade() else {
+                return Err(mlua::Error::runtime("host is shutting down"));
+            };
+            let p = mare_binding::ossandbox::Policy::from_lua(lua, &spec, &host.cwd)?;
+            let _ = mare_binding::ossandbox::check_set_current(lua, p)?;
+            Ok(true)
+        })?,
+    )?;
+    let weak: Weak<Host> = Arc::downgrade(host);
+    host.kernel.register_host_internal(
         "run_query",
         lua.create_async_function(move |lua, (func, args): (mlua::Function, MultiValue)| {
             let cwd = weak.upgrade().map(|host| host.cwd.clone());
