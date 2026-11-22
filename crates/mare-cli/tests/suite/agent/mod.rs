@@ -2,7 +2,6 @@
 //! abort, steer, follow-up and tool errors (pi agent-session-*, Codex abort_tasks/pending_input).
 
 mod al1_lifecycle;
-mod contract;
 mod events;
 mod models;
 mod queue;

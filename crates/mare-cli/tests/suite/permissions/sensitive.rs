@@ -813,6 +813,33 @@ async fn sensitive_preserves_rule_danger_categories_and_sandbox_permissions() {
 }
 
 #[tokio::test]
+async fn readonly_sensitive_write_requires_sandbox_approval() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join(".env"), "original\n").unwrap();
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        let (refused, asked): (bool, i64) = eval(
+            &h,
+            r#"
+            C.cordis:get("approvals"):set({ mode = "granular", categories = { tool = true, sandbox = false } })
+            local asked = 0
+            local result = T:execute({ id = "sensitive-write", name = "write",
+                arguments = { path = ".env", content = "changed" } }, {
+                approve = function() asked = asked + 1; return { decision = "allow", source = "user" } end,
+            })
+            return result.refused == true, asked
+        "#,
+        )
+        .await;
+        assert!(refused, "a sensitive write that widens read-only must be refused when sandbox approval is disabled");
+        assert_eq!(asked, 0, "a disabled approval category must not reach the user");
+        assert_eq!(std::fs::read_to_string(env.cwd.join(".env")).unwrap(), "original\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn allow_amend_does_not_void_snapshot_or_double_prompt() {
     local(async {
         let env = TestEnv::new().await;

@@ -507,25 +507,9 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     let invalid = |message: &str| failure("invalid_arguments", message);
     let anchor = conn.rpc.ensure_live_anchor_host().await?;
     let obj = arguments.as_object();
-    let named_rt = obj
-        .and_then(|o| o.get("session_id"))
-        .and_then(J::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .and_then(|sid| conn.rpc.manager.session(sid).ok());
-    let baseline_target = (service == "baseline" && method == "read")
-        .then(|| obj.and_then(|o| o.get("baseline_id")).and_then(J::as_str).and_then(|id| conn.baseline_host(id)))
-        .flatten();
-    let spec = baseline_target
-        .as_ref()
-        .and_then(|(host, _)| host.kernel.service_method(service, method))
-        .or_else(|| {
-            named_rt
-                .as_ref()
-                .and_then(|rt| rt.host.kernel.service_method(service, method))
-                .filter(spec_accepts_session_id)
-        })
-        .or_else(|| anchor.kernel.service_method(service, method))
-        .ok_or_else(|| failure("method_not_found", format!("unknown method `{service}.{method}`")))?;
+    let ContractTarget { named_rt, baseline_target, workspace_rt, spec } =
+        resolve_contract_target(conn, &anchor, service, method, obj);
+    let spec = spec.ok_or_else(|| failure("method_not_found", format!("unknown method `{service}.{method}`")))?;
     let session_rt = spec_accepts_session_id(&spec).then(|| named_rt.clone()).flatten();
     if service == "session"
         && conn.rpc.attached_host.is_none()
@@ -536,11 +520,6 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             failure("unknown_session", format!("unknown session: {}", srt.session_id))
         })?;
     }
-    let workspace_rt = if spec.scope == mare_kernel::contracts::Scope::Workspace {
-        obj.and_then(|o| o.get("cwd")).and_then(J::as_str).and_then(|cwd| resolve_workspace_host(conn, cwd).ok())
-    } else {
-        None
-    };
     let default_rt =
         if named_rt.is_none() && !(service == "session" && matches!(method, "archive" | "unarchive" | "delete")) {
             conn.rpc.default_session().ok()

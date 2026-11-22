@@ -586,8 +586,9 @@ mod tests {
     fn blank_line_between_chunks_after_eof_marker() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "a\nb\n").unwrap();
-        let p = wrap("*** Update File: a.txt\n@@\n-b\n+B\n*** End of File\n\n@@\n-a\n+A");
-        assert!(parse_patch(&p).is_ok());
+        let p = wrap("*** Update File: a.txt\n@@\n-b\n+B\n*** End of File\n\n@@\n+last");
+        apply_patch(&p, dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "a\nB\nlast\n");
     }
 
     #[test]

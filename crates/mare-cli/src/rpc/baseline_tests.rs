@@ -88,8 +88,7 @@ async fn p0_status_only_peer_recovery_excludes_private_cut_and_paging_handle() {
         }).await;
 }
 
-#[tokio::test]
-async fn p0_events_grant_allows_subscribe_and_revocation_invalidates_baseline() {
+async fn check_events_revocation(grant: &str, revoked_part: &str, read_before_revocation: bool) {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _guard = HOST_LOCK.lock().await;
@@ -97,7 +96,7 @@ async fn p0_events_grant_allows_subscribe_and_revocation_invalidates_baseline() 
             let host = Host::new(mare_host::HostOptions {
                 cwd: dir.path().to_owned(),
                 mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo", "plugins":{"permissions":{"enabled":false}}, "peer":{"allow":["events","baseline.read"]}}),
+                config: json!({"model":"faux/echo", "plugins":{"permissions":{"enabled":false}}, "peer":{"allow":[grant,"baseline.read"]}}),
                 load_init: false,
                 project_trusted: false,
                 args: json!({"no_session":true}),
@@ -109,26 +108,28 @@ async fn p0_events_grant_allows_subscribe_and_revocation_invalidates_baseline() 
                 "session_id":sid,"session_epoch":"old-epoch","last_seq":0
             }})).await;
             let (reply, _) = read_reply_and_pre(&mut cr, 2).await;
-            assert_eq!(reply["result"]["mode"], "baseline", "events grant must authorize explicit subscribe: {reply}");
+            assert_eq!(reply["result"]["mode"], "baseline", "{grant} must authorize subscribe: {reply}");
             let snapshot = rpc_read(&mut cr).await;
             assert!(snapshot.to_string().contains("PRIVATE_QUEUE_TEXT"), "full grant must retain queue: {snapshot}");
             let baseline_id = snapshot["params"]["baseline_id"].as_str().unwrap().to_owned();
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{
-                "baseline_id":baseline_id,"part":"entries"
-            }})).await;
-            let (page, _) = read_reply_and_pre(&mut cr, 3).await;
-            assert!(page.to_string().contains("PRIVATE_ENTRY_TEXT"), "authorized page missing entry: {page}");
+            if read_before_revocation {
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{
+                    "baseline_id":baseline_id,"part":"entries"
+                }})).await;
+                let (page, _) = read_reply_and_pre(&mut cr, 3).await;
+                assert!(page.to_string().contains("PRIVATE_ENTRY_TEXT"), "authorized page missing entry: {page}");
+            }
 
             set_peer_allow(&host, &["baseline.read"]);
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"baseline.read","params":{
-                "baseline_id":baseline_id,"part":"active_items"
+                "baseline_id":baseline_id,"part":revoked_part
             }})).await;
             let (revoked, _) = read_reply_and_pre(&mut cr, 4).await;
+            assert!(!revoked.to_string().contains("PRIVATE_ENTRY_TEXT"), "revoked baseline leaked a page: {revoked}");
             assert!(revoked.get("error").is_some() || revoked["result"]["status"] == "stale", "{revoked}");
-
-            set_peer_allow(&host, &["events", "baseline.read"]);
+            set_peer_allow(&host, &[grant, "baseline.read"]);
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"baseline.read","params":{
-                "baseline_id":baseline_id,"part":"active_items"
+                "baseline_id":baseline_id,"part":revoked_part
             }})).await;
             let (restored, _) = read_reply_and_pre(&mut cr, 5).await;
             assert_eq!(restored["result"]["status"], "stale", "old handle revived after regrant: {restored}");
@@ -138,46 +139,13 @@ async fn p0_events_grant_allows_subscribe_and_revocation_invalidates_baseline() 
 }
 
 #[tokio::test]
-async fn p0_revoking_events_invalidates_existing_baseline_even_when_read_is_granted() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let _guard = HOST_LOCK.lock().await;
-            let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo", "plugins":{"permissions":{"enabled":false}}, "peer":{"allow":["events.subscribe","baseline.read"]}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            }).await.unwrap();
-            seed_private_baseline(&host);
-            let (mut cr, mut cw, task, sid) = open_test_conn(&host, false, 1 << 20).await;
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{
-                "session_id":sid,"session_epoch":"old-epoch","last_seq":0
-            }})).await;
-            let (reply, _) = read_reply_and_pre(&mut cr, 2).await;
-            assert_eq!(reply["result"]["mode"], "baseline", "{reply}");
-            let snapshot = rpc_read(&mut cr).await;
-            let baseline_id = snapshot["params"]["baseline_id"].as_str().unwrap().to_owned();
+async fn p0_events_grant_allows_subscribe_and_revocation_invalidates_baseline() {
+    check_events_revocation("events", "active_items", true).await;
+}
 
-            set_peer_allow(&host, &["baseline.read"]);
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{
-                "baseline_id":baseline_id,"part":"entries"
-            }})).await;
-            let (revoked, _) = read_reply_and_pre(&mut cr, 3).await;
-            assert!(!revoked.to_string().contains("PRIVATE_ENTRY_TEXT"), "revoked baseline leaked a page: {revoked}");
-            assert!(revoked.get("error").is_some() || revoked["result"]["status"] == "stale", "{revoked}");
-            set_peer_allow(&host, &["events.subscribe", "baseline.read"]);
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"baseline.read","params":{
-                "baseline_id":baseline_id,"part":"entries"
-            }})).await;
-            let (restored, _) = read_reply_and_pre(&mut cr, 4).await;
-            assert_eq!(restored["result"]["status"], "stale", "old handle revived after regrant: {restored}");
-            drop((cw, cr));
-            task.await.unwrap();
-        }).await;
+#[tokio::test]
+async fn p0_revoking_events_invalidates_existing_baseline_even_when_read_is_granted() {
+    check_events_revocation("events.subscribe", "entries", false).await;
 }
 
 #[tokio::test]

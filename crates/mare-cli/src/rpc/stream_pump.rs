@@ -130,12 +130,15 @@ fn sync_session_tracking(
     active
 }
 
-fn existing_slot_key_for_host(conn: &Conn, sid: &str, host: &Arc<Host>) -> Option<String> {
-    let subs = conn.subscriptions.borrow();
+fn slot_key_for_host(subs: &HashMap<String, SubscriptionSlot>, sid: &str, host: &Arc<Host>) -> Option<String> {
     if subs.get(sid).is_some_and(|slot| slot.host.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host))) {
         return Some(sid.to_owned());
     }
     subs.iter().find_map(|(key, slot)| slot.host.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)).then(|| key.clone()))
+}
+
+fn existing_slot_key_for_host(conn: &Conn, sid: &str, host: &Arc<Host>) -> Option<String> {
+    slot_key_for_host(&conn.subscriptions.borrow(), sid, host)
 }
 
 fn activate_new_default_subs(conn: &Rc<Conn>, new_subs: Vec<(String, SubscriptionSlot, Arc<Host>)>) {
@@ -146,7 +149,10 @@ fn activate_new_default_subs(conn: &Rc<Conn>, new_subs: Vec<(String, Subscriptio
     {
         let mut subs = conn.subscriptions.borrow_mut();
         for (sid, slot, h) in new_subs {
-            subs.entry(sid).or_insert(slot);
+            if subs.contains_key(&sid) || slot_key_for_host(&subs, &sid, &h).is_some() {
+                continue;
+            }
+            subs.insert(sid, slot);
             hosts.push(h);
         }
     }
@@ -283,14 +289,14 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
                 let Some(slot_host) = item.host.upgrade() else { continue };
                 let retain_filter =
                     |name: &str| event_selected_for_rpc(&slot_host, ev_conn.is_owner(), &item.filter, name);
-                let include_state = access::events_stream_allowed(ev_conn, &slot_host);
+                let (extra, include_state, page_access) = ev_conn.baseline_access(&slot_host);
                 match slot_host.kernel.reanchor_with_baseline(
                     item.ctx_id,
                     item.cursor_id,
                     &retain_filter,
-                    if include_state { ev_conn.baseline_extra_retained() } else { Default::default() },
+                    extra,
                     include_state,
-                    access::baseline_page_access(ev_conn, &slot_host),
+                    page_access,
                 ) {
                     Ok(Some(snap)) => {
                         ev_conn.notify(
@@ -557,10 +563,10 @@ pub(super) async fn handle_events_subscribe(
 
     let rt = conn.rpc.default_session()?;
     let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
-    if filter_only && conn.subscriptions.borrow().contains_key(&rt.session_id) {
+    if filter_only && let Some(existing_key) = existing_slot_key_for_host(conn, &rt.session_id, &rt.host) {
         let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail();
         activations.push(PendingActivation::Filter {
-            session_ids: vec![rt.session_id.clone()],
+            session_ids: vec![existing_key],
             filter: new_filter,
             default_subscribe_all: None,
             narrow_to_session: None,

@@ -92,6 +92,73 @@ async fn multi_access_needs_every_entry_and_operation() {
 }
 
 #[tokio::test]
+async fn multi_access_does_not_inherit_another_paths_scope() {
+    local(async {
+        let env = TestEnv::new().await;
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("outside.txt");
+        std::fs::create_dir_all(env.cwd.join("docs")).unwrap();
+        std::fs::write(env.cwd.join("docs/inside.txt"), "old inside\n").unwrap();
+        std::fs::write(&outside_file, "old outside\n").unwrap();
+        write_rules(
+            &env,
+            json!([
+                { "tool": "apply_patch", "path": "docs/**", "decision": "allow" },
+                { "tool": "apply_patch", "path": outside_file.to_string_lossy(), "scope": "all", "decision": "allow" }
+            ]),
+        );
+        let h = env
+            .host()
+            .config(json!({ "plugins": {
+            "preset": "minimal",
+            "permissions": { "enabled": true, "preset": "read-only" },
+            "tools-apply-patch": { "enabled": true }
+        } }))
+            .args(json!({ "no_session": true }))
+            .project_trusted(true)
+            .build_exposed()
+            .await;
+        global(&h, "OUTSIDE_FILE", outside_file.to_string_lossy().to_string());
+        exec(&h, VOTE).await;
+        let (single_decision, single_full, mixed_decision, mixed_full, reverse_full): (
+            String,
+            bool,
+            String,
+            bool,
+            bool,
+        ) = eval(
+            &h,
+            r#"
+            local inside = mare.fs.resolve("docs/inside.txt")
+            assert(T:get("apply_patch"), "the multi-file tool must be present")
+            local function item(path)
+                return { kind = "file", op = "write", path = path, logical = path, physical = path, recursive = false }
+            end
+            local call = { id = "mixed-scopes", name = "apply_patch", arguments = {}, cwd = mare.cwd }
+            local function vote(access)
+                return VOTE(call, { side_effect = "write", access_state = "declared", access = access })
+            end
+            local single = vote({ item(OUTSIDE_FILE) })
+            local mixed = vote({ item(inside), item(OUTSIDE_FILE) })
+            local reverse = vote({ item(OUTSIDE_FILE), item(inside) })
+            return single.decision, single.sandbox == "danger-full-access",
+                mixed.decision, mixed.sandbox == "danger-full-access", reverse.sandbox == "danger-full-access"
+        "#,
+        )
+        .await;
+        assert_eq!(single_decision, "allow");
+        assert!(single_full, "the scoped rule alone must grant its explicit scope");
+        assert_eq!(mixed_decision, "allow");
+        assert!(
+            !mixed_full && !reverse_full,
+            "one path's unsandboxed scope must not apply to the entire multi-file call"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn malformed_persisted_allow_rules_never_authorize_a_write() {
     local(async {
         for rule in [

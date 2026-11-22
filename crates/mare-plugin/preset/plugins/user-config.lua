@@ -28,8 +28,7 @@ return {
 	},
 	apply = function(ctx)
 		local C = mare.config
-		-- Tool shadows belong to the tools follower and are rechecked after plugin reloads,
-		-- which can replace a tool's definition without replacing the tools service.
+		-- Tool shadows follow definitions replaced during startup or plugin reloads.
 		ctx:inject({ "tools" }, function(sub)
 			local tools = sub.tools
 			local descriptions = {}
@@ -59,6 +58,7 @@ return {
 				end
 			end
 			describe_tools()
+			sub:on("app/ready", describe_tools)
 			sub:on("kernel/reloaded", describe_tools)
 		end)
 		-- registered while the optional `context` service is up (a child fiber on the cordis tree)

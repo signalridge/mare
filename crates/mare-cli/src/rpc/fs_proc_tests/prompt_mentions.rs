@@ -114,6 +114,19 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
                 "{user_content}"
             );
 
+            // Force a new model-catalog disclosure after the user's next input, as can happen
+            // when a deferred provider becomes ready between turns.
+            host.lua().load(r#"
+                local llm = ...
+                llm.list_models = function()
+                    return { data = mare.json.array({
+                        { ref = "faux/echo", available = true, ready = true },
+                        { ref = "faux/echo2", available = true, ready = true },
+                        { ref = "faux/mention-test", available = true, ready = true },
+                    }) }
+                end
+            "#).call::<()>(host.kernel.service("llm").unwrap()).unwrap();
+
             // Peer plain `@path` must not read secret.txt and emits a typed mention block
             let peer_at_start = call_rpc(
                 &mut pcw,
@@ -138,7 +151,12 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
             assert!(peer_at.get("error").is_none(), "{peer_at}");
             assert!(!peer_at.to_string().contains("top-secret-body"), "{peer_at}");
             let at_msgs = peer_at["result"]["messages"].as_array().unwrap();
-            let last_peer_at = at_msgs.iter().rev().find(|m| m["role"] == "user").unwrap();
+            assert!(at_msgs.iter().any(|m| m["context_disclosure"]["namespace"] == "subagent.models"), "{at_msgs:?}");
+            let last_peer_at = at_msgs
+                .iter()
+                .rev()
+                .find(|m| m["role"] == "user" && m["content"][0]["text"] == "inspect @secret.txt")
+                .unwrap_or_else(|| panic!("peer input missing from turn messages: {at_msgs:?}"));
             let at_content = &last_peer_at["content"];
             assert_eq!(at_content[0], json!({"type": "text", "text": "inspect @secret.txt"}), "{at_content}");
             assert_eq!(at_content[1], json!({"type": "mention", "path": "secret.txt"}), "{at_content}");

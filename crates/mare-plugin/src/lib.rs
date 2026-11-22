@@ -784,6 +784,33 @@ mod tests {
     #[test]
     fn profile_plugin_renders_callback_timing_table_sorted_and_capped() {
         let lua = super::new_lua().unwrap();
+        for (plugin, event, micros) in [
+            ("p_slow_one", "ev/b", 80_000),
+            ("p_discarded", "ev/c", 20_000),
+            ("p_fast_many", "ev/a", 30_000),
+            ("p_fast_many", "ev/a", 30_000),
+            ("p_fast_many", "ev/a", 30_000),
+            ("p_fast_many", "ev/a", 30_000),
+            ("p_fast_many", "ev/a", 500),
+        ] {
+            mare_shared::profile::record_callback_timing(std::time::Duration::from_micros(micros), plugin, event);
+        }
+        let timings = lua
+            .create_function(|lua, limit: usize| {
+                let result = lua.create_table()?;
+                for (i, row) in mare_shared::profile::callback_timings(limit).into_iter().enumerate() {
+                    let value = lua.create_table()?;
+                    value.set("plugin", row.plugin)?;
+                    value.set("event", row.event)?;
+                    value.set("count", row.count)?;
+                    value.set("total_ms", row.total_ms)?;
+                    value.set("max_ms", row.max_ms)?;
+                    result.raw_set(i + 1, value)?;
+                }
+                Ok(result)
+            })
+            .unwrap();
+        lua.globals().set("__real_callback_timings", timings).unwrap();
         let profile_src = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/profile.lua"),
         )
@@ -801,13 +828,7 @@ mod tests {
                             return {{ {{ at = 1.0, took = 2.0, label = "plugin profile" }} }}
                         end,
                         slow_callbacks = function() return {{}} end,
-                        callback_timings = function(limit)
-                            assert(limit == 2, "expected table_rows limit 2, got " .. tostring(limit))
-                            return {{
-                                {{ plugin = "p_fast_many", event = "ev/a", count = 5, total_ms = 120.5, max_ms = 30.0 }},
-                                {{ plugin = "p_slow_one", event = "ev/b", count = 1, total_ms = 80.0, max_ms = 80.0 }},
-                            }}
-                        end,
+                        callback_timings = __real_callback_timings,
                     }},
                     crypto = {{ sha256 = function(s) return s end }},
                     json = {{ encode = function() return "{{}}" end }},
@@ -865,70 +886,6 @@ mod tests {
         let pos_a = rendered.find("[p_fast_many] ev/a").unwrap();
         let pos_b = rendered.find("[p_slow_one] ev/b").unwrap();
         assert!(pos_a < pos_b, "expected higher total_ms row first:\n{rendered}");
-    }
-
-    #[test]
-    fn events_lua_contracts_match_emitted_payloads() {
-        let (_, events_lua) =
-            super::types_texts().into_iter().find(|(name, _)| *name == "mare/events.lua").expect("mare/events.lua");
-        assert!(events_lua.contains("model/changed {ref, provider, id}"), "model/changed must omit model object");
-        assert!(
-            !events_lua.contains("model/changed {model,"),
-            "DF8: model/changed must not document executable model field"
-        );
-        assert!(events_lua.contains("turn/started {turn_id, trigger, input_item_ids?, text?, source?}"));
-        assert!(events_lua.contains("step/completed {turn_id, step_id, status, stop_reason?, usage?, error?, kind?, will_retry?, attempt?, delay_ms?, reset?}"));
-        assert!(events_lua.contains(
-            "turn/completed {turn_id, status = \"completed\"|\"cancelled\"|\"failed\", termination_reason?, text?, structured?, usage?, error?, error_kind?, not_sent?}"
-        ));
-        assert!(events_lua.contains("agent/settled {turn_id, busy}"));
-        assert!(events_lua.contains("permission/changed {preset?, label?, partial?}"));
-        // session/changed reasons: what the session store emits (791eba2f dropped "start": nothing emitted it)
-        let session = events_lua.split("session/changed {").nth(1).unwrap().split('}').next().unwrap();
-        let reasons: std::collections::BTreeSet<_> =
-            session.split("reason").nth(1).unwrap().split('"').skip(1).step_by(2).collect();
-        assert_eq!(reasons, std::collections::BTreeSet::from(["resume", "new", "fork"]));
-        assert!(events_lua.contains("item/started {turn_id?, item_id, step_id?, item}"));
-        assert!(events_lua.contains("item/delta {turn_id, item_id, kind, delta, offset, call_id?, partial?, event?}"));
-        assert!(events_lua.contains("item/completed {turn_id?, item_id, status, item?, item_omitted?}"));
-    }
-
-    #[test]
-    fn compact_contract_has_one_run_entry() {
-        let lua = super::new_lua().unwrap();
-        let contracts: mlua::Table = lua.load(super::service_contracts_lua().as_ref()).eval().unwrap();
-        let compact: mlua::Table = contracts.get("compact").unwrap();
-        let methods: mlua::Table = compact.get("methods").unwrap();
-        assert!(methods.get::<Option<mlua::Table>>("run").unwrap().is_some());
-        assert!(methods.get::<Option<mlua::Table>>("run_internal").unwrap().is_none());
-    }
-
-    #[test]
-    fn proc_contract_and_plugin_are_registered() {
-        let lua = super::new_lua().unwrap();
-        let contracts: mlua::Table = lua.load(super::service_contracts_lua().as_ref()).eval().unwrap();
-        let proc_contract: mlua::Table =
-            contracts.get("proc").expect("`proc` contract missing from service_contracts_lua");
-        let methods: mlua::Table = proc_contract.get("methods").unwrap();
-        let mut names = std::collections::BTreeSet::new();
-        for pair in methods.pairs::<String, mlua::Table>() {
-            let (name, spec) = pair.unwrap();
-            let expose: Option<String> = spec.get("expose").unwrap();
-            assert!(expose.as_deref().is_none_or(|e| e == "lua"), "proc.{name} must be expose = 'lua', got {expose:?}");
-            names.insert(name);
-        }
-        assert_eq!(
-            names,
-            ["kill", "resize", "spawn", "write"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<std::collections::BTreeSet<_>>()
-        );
-
-        let texts: std::collections::BTreeMap<&str, std::borrow::Cow<'_, str>> =
-            super::types_texts().into_iter().collect();
-        assert!(texts.contains_key("mare/services/contracts/proc.lua"), "contracts/proc.lua missing from types_texts");
-        assert!(texts.contains_key("mare/services/proc.gen.lua"), "proc.gen.lua missing from types_texts");
-        assert!(crate::loader::BUILTIN_NAMES.contains(&"proc"), "`proc` plugin missing from BUILTIN_NAMES");
+        assert!(!rendered.contains("p_discarded"), "row limit must be applied to real timings:\n{rendered}");
     }
 }

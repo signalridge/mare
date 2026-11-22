@@ -414,7 +414,16 @@ return function(D)
 						or "a rule asks before this command"
 					)
 			end
-			if needs or net_note then
+			if
+				needs
+				or net_note
+				or (
+					not granted_write
+					and preset == "read-only"
+					and info.side_effect == "write"
+					and not (rule and rule.decision == "allow")
+				)
+			then
 				categories[#categories + 1] = "sandbox"
 				if request then
 					reason = reason .. " · requests " .. inc_text(request)

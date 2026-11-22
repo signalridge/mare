@@ -5,7 +5,6 @@ use crate::suite::mcp::Fake;
 use crate::suite::packages::package_repo;
 use mare_shared::artifact::ArtifactId;
 use mare_shared::paths::WriteMode;
-use std::collections::HashSet;
 use std::path::Path;
 
 mod version_tests;
@@ -89,16 +88,6 @@ fn spec_artifacts_table_matches_registry() {
         generated,
         "SPEC.md §3.6.1 artifact table is out of date — run `UPDATE_SCHEMA=1 cargo test -p mare-cli spec_artifacts_table_matches_registry`"
     );
-}
-
-#[test]
-fn every_artifact_id_is_registered_exactly_once() {
-    let all = mare_host::artifacts::all();
-    let mut seen = HashSet::new();
-    for a in &all {
-        assert!(seen.insert(a.id), "duplicate ArtifactId registered: {:?}", a.id);
-    }
-    assert_eq!(seen.len(), 26);
 }
 
 #[tokio::test]

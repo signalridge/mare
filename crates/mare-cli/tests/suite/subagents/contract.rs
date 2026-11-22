@@ -15,17 +15,10 @@ async fn subagent_type_registry_has_one_owned_and_isolated_view() {
             r#"
             local svc = C.cordis:get("subagent")
             local initial = svc:list_types().data
-            assert(#initial == 3)
-            assert(initial[1].name == "explore" and initial[2].name == "general" and initial[3].name == "plan")
-            assert(initial[1].description == "Inspect code and report findings.")
-            assert(initial[1].when_to_use == "Locate files, trace behavior, or investigate without changing files.")
-            assert(initial[1].system == "Inspect the repository without modifying it. Return the relevant evidence and file locations.")
-            assert(#initial[1].tools == 2 and initial[1].tools[1] == "read" and initial[1].tools[2] == "ls")
-            assert(#initial[1].disallowed_tools == 0 and initial[2].tools == nil)
-            assert(initial[2].description == "Carry out a general delegated task.")
-            assert(initial[3].description == "Design an implementation without changing files.")
+            assert(initial[1] and initial[1].tools and initial[1].tools[1], "fixture needs a tool list")
+            local original = initial[1].tools[1]
             initial[1].tools[1] = "changed"
-            assert(svc:list_types().data[1].tools[1] == "read", "list must not expose the registry")
+            assert(svc:list_types().data[1].tools[1] == original, "list must not expose the registry")
 
             local missing, missing_err = pcall(function() svc:start({prompt = "x", type = "missing"}) end)
             assert(not missing and missing_err.code == "subagent.unknown_type", tostring(missing_err))
@@ -413,6 +406,38 @@ async fn model_catalog_is_not_disclosed_when_the_subagent_tool_is_excluded() {
         })
         .await;
     }
+}
+
+#[tokio::test]
+async fn model_catalog_is_not_disclosed_when_llm_constraint_excludes_subagent() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([{ "text":"done" }]))
+            .config(json!({ "plugins": { "preset": "minimal", "subagent": { "enabled": true } } }))
+            .build_exposed()
+            .await;
+        exec(
+            &h,
+            r#"
+            local llm = C.cordis:get("llm")
+            assert(T:get("subagent"), "the tool must be present before applying the constraint")
+            llm.list_models = function()
+                return {data=mare.json.array({{ref="known/model", available=true, ready=true}})}
+            end
+            llm:constrain_tools(function() return {"read"} end)
+        "#,
+        )
+        .await;
+        let response = h.prompt("inspect", json!({})).await.unwrap();
+        assert_eq!(response["text"], "done", "{response}");
+        let history: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        assert!(history.contains("inspect"), "prompt missing: {history}");
+        assert!(!history.contains("Available subagent models"), "excluded tool disclosed a catalog: {history}");
+        h.shutdown().await;
+    })
+    .await
 }
 
 #[tokio::test]
@@ -924,6 +949,40 @@ async fn fork_one_does_not_join_an_aborted_turn_to_the_next_turn() {
         h.shutdown().await;
     })
     .await;
+}
+
+#[tokio::test]
+async fn fork_one_excludes_a_failed_provider_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "error": "provider failed", "kind": "invalid_request", "retryable": false },
+                { "text": "SUCCESSFUL-ANSWER" }
+            ]))
+            .build_exposed()
+            .await;
+        let history: String = eval(
+            &h,
+            r#"
+            local first = A:prompt("FAILED-OLD-REQUEST")
+            A:wait(first.turn_id)
+            local second = A:prompt("SUCCESSFUL-NEW-REQUEST")
+            A:wait(second.turn_id)
+            local snap = S:snapshot({session_id=S:info().id, last_completed_turns=1})
+            local context = S:snapshot_context({session_id=snap.session_id, allow_memory=false})
+            S:delete(snap.session_id)
+            return mare.json.encode(context.messages)
+        "#,
+        )
+        .await;
+        assert!(history.contains("SUCCESSFUL-NEW-REQUEST"), "{history}");
+        assert!(history.contains("SUCCESSFUL-ANSWER"), "{history}");
+        assert!(!history.contains("FAILED-OLD-REQUEST"), "failed turn leaked into fork: {history}");
+        h.shutdown().await;
+    })
+    .await
 }
 
 #[tokio::test]

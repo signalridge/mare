@@ -109,10 +109,22 @@ async fn real_faux_tool_events_can_be_strictly_serialized() {
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         let catalog = mare_protocol::schema();
+        let contracts = h.kernel.list_events();
         let mut names = Vec::new();
         for ev in drain_cursor_no_loss(&mut cursor) {
             mare_protocol::events::validate_protocol(&ev.name, &ev.payload)
                 .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.name, ev.payload));
+            let contract = contracts
+                .iter()
+                .find(|contract| contract.name == ev.name)
+                .unwrap_or_else(|| panic!("no event contract for {}", ev.name));
+            mare_protocol::validate_schema_at(&contract.data_schema, "#", &ev.payload)
+                .unwrap_or_else(|e| panic!("{} violates its event contract: {e}: {}", ev.name, ev.payload));
+            if ev.name == "turn/started" {
+                let mut missing_id = ev.payload.clone();
+                missing_id.as_object_mut().unwrap().remove("turn_id");
+                assert!(mare_protocol::validate_schema_at(&contract.data_schema, "#", &missing_id).is_err());
+            }
             if ev.name == "item/completed" && ev.payload["item"]["type"] == "tool_call" {
                 crate::suite::tool_result_schema::assert_valid_tool_result_payload(&catalog, &ev.payload["item"]);
             }
@@ -130,6 +142,48 @@ async fn real_faux_tool_events_can_be_strictly_serialized() {
         ] {
             assert!(names.iter().any(|n| n == name), "missing {name}: {names:?}");
         }
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn emitted_domain_event_payloads_match_their_contracts() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([{ "text": "done" }]))
+            .config(json!({ "plugins": { "preset": "minimal", "permissions": { "enabled": true } } }))
+            .build_exposed()
+            .await;
+        exec(
+            &h,
+            r#"
+            CAPTURED_EVENTS = {}
+            for _, name in ipairs({ "model/changed", "permission/changed", "session/changed", "agent/settled" }) do
+                local event_name = name
+                C.cordis:on(event_name, function(payload) CAPTURED_EVENTS[event_name] = payload end)
+            end
+            assert(C.cordis:get("llm"):set_model("faux/echo2"))
+            assert(C.cordis:get("permissions"):set("read-only"))
+            S:create()
+        "#,
+        )
+        .await;
+        let result = h.prompt("go", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let captured: String = eval(&h, "return mare.json.encode_strict(CAPTURED_EVENTS)").await;
+        let captured: serde_json::Value = serde_json::from_str(&captured).unwrap();
+        let contracts = h.kernel.list_events();
+        for name in ["model/changed", "permission/changed", "session/changed", "agent/settled"] {
+            let payload = captured.get(name).unwrap_or_else(|| panic!("{name} was not emitted: {captured}"));
+            let contract = contracts.iter().find(|contract| contract.name == name).unwrap();
+            mare_protocol::validate_schema_at(&contract.data_schema, "#", payload)
+                .unwrap_or_else(|error| panic!("{name} violates its contract: {error}: {payload}"));
+        }
+        assert!(captured["model/changed"].get("model").is_none(), "{captured}");
+        assert_eq!(captured["session/changed"]["reason"], "new");
         h.shutdown().await;
     })
     .await;

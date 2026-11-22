@@ -70,7 +70,7 @@ function M.create(ctx, cfg, S)
 		return used
 	end
 
-	--- The exact request-side cost outside the persisted history, including hook additions.
+	--- The exact cost of the complete request, including messages and hook additions.
 	function m.request_tokens(req)
 		assert(type(req.system or "") == "string", "compaction: request system must be text")
 		assert(type(req.messages) == "table", "compaction: request messages must be an array")

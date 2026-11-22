@@ -974,6 +974,8 @@ async fn same_host_session_switch_tail_baseline_stale_and_epoch_eviction_boundar
         .unwrap();
     let _e2_ret = log_ret.switch_session(Some("s2".into()));
     let _ = hcur_ret.try_recv();
+    assert!(hcur_ret.try_recv().is_none());
+    assert_eq!(log_ret.session_tail().1, 0);
     drop((pin_ret, hcur_ret));
     let (_, snap_after_switch) = k_ret
         .subscribe_with_baseline(

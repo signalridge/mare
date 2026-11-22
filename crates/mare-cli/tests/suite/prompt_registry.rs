@@ -256,6 +256,44 @@ async fn user_tool_description_is_applied_at_startup() {
 }
 
 #[tokio::test]
+async fn user_bash_description_survives_startup_without_jobs() {
+    local(async {
+        for plugins in [
+            json!({ "preset": "minimal", "user-config": { "enabled": true } }),
+            json!({ "jobs": { "enabled": false } }),
+        ] {
+            let env = TestEnv::new().await;
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(
+                env.config_dir().join("init.lua"),
+                r#"mare.tool.describe("bash", "user shell description")"#,
+            )
+            .unwrap();
+            let h = env
+                .host()
+                .user_config(true)
+                .faux(json!([]))
+                .config(json!({ "plugins": plugins }))
+                .no_session()
+                .build_exposed()
+                .await;
+            let (description, has_background): (String, bool) = eval(
+                &h,
+                r#"
+                local d = T:definitions({}, { "bash" })[1]
+                return d.description, d.parameters.properties.run_in_background ~= nil
+            "#,
+            )
+            .await;
+            assert_eq!(description, "user shell description");
+            assert!(!has_background, "background execution requires jobs");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
 async fn user_tool_description_is_reapplied_after_its_owner_reloads() {
     local(async {
         let env = TestEnv::new().await;

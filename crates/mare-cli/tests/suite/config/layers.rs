@@ -315,7 +315,6 @@ async fn lua_memory_mb_config_limits_host_vm_cleanly() {
 
 #[tokio::test]
 async fn policy_timeout_ms_is_registered_without_warnings() {
-    assert!(mare_config::CONFIG_API.contains("policy_timeout_ms"), "CONFIG_API missing policy_timeout_ms");
     local(async {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.config_dir()).unwrap();

@@ -405,7 +405,7 @@ async fn child_progress_coalesces_per_identity_without_losing_completion() {
           return { name="burst-progress", inject={"tools", "bus"}, apply=function(ctx)
             ctx.tools:register("emit_progress_burst", {description="emit a status burst", side_effect="read",
               parameters={type="object"}, execute=function()
-                for i=1,3 do
+                for i=1,20 do
                   ctx.bus:emit("status/changed", {state="working", message="BURST:" .. i, session={}, seq=i})
                 end
                 return {content="done"}
@@ -448,7 +448,8 @@ async fn child_progress_coalesces_per_identity_without_losing_completion() {
         for id in [&id1, &id2] {
             let child: Vec<_> = updates.iter().filter(|event| event["id"] == *id).collect();
             assert!(!child.is_empty(), "each child must publish its own progress: {updates:?}");
-            assert_eq!(child.last().unwrap()["message"], "BURST:3", "{updates:?}");
+            assert!(child.len() < 20, "the burst must be coalesced: {updates:?}");
+            assert_eq!(child.last().unwrap()["message"], "BURST:20", "{updates:?}");
         }
         assert_eq!(completions, 2, "terminal events must not be coalesced");
         h.shutdown().await;

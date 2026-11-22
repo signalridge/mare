@@ -888,6 +888,64 @@ async fn p0_remote_admin_scope_all_denied_when_any_target_host_forbids_it() {
 }
 
 #[tokio::test]
+async fn workspace_trust_checks_remote_admin_for_every_session_in_workspace() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let rt2 = p0_second_runtime(&rpc, dir.path()).await;
+            assert_eq!(rt1.workspace, rt2.workspace);
+            assert!(rt1.host.is_project_trusted() && rt2.host.is_project_trusted());
+            for (host, enabled) in [(&rt1.host, true), (&rt2.host, false)] {
+                let mut config = host.kernel.config();
+                config["webserver"] = json!({"remote_admin": enabled});
+                host.kernel.set_config(config);
+            }
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let web_task = tokio::task::spawn_local(super::serve_inner(
+                rpc.clone(),
+                sr,
+                sw,
+                Principal::Owner { remote_admin: false },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (reader, mut writer) = tokio::io::split(client);
+            let mut reader = BufReader::new(reader);
+            rpc_send(
+                &mut writer,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}}),
+            )
+            .await;
+            assert!(read_reply(&mut reader, 1).await.get("error").is_none());
+            let params = json!({"cwd": dir.path(), "trusted": false, "save": false});
+            rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":2,"method":"workspace.set_trust","params":params})).await;
+            let denied = read_reply(&mut reader, 2).await;
+            assert_eq!(denied["error"]["data"]["code"], "denied", "{denied}");
+            assert!(
+                rt1.host.is_project_trusted() && rt2.host.is_project_trusted(),
+                "denial must not modify either host"
+            );
+
+            let mut config = rt2.host.kernel.config();
+            config["webserver"]["remote_admin"] = json!(true);
+            rt2.host.kernel.set_config(config);
+            rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":3,"method":"workspace.set_trust","params":params})).await;
+            let allowed = read_reply(&mut reader, 3).await;
+            assert!(allowed.get("error").is_none(), "{allowed}");
+            assert!(!rt1.host.is_project_trusted() && !rt2.host.is_project_trusted());
+            drop((writer, reader));
+            web_task.await.unwrap();
+            drop((cw, cr));
+            task.await.unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn p0_remote_admin_is_checked_on_the_target_host() {
     tokio::task::LocalSet::new().run_until(async {
         let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;

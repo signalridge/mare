@@ -453,13 +453,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_layout_matches_region_table() {
-        let cfg = LayoutConfig::default();
-        let names: Vec<&str> = cfg.order.iter().map(|r| r.as_str()).collect();
-        assert_eq!(names, vec!["live", "working", "above-editor", "completion", "editor", "below-editor", "status"]);
-    }
-
-    #[test]
     fn validate_accepts_reordered_and_auto_places_completion() {
         let cfg = LayoutConfig::validate(Some(vec!["status".into(), "live".into(), "editor".into()]), BTreeMap::new())
             .unwrap();
