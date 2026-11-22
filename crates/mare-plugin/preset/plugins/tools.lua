@@ -152,7 +152,7 @@ return {
 			cfg = cfg,
 			policy = ctx.policy --[[@as mare.PolicyService]],
 		}
-		-- services this plugin reads when they are up (ck2-interface §14.4): D.svc.<name> or nil
+		-- services this plugin reads when they are up: D.svc.<name> or nil
 		D.svc = require("mare_lib").followers(ctx, { "llm", "session", "permissions", "approvals", "agent", "jobs" })
 		D.registry = require("tools.registry")(D)
 		D.approval = require("tools.approval")(D)
@@ -176,7 +176,7 @@ return {
 			tools.invalidate(tools, ctx)
 		end)
 
-		-- a mare.Service (SPEC 3.2, CK-3): methods receive the traced caller ctx
+		-- a mare.Service (SPEC 3.2): methods receive the traced caller ctx
 		require("mare_lib").service(ctx, "tools", tools)
 		require("tools.prompt")(D)
 	end,

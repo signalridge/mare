@@ -70,7 +70,7 @@ return {
 			end, "query provider " .. name)
 			changed()
 			-- The release is the caller's action, checked in the caller's execution context: the
-			-- disposer itself runs in the registrant's (cordis X1), so a check there would let a
+			-- disposer itself runs in the registrant's, so a check there would let a
 			-- read-only (ephemeral) execution unregister. Unload disposes without a check.
 			return function()
 				mare.exec.check_mutation("query provider unregister")

@@ -170,7 +170,7 @@ fn invalid(message: impl ToString) -> mlua::Error {
     mlua::Error::runtime(message.to_string())
 }
 
-/// Call a registration's disposer and wait until the withdrawal is done (CK-2 §14.x: on the tree
+/// Call a registration's disposer and wait until the withdrawal is done (on the tree
 /// the disposer returns a Future that settles once the effect's cleanup, asynchronous parts
 /// included, has run). A plain function's return value is ignored.
 pub async fn release_disposer(lua: &Lua, disposer: impl mlua::IntoLua) -> mlua::Result<()> {
@@ -357,7 +357,7 @@ fn guard(
         guard.set(
             "fail",
             lua.create_function(move |lua, raised: Value| {
-                // the one coordinated exception (until API6 declares its codes): llm.stream's
+                // One exception is `llm.stream`: its
                 // provider error tables {kind, status, code?, ...} -- `code` there is the
                 // provider's own (context_length_exceeded) -- reach in-process callers (the agent,
                 // retries, compaction) as they are; JSON callers get `internal`
@@ -452,8 +452,7 @@ impl Kernel {
         Ok(())
     }
     /// The caller `owner`'s lifecycle (an owner record of this kernel: a plugin's, the host's, an
-    /// RPC connection's), never an id supplied in JSON: refused once it is disposed (CK-3 step 3:
-    /// an owner id, not an old Ctx userdata).
+    /// RPC connection's), never an id supplied in JSON. Calls are refused after the owner is disposed.
     pub fn service_caller(&self, owner: u64) -> Result<(u64, CancellationToken), ServiceCallError> {
         let state = self.st();
         let context =
@@ -556,7 +555,7 @@ impl Kernel {
     /// Invoke one JSON export with the same caller identity for Lua and RPC.
     /// Dropping/cancelling the call closes its Lua thread with the inherited execution context.
     /// `reader` is the caller's cordis ctx on the tree: a mare.Service provider is called on the
-    /// service as `reader:get(name)` returns it, so `self.ctx` in the method is the caller (CK-3).
+    /// service as `reader:get(name)` returns it, so `self.ctx` in the method is the caller.
     /// Without one (a Ctx userdata caller), a mare.Service method runs on the published instance,
     /// `self.ctx` being the provider.
     /// Validate export arguments and return requested callback names without invoking the provider.

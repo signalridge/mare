@@ -1,13 +1,12 @@
-//! The row list the `loader` host plugin turns into the plugin tree (batch-10 §2.8; CK-2
-//! interface §1). One row per merged definition in load order, then one disabled row per
-//! definition the config turned off (known only by what it declares), so `--dump` lists them too.
+//! The row list the `loader` host plugin turns into the plugin tree. One row per merged definition
+//! in load order, then one disabled row per definition the config turned off (known only by what it declares), so `--dump` lists them too.
 //!
 //! ```lua
 //! { id, name, config, disabled = true|nil,
 //!   origin, path, overrides }   -- kept on the entry for --dump; cordis.loader ignores them
 //! ```
 //!
-//! A refused definition is never a row (fidelity review A5): a row's id is its plugin name, and
+//! A refused definition is never a row: a row's id is its plugin name, and
 //! the loader's group keys entries by id, so a refused row could stand in for the running one.
 //! Refusals are a separate list ([`Kernel::refused_definitions`], `prims.refused()`).
 
@@ -48,7 +47,7 @@ impl Kernel {
             .and_then(|m| m.get::<Option<Table>>("_plugin_failed").ok().flatten());
         // `plugins.<name>.enabled = false` turns a definition off; at startup the host leaves it
         // out of the definitions, but a config reload keeps the definitions and only re-reads the
-        // config, so the row is disabled here (CK-2 checkpoint g)
+        // config, so the row is disabled here
         let config = self.config();
         let plugins_cfg = config.get("plugins").and_then(|p| p.as_object());
         let off = |name: &str| {
@@ -60,7 +59,7 @@ impl Kernel {
             let row = lua.create_table()?;
             row.set("id", d.name.as_str())?;
             row.set("name", d.name.as_str())?;
-            // R2: an invalid option fails this plugin only (the old path's apply did the same):
+            // an invalid option fails this plugin only (the old path's apply did the same):
             // the row is not started, the failure is recorded once, the other rows go on
             let (config, print) = match self.row_state(d, &cache, failed.as_ref(), plugins_cfg) {
                 Ok(state) => state,
@@ -109,8 +108,8 @@ impl Kernel {
 }
 
 impl Kernel {
-    /// The definitions refused by the static provide check, for `--dump` / `/plugins` (A5):
-    /// `{ { id, origin, path, refused }, ... }`. Same-name refusals (C9 `override`) are not
+    /// The definitions refused by the static provide check, for `--dump` / `/plugins`:
+    /// `{ { id, origin, path, refused }, ... }`. Same-name refusals (`override`) are not
     /// definitions in the merged set; they stay in [`Kernel::problems`].
     pub(crate) fn refused_definitions(&self) -> mlua::Result<Table> {
         // read under the borrow, copying out only the strings (every loader dump asks: cloning the
@@ -125,7 +124,7 @@ impl Kernel {
             }
             // a definition refused by the same-name rule (no `override = true`): declared but not
             // the effective one while a same-name definition runs. The kernel's problem carries the
-            // full warning; `--dump` / `mare plugins` list it too (flip diagnostics, checklist §7.4)
+            // full warning; `--dump` / `mare plugins` list it too
             for d in st.declared.iter().filter(|d| !d.effective) {
                 let Some(kept) = by_name.get(d.name.as_str()).copied() else { continue };
                 if kept.source.path.is_some() && kept.source.path == d.path {
@@ -164,7 +163,7 @@ impl Kernel {
     /// The cordis tree follows the current rows (boot.lua `booted.reload()` → `loader:apply_rows`):
     /// rows whose config changed update their fiber with the new config, rows turned off are
     /// disposed, rows turned on start, the others are left alone. `/reload config` uses it in
-    /// tree mode (CK-2 checkpoints b, c, g); a per-name reload would replace the definition and
+    /// tree mode; a per-name reload would replace the definition and
     /// keep the fiber's old config.
     pub async fn apply_rows_report(&self) -> anyhow::Result<crate::ReloadReport> {
         // the same transaction as a reload: a new generation, tool calls wait while it runs, and
@@ -218,7 +217,7 @@ pub(crate) fn refused_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> m
     })
 }
 
-/// `prims.rows()` for boot.lua (CK-2 interface §7): the current rows of this kernel.
+/// `prims.rows()` for boot.lua: the current rows of this kernel.
 pub(crate) fn rows_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Function> {
     lua.create_function(move |_, ()| {
         Kernel::from_weak(&kernel).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?.plugin_rows()
@@ -228,7 +227,7 @@ pub(crate) fn rows_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua
 /// What a full reload compares to tell whether a plugin's definition changed: its origin and
 /// source (the file's bytes; embedded code by address and size) and the modules its `require`
 /// can load ([`Kernel::hash_modules`]). A row whose fingerprint changed is rebuilt by
-/// `loader:apply_rows`; the others are left alone (CK-2).
+/// `loader:apply_rows`; the others are left alone.
 fn fingerprint(d: &crate::PluginDef) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();

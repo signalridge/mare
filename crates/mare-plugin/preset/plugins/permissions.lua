@@ -229,7 +229,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		-- the optional services, read on each call (ck2-interface §14.4)
+		-- the optional services, read on each call
 		local svc = require("mare_lib").followers(ctx, { "session", "tools", "context" })
 		local rules_file = cfg.rules_file or (mare.paths.state .. "/permissions.json")
 		local child = mare.mode == "child"

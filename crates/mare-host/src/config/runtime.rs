@@ -17,7 +17,7 @@ impl Host {
         mare.set("_layer", "runtime")?;
         mare.set("_layer_runtime", "runtime")?;
         // init.lua's `mare.on` / `mare.policy.voter`: native registrations on the host's fiber
-        // (CK-3), a voter when it comes with its options
+        // and a voter when it comes with its options
         let k = self.kernel.clone();
         let on_now = lua.create_function(move |_, (event, f, voter): (String, Function, Option<Table>)| {
             let (ctx, owner) = (k.host_ctx()?, k.host_owner()?);

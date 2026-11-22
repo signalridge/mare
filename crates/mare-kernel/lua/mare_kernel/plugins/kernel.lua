@@ -1,4 +1,4 @@
--- Host plugin `kernel` (batch-10 CK-2; fable §1.1, ck2-interface.md §7): the old Ctx introspection
+-- Host plugin `kernel`: the old Ctx introspection
 -- and reload methods as one contracted service, `kernel`, instead of methods on every ctx.
 --
 --   kernel:plugins() -> { {name, origin, active, overrides?}, ... }
@@ -78,7 +78,7 @@ return function(prims, Service)
 		return k.origin(name) == "builtin"
 	end
 
-	-- `self.ctx` is the caller's context (mare.Service, ck2-interface §11)
+	-- `self.ctx` is the caller's context (mare.Service)
 	function Kernel:provides(name)
 		local impl = self.ctx.reflect:_getImpl(name, false)
 		return impl ~= nil and impl.ctx.fiber == self.ctx.fiber

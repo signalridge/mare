@@ -23,7 +23,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		-- the optional services, read on each call (ck2-interface §14.4)
+		-- the optional services, read on each call
 		local svc = require("mare_lib").followers(ctx, { "session", "tools", "agent" })
 		local turns_meta = {} -- turn id -> {text, shell = bool, n}
 		local order = {} -- turn ids, oldest first

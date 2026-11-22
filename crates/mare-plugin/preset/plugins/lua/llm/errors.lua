@@ -460,7 +460,7 @@ local function header_ci(headers, target)
 end
 
 --- classify_raw(raw, opts?, providers?) -> err table (with `kind` and `retryable` populated).
---- Single classifier across all providers (fable-v2 §1.6):
+--- Single classifier across all providers:
 ---   cancel -> provider.errors.map -> provider.errors.codes -> wire.errors.codes ->
 ---   image_limit / context_overflow -> status -> generic wording.
 local function classify_raw(raw, opts, providers)

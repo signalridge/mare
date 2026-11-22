@@ -485,7 +485,7 @@ impl Host {
             }
             Ok(())
         })?;
-        // a listener of the host's fiber (CK-3 step 4)
+        // a listener of the host's fiber
         let (ctx, owner) = (self.kernel.host_ctx()?, self.kernel.host_owner()?);
         self.kernel.host_on(&ctx, owner, "session/changed", cb, mare_kernel::HostOn::default())?;
         Ok(())
@@ -510,7 +510,7 @@ impl Host {
         let _ = self.shutdown_report().await;
     }
 
-    /// Run the shutdown sequence (M8-F): cancel the host root token, give the cooperative
+    /// Run the shutdown sequence: cancel the host root token, give the cooperative
     /// stages (agent tree, `app/shutdown`, plugin release, blocking scope) one shared
     /// `shutdown_grace_ms` budget (SPEC §3.6.7) — every stage is still started after the budget
     /// runs out, so an uncooperative stage never skips later cleanup — then run process-tree
@@ -560,7 +560,7 @@ impl Host {
             );
         }
 
-        // Process-tree termination is never truncated by `shutdown_grace_ms` (SPEC §3.6 / M8-F).
+        // Process-tree termination is never truncated by `shutdown_grace_ms` (SPEC §3.6).
         let unconfirmed_trees = mare_binding::trees::end_all_graceful(self.lua()).await;
         if !unconfirmed_trees.is_empty() {
             tracing::warn!(

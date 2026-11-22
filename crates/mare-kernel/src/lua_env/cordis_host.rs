@@ -1,5 +1,5 @@
-//! Kernel-internal host primitives for the vendored cordis-lua (batch-10 CK-0 T3/T5): the
-//! execution-context capture behind its `host.capture()` (extension X1) and the root-context
+//! Kernel-internal host primitives for the vendored cordis-lua: the
+//! execution-context capture behind its `host.capture()` and the root-context
 //! spawn for the library's own tasks. They are handed to `lua/mare_kernel/boot.lua` as an
 //! argument only — never a global, never a `require`-able module — so plugins cannot reach the
 //! host or start a second tree.
@@ -21,13 +21,13 @@ use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use crate::dispatch::timing::timed;
 use crate::{Kernel, KernelInner};
 
-/// Where the slow-callback accounting files cordis host work (no fiber owner yet; CK-2).
+/// Where the slow-callback accounting files cordis host work (no fiber owner yet).
 const TIMING_PLUGIN: &str = "cordis";
 
 #[derive(Clone)]
 struct Scope {
     exec: Option<Table>,
-    /// the plugin owner the captured code ran for (fidelity A2: the emitter of an event)
+    /// the plugin owner the captured code ran for (the emitter of an event)
     owner: Option<u64>,
     kernel: std::sync::Weak<KernelInner>,
 }
@@ -89,7 +89,7 @@ impl Scope {
     }
 }
 
-/// cordis-lua extension X3: the handle of a scope task. `cancel` aborts it where it is suspended
+/// The handle of a scope task. `cancel` aborts it where it is suspended
 /// (a fiber disposed while its component is still applying, e.g. a cancelled reload).
 pub(crate) struct TaskHandle(tokio::task::AbortHandle);
 
@@ -144,23 +144,22 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
             Ok(mlua::Value::UserData(ud))
         })?,
     )?;
-    // CK-2 interface §7: the row list (cordis-ext) and the owner / events / definition / reload
-    // primitives (mare-fix)
+    // The row list and the owner / events / definition / reload primitives
     t.set("rows", crate::plugins::rows::rows_prim(lua, kernel.clone())?)?;
     t.set("refused", crate::plugins::rows::refused_prim(lua, kernel.clone())?)?;
     t.set("profile_record", crate::plugins::rows::profile_prim(lua)?)?;
     crate::plugins::prims::add_prims(lua, &t, kernel.clone())?;
-    // CK-2 interface §10 (mare-api): contract admission, export and checks for the contracts host plugin
+    // Contract admission, export and checks for the contracts host plugin
     t.set("contracts", crate::dispatch::contract_prims::contracts_prim(lua, kernel.clone())?)?;
-    // CK-E (mare-api): reverse requests for the rpc host plugin
+    // Reverse requests for the rpc host plugin
     t.set("rpc", crate::dispatch::remote::rpc_prim(lua, kernel.clone())?)?;
-    // CK-E (mare-api): the policy fold over the policy host plugin's voters
+    // The policy fold over the policy host plugin's voters
     t.set("policy", crate::dispatch::policy_prims::policy_prim(lua, kernel.clone())?)?;
     // a plugin's fiber starting (owner) or unloading (nil): the kernel keeps the `cfg` it received
     let k = kernel.clone();
     t.set(
         "mark_active",
-        // R2: and the `cfg` the plugin's fiber received, which runtime config writes update in
+        // and the `cfg` the plugin's fiber received, which runtime config writes update in
         // place (Kernel::plugin_cfg, CFG's `mare._plugin_running`), as the old path's apply did
         lua.create_function(move |_, (name, owner, cfg): (String, Option<u64>, Option<mlua::Table>)| {
             if let Some(kernel) = Kernel::from_weak(&k) {
@@ -203,7 +202,7 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
         })?,
     )?;
     let root = Scope::root(kernel);
-    // CK-1 M3: the tree's own work (start, reload) runs in the host's context and waits for it, so
+    // the tree's own work (start, reload) runs in the host's context and waits for it, so
     // a reload triggered by a restricted peer or a tool does not fix its grant into the new fibers
     let in_root = root.clone();
     t.set(
@@ -338,8 +337,8 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
 
 impl Kernel {
     /// Boot the cordis host (`lua/mare_kernel/boot.lua`) once per VM and return what it built:
-    /// `{ cordis, host, root }`. Batch-10 CK-0: needs the kernel libraries
-    /// ([`Kernel::enable_kernel_libs`]); CK-2 runs it at kernel start.
+    /// `{ cordis, host, root }`. It needs the kernel libraries
+    /// ([`Kernel::enable_kernel_libs`]) and runs at kernel start.
     pub fn cordis_boot(&self) -> mlua::Result<Table> {
         const KEY: &str = "mare.cordis_boot";
         let lua = self.lua();

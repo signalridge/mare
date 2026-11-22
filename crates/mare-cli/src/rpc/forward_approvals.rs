@@ -34,7 +34,7 @@ pub(super) fn set_approvals_on(
 /// Fail-closed: no answer / invalid answer / disconnect = deny (SPEC §3.6).
 fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, ctx_id: u64) -> mlua::Result<()> {
     let lua = host.lua();
-    // voters of the connection's fiber (CK-3 step 4), withdrawn with it; they wait for a person
+    // voters of the connection's fiber, withdrawn with it; they wait for a person
     let ctx = super::tree_hooks::connection_table_on(host, ctx_id)?;
     for (event, kind) in [("tool/approval-host", "tool"), ("net/approval-host", "network")] {
         let weak = Rc::downgrade(conn);

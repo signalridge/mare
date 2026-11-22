@@ -626,7 +626,7 @@ return function(ctx, cfg, defaults)
 			mare.ui.syntax_theme(nil)
 		end
 	end, "theme styles")
-	-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx
+	-- a mare.Service (SPEC 3.2): `caller` in a method is the calling plugin's ctx
 	require("mare_lib").service(ctx, "theme", service)
 	-- Invalid startup config is reported, not silently represented as a successful choice.
 	local ok = pcall(resolved, preference())

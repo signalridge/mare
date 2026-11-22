@@ -334,7 +334,7 @@ fn parent_lock_target(resolved_protected: &Path, writable_root: &Path) -> Option
 /// Whether `args` contains an unconditional `--perms 000 --tmpfs <dir> --remount-ro <dir>` mask
 /// covering every `Refuse` `Dir` entry in [`super::protected::host_protected`] (including all
 /// visible bind-mount aliases, either directly or via an ancestor `deny_read` mask) AND locks down
-/// any parent directory inside writable binds against rename/symlink redirection (W4(a)).
+/// any parent directory inside writable binds against rename/symlink redirection.
 pub(super) fn args_mask_host_protected(policy: &Policy, args: &[String], grants: Option<&[PathBuf]>) -> bool {
     let masked_dirs: Vec<&Path> = args
         .windows(6)

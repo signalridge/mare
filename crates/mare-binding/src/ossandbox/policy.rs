@@ -169,7 +169,7 @@ impl Policy {
         if !self.deny_read.is_empty() {
             v.push(Cap::FsDenyRead);
         }
-        // W3/W4: require `fs_host_protect` whenever any registered Refuse-on-gap secret is
+        // require `fs_host_protect` whenever any registered Refuse-on-gap secret is
         // `Present` or `Unknown`. Whether it is satisfied by a mask or by `fs_read` is decided
         // in `host_protect_satisfied` / `Prepared::from_policy`.
         if super::protected::host_protected().iter().any(|entry| {

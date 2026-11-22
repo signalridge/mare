@@ -1,5 +1,5 @@
--- A plugin definition as a cordis component (CK-3 step 7: the transition layer is gone; every
--- definition is native). `component(def, origin)` gives the component the loader applies: the
+-- A plugin definition as a native cordis component. `component(def, origin)` gives the
+-- component the loader applies: the
 -- plugin's own owner record (what it provides, registers and emits is attributed to it, closed with
 -- its fiber), its lua/ directory, the kernel's active set, and the apply's outcome for the failure
 -- and reload reports:

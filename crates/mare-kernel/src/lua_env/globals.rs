@@ -72,8 +72,7 @@ return setmetatable({}, {
         self.install_log_and_profile(&mare)
     }
 
-    /// `mare.log(level, msg)` and `mare.profile.*` (ck2-interface.md §7; were `ctx:log`,
-    /// `ctx:profile_mark`, `ctx:profile`, `ctx:slow_callbacks`, `ctx:callback_timings`). A log
+    /// `mare.log(level, msg)` and `mare.profile.*`. A log
     /// line is attributed to the owner the running work entered (`prims.owner.enter`).
     fn install_log_and_profile(&self, mare: &Table) -> mlua::Result<()> {
         let lua = self.lua();

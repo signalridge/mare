@@ -30,7 +30,7 @@ fn watch_startup_recovery(
     tx: mpsc::UnboundedSender<AppMsg>,
     kind: StartupFailure,
 ) -> mlua::Result<Vec<mlua::Function>> {
-    // listeners of the host's fiber (CK-3 step 4)
+    // listeners of the host's fiber
     let (ctx, owner) = (host.kernel.host_ctx()?, host.kernel.host_owner()?);
     let events: &[&str] = match kind {
         StartupFailure::Resume => &["session/new", "session/loaded"],

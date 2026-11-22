@@ -1,4 +1,4 @@
--- agents.list: the /agents screen (agents-ui design.md §2.3, lua-batch.md): tabs `This session │
+-- agents.list: the /agents screen: tabs `This session │
 -- Peers` in mare's select shell (title and tabs in the border, the counts at its right end, a
 -- preview pane on a wide terminal), refreshed in place while open; Enter on a sub-agent opens its
 -- conversation read-only and live (session:open_transcript), Esc there comes back here and

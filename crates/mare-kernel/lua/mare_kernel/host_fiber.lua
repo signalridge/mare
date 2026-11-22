@@ -1,6 +1,5 @@
--- The host's own fiber (CK-3 steps 3 and 4): the native successor of the old root Ctx (removed in
--- step 8). The Rust host's listeners are native registrations on it — or on an RPC
--- connection's fiber — so they run in the context they registered in (cordis-lua X1) and as their
+-- The Rust host registers listeners on the host's fiber or an RPC connection's fiber.
+-- They run in the context they registered in and as their
 -- owner, whoever emits, and they go with their fiber (the host's closes with the tree).
 --
 --   host.owner()                             the host's owner record (`<root>`)

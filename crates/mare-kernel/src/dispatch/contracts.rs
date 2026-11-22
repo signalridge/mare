@@ -80,7 +80,7 @@ pub struct MethodSpec {
     /// proxy does not encode them.
     pub callbacks: BTreeMap<String, String>,
     /// Callbacks a JSON caller may also implement (table form of `callbacks`): each becomes a
-    /// `callback.call` reverse request checked against these schemas (D11, SPEC §5.8.1 "回调").
+    /// `callback.call` reverse request checked against these schemas (SPEC §5.8.1 "回调").
     pub remote_callbacks: BTreeMap<String, CallbackSpec>,
     /// The service errors this method raises (names in the contract's `errors`); `None` when
     /// the method does not say, then any of them.
@@ -103,7 +103,7 @@ pub struct MethodSpec {
 
 /// A callback a JSON caller can implement: its LuaLS function type, named parameters schema (mapped
 /// from the provider's positional arguments via `order`), result schema, optionality, and optional
-/// incremental `update` schema (`callback.update`, A7-1a).
+/// incremental `update` schema (`callback.update`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallbackSpec {
     pub luals: String,
@@ -279,8 +279,7 @@ pub fn service_name(value: &str) -> bool {
 }
 /// A contract method name. `constructor` and `super` are the fields the class machinery reads off a
 /// provider's class (cordis class.lua `construct`, the class chain), so no provider can have them as
-/// methods: a remote one would replace its class's constructor (`new` is a method like any other,
-/// cordis-lua D4). `name` and `ctx` are instance fields set by the service constructor.
+/// methods: a remote one would replace its class's constructor (`new` is a method like any other). `name` and `ctx` are instance fields set by the service constructor.
 pub fn method_name(value: &str) -> bool {
     let bytes = value.as_bytes();
     !matches!(value, "constructor" | "super" | "name" | "ctx")

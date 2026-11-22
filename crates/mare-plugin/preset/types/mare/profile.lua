@@ -1,5 +1,5 @@
 ---@meta _
--- mare.log and mare.profile (decision batch 10 CK-2; were ctx:log and ctx:profile*): logging
+-- mare.log and mare.profile: logging
 -- attributed to the plugin whose work is running, and the /profile data.
 
 --- Write a log line attributed to the running plugin.

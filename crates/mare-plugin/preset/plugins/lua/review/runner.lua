@@ -221,8 +221,8 @@ end
 function M.create(ctx, cfg, svc)
 	local running = nil -- the reviewer's handle while it runs (one at a time)
 
-	-- Esc / Ctrl+C stop a running review: a step of ui's ordered interrupt chain (handoff
-	-- cke-interface "Ordered chains"), ahead of ui's own handling
+	-- Esc / Ctrl+C stop a running review: a step of ui's ordered interrupt chain, ahead of ui's
+	-- own handling
 	ctx.ui:handler("interrupt", "review", { order = 10 }, function()
 		if running then
 			pcall(running.cancel, running)

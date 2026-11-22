@@ -26,7 +26,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		-- the optional agent service, read on each call (ck2-interface §14.4)
+		-- the optional agent service, read on each call
 		local agent_svc = require("mare_lib").follow(ctx, "agent")
 		local U = mare.ui
 
@@ -52,8 +52,7 @@ return {
 		-- the process is already gone (another path signalled it first), and must still be consumed
 		local last_end = -math.huge
 		local submit
-		-- steps of ui's ordered interrupt and submit chains (handoff cke-interface "Ordered
-		-- chains"), registered while the ui service is up
+		-- steps of ui's ordered interrupt and submit chains, registered while the ui service is up
 		ctx:inject({ "ui" }, function(sub)
 			sub.ui:handler("interrupt", "shell-mode", { order = 10 }, function()
 				local any = mare.task.clock() - last_end < 500

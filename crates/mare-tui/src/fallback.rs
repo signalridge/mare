@@ -1,5 +1,5 @@
 //! Generic fallback structures for UI components when Lua returns nil/error or is unavailable
-//! (SPEC §6.2, M9 U3):
+//! (SPEC §6.2):
 //! - `Frame { title, border, body }`: bordered box with title and body
 //! - `Choice { options, selected, gap }`: selectable options; selected uses prefix marker + reverse
 //! - `Lines(Vec<Line>)`: wrapped text lines

@@ -1,7 +1,6 @@
-//! Kernel primitives for the boot fragment and the host plugins (batch-10 CK-2,
-//! handoff/ck2-interface.md §7): plugin owners (attribution only, no lifecycle), the event
-//! primitives used until CK-E, definitions and their module dirs, the reload barrier. They are
-//! fields of `prims`, which boot.lua gets as its argument and passes to host plugins as config;
+//! Kernel primitives for the boot fragment and host plugins: plugin owners (attribution only,
+//! no lifecycle), event primitives, definitions and their module dirs, and the reload barrier.
+//! They are fields of `prims`, which boot.lua gets as its argument and passes to host plugins as config;
 //! never a global or a requirable module.
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
@@ -25,8 +24,7 @@ pub(crate) fn current_owner() -> Option<u64> {
 /// a surrounding owner, so a callback the host registered that runs synchronously
 /// (`scope.run`) inside a plugin's task is not attributed to that plugin. A cordis host scope
 /// captures `current_owner()` with the grant and runs its callbacks through this, so the emitter
-/// identity of an event is the scope's owner and cannot be passed in as an argument (fidelity
-/// review A2).
+/// identity of an event is the scope's owner and cannot be passed in as an argument.
 pub(crate) async fn in_owner<F: std::future::Future>(owner: Option<u64>, fut: F) -> F::Output {
     OWNER.scope(owner, fut).await
 }
@@ -343,7 +341,7 @@ fn kernel(w: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Kernel> {
     Kernel::from_weak(w).ok_or_else(|| mlua::Error::runtime("kernel is gone"))
 }
 
-/// The mare-fix half of `prims` (ck2-interface.md §7): `owner`, `events`, `definition`,
+/// Plugin-tree primitives in `prims`: `owner`, `events`, `definition`,
 /// `module_dir`, `reload`. Called by `lua_env/cordis_host.rs::prims`.
 pub(crate) fn add_prims(lua: &Lua, t: &Table, weak: std::sync::Weak<crate::KernelInner>) -> mlua::Result<()> {
     t.set("owner", owner_table(lua, &weak)?)?;

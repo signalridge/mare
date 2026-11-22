@@ -1,5 +1,5 @@
 ---@meta _
--- LuaLS types for security decisions as a service (batch-10 §2.4.3; mare_kernel/plugins/policy.lua) and its
+-- LuaLS types for security decisions as a service (mare_kernel/plugins/policy.lua) and its
 -- host primitive. A plugin reaches it as `ctx.policy` (`inject = { "policy" }`).
 
 --- A voter's options.

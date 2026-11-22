@@ -184,7 +184,7 @@ return function(D)
 				auth_scope = D.credential_scope(p.name)
 			end
 			-- If `D.credential_scope` returns nil because an api_key command is unresolved, do NOT
-			-- synthesize a "default" scope (S1: unparsed cmd credentials must not hit stale cache).
+			-- synthesize a "default" scope (unparsed command credentials must not hit stale cache).
 			local pcfg = llm.provider_config and llm.provider_config(llm, nil, p.name) or {}
 			if not auth_scope and type(pcfg.api_key) == "table" and pcfg.api_key.cmd then
 				return nil

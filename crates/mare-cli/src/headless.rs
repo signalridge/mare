@@ -712,7 +712,7 @@ fn build_settled(
     (settled, invalid_output, save_warning)
 }
 
-/// Stderr notes printed after the settled result: a save-failure warning (M8-SAVEFAIL) and the
+/// Stderr notes printed after the settled result: a save-failure warning and the
 /// resume hint for a persisted session (headless-resume-hint).
 #[derive(Default, Clone, Copy)]
 struct StderrNotes<'a> {

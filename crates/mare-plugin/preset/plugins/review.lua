@@ -53,7 +53,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		-- the optional services, read on each call (ck2-interface §14.4); commands is a follower below
+		-- the optional services, read on each call; commands is a follower below
 		local follow = require("mare_lib").follow
 		local svc = { changes = follow(ctx, "changes"), llm = follow(ctx, "llm") }
 		local viewer = require("review.viewer").create(ctx, cfg, svc)
@@ -69,7 +69,7 @@ return {
 		function review.viewer(_, _, only)
 			return viewer(only)
 		end
-		-- a mare.Service (SPEC 3.2, CK-3)
+		-- a mare.Service (SPEC 3.2)
 		require("mare_lib").service(ctx, "review", review)
 
 		ctx.ui:action("review.viewer", function()

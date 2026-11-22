@@ -1,5 +1,5 @@
 ---@meta _
--- Service contract for `baseline` (SPEC §5.8.3 / M4-3).
+-- Service contract for `baseline` (SPEC §5.8.3).
 local S = ...
 local object, string = S.object, S.string
 return {

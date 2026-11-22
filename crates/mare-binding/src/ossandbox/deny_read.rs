@@ -1,4 +1,4 @@
-//! Denied reads survive escalation (SPEC §5.9; user decision on PERMS2, after Codex
+//! Denied reads survive escalation (SPEC §5.9; after Codex
 //! `core/src/tools/sandboxing.rs:247-252`, `:271-283` and
 //! `sandbox_permissions_preserving_denied_reads`, `:285-299`).
 //!
@@ -19,8 +19,8 @@
 //! restriction.
 //!
 //! The Windows enhanced tier denies reads on its own (deny-read ACEs on the sandbox accounts).
-//! Only the entries the user configured count as denied reads (user decision DENYREAD2 option B,
-//! after Codex, where only a policy's explicit deny entries reach the ACLs and keep escalations
+//! Only the entries the user configured count as denied reads (after Codex,
+//! where only a policy's explicit deny entries reach the ACLs and keep escalations
 //! sandboxed: `windows-sandbox-rs/src/identity.rs:154`, `protocol/src/permissions.rs:463`): with
 //! one, an approved escalation runs with the session's sandbox; with the built-in defaults alone
 //! (`~/.ssh`, `~/.aws`, …) it leaves the sandbox as approved ([`decide`]).

@@ -1,10 +1,10 @@
-//! Host-owned callback and streaming provider registration types (C8).
+//! Host-owned callback and streaming provider registration types.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// `callback.call`: server → client request invoking one contract callback on a registration the
-/// client holds (D11, SPEC §5.8.1 "回调"). Arguments match the callback's params schema; result is
+/// client holds (SPEC §5.8.1 "回调"). Arguments match the callback's params schema; result is
 /// checked against its result schema.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -23,7 +23,7 @@ pub struct CallbackCallParams {
 }
 
 /// `callback.update`: client → server notification streaming a partial update for an in-flight
-/// `callback.call` request identified by `id` (A7-1a, SPEC §5.8.1).
+/// `callback.call` request identified by `id` (SPEC §5.8.1).
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CallbackUpdateParams {

@@ -322,8 +322,7 @@ return function(D)
 		return a, human_receipt, req_opts.approval_id
 	end
 
-	--- the tool result the model reads for a denied approval (prompt design §2.4, the texts of
-	--- the glm A/B cell D): the user's decline and the headless one say not to retry or work
+	--- the tool result the model reads for a denied approval: the user's decline and the headless one say not to retry or work
 	--- around it; the recorded `reason` stays as it is (events, session, sub-agent hosts)
 	local DECLINED, DECLINED_WHY = "declined by the user", "^declined by the user: (.*)$"
 	local HEADLESS = "approval required but nobody can answer (headless)"

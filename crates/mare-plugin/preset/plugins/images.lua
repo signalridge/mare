@@ -61,7 +61,7 @@ return {
 			end
 		end)
 
-		-- a mare.Service (SPEC 3.2, CK-3)
+		-- a mare.Service (SPEC 3.2)
 		require("mare_lib").service(ctx, "images", {
 			--- show(content): render the image blocks of a message/result content list
 			show = function(_, _, content)

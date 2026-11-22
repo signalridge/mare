@@ -620,7 +620,7 @@ return function(D)
 	require("ui.images")(D, service)
 	require("ui.presentations")(D, service)
 
-	-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx, so a
+	-- a mare.Service (SPEC 3.2): `caller` in a method is the calling plugin's ctx, so a
 	-- registration is an effect of the caller's fiber
 	require("mare_lib").service(ctx, "ui", service)
 
@@ -663,7 +663,7 @@ return function(D)
 		-- the working line's style (`mare.o.working_indicator`, ui.working; default the spinner),
 		-- and whether running tool rows keep their own spinner
 		require("ui.working").apply(o)
-		-- stacked region layout (`mare.o.ui.layout`, M9 §1.1 / U10)
+		-- stacked region layout (`mare.o.ui.layout`)
 		local function plain_copy(v)
 			if type(v) ~= "table" then
 				return v

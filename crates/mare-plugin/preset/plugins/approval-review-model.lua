@@ -10,7 +10,7 @@ return {
 		model = { type = "string", desc = "Model ref used to review approvals." },
 	},
 	apply = function(ctx, cfg)
-		-- the optional llm service, read on each call; the reviewer follows approvals (ck2-interface §14.4)
+		-- the optional llm service, read on each call; the reviewer follows approvals
 		local svc = require("mare_lib").followers(ctx, { "llm" })
 		ctx:inject({ "approvals" }, function(sub)
 			local approvals = sub.approvals

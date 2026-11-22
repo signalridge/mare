@@ -480,7 +480,7 @@ return {
 			end
 		end)
 
-		-- a mare.Service (SPEC 3.2, CK-3)
+		-- a mare.Service (SPEC 3.2)
 		require("mare_lib").service(ctx, "status", {
 			--- get() -> the current state
 			get = function()

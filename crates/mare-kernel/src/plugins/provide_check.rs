@@ -1,9 +1,9 @@
-//! Static single-slot check (batch-10 §2.3): before the tree is built, two enabled definitions
+//! Static single-slot check: before the tree is built, two enabled definitions
 //! that are responsible for the same service ([`PluginDef::services`]: `provide` plus what an
 //! `override = true` definition took over) are a conflict. The later one in load order is refused
 //! (its row is disabled, `rows.rs`) and both files are named, instead of waiting for the runtime
 //! `service "x" has been registered`, which stays as the backstop. Same-name replacement keeps its
-//! C9 meaning (`overrides.rs`): it merges definitions before this check ever sees them.
+//! meaning (`overrides.rs`): it merges definitions before this check ever sees them.
 
 use crate::PluginDef;
 
@@ -68,7 +68,7 @@ fn check_by<'a>(defs: impl Iterator<Item = (&'a str, String, Vec<String>)>) -> V
     out
 }
 
-/// A definition on a cycle of required injects (flip checklist R8, coordinator's ruling): `plugin`
+/// A definition on a cycle of required injects: `plugin`
 /// injects a service whose provider, following injects, leads back to it (a definition that
 /// injects its own service included). Cordis would leave every member PENDING for good, so the
 /// host refuses them statically, as it refuses a second provider.

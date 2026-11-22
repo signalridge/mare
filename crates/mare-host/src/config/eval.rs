@@ -257,7 +257,7 @@ pub(crate) fn apply_clean_cli(lua: &mlua::Lua, mare: &Table, cli: &serde_json::V
     }
     set_preset_cleared(lua, false);
     let sources: Table = mare.get("_sources")?;
-    // Keep pre-M2 `load_init = false` `_sources` untouched outside `plugins.*` so clean/test
+    // Keep `load_init = false` `_sources` untouched outside `plugins.*` so clean/test
     // hosts do not tag `opts.config.model` or `opts.config.effort` as CLI-requested.
     if let Some(plugins) = cli.get("plugins") {
         let only_plugins = serde_json::json!({ "plugins": plugins });

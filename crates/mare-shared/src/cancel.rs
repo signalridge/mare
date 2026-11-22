@@ -1,4 +1,4 @@
-//! Cancellation, expiration, and `!Send`-compatible `or_cancel` helpers (M8-D).
+//! Cancellation, expiration, and `!Send`-compatible `or_cancel` helpers.
 //!
 //! Design after Codex `async-utils` (`OrCancelExt`) and `core/src/exec.rs` (`ExecExpiration`),
 //! without `Send` bounds so `!Send` Lua `spawn_local` futures are supported.

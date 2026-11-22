@@ -584,7 +584,7 @@ end
 
 --- KeyHints: the status bar while an overlay is open (lazygit options bar).
 --- render(hints) -> Line, hints = { {key=, desc=}, ... }
---- the working line (SPEC §6.3): nil triggers the U3 generic text fallback; by default the ui
+--- the working line (SPEC §6.3): nil triggers the generic text fallback; by default the ui
 --- plugin installs a renderer configured by `ui.working` (plugins/lua/ui/working.lua);
 --- info = { label, detail, secs, elapsed, hints, color = "truecolor" | "256" | "16" | "none",
 --- still, stopping, stop_hint } (still: reduce_motion, only still frames are drawn)
@@ -699,7 +699,7 @@ function ui.Editor:apply()
 	})
 end
 
---- EditorChrome: per-frame input box styling/decoration (SPEC §6.3.1, M9-W2).
+--- EditorChrome: per-frame input box styling/decoration (SPEC §6.3.1).
 --- render(s) -> { prompt?, prompt_style?, placeholder?, placeholder_style?, border? }
 ui.EditorChrome = { prompt_style = "accent", placeholder_style = "dim" }
 function ui.EditorChrome:render(s)
@@ -712,7 +712,7 @@ function ui.EditorChrome:render(s)
 	}
 end
 
---- NoticeCard: rounded notification card in the transcript / live area (M9-W1).
+--- NoticeCard: rounded notification card in the transcript / live area.
 --- render(p) -> Node, p = { text, level, icon, title, style, width, is_first, max_rows }
 ui.NoticeCard = {}
 function ui.NoticeCard:render(p)
@@ -735,7 +735,7 @@ function ui.NoticeCard:render(p)
 	})
 end
 
---- CompletionPopup: completion menu popup (M9-W1).
+--- CompletionPopup: completion menu popup.
 --- render(p) -> Node, p = { title, items, selected, total, width, height, commands }
 ui.CompletionPopup = { border = "MareBorder" }
 function ui.CompletionPopup:render(p)
@@ -761,7 +761,7 @@ function ui.CompletionPopup:render(p)
 	})
 end
 
---- WhichKey: prefix continuation popup (M9-W1).
+--- WhichKey: prefix continuation popup.
 --- render(p) -> Node, p = { prefix, bindings = { {key, action}, ... }, width }
 ui.WhichKey = {
 	border = "MareBorderActive",
@@ -783,13 +783,13 @@ function ui.WhichKey:render(p)
 	})
 end
 
---- HelpModal: keymap help modal frame (M9-W2).
+--- HelpModal: keymap help modal frame.
 ui.HelpModal = {}
 function ui.HelpModal:frame(s)
 	return ui.Select:frame(s)
 end
 
---- InfoModal: read-only overlay modal frame (M9-W2).
+--- InfoModal: read-only overlay modal frame.
 ui.InfoModal = { border = "MareBorderActive", title_style = "MareTitle", footer_style = "MareDim" }
 function ui.InfoModal:frame(s)
 	return {
@@ -799,7 +799,7 @@ function ui.InfoModal:frame(s)
 	}
 end
 
---- InputModal: single-line / prompt input modal frame (M9-W2).
+--- InputModal: single-line / prompt input modal frame.
 ui.InputModal = { border = "MareBorderActive", title_style = "MareTitle" }
 function ui.InputModal:frame(s)
 	return {
@@ -808,7 +808,7 @@ function ui.InputModal:frame(s)
 	}
 end
 
---- SelectRow: single item row inside Select/Help lists (M9-W2).
+--- SelectRow: single item row inside Select/Help lists.
 --- render(item) -> Node|nil, item = { label, detail?, header, selected, filter, index }
 ui.SelectRow = { header_style = "MareDim", detail_style = "MareMuted" }
 function ui.SelectRow:render(item)

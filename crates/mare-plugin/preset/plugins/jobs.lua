@@ -55,7 +55,7 @@ return {
 	apply = function(ctx, cfg)
 		-- structural submodules (plugins/lua/jobs/), loaded here in dependency order
 		local D = { ctx = ctx, cfg = cfg }
-		-- the optional services, read on each call (ck2-interface §14.4)
+		-- the optional services, read on each call
 		D.svc = require("mare_lib").followers(ctx, { "agent", "session" })
 		D.format = require("jobs.format")
 		D.notify = require("jobs.notify")(D)

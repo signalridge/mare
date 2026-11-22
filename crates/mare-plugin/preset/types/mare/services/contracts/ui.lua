@@ -540,7 +540,7 @@ return {
 					program = string,
 				}, { "running", "text", "revision" }),
 			},
-			-- Lua-only UI service methods (until later API6 batches).
+			-- Lua-only UI service methods.
 			widget = {},
 			status = {},
 			action = {},

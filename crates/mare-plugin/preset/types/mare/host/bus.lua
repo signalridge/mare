@@ -1,5 +1,5 @@
 ---@meta _
--- LuaLS types for the `bus` host service (mare_kernel/plugins/bus.lua; ck2-interface §14.12 ①): a native
+-- LuaLS types for the `bus` host service (mare_kernel/plugins/bus.lua): a native
 -- plugin's entry for mare events. Each call goes through the Rust entry (blocked turns, the event record,
 -- the taps) and then the bus, legacy value-passing listeners included. Reached as `ctx.bus` (inject "bus").
 

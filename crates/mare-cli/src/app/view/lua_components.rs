@@ -177,9 +177,9 @@ impl App {
         Some((node, lines))
     }
 
-    /// The working line through `mare.ui.Working:render(info)` (single Lua path, M9-U9),
+    /// The working line through `mare.ui.Working:render(info)` (single Lua path),
     /// including the `stopping` state (`info.stopping = true`). When Lua returns `nil` or errors,
-    /// the caller renders a U3 generic `Fallback::Lines` text fallback.
+    /// the caller renders a generic `Fallback::Lines` text fallback.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn working_node(
         &self,
@@ -335,7 +335,7 @@ impl App {
         Some(render_node(&node, pop_w, theme, frame))
     }
 
-    /// Notice card through `mare.ui.NoticeCard:render(p)` (M9-W1), cached per theme generation.
+    /// Notice card through `mare.ui.NoticeCard:render(p)`, cached per theme generation.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn notice_card_lines(
         &self,
@@ -392,7 +392,7 @@ impl App {
         lines
     }
 
-    /// Completion popup through `mare.ui.CompletionPopup:render(p)` (M9-W1).
+    /// Completion popup through `mare.ui.CompletionPopup:render(p)`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn completion_popup_lines(
         &self,
@@ -460,7 +460,7 @@ impl App {
         val
     }
 
-    /// Which-key popup through `mare.ui.WhichKey:render(p)` (M9-W1).
+    /// Which-key popup through `mare.ui.WhichKey:render(p)`.
     pub(super) fn which_key_lines(
         &self,
         prefix: &str,
@@ -489,7 +489,7 @@ impl App {
         res
     }
 
-    /// Editor input chrome through `mare.ui.EditorChrome:render(s)` (M9-W2).
+    /// Editor input chrome through `mare.ui.EditorChrome:render(s)`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn editor_chrome_opts(
         &self,
@@ -528,7 +528,7 @@ impl App {
         })
     }
 
-    /// Single list row through `mare.ui.SelectRow:render(item)` (M9-W2).
+    /// Single list row through `mare.ui.SelectRow:render(item)`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn select_row_lines(
         &self,

@@ -116,7 +116,7 @@ function M.caller_name(caller) end
 ---@return any|nil
 function M.rpc_caller_id(caller) end
 
---- Follow the optional service `name` (handoff ck2-interface §14.4): set up in `apply`; each
+--- Follow the optional service `name`: set up in `apply`; each
 --- call reads the active provider (`ctx:get(name)`) and returns nil once the plugin itself is
 --- unloaded.
 ---@param ctx table

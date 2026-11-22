@@ -1,4 +1,4 @@
-//! The runtime config writer (SPEC 5.8.2 第 6 条; design: review/decisions/batch-7/fable.md §1).
+//! The runtime config writer (SPEC 5.8.2 第 6 条).
 //!
 //! Every runtime write (`mare.plugin`, `mare.config_clear`, RPC `options.set`) is a job submitted
 //! to one host-owned queue and answered on a one-shot channel. A worker task runs the jobs one at a
@@ -208,7 +208,7 @@ fn install_primitives(host: &Arc<Host>, lua: &mlua::Lua, mare: &Table) -> mlua::
     // from the configured value (a policy set with `/approval`); nil when the owner keeps none.
     // `option/current` and `option/apply` carry real values, so they are in-process only
     // (mare-protocol headless PROCESS_ONLY): no event stream, headless output or remote hook
-    // sees them (b41 CFG #1)
+    // sees them
     let k = kernel.clone();
     mare.set(
         "_option_current",

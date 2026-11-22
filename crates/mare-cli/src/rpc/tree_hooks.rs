@@ -1,4 +1,4 @@
-//! Connection fiber & remote-hook authorization probe on the cordis tree (CK-E / API6 B16, SPEC 5.8.3).
+//! Connection fiber & remote-hook authorization probe on the cordis tree (SPEC 5.8.3).
 //! Every connection is a fiber of the `rpc` host plugin (`mare_kernel/plugins/rpc.lua`), and
 //! services/hooks invoked through [`connection_ctx`] or `service_rpc` belong to that connection's
 //! lifetime.

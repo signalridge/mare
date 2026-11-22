@@ -108,7 +108,7 @@ return {
 			session = session,
 			warn_unsupported = warn_unsupported,
 		}
-		-- optional services read on each call (SPEC 3.2, ck2-interface §14.4)
+		-- optional services read on each call (SPEC 3.2)
 		D.follow = {
 			llm = require("mare_lib").follow(ctx, "llm"),
 			compact = require("mare_lib").follow(ctx, "compact"),
@@ -269,7 +269,7 @@ return {
 			-- not to the session plugin: D with the follower's ctx
 			require("session.commands")(setmetatable({ ctx = sub }, { __index = D }))
 		end)
-		-- a mare.Service (SPEC 3.2, CK-3)
+		-- a mare.Service (SPEC 3.2)
 		require("mare_lib").service(ctx, "session", session)
 		D.lifecycle.reset()
 	end,

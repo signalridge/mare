@@ -605,7 +605,7 @@ fn validate_permissions(profile: &Table) -> Result<(), String> {
     Ok(())
 }
 
-/// One voter or rewriter of the `policy` service (batch-10 §2.4.3), in the order the service keeps
+/// One voter or rewriter of the `policy` service, in the order the service keeps
 /// them (registration order, `prepend` first; one per decision slot, chosen by the service).
 pub(crate) struct Voter {
     pub(crate) f: Function,

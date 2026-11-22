@@ -1,4 +1,4 @@
-//! The Rust emitters' half of the one event bus (cke-interface.md "One bus on the tree"): after the
+//! The Rust emitters' half of the one event bus: after the
 //! blocked-turn check, `record_event` and the taps, every `Kernel::emit*` / `bail*` / `waterfall*`
 //! dispatches on the cordis tree's root events service through `mare_kernel/bus.lua`, the same bus
 //! every plugin listens on. Until the tree is booted
@@ -9,7 +9,7 @@ use mlua::{Function, MultiValue, Table, Value};
 use crate::Kernel;
 
 const BOOTED: &str = "mare.cordis_boot";
-/// A Rust host listener's options (`Kernel::host_on`, CK-3 step 4).
+/// A Rust host listener's options (`Kernel::host_on`).
 #[derive(Default, Clone, Copy)]
 pub struct HostOn {
     /// before the listeners registered earlier (cordis `prepend`, §14: no numeric order)
@@ -42,9 +42,9 @@ impl Kernel {
         self.host_fiber()?.get::<Function>("owner")?.call(())
     }
 
-    /// A Rust host listener (CK-3 step 4): `ctx:on` on `ctx` — the host's fiber
+    /// A Rust host listener: `ctx:on` on `ctx` — the host's fiber
     /// ([`Kernel::host_ctx`]) or an RPC connection's — made as `owner`. It runs in the context it
-    /// registered in (X1) whoever emits and goes with its fiber. Returns its release.
+    /// registered in, whoever emits and goes with its fiber. Returns its release.
     pub fn host_on(
         &self,
         ctx: &Table,

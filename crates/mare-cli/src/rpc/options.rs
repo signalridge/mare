@@ -130,7 +130,7 @@ pub(super) async fn options_set(
     let refuse = |code: proto::ErrorCode, message: String| proto::RpcError::core(code, message);
     let host = &rt.host;
     // An option backed by a contract operation is that operation: the same authorization. By
-    // design (协调 2026-11-16, b12 #1) `model` and `effort` are not gated by `peer = true`: a peer
+    // design `model` and `effort` are not gated by `peer = true`: a peer
     // may set them exactly when it holds `llm.set_model` / `llm.set_effort`.
     for (key, operation) in [("model", "set_model"), ("effort", "set_effort")] {
         if values.contains_key(key) && !super::services::permits_on(conn, host, "llm", operation) {
@@ -171,7 +171,7 @@ pub(super) async fn options_set(
     }
     let internal = super::failure;
     // validation problems and an owner's refusal may quote values: redacted before they leave
-    // (batch 7 §1.7)
+    // the process.
     let invalid = |m: String| refuse(proto::ErrorCode::InvalidArguments, mare_shared::redact::redact_str(&m));
     if values.contains_key("approval_constraints") {
         return Err(invalid("approval_constraints is read-only".into()));
@@ -188,7 +188,7 @@ pub(super) async fn options_set(
             continue;
         }
         // the root `plugins` table would replace every plugin's committed options and skip their
-        // owners' apply: a plugin option is written as `plugins.<plugin>.<option>` (b52 CFG)
+        // owners' apply: a plugin option is written as `plugins.<plugin>.<option>`
         if k == "plugins" {
             return Err(invalid(
                 "set a plugin option as plugins.<plugin>.<option>, not the whole plugins table".into(),
@@ -277,7 +277,7 @@ pub(super) async fn options_set(
         }
         // every `plugins.*` key of the batch is one transaction (config_txn.lua): validated,
         // committed, applied by each owner and announced — or refused with every plugin's
-        // config, running cfg and live state restored (b35a CFG). It goes last, so nothing after
+        // config, running cfg and live state restored. It goes last, so nothing after
         // it needs undoing.
         if !plugin_writes.is_empty() {
             let batch = mare_shared::lua::json_to_lua_with_null(

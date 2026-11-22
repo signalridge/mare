@@ -9,7 +9,7 @@ use crate::keymap_contexts::is_valid_context_segment;
 pub use crate::keymap_contexts::{CORE_ACTIONS, CORE_CONTEXTS, ContextDef, CoreAction, find_core_action};
 
 /// The predicates a binding's `when` may name: a closed set the core reads from its own state,
-/// one bit each (design note B1 §3). Plugins can't add Lua predicates: that would put Lua back on
+/// one bit each. Plugins can't add Lua predicates: that would put Lua back on
 /// every key (SPEC §6.2); an action that declines covers the rare complex case.
 pub const EDITOR_EMPTY: u8 = 1;
 pub const COMPLETION_OPEN: u8 = 2;

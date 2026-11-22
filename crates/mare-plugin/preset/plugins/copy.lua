@@ -323,7 +323,7 @@ return {
 			return M.text(M, nil, text, b and ("code block " .. i) or "the response")
 		end
 
-		-- a mare.Service (SPEC 3.2, CK-3)
+		-- a mare.Service (SPEC 3.2)
 		require("mare_lib").service(ctx, "copy", M)
 
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)

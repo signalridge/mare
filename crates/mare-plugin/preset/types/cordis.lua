@@ -1,7 +1,7 @@
 ---@meta cordis
 -- `require("cordis")`: the plugin framework the plugin tree runs on (cordis-lua, a Lua port of
 -- Cordis; vendored in crates/mare-kernel/lua/cordis). Public for plugins in the surface the native
--- plugin conventions use (handoff ck2-interface.md §14): a plugin's ctx (`cordis.Context`),
+-- plugin conventions use: a plugin's ctx (`cordis.Context`),
 -- `cordis.class` to write a `mare.Service` subclass, and `cordis.Service`. The host's own entry
 -- points (the root context, the host, the loader) are not part of it.
 

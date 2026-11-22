@@ -11,7 +11,7 @@ return {
 	inject = { "llm", "bus" },
 	provide = { "usage" },
 	apply = function(ctx)
-		-- the optional session service, read on each call (ck2-interface §14.4)
+		-- the optional session service, read on each call
 		local session = require("mare_lib").follow(ctx, "session")
 		local U = {
 			input = 0,
@@ -353,7 +353,7 @@ return {
 			return out
 		end
 		-- provided once every method of its contract is defined
-		-- a mare.Service (SPEC 3.2, CK-3)
+		-- a mare.Service (SPEC 3.2)
 		require("mare_lib").service(ctx, "usage", usage)
 
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)

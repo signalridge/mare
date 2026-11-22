@@ -1,4 +1,4 @@
-//! `prims.policy` (batch-10 §2.4.3; cke-interface.md "policy as a service"): the fail-closed fold
+//! `prims.policy`: the fail-closed fold
 //! over the voters the `policy` host plugin keeps (mare_kernel/plugins/policy.lua).
 //!
 //!   prims.policy.decide(point, options, ...) -> decision table    (Kernel::policy_with)
@@ -117,7 +117,7 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
     )?;
     // `unconfined(what)`: a voter / rewriter takes part in every later decision, so a sandboxed
     // execution (a model tool's `mare.exec.run`: an active exec_ctx) may not register one
-    // (ck2-quick #4). A restricted connection's work is the contract guard's (a grant decides per
+    // . A restricted connection's work is the contract guard's (a grant decides per
     // method, so a peer's permitted remote voter still registers); the sandbox carries no grant, so
     // the guard cannot see it: hence exec_ctx here. Raises a coded `denied`.
     t.set(

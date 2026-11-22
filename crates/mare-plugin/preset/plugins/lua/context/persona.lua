@@ -4,8 +4,8 @@
 -- tagged `<addendum>`: APPEND_SYSTEM.md plus `append`); part of the `context` plugin
 -- (plugins/context.lua), loaded at the start of its apply (SPEC §3.2.1).
 -- File text is passed verbatim, never interpolated (SPEC §5.5); only the `persona` option and
--- the built-in identity template are. The default text is the prompt design's "P2" (§A–§C),
--- chosen by the glm-5.3-flash A/B; its sources are listed in THIRD_PARTY_NOTICES.md (dsh
+-- the built-in identity template are. The default text
+-- was chosen by a glm-5.3-flash A/B test; its sources are listed in THIRD_PARTY_NOTICES.md (dsh
 -- persona; Kimi Code and Codex sentences).
 
 --- §A: dsh bundle/headless/cordis.patch.yml:9-12 `personaPrefix`, with "running in mare"
@@ -72,7 +72,7 @@ return function(D)
 		return mare.fs.read(path), path
 	end
 	--- what replaces the whole default prompt and where it comes from: the `system` option, else
-	--- SYSTEM.md (dsh-style option (c), prompt design §3.3 step 2) -> text, source | nil
+	--- SYSTEM.md (dsh-style option (c)) -> text, source | nil
 	local function replacement()
 		local s = text_opt(cfg.system)
 		if s then

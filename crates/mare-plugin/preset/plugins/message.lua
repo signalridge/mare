@@ -144,7 +144,7 @@ return {
 					stacks[custom_type] = nil
 				end
 			end
-			-- withdrawn with the registering plugin's fiber (SPEC 3.2, CK-3)
+			-- withdrawn with the registering plugin's fiber (SPEC 3.2)
 			return lib.owned(caller, remove, "message type " .. custom_type)
 		end
 
@@ -371,7 +371,7 @@ return {
 			return res
 		end
 
-		-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx
+		-- a mare.Service (SPEC 3.2): `caller` in a method is the calling plugin's ctx
 		lib.service(ctx, "message", service)
 	end,
 }

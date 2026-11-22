@@ -33,7 +33,7 @@ return {
 	},
 	apply = function(ctx, cfg)
 		local lib = require("mare_lib")
-		-- the optional session and mcp services, read on each call (ck2-interface §14.4)
+		-- the optional session and mcp services, read on each call
 		local svc = lib.followers(ctx, { "session", "mcp" })
 		local active = {}
 		local executions = {}
@@ -181,7 +181,7 @@ return {
 					keys = {},
 					memory = { values = {}, generation = session_info().generation },
 				}
-				-- the owner's state ends with the caller's fiber (CK-3)
+				-- the owner's state ends with the caller's fiber
 				lib.owned(caller or ctx, function()
 					for _, token in pairs(owner.runs) do
 						token:cancel()

@@ -1,4 +1,4 @@
--- Host plugin `bus` (ck2-interface.md §14.12 ①): the one entry for a native plugin's mare events.
+-- Host plugin `bus`: the one entry for a native plugin's mare events.
 --
 --   bus:emit(event, ...)                    every listener in order, a failure reported
 --   bus:emit_checked(event, ...)            the first failure raises
@@ -65,7 +65,7 @@ local FAST = { emit = true, waterfall = true, waterfall_checked = true }
 function BusService:constructor(ctx, config)
 	cordis.Service.constructor(self, ctx, "bus")
 	-- The five methods close over the bus's internals: the service shows plugins nothing else (no
-	-- listener query, §14.12 ④), and each consumer receives its own shadow so C3 verifies the
+	-- listener query), and each consumer receives its own shadow so the dispatch check verifies the
 	-- injecting plugin's owner identity cleanly via cached `bus_owners[proxy]`.
 	local dispatch, check_dispatch, quiet, emitter_live =
 		config.prims.events.dispatch,

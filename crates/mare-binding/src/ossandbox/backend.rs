@@ -159,7 +159,7 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
         // restricted token + ACLs: writes only; no Unix-socket daemons to guard on Windows
         Backend::WinAcl => caps.extend([FsWrite, UnixSocket]),
         // WFP's proxy port range is shared by the sandbox account, so a restricted call can
-        // use another call's proxy. Do not claim per-call network isolation until R1 is fixed.
+        // use another call's proxy, so per-call network isolation is not guaranteed.
         Backend::WinUser => {
             caps.extend([FsRead, FsWrite, UnixSocket]);
             if crate::winsandbox_user::host_protect_covered() {
@@ -358,7 +358,7 @@ impl Policy {
         })
     }
 
-    /// W4: `fs_host_protect` is satisfied ONLY if:
+    /// `fs_host_protect` is satisfied ONLY if:
     /// (a) the selected backend declares `FsHostProtect`, uses a generated profile (`profile.is_none()`),
     ///     and the mask actually entered the args/profile for this invocation; OR
     /// (b) `FsRead` is actually declared and enforced (`restrict_read && profile.is_none()`), and the

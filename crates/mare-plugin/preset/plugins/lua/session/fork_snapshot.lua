@@ -2,7 +2,7 @@
 -- Reads committed state under the locked writer (or fork snapshot for inactive sessions), synthesizes
 -- `prepared` / `started` (`outcome_unknown` / `interrupted`) tool call outcomes, closes mid-turn prefixes
 -- with the existing `<turn_aborted>` marker, copies attachments independently, and never mutates or
--- cancels the source session (SPEC §3.6 part 4, batch-2 §2.7).
+-- cancels the source session (SPEC §3.6 part 4).
 return function(D)
 	local ctx, S, session = D.ctx, D.S, D.session
 	local lib = require("mare_lib")

@@ -1,15 +1,15 @@
-//! Persistence artifact registry (SPEC §3.6.1, M5 R6).
+//! Persistence artifact registry (SPEC §3.6.1).
 //!
 //! Each owner crate exports `pub const ARTIFACTS: &[Artifact]` referencing its own version
 //! constant (avoiding reverse dependencies). Top-level crates aggregate every slice via `all()`
-//! for contract tests (C1), scenario disk closure checks (C2), and SPEC §3.6.1 table checks.
+//! for contract tests, scenario disk closure checks, and SPEC §3.6.1 table checks.
 
 use crate::logfile::KEEP as LOG_KEEP;
 use crate::paths::WriteMode;
 
 /// Stable identifier of a built-in persistence artifact.
 ///
-/// C1 contract tests perform an exhaustive `match` over this enum so adding a new row fails
+/// Contract tests perform an exhaustive `match` over this enum so adding a new row fails
 /// compilation until its production read/write contract test is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ArtifactId {

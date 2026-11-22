@@ -1,4 +1,4 @@
-//! Multi-session host manager and per-session runtime (`BD11a`, `SPEC §5.13.1`).
+//! Multi-session host manager and per-session runtime (SPEC §5.13.1).
 //!
 //! Each live session owns an isolated [`SessionRuntime`] backed by its own `Arc<Host>` (Lua VM,
 //! `Kernel`, `EventLog`, `AnswererSlot`, `InboundHeld`, `SessionPromptReceipts`), all running on
@@ -264,14 +264,14 @@ async fn abort_and_shutdown(host: &Host) -> ShutdownReport {
     report
 }
 
-/// Per-session shutdown result collected by [`HostManager::shutdown_all_report`] (`G24`).
+/// Per-session shutdown result collected by [`HostManager::shutdown_all_report`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionShutdownEntry {
     pub session_id: String,
     pub report: ShutdownReport,
 }
 
-/// Aggregated quiescent drain report returned by [`HostManager::shutdown_all_report`] (`G24`).
+/// Aggregated quiescent drain report returned by [`HostManager::shutdown_all_report`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ManagerShutdownReport {
     pub sessions: Vec<SessionShutdownEntry>,
@@ -342,7 +342,7 @@ impl HostManager {
         self.shutting_down.get()
     }
 
-    /// Registry indexing loaded sessions by canonical [`WorkspaceId`] (`BD12`).
+    /// Registry indexing loaded sessions by canonical [`WorkspaceId`].
     pub fn workspaces(&self) -> &WorkspaceRegistry {
         &self.workspaces
     }
@@ -833,7 +833,7 @@ impl HostManager {
 
     /// Cancel and concurrently drain every active and in-flight closing session runtime, wait for
     /// any in-flight `Host::new` loads to roll back, and return the aggregated quiescent
-    /// [`ManagerShutdownReport`] (`G24`). Concurrent callers share the in-flight shutdown report.
+    /// [`ManagerShutdownReport`]. Concurrent callers share the in-flight shutdown report.
     pub async fn shutdown_all_report(&self) -> ManagerShutdownReport {
         self.shutdown_all_report_inner(true).await
     }

@@ -230,7 +230,7 @@ impl Host {
         Ok(false)
     }
 
-    /// A decision by a plugin, the default, or workspace registry (`BD12`) applied to this host.
+    /// A decision by a plugin, the default, or workspace registry applied to this host.
     pub(crate) async fn apply_trust(self: &Arc<Self>, trusted: bool, source: &str) -> Result<()> {
         self.apply_trust_change(trusted, false, Some(source)).await
     }

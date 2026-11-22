@@ -342,8 +342,8 @@ impl App {
     }
 
     /// Working indicator: rendered through the single Lua component path `mare.ui.Working:render`
-    /// (covering both active work and the `stopping` state, SPEC §6.8.1 / M9-U9), falling back to
-    /// the generic U3 `Fallback::Lines` text structure if Lua returns `nil` or errors.
+    /// (covering both active work and the `stopping` state, SPEC §6.8.1), falling back to
+    /// the generic `Fallback::Lines` text structure if Lua returns `nil` or errors.
     /// Returns its row so notification cards never cover it.
     fn append_working_indicator(&self, live: &mut Vec<Line>, w: usize, theme: &Theme, frame: usize) -> Option<usize> {
         let stopping = self.stopping();

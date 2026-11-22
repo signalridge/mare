@@ -1,4 +1,4 @@
--- The kernel's startup fragment (batch-10 CK-0 T5): the cordis host on mare.task and the root
+-- The kernel's startup fragment: the cordis host on mare.task and the root
 -- context. `prims` are kernel-internal primitives passed in from Rust (lua_env/cordis_host.rs,
 -- Kernel::cordis_boot); they are never a global or a module, so plugins cannot get at the
 -- host and cannot build a second tree.
@@ -34,8 +34,8 @@ return function(prims)
 	end
 
 	-- mare.task.sleep takes whole milliseconds (it truncates): round a positive fraction up so
-	-- that a timer never fires before its deadline (plug-b12 #6)
-	-- with a latch (api-core §1, cordis-lua v0.2.1), the sleep also ends when the latch opens:
+	-- that a timer never fires before its deadline
+	-- with a latch, the sleep also ends when the latch opens:
 	-- a cleared timer's task ends at once
 	function host.sleep(ms, latch)
 		local token = latch and latch._token
@@ -52,7 +52,7 @@ return function(prims)
 		return mare.task.clock()
 	end
 
-	-- extension X1: user callbacks run in the context they were registered in. prims.capture()
+	-- User callbacks run in the context they were registered in. prims.capture()
 	-- returns one shared scope for the host's own context, so its wrapper is built once too
 	-- (startup opt); every other capture gets its own
 	local rootScope, rootWrapper
@@ -71,7 +71,7 @@ return function(prims)
 				end
 				return table.unpack(results, 2, results.n)
 			end,
-			-- cordis-lua X3: a handle that can cancel the task (a fiber disposed while applying)
+			-- A handle that can cancel the task (a fiber disposed while applying)
 			spawn = function(fn)
 				local task = scope:spawn(fn)
 				return {
@@ -96,10 +96,10 @@ return function(prims)
 
 	local root = cordis.Context.new({ host = host })
 	local booted = { cordis = cordis, host = host, root = root }
-	-- mare-api (one bus): mare's event dispatch on the root's events service; the Rust emitters call it
+	-- One bus: mare's event dispatch on the root's events service; the Rust emitters call it
 	booted.bus = require("mare_kernel.bus")(root, prims)
 	if not prims.rows then
-		return booted -- CK-0: the host alone
+		return booted -- the host alone
 	end
 
 	-- the library's logger (load failures, cleanup errors) goes to mare's log
@@ -131,7 +131,7 @@ return function(prims)
 		end,
 	})
 
-	-- CK-2: host plugins, outside the plugin tree
+	-- host plugins, outside the plugin tree
 	local calls = require("mare_kernel.calls")
 	calls.coded = prims.coded_error
 	local proto = require("cordis.proto")
@@ -161,7 +161,7 @@ return function(prims)
 			)
 		end
 	end, { global = true })
-	-- mare.Service (mare-fix, ck2-interface.md §11): built once over prims and reachable to
+	-- mare.Service: built once over prims and reachable to
 	-- plugins as `mare.Service` (`cordis.class("X", mare.Service)`)
 	booted.Service = require("mare_kernel.service")(prims)
 	if type(mare) == "table" then
@@ -169,31 +169,31 @@ return function(prims)
 	end
 
 	root:use(require("mare_kernel.plugins.task"), { prims = prims })
-	-- mare-api (ck2-interface.md §10): contract admission and the guarded provision (an RPC
+	-- contract admission and the guarded provision (an RPC
 	-- connection's remote services are provided through it)
 	root:use(require("mare_kernel.plugins.contracts"), { prims = prims })
-	-- mare-api (CK-E): every RPC connection is a fiber; remote hooks are listeners on it
+	-- every RPC connection is a fiber; remote hooks are listeners on it
 	root:use(require("mare_kernel.plugins.rpc"), { prims = prims })
 	-- Host-internal capabilities (`set_session_identity`, `request_lease`) gated by owner in Rust
 	root:use(require("mare_kernel.plugins.host_internal")(prims))
-	-- mare-api (§14.12 ①): `ctx.bus`, a native plugin's entry for mare events (the Rust entry: taps,
+	-- `ctx.bus`, a native plugin's entry for mare events (the Rust entry: taps,
 	-- blocked turns, record)
 	root:use(require("mare_kernel.plugins.bus"), { prims = prims, bus = booted.bus })
 	-- the `kernel` service (introspection and reload, the old Ctx methods); a mare.Service, so it
 	-- comes after `mare.Service` and the contracts host plugin
 	booted.kernelFiber = root:use(require("mare_kernel.plugins.kernel")(prims, booted.Service))
-	-- mare-api (CK-E): security decision points as a registration service (batch-10 §2.4.3)
+	-- security decision points as a registration service
 	booted.policyFiber = root:use(require("mare_kernel.plugins.policy")(prims, booted.Service, booted.bus))
-	-- mare-api (API6 B16): unified hooks.subscribe service over bus events and policy points
+	-- unified hooks.subscribe service over bus events and policy points
 	booted.hooksFiber = root:use(require("mare_kernel.plugins.hooks")(prims, booted.Service))
-	-- every definition is a native cordis component (CK-3 step 7: the transition layer is gone)
+	-- every definition is a native cordis component
 	local components_of = require("mare_kernel.component")(prims)
 	-- the last apply error per plugin (the failure report, plugins/rows.rs)
 	booted.apply_errors = components_of.errors
-	-- the host's own fiber: the Rust host's native registrations (CK-3 steps 3, 4)
+	-- the host's own fiber: the Rust host's native registrations
 	booted.hostFiber = require("mare_kernel.host_fiber")(root, prims, booted.bus)
 
-	-- a row's component: its lua/ dir first (now at row time, batch-10 §2.8), then the definition
+	-- a row's component: its lua/ dir first (at row time), then the definition
 	-- the component each plugin was last built from: what a failed reload puts back
 	local components = {}
 	local rowFibers = setmetatable({}, { __mode = "k" })
@@ -216,7 +216,7 @@ return function(prims)
 	end
 	booted.component = component
 
-	-- The plugin tree: the `loader` host plugin (cordis-ext, ck2-interface.md §4) over the rows.
+	-- The plugin tree: the `loader` host plugin over the rows.
 	local origins = {}
 	local function rows()
 		local list = prims.rows()
@@ -277,8 +277,8 @@ return function(prims)
 
 	-- interim (until the kernel's Rust readers move to cordis): a service by name from the root,
 	-- for Kernel::service when the tree runs on cordis
-	-- Bounded shutdown (R7, Kernel::shutdown_until): `booted.close()` closes the tree for good
-	-- (cordis-lua X2 `root:close()`) and returns its Future (the same one when called again);
+	-- Bounded shutdown (`Kernel::shutdown_until`): `booted.close()` closes the tree for good
+	-- (`root:close()`) and returns its Future (the same one when called again);
 	-- `booted.unsettled()` lists, by plugin name, what has not finished unloading, for Rust to
 	-- report as unconfirmed when its deadline passes. A fiber leaves its runtime's list when its
 	-- disposal starts, so `close()` takes a snapshot of every fiber first.
@@ -339,9 +339,8 @@ return function(prims)
 		return out
 	end
 
-	-- Test harness (tests/common `expose`, global `C`): `C.cordis` is the native root ctx (CK-3
-	-- step 7: the transition layer's compat ctx is gone). The tests' `C.cordis` → `C` sweep makes
-	-- this the root ctx itself.
+	-- Test harness (tests/common `expose`, global `C`): `C.cordis` is the native root ctx.
+	-- The harness exposes this root ctx directly as `C`.
 	local testCtx = { cordis = root }
 	function booted.test_ctx()
 		return testCtx
@@ -569,7 +568,7 @@ return function(prims)
 			local id = row.id
 			-- a row in the tree that never applied and was not waiting (it failed its first apply,
 			-- or never imported) and starts now is not "reloaded"; one that waited for a service
-			-- (PENDING before this reload) and runs now did apply during it (CK-3 audit A3)
+			-- (PENDING before this reload) and runs now did apply during it
 			local firstStart = old[id] ~= nil and before[id] == nil and pre[id] ~= "PENDING"
 			if
 				not keptSet[id]
@@ -582,7 +581,7 @@ return function(prims)
 		end
 		return { applied = applied, failures = failures, restored = restored, kept = kept, pending = pending }
 	end
-	-- CK-1 M3: start and reload run in the host's own context (prims.run_root), so the fibers they
+	-- start and reload run in the host's own context (prims.run_root), so the fibers they
 	-- build capture the root scope, never the grant of whoever triggered the reload
 	local function inRoot(fn)
 		return function(...)

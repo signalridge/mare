@@ -132,7 +132,7 @@ pub(super) fn is_valid_runtime_token(token: &str) -> bool {
 }
 
 /// Load the persisted host token at `path`, or atomically create a new `0600` 32-byte random token
-/// under a cross-process lock: read if present, write only if absent (W9 / M5 R7).
+/// under a cross-process lock: read if present, write only if absent.
 pub fn ensure_host_token_at(path: &Path) -> Result<String, String> {
     ensure_host_token_at_with(path, TOKEN_LOCK_TIMEOUT, None)
 }

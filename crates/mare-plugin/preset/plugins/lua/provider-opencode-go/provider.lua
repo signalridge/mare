@@ -145,7 +145,7 @@ return function(D)
 
 	-- the Anthropic route's effort mapping for the gateway's models: adaptive thinking with
 	-- output_config.effort, as Claude Code sends glm through this gateway (a local capture);
-	-- off disables thinking (prompt design §5.3). The match outranks provider-anthropic's
+	-- off disables thinking. The match outranks provider-anthropic's
 	-- route-wide rules inside the provider layer.
 	llm:define_params({
 		match = NAME .. "/*",
@@ -242,7 +242,7 @@ return function(D)
 				context_window = 1000000,
 				max_output = 131072,
 				reasoning = true,
-				-- the model layer's default effort (prompt design §1.5.2): medium, chosen by the
+				-- the model layer's default effort: medium, chosen by the
 				-- glm A/B — high wins on quality, but with the default prompt it multiplies
 				-- thinking and cost (~4-5x, one 19-minute runaway); `/effort high` when wanted
 				params = { effort = "medium" },

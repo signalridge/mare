@@ -1,8 +1,8 @@
 -- context.rules: the `rules` section (the tools' guidelines, the `rules` option, then the
 -- built-in rules) and the `output` section; part of the `context` plugin (plugins/context.lua),
 -- loaded at the start of its apply (SPEC §3.2.1). The tool list itself is the tools plugin's
--- section (tools.prompt). The built-in text is the prompt design's "P2" (§E, §F), chosen by the
--- glm-5.3-flash A/B; Kimi Code and Codex sources are listed in THIRD_PARTY_NOTICES.md.
+-- section (tools.prompt). The built-in text was chosen by a
+-- glm-5.3-flash A/B test; Kimi Code and Codex sources are listed in THIRD_PARTY_NOTICES.md.
 
 -- §E: Kimi Code system.md:21+23, :25, :41, :47 (the last one shortened)
 local BUILTIN_RULES = {

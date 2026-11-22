@@ -89,7 +89,7 @@ impl Host {
         }
         // just started on the new config: nothing to reload
         self.reload_pending.borrow_mut().retain(|n| !started.contains(n));
-        // CK-2 tree: the whole tree follows the rows once (loader apply_rows): a changed row
+        // The whole tree follows the rows once (loader apply_rows): a changed row
         // updates its fiber with the new config, a row turned off is disposed, the rest are left
         // alone. Reloading each name would replace its definition and keep the old config.
         let pending: Vec<String> = self.reload_pending.borrow().iter().cloned().collect();

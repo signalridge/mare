@@ -714,7 +714,7 @@ return function(D)
 					and cwd_ok(r.cwd, call.cwd, true)
 				then
 					-- the verdict is "ask", whatever the rule says: the vote keeps only a rule
-					-- whose decision is the verdict's, so carry a prompt copy (PERM-ESCAPE)
+					-- whose decision is the verdict's, so carry a prompt copy
 					local asked = copy(r)
 					asked.decision = "prompt"
 					v.decision, v.rule = "prompt", asked

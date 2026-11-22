@@ -1,6 +1,6 @@
--- Host plugin `contracts` (batch-10 CK-2, ck2-interface.md §10): `mare.contracts`, the public reads of
+-- Host plugin `contracts`: `mare.contracts`, the public reads of
 -- the service contracts (were ctx:permitted / ctx:validate). A service is admitted under its contract
--- by mare.Service (mare_kernel/service.lua); nothing provides a plain table any more (CK-3 step 8).
+-- by mare.Service (mare_kernel/service.lua); nothing provides a plain table any more.
 local cordis = require("cordis")
 local calls = require("mare_kernel.calls")
 
