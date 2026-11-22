@@ -368,7 +368,7 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "auto": false, "keep_recent_tokens": 1, "stages": ["local"] } } });
         let h = env
-            .host()
+            .host().builtins(&["compact", "usage"])
             .faux(json!([
                 { "text": "slow turn ".repeat(1000), "delay_ms": 15 },
                 { "text": "unused summary" }
@@ -428,7 +428,7 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
         // (b) Agent turn rejected/blocked while compaction is running.
         let env2 = TestEnv::new().await;
         let h2 = env2
-            .host()
+            .host().builtins(&["compact", "usage"])
             .faux(json!([
                 { "text": "slow summary ".repeat(150), "delay_ms": 15 },
                 { "text": "must not run during compact" }
@@ -511,7 +511,7 @@ async fn agent_abort_cancels_in_progress_compaction() {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "auto": false, "keep_recent_tokens": 1, "stages": ["local"] } } });
         let h = env
-            .host()
+            .host().builtins(&["compact", "usage"])
             .faux(json!([
                 { "text": "slow summary ".repeat(1000), "delay_ms": 20 }
             ]))

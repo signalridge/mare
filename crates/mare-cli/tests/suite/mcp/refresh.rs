@@ -13,6 +13,7 @@ async fn mcp_list_changed_refreshes_tools_once_per_burst() {
             fake.entry(json!({ "tools": ["echo", "change", "gone"], "changed_tools": ["echo", "change", "added"] }));
         let h = env
             .host()
+            .builtins(&["mcp"])
             .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
             .no_session()
             .build()
@@ -47,7 +48,7 @@ async fn mcp_list_changed_updates_existing_tool_schema_and_safety() {
         let entry = fake.entry(json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"],
             "change_definition": true }));
         let h = env
-            .host()
+            .host().builtins(&["mcp"])
             .config(servers(json!({ "fake": with(entry, json!({ "tier": tier })) })))
             .no_session()
             .build()
@@ -90,6 +91,7 @@ async fn mcp_refresh_detects_empty_array_versus_empty_object_in_schema() {
             "change_empty_default": true }));
         let h = env
             .host()
+            .builtins(&["mcp"])
             .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
             .no_session()
             .build()
@@ -128,6 +130,7 @@ async fn mcp_refresh_with_unchanged_definitions_reissues_revoked_generation() {
         let entry = fake.entry(json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"] }));
         let h = env
             .host()
+            .builtins(&["mcp"])
             .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
             .no_session()
             .build()
@@ -165,7 +168,7 @@ async fn mcp_tool_refresh_waits_for_the_current_turn_to_finish() {
         let entry = fake.entry(json!({ "tools": ["echo", "change", "gone"],
             "changed_tools": ["echo", "change", "added"], "change_definition": true }));
         let h = env
-            .host()
+            .host().builtins(&["mcp"])
             .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
             .no_session()
             .build()
@@ -217,6 +220,7 @@ async fn mcp_refresh_during_request_build_waits_for_the_real_turn_boundary() {
             "changed_tools": ["echo", "change", "added"], "change_definition": true }));
         let h = env
             .host()
+            .builtins(&["mcp"])
             .faux(json!([{ "text": "done" }]))
             .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
             .no_session()
@@ -268,7 +272,7 @@ async fn mcp_late_startup_waits_until_interrupted_turn_ends() {
         let gate = env.home.path().join("late-startup.gate");
         let entry = fake.entry(json!({ "tools": ["echo"], "list_gate": gate }));
         let h = env
-            .host()
+            .host().builtins(&["mcp"])
             .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
             .no_session()
             .build()
@@ -309,7 +313,7 @@ async fn mcp_invalid_schemas_are_isolated_and_refresh_withdraws_the_old_schema()
         let entry = fake.entry(json!({ "tools": ["echo", "change", "broken", "huge"],
             "changed_tools": ["echo", "change", "broken", "huge"], "invalid_initial": true, "invalid_large": true, "invalid_after_change": true }));
         let h = env
-            .host()
+            .host().builtins(&["mcp"])
             .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
             .no_session()
             .build()
@@ -353,7 +357,7 @@ async fn changed_mcp_tool_is_not_dispatched_after_refresh_during_model_stream() 
         let fake = Fake::new(&env, "schema-during-stream");
         let entry = fake.entry(json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"], "change_definition": true }));
         let script = json!([{ "text": "streaming ".repeat(80), "delay_ms": 30, "tool_calls": [{ "name": "mcp__fake__echo", "arguments": {} }] }, { "text": "done" }]);
-        let h = env.host().faux(script).config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) }))).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).faux(script).config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) }))).no_session().build().await;
         expose(&h);
         wait_until(15, "the MCP tools", || { let h = h.clone(); async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await } }).await;
         exec(&h, r#"CHANGED, STREAMING, VOTES = false, false, 0
@@ -383,7 +387,7 @@ async fn changed_mcp_tool_is_not_dispatched_after_approval_wait() {
         );
         let script = json!([{ "tool_calls": [{ "name": "mcp__fake__echo", "arguments": {} }] }, { "text": "done" }]);
         let h = env
-            .host()
+            .host().builtins(&["mcp"])
             .faux(script)
             .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
             .no_session()
@@ -427,7 +431,7 @@ async fn cached_mcp_tool_rechecks_schema_when_first_connecting() {
             let env = TestEnv::new().await;
             let fake = Fake::new(&env, "cached-schema");
             let first = fake.entry(json!({ "tools": ["echo"] }));
-            let h = env.host().config(servers(json!({ "fake": first }))).no_session().build().await;
+            let h = env.host().builtins(&["mcp"]).config(servers(json!({ "fake": first }))).no_session().build().await;
             expose(&h);
             exec(
                 &h,
@@ -436,7 +440,7 @@ async fn cached_mcp_tool_rechecks_schema_when_first_connecting() {
             .await;
             h.shutdown().await;
             let second = fake.entry(json!({ "tools": ["echo"], "initial_schema_required": changed }));
-            let h = env.host().config(servers(json!({ "fake": second }))).no_session().build().await;
+            let h = env.host().builtins(&["mcp"]).config(servers(json!({ "fake": second }))).no_session().build().await;
             expose(&h);
             exec(
                 &h,
@@ -473,6 +477,7 @@ async fn mcp_notification_invalidates_tool_before_debounced_refresh() {
         );
         let h = env
             .host()
+            .builtins(&["mcp"])
             .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
             .no_session()
             .build()
@@ -511,7 +516,7 @@ async fn failed_mcp_refresh_keeps_old_tool_revoked() {
         let env = TestEnv::new().await;
         let fake = Fake::new(&env, "refresh-failure");
         let entry = fake.entry(json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"], "fail_refresh": true }));
-        let h = env.host().config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) }))).no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) }))).no_session().build().await;
         expose(&h);
         wait_until(15, "MCP tool", || { let h = h.clone(); async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await } }).await;
         exec(&h, r#"C.cordis:get("bus"):emit("step/started", { turn_id = "t-1", step_id = "s-1", turn = 1 }) T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})"#).await;
@@ -533,6 +538,7 @@ async fn changed_mcp_tool_during_vote_does_not_prompt_for_approval() {
         );
         let h = env
             .host()
+            .builtins(&["mcp"])
             .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
             .no_session()
             .build()

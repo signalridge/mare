@@ -774,7 +774,7 @@ return {
 async fn lua_query_call_accepts_only_cancel_callbacks_including_nil() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().build().await;
+        let h = env.host().builtins(&["query"]).build().await;
         // The service guard checks the same Lua callback contract as other callers.
         global(&h, "Q", h.service_table("query").unwrap());
         exec(
@@ -814,7 +814,7 @@ async fn lua_query_call_accepts_only_cancel_callbacks_including_nil() {
 async fn direct_lua_query_uses_ephemeral_read_only_context_at_mare_cwd() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().build().await;
+        let h = env.host().builtins(&["query"]).build().await;
         global(&h, "Q", h.service_table("query").unwrap());
         exec(
             &h,

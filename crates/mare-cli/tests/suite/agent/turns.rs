@@ -14,7 +14,7 @@ async fn tool_call_edits_file_and_session_resumes_with_same_context() {
                 "old_string": "world", "new_string": "mare" } }] },
             { "text": "Changed world to mare." }
         ]);
-        let h = env.host().faux(script.clone()).build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script.clone()).build().await;
         let res = h.prompt("rename world", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         assert_eq!(res["text"], "Changed world to mare.");
@@ -23,7 +23,7 @@ async fn tool_call_edits_file_and_session_resumes_with_same_context() {
         assert_eq!(res["messages"].as_array().unwrap().len(), 6);
         h.shutdown().await;
 
-        let h = env.host().faux(script).resume().build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script).resume().build().await;
         assert_eq!(h.state().await["message_count"], 6);
         h.shutdown().await;
         assert_registered(env.home.path());
@@ -44,7 +44,7 @@ async fn readonly_calls_batch_and_turn_stopping_can_continue() {
             { "text": "first" },
             { "text": "second" }
         ]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script).no_session().build().await;
         expose(&h);
         exec(
             &h,
@@ -125,6 +125,7 @@ async fn transient_model_error_is_retried() {
         let script = json!([{ "error": "overloaded", "retryable": true }, { "text": "recovered" }]);
         let h = env
             .host()
+            .builtins(&["compact", "repeat-guard", "copy"])
             .faux(script)
             .config(json!({ "plugins": { "llm": { "retry_base_ms": 5 } } }))
             .no_session()
@@ -143,7 +144,7 @@ async fn non_retryable_model_error_is_surfaced() {
     local(async {
         let env = TestEnv::new().await;
         let script = json!([{ "error": "invalid api key", "retryable": false }, { "text": "never" }]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script).no_session().build().await;
         let res = h.prompt("hi", json!({})).await.unwrap();
         assert!(res["error"].as_str().unwrap_or("").contains("invalid api key"), "{res}");
         h.shutdown().await;
@@ -165,6 +166,7 @@ async fn context_overflow_compacts_once_and_retries() {
         ]);
         let h = env
             .host()
+            .builtins(&["compact", "repeat-guard", "copy"])
             .faux(script)
             .config(json!({ "plugins": { "compact": { "keep_recent_tokens": 1 } } }))
             .no_session()
@@ -190,7 +192,7 @@ async fn context_overflow_stops_if_even_the_summary_cannot_shrink_history() {
             { "text": "## Original Request\nlook around" },
             { "text": "must not retry with a larger context" }
         ]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script).no_session().build().await;
         expose(&h);
         exec(&h, "COMPACT_ATTEMPTS = 0; C.cordis:on('compact/started', function() COMPACT_ATTEMPTS = COMPACT_ATTEMPTS + 1 end)").await;
         let res = h.prompt("look", json!({})).await.unwrap();
@@ -213,7 +215,7 @@ async fn abort_mid_stream_ends_the_turn() {
     local(async {
         let env = TestEnv::new().await;
         let script = json!([{ "text": "x".repeat(4000), "delay_ms": 10 }, { "text": "next" }]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script).no_session().build().await;
         expose(&h);
         exec(&h, "STREAM_STARTED = false; C.cordis:on('item/delta', function(e) if e.kind == 'text' then STREAM_STARTED = true end end)").await;
         let h2 = h.clone();
@@ -257,7 +259,7 @@ async fn abort_mid_stream_ends_the_turn() {
 async fn cancelled_lua_request_scope_releases_its_lease() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().user_plugins().no_session().build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).user_plugins().no_session().build().await;
         let rl = h.kernel.host_internal_fn("request_lease").unwrap();
         let task = h
             .lua()
@@ -281,7 +283,7 @@ async fn cancelled_lua_request_scope_releases_its_lease() {
 async fn reload_version_is_public_and_request_lease_is_host_internal() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().user_plugins().no_session().build().await;
+        let h = env.host().builtins(&["copy"]).user_plugins().no_session().build().await;
         let rl = h.kernel.host_internal_fn("request_lease").unwrap();
         let (busy, again, has_public): (String, bool, bool) = h
             .lua()
@@ -398,7 +400,7 @@ async fn steer_while_busy_reaches_the_next_request() {
             { "text": "y".repeat(1600), "delay_ms": 10, "tool_calls": [{ "name": "ls", "arguments": {} }] },
             { "text": "steered" }
         ]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script).no_session().build().await;
         expose(&h);
         exec(
             &h,
@@ -427,7 +429,7 @@ async fn follow_up_runs_after_the_current_turn() {
     local(async {
         let env = TestEnv::new().await;
         let script = json!([{ "text": "z".repeat(1600), "delay_ms": 5 }, { "text": "follow answer" }]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script).no_session().build().await;
         expose(&h);
         let h2 = h.clone();
         let run = tokio::task::spawn_local(async move { h2.prompt("first", json!({})).await.unwrap() });
@@ -467,7 +469,7 @@ async fn tool_error_is_reported_to_the_model() {
             { "tool_calls": [{ "name": "no_such_tool", "arguments": {} }] },
             { "text": "handled" }
         ]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script).no_session().build().await;
         let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let res = h.prompt("go", json!({})).await.unwrap();
         let mut terminal = Vec::new();
@@ -505,7 +507,7 @@ async fn truncated_response_fails_its_tool_calls_without_running_them() {
             { "stop": "length", "tool_calls": [{ "name": "write", "arguments": { "path": "cut.txt", "content": "half" } }] },
             { "text": "retrying smaller" }
         ]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script).no_session().build().await;
         expose(&h);
         let res = h.prompt("write it", json!({})).await.unwrap();
         assert!(!env.cwd.join("cut.txt").exists(), "a call from a truncated response ran");
@@ -525,6 +527,7 @@ async fn parallel_safe_calls_respect_max_parallel_and_keep_model_order() {
         let script = json!([{ "tool_calls": calls }, { "text": "done" }]);
         let h = env
             .host()
+            .builtins(&["compact", "repeat-guard", "copy"])
             .faux(script)
             .no_session()
             .config(json!({ "plugins": { "agent": { "max_parallel": 2 } } }))
@@ -630,7 +633,7 @@ async fn a_paused_turn_continues_without_a_user_message() {
         // Anthropic pause_turn: the paused reply goes back as it is and the server continues; no
         // user message is added in between (Kimi anthropic.ts:62-91)
         let script = json!([{ "text": "searching", "stop": "paused" }, { "text": "found it" }]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script).no_session().build().await;
         let res = h.prompt("look it up", json!({})).await.unwrap();
         assert_eq!(res["text"], "found it", "{res}");
         let roles: Vec<&str> = res["messages"].as_array().unwrap().iter().filter_map(|m| m["role"].as_str()).collect();
@@ -646,7 +649,7 @@ async fn the_same_tool_call_repeated_gets_a_reminder_but_still_runs() {
         let env = TestEnv::new().await;
         let ls = json!({ "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] });
         let script = json!([ls, ls, ls, { "text": "done" }]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script).no_session().build().await;
         let res = h.prompt("look around", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         let msgs = serde_json::to_string(&res["messages"]).unwrap();
@@ -666,7 +669,14 @@ async fn the_repeat_reminder_preview_cuts_cjk_and_emoji_arguments_on_character_b
         let ls = json!({ "tool_calls": [{ "name": "ls", "arguments": { "path": "日本語のパス🙂🙂" } }] });
         let script = json!([ls, ls, ls, { "text": "done" }]);
         let cfg = json!({ "plugins": { "repeat-guard": { "thresholds": [2, 3], "arguments_preview_chars": 13 } } });
-        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "repeat-guard", "copy"])
+            .faux(script)
+            .config(cfg)
+            .no_session()
+            .build()
+            .await;
         // the detailed reminder fires at the 3rd call; its preview keeps 13 code points of
         // `{"path":"日本語のパス🙂🙂"}` (19 in all) — a byte cut would split 本 in half
         let res = h.prompt("look around", json!({})).await.unwrap();
@@ -712,7 +722,13 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
         };
         drop(child); // SIGKILL mid-request: no cleanup
 
-        let h = env.host().faux(json!([{ "text": "recovered" }])).resume().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "repeat-guard", "copy"])
+            .faux(json!([{ "text": "recovered" }]))
+            .resume()
+            .build()
+            .await;
         expose(&h);
         exec(
             &h,

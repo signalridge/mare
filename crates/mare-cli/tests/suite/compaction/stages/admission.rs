@@ -11,7 +11,7 @@ async fn auto_compaction_summarizes_and_resume_sees_the_same_context() {
             { "text": "## Summary\nSUMMARY-MARKER: user asked twice" },
             { "text": "second answer" }
         ]);
-        let h = env.host().faux(script.clone()).config(cfg.clone()).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script.clone()).config(cfg.clone()).build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(
@@ -45,7 +45,7 @@ async fn auto_compaction_summarizes_and_resume_sees_the_same_context() {
         assert_eq!(c["method"], "local", "{c}");
         assert!(c["range"]["from"].is_string() && c["range"]["to"].is_string(), "{c}");
 
-        let h = env.host().faux(script).config(cfg).resume().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).resume().build().await;
         assert_eq!(h.state().await["message_count"], count, "resume rebuilds the post-compaction context");
         h.shutdown().await;
         assert_registered(env.home.path());
@@ -59,7 +59,7 @@ async fn manual_compact_command_rewrites_history() {
         let env = TestEnv::new().await;
         let script = json!([{ "text": "a1" }, { "text": "a2" }, { "text": "## Summary\nMANUAL-SUMMARY" }]);
         let h = env
-            .host()
+            .host().builtins(&["compact", "usage"])
             .faux(script)
             .config(json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } }))
             .no_session()
@@ -98,7 +98,7 @@ async fn stages_run_in_order_and_stop_once_below_the_threshold() {
             { "text": "read it" },
             { "text": "answer without any summary" }
         ]);
-        let h = env.host().faux(script).config(cfg).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).build().await;
         expose(&h);
         exec(
             &h,
@@ -130,7 +130,13 @@ async fn overflow_compacts_at_most_three_times_in_a_row_then_stops() {
     local(async {
         let env = TestEnv::new().await;
         let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
-        let h = env.host().faux(json!([overflow, overflow, overflow, overflow, overflow])).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([overflow, overflow, overflow, overflow, overflow]))
+            .no_session()
+            .build()
+            .await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         // a summary stage that always "succeeds": each overflow round compacts, then retries
@@ -167,7 +173,7 @@ async fn auto_compaction_impossible_budget_stalls_without_summary_requests() {
         ]);
         let cfg = json!({ "plugins": { "compact": {
             "threshold_tokens": base + 200, "keep_recent_tokens": 1 } } });
-        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(
@@ -213,7 +219,7 @@ async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
     local(async {
         let env = TestEnv::new().await;
         let base = overhead(&env).await;
-        let probe = env.host().faux(json!([])).no_session().build().await;
+        let probe = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
         let (envelope, minimum_user): (i64, i64) = eval(&probe, r#"
             local envelope = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n\n</summary>"
             local user = "L\n[... truncated to fit the compacted context ...]"
@@ -223,7 +229,7 @@ async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
         let limit = (base + envelope + minimum_user / 2) * 10 / 9;
         let cfg = json!({ "plugins": { "compact": { "threshold_tokens": limit,
             "keep_recent_tokens": 1, "recent_user_tokens": 1, "stages": ["local"] } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
@@ -256,7 +262,7 @@ async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
         let base = overhead(&env).await;
         let cfg = json!({ "plugins": { "compact": { "threshold_tokens": (base + 900) * 10 / 9,
             "stages": ["local"] } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
@@ -299,7 +305,7 @@ async fn provider_usage_is_void_after_compaction() {
     local(async {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1 } } });
-        let h = env.host().faux(json!([{ "text": "## Summary\nS" }])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "## Summary\nS" }])).config(cfg).no_session().build().await;
         expose(&h);
         exec(&h, &long_history(4)).await;
         global(&h, "K", h.service_table("compact").unwrap());
@@ -329,7 +335,7 @@ async fn a_prune_stays_persisted_when_the_later_summary_fails() {
             { "text": "read it" },
             fail, fail, fail
         ]);
-        let h = env.host().faux(script).config(cfg).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).build().await;
         expose(&h);
         h.prompt("read big.txt", json!({})).await.unwrap();
         global(&h, "K", h.service_table("compact").unwrap());
@@ -356,7 +362,7 @@ async fn a_model_without_a_pressure_budget_is_a_configuration_error() {
         let env = TestEnv::new().await;
         // faux: 100k window, 4096 output reserve → 95904 message budget; 99000 headroom leaves none
         let cfg = json!({ "plugins": { "compact": { "headroom_tokens": 99_000 } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         exec(&h, r#"NOTICES = {} C.cordis:on("notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
         global(&h, "L", h.service_table("llm").unwrap());

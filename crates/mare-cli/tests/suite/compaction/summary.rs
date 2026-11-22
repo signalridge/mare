@@ -11,6 +11,7 @@ async fn the_most_recent_user_message_is_kept_and_truncated_to_the_budget() {
         let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1 } } });
         let h = env
             .host()
+            .builtins(&["compact", "usage"])
             .faux(json!([{ "text": "## Summary\nS" }, { "text": "## Turn\nT" }]))
             .config(cfg)
             .no_session()
@@ -65,7 +66,7 @@ async fn mid_turn_compaction_puts_the_summary_last() {
             { "text": "## Summary\nMID-TURN" },
             { "text": "done" }
         ]);
-        let h = env.host().faux(script).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         exec(
@@ -98,7 +99,7 @@ async fn mid_turn_compaction_puts_the_summary_last() {
         assert_eq!(kept, "go");
         h.shutdown().await;
         // the persisted compaction rebuilds the same context
-        let h = env.host().faux(json!([])).resume().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).resume().build().await;
         expose(&h);
         let roles: String = eval(
             &h,
@@ -119,7 +120,7 @@ async fn the_local_summary_merges_the_previous_summary_with_newer_messages() {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
         let script = json!([{ "text": "## Summary\nFIRST-SUMMARY" }, { "text": "## Summary\nSECOND-SUMMARY" }]);
-        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).no_session().build().await;
         expose(&h);
         exec(&h, &long_history(3)).await;
         // a trailing user message: the cut lands on it (no split turn, one request per run)
@@ -173,7 +174,7 @@ async fn an_overlong_summary_request_drops_the_oldest_tool_call_together_with_it
         let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
         let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
         let script = json!([overflow, overflow, { "text": "## Summary\nAFTER-DROP" }]);
-        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).no_session().build().await;
         expose(&h);
         exec(&h, TOOL_HISTORY).await;
         global(&h, "L", h.service_table("llm").unwrap());
@@ -208,7 +209,7 @@ async fn the_previous_summary_is_never_dropped_from_a_summary_request() {
         let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
         let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
         let script = json!([overflow, overflow, overflow, { "text": "## Summary\nS" }]);
-        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).no_session().build().await;
         expose(&h);
         exec(&h, TOOL_HISTORY).await;
         global(&h, "L", h.service_table("llm").unwrap());
@@ -230,7 +231,7 @@ async fn a_single_message_larger_than_the_window_fails_without_replacing() {
     local(async {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
-        let h = env.host().faux(json!([{ "text": "## Summary\nS" }])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "## Summary\nS" }])).config(cfg).no_session().build().await;
         expose(&h);
         exec(
             &h,
@@ -262,7 +263,7 @@ async fn manual_compaction_with_no_cut_keeps_history_and_sends_no_request() {
     local(async {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "stages": ["local"], "keep_recent_tokens": 32000 } } });
-        let h = env.host().faux(json!([{ "text": "short summary" }])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "short summary" }])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());
@@ -296,7 +297,7 @@ async fn compacting_again_reuses_the_kept_messages_and_sends_the_previous_summar
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1 } } });
         let script = json!([{ "text": "## Summary\nFIRST-SUMMARY" }, { "text": "## Summary\nSECOND-SUMMARY" }]);
-        let h = env.host().faux(script).config(cfg).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).build().await;
         expose(&h);
         exec(&h, &long_history(3)).await;
         // Retained users stay verbatim; enough assistant content must be removed to pay for the summary.
@@ -339,6 +340,7 @@ async fn a_compact_focus_reaches_the_turn_prefix_summary() {
         let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
         let h = env
             .host()
+            .builtins(&["compact", "usage"])
             .faux(json!([{ "text": "## Summary\nS" }, { "text": "## Turn\nT" }]))
             .config(cfg)
             .no_session()
@@ -376,7 +378,7 @@ async fn an_overlong_summary_request_trims_tool_results_before_dropping_anything
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
         let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
-        let h = env.host().faux(json!([overflow, { "text": "## Summary\nS" }])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([overflow, { "text": "## Summary\nS" }])).config(cfg).no_session().build().await;
         expose(&h);
         exec(&h, r#"A:set_messages({
             { role = "user", content = { { type = "text", text = "FIRST-REQUEST" } } },
@@ -419,7 +421,7 @@ async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_r
                 "stages": ["local"]
             }
         } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());
@@ -517,7 +519,7 @@ async fn summary_model_overload_or_missing_model_tries_current_then_global_fallb
                 }
             }
         });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());
@@ -605,7 +607,7 @@ async fn summary_model_overloaded_with_a_too_long_retry_after_still_hands_over()
                 }
             }
         });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());
@@ -656,7 +658,7 @@ async fn filtered_summary_text_is_not_a_summary() {
             "auto": false, "keep_recent_tokens": 1, "recent_user_tokens": 0,
             "summary_model": "faux/echo2", "stages": ["local"]
         } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());
@@ -697,7 +699,7 @@ async fn summary_model_policy_refusal_and_cancellation_do_not_fall_back() {
             "summary_model": "faux/echo2",
             "stages": ["local"]
         } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());
@@ -757,7 +759,7 @@ async fn summary_model_budget_failure_falls_back_to_current_model() {
             "model_thresholds": { "faux/echo2": { "headroom_tokens": 9_999_999 } },
             "stages": ["local"]
         } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());
@@ -809,7 +811,7 @@ async fn summary_model_quota_falls_back_to_current_model_despite_global_fallback
                 "stages": ["local"]
             } }
         });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());
@@ -878,7 +880,7 @@ async fn summary_model_long_retry_after_falls_back_to_current_model_via_real_llm
                 }
             }
         });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());

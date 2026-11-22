@@ -17,7 +17,7 @@ mod markdown_and_durability;
 mod rpc_callbacks;
 
 fn ui_host_opts(env: &TestEnv, script: Value) -> HostOptions {
-    let mut b = env.host().faux(script);
+    let mut b = env.host().builtins(&["message"]).faux(script);
     b.opts.mode = Mode::Tui;
     b.opts
 }

@@ -96,7 +96,7 @@ async fn a_follower_reads_the_current_provider_and_ends_with_its_plugin() {
 async fn changes_reload_configures_session_snapshots_in_apply() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(serde_json::json!([])).build().await;
+        let h = env.host().builtins(&["changes"]).faux(serde_json::json!([])).build().await;
         expose(&h);
         let (expected_dir, configured_dirs): (String, Vec<String>) = eval(
             &h,

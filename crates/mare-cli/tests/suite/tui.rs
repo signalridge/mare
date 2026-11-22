@@ -175,6 +175,10 @@ impl Term {
         // permissions plugin on, as in normal use
         let mut b = env
             .host()
+            .builtins(&[
+                "agents", "subagent", "jobs", "shell-mode", "compact", "lua-console", "mcp", "copy", "usage",
+                "tools-apply-patch", "user-config", "onboarding", "pkg", "images", "file-ref",
+            ])
             .faux(script)
 			.config(json!({ "logo": false, "plugins": { "permissions": { "enabled": true }, "onboarding": { "extras": false } } }))
             .config(config)

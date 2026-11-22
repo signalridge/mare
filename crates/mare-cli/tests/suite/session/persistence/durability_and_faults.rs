@@ -532,7 +532,7 @@ async fn multibyte_prompt_crossing_changes_turn_cap_persists_cleanly() {
             { "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] },
             { "text": "done" }
         ]);
-        let h = env.host().faux(script).build().await;
+        let h = env.host().builtins(&["changes"]).faux(script).build().await;
         expose(&h);
         let prompt = format!("{}中tail", "a".repeat(1999));
         let res = h.prompt(&prompt, json!({})).await.unwrap();

@@ -119,7 +119,8 @@ async fn branch_summary_preserves_earlier_files_and_reports_dropped_history() {
             ],
         );
         let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
-        let h = env.host().faux(json!([overflow, { "text": "new summary" }])).resume().build().await;
+        let h =
+            env.host().builtins(&["compact"]).faux(json!([overflow, { "text": "new summary" }])).resume().build().await;
         expose(&h);
         fake_ui(&h).await;
         let ok: bool = eval(&h, r#"return S:rewind_conversation("a1", { summarize = true }) == true"#).await;

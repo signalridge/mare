@@ -35,7 +35,7 @@ async fn run_responses(steps: Vec<Step>, llm_cfg: Value) -> Outcome {
     let mock = ScriptedModel::start(Wire::Responses, steps).await;
     let mut cfg = mock.host_config();
     merge(&mut cfg, json!({ "plugins": { "llm": llm_cfg } }));
-    let h = env.host().config(cfg).build().await;
+    let h = env.host().builtins(&["usage"]).config(cfg).build().await;
     expose(&h);
     global(&h, "U", h.service_table("usage").unwrap());
     exec(
@@ -287,7 +287,7 @@ async fn remote_compact_trims_trailing_tool_outputs_to_window() {
         });
         server.route("/openai/responses/compact", vec![Resp::status(200, compact_resp.to_string())]);
         let h = env
-            .host()
+            .host().builtins(&["compact", "usage"])
             .config(json!({
                 "model": "openai/gpt-6.1-terra",
                 "models": { "openai/gpt-6.1-terra": { "context_window": 20000, "max_output": 1000 } },
@@ -377,7 +377,7 @@ async fn manual_compact_retries_after_server_context_window_error() {
                 }
             }),
         );
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         exec(
@@ -428,7 +428,7 @@ async fn manual_compact_server_error_retries_then_preserves_history() {
                 }
             }),
         );
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         exec(
@@ -480,7 +480,7 @@ async fn manual_compact_non_retryable_invalid_request_does_not_retry() {
                 }
             }),
         );
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         exec(

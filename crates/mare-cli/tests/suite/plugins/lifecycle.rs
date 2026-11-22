@@ -15,7 +15,7 @@ async fn agents_open_key_can_be_disabled_by_empty_string_or_false() {
             if let Some(key) = key {
                 config["plugins"]["agents"]["keys"]["open"] = key;
             }
-            let h = env.host().no_session().config(config).build().await;
+            let h = env.host().builtins(&["agents"]).no_session().config(config).build().await;
             let (active, keys): (bool, Vec<String>) = eval(
                 &h,
                 r#"local keys = {}
@@ -151,7 +151,7 @@ async fn reload_picks_up_edited_lua_modules() {
         )
         .unwrap();
         std::fs::write(pdir.join("lua/review/run.lua"), r#"return { go = function() return "v1" end }"#).unwrap();
-        let h = env.host().user_plugins().build().await;
+        let h = env.host().builtins(&["review"]).user_plugins().build().await;
         global(&h, "R", h.kernel.service("review").unwrap());
         assert_eq!(eval::<String>(&h, "return R:run()").await, "v1");
         // a different mtime even on coarse filesystems

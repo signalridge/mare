@@ -144,7 +144,7 @@ fn rpc_login_cancelled_in_the_ui_leaves_no_credential() {
 async fn c11_llm_and_usage_contracts_expose_only_remote_methods() {
     local(async {
         let env = TestEnv::new().await;
-        let host = env.host().faux(json!([])).build().await;
+        let host = env.host().builtins(&["usage"]).faux(json!([])).build().await;
         expose(&host);
 
         let exports = host.kernel.service_exports();
@@ -171,7 +171,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
     local(async {
         let env = TestEnv::new().await;
         let host = env
-            .host()
+            .host().builtins(&["usage"])
             .config(json!({
                 "model": "probe/ready-model",
                 "plugins": { "provider-faux": false }
@@ -303,7 +303,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
 async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defaults() {
     local(async {
         let env = TestEnv::new().await;
-        let host = env.host().config(json!({ "model": "probe/m1" })).build().await;
+        let host = env.host().builtins(&["usage"]).config(json!({ "model": "probe/m1" })).build().await;
         expose(&host);
         global(&host, "LLM", host.service_table("llm").unwrap());
 
@@ -389,7 +389,7 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
 async fn c11_providers_login_logout_and_usage_through_contracts() {
     local(async {
         let env = TestEnv::new().await;
-        let host = env.host().faux(json!([])).build().await;
+        let host = env.host().builtins(&["usage"]).faux(json!([])).build().await;
         expose(&host);
         global(&host, "LLM", host.service_table("llm").unwrap());
 
@@ -618,7 +618,7 @@ fn c11_headless_login_and_usage_over_real_rpc() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["usage"]).no_session().build().await;
         expose(&h);
         exec(
             &h,

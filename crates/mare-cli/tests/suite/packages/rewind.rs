@@ -8,7 +8,7 @@ async fn rewind_restores_files_to_before_a_turn_whatever_tool_wrote_them() {
         let env = TestEnv::new().await;
         let f = env.cwd.join("a.txt");
         std::fs::write(&f, "v1\n").unwrap();
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["changes", "subagent", "agents"]).no_session().build().await;
         expose(&h);
         global(&h, "C", h.service_table("changes").unwrap());
         let call = |name: &str, args: serde_json::Value| {
@@ -43,7 +43,12 @@ async fn rewind_restores_files_to_before_a_turn_whatever_tool_wrote_them() {
 async fn undo_forks_before_the_nth_last_prompt_and_puts_it_back_in_the_editor() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "a" }, { "text": "b" }])).build().await;
+        let h = env
+            .host()
+            .builtins(&["changes", "subagent", "agents"])
+            .faux(json!([{ "text": "a" }, { "text": "b" }]))
+            .build()
+            .await;
         h.prompt("first prompt", json!({})).await.unwrap();
         h.prompt("second prompt", json!({})).await.unwrap();
         exec(&h, "mare.ui.set_editor = function(t) mare.g.editor = t end").await;
@@ -90,7 +95,7 @@ async fn parent_and_child_subagent_snapshots_stay_isolated() {
             { "tool_calls": [{ "name": "write", "arguments": { "path": "child-new.txt", "content": "child-v2\n" } }] },
             { "text": "child done" }
         ]);
-        let h = env.host().faux(script).no_session().build().await;
+        let h = env.host().builtins(&["changes", "subagent", "agents"]).faux(script).no_session().build().await;
         expose(&h);
         global(&h, "C", h.service_table("changes").unwrap());
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());

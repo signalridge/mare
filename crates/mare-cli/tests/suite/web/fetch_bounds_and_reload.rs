@@ -126,7 +126,7 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
             vec!["127.0.0.1".parse().unwrap()],
         )])));
         let mut b = env
-            .host()
+            .host().builtins(&["web", "web-fetch-http"])
             .no_session()
             .config(json!({
                 "plugins": {
@@ -208,7 +208,7 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         // 5. Cancel mid-body -> verify server waits mid-body, cancellation aborts read(), and socket closes promptly
         // without waiting for server EOF or timeout_ms (5s).
         let mut b_cancel = env
-            .host()
+            .host().builtins(&["web", "web-fetch-http"])
             .no_session()
             .config(json!({
                 "plugins": {
@@ -377,7 +377,7 @@ async fn web_fetch_rpc_maps_web_fetch_timeout_to_timed_out() {
         });
 
         let env = TestEnv::new().await;
-        let mut b = env.host().no_session().config(json!({
+        let mut b = env.host().builtins(&["web", "web-fetch-http"]).no_session().config(json!({
             "plugins": {
                 "permissions": {
                     "enabled": true,

@@ -15,7 +15,11 @@ end
 /// What every request carries besides the messages (system prompt + tool declarations): the
 /// compaction estimate counts it (Codex history.rs), so token thresholds in tests sit above it.
 pub(super) async fn overhead(env: &TestEnv) -> i64 {
-    let h = env.host().faux(json!([])).no_session().build().await;
+    overhead_for(env.host().builtins(&["compact", "usage"])).await
+}
+
+pub(super) async fn overhead_for(builder: HostBuilder) -> i64 {
+    let h = builder.faux(json!([])).no_session().build().await;
     global(&h, "K", h.service_table("compact").unwrap());
     let o: i64 = eval(&h, "return K:measure()").await;
     h.shutdown().await;

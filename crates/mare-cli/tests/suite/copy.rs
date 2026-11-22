@@ -7,7 +7,7 @@ use crate::common::*;
 
 /// A host with two assistant responses and a recording clipboard stub (`COPIED`, `DONE`).
 async fn host_with_responses(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
-    let h = env.host().no_session().build().await;
+    let h = env.host().builtins(&["copy"]).no_session().build().await;
     expose(&h);
     global(&h, "K", h.service_table("copy").unwrap());
     exec(

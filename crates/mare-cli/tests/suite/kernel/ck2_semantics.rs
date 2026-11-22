@@ -533,7 +533,7 @@ async fn a_plugin_cannot_take_a_builtins_service_without_turning_it_off() {
     local(async {
         let env = TestEnv::new().await;
         write_plugin(&env, "my-usage", MY_USAGE);
-        let h = host(&env).await;
+        let h = env.host().builtins(&["usage"]).user_plugins().no_session().build_unchecked_exposed().await;
         let tokens: i64 = eval(&h, r#"return C.cordis:get("usage"):context_tokens()"#).await;
         let p = problems(&h);
         h.shutdown().await;

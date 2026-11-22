@@ -28,7 +28,7 @@ async fn an_edit_stores_a_diff_that_views_and_rewinds_like_the_texts() {
                 { "path": "a.txt", "old_string": "line 20\n", "new_string": "line 20 changed\n" } }] },
             { "text": "done" }
         ]);
-        let h = env.host().faux(script).build().await;
+        let h = env.host().builtins(&["changes"]).faux(script).build().await;
         expose(&h);
         h.prompt("edit it", json!({})).await.unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
@@ -92,7 +92,7 @@ async fn an_older_session_with_full_texts_still_loads_views_and_undoes() {
         ];
         let path = env.write_session("2026-01-01T00-00-00_old-edit.jsonl", &entries);
         let written = std::fs::read_to_string(&path).unwrap();
-        let h = env.host().resume().build().await;
+        let h = env.host().builtins(&["changes"]).resume().build().await;
         expose(&h);
 
         // loads: the result comes back with its texts, the file is not rewritten

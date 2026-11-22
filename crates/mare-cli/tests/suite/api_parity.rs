@@ -8,6 +8,97 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+/// Like dsh's profile reconciliation test, preserve explicit settings and repeated selections:
+/// deepseek-harness/packages/boot/app-boot/tests/profile-plugins.spec.ts:86-116.
+#[tokio::test]
+async fn minimal_test_profile_excludes_non_minimal_builtins_until_enabled() {
+    local(async {
+        let env = TestEnv::new().await;
+        eprintln!("test TMPDIR={:?}", std::env::var_os("TMPDIR"));
+        let minimal = env.host().no_session().build().await;
+        assert!(minimal.service_table("compact").is_none(), "minimal profile must omit compact");
+        assert!(minimal.service_table("pkg").is_none(), "minimal profile must omit pkg");
+        minimal.shutdown().await;
+
+        let selective = env
+            .host()
+            .config(json!({ "plugins": { "compact": { "enabled": false, "auto": false } } }))
+            .builtins(&["compact"])
+            .builtins(&[])
+            .builtins(&["compact"]);
+        assert_eq!(selective.opts.config["plugins"]["compact"], json!({ "enabled": true, "auto": false }));
+        let selective = selective.no_session().build().await;
+        assert!(selective.service_table("compact").is_some(), "opt-in must load compact");
+        assert!(selective.service_table("pkg").is_none(), "opt-in must leave pkg disabled");
+        selective.shutdown().await;
+
+        let full = env.host().all_builtins().no_session().build().await;
+        assert!(full.service_table("compact").is_some(), "all builtins must load compact");
+        assert!(full.service_table("pkg").is_some(), "all builtins must load pkg");
+        assert!(
+            !full.kernel.plugin_status().iter().any(|(name, _, active)| name == "permissions" && *active),
+            "all builtins must preserve the explicit permissions disable"
+        );
+        full.shutdown().await;
+
+        let explicit = env
+            .host()
+            .builtins(&["compact"])
+            .config(json!({ "plugins": { "pkg": { "enabled": false, "watch_ms": 0 } } }))
+            .all_builtins()
+            .all_builtins();
+        assert!(explicit.opts.config["plugins"].get("preset").is_none());
+        assert_eq!(explicit.opts.config["plugins"]["compact"]["enabled"], json!(true));
+        assert_eq!(explicit.opts.config["plugins"]["pkg"], json!({ "enabled": false, "watch_ms": 0 }));
+        assert_eq!(explicit.opts.config["plugins"]["permissions"]["enabled"], json!(false));
+
+        let disabled = env
+            .host()
+            .builtins(&["compact"])
+            .config(json!({ "plugins": { "compact": { "enabled": false } } }))
+            .all_builtins()
+            .no_session()
+            .build()
+            .await;
+        assert!(disabled.service_table("compact").is_none(), "later explicit false must win");
+        assert!(disabled.service_table("pkg").is_some(), "all builtins must still load other plugins");
+        disabled.shutdown().await;
+
+        let reset = env.host().builtins(&["compact"]).user_config(false);
+        assert_eq!(reset.opts.config, json!({}), "user_config clears previous opt-ins and defaults");
+        let after_reset = reset
+            .config(json!({ "model": "faux/echo", "plugins": { "preset": "minimal", "permissions": { "enabled": false } } }))
+            .builtins(&["compact"])
+            .no_session()
+            .build()
+            .await;
+        assert!(after_reset.service_table("compact").is_some(), "opt-in after user_config must work");
+        assert!(after_reset.service_table("pkg").is_none(), "the new preset still excludes pkg");
+        after_reset.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn test_builtin_selection_rejects_non_object_config_and_keeps_empty_selection() {
+    let env = TestEnv::new().await;
+    let config = json!({ "plugins": [] });
+    assert_eq!(env.host().config(config.clone()).builtins(&[]).opts.config["plugins"], config["plugins"]);
+    for (config, all) in [
+        (json!({ "plugins": [] }), false),
+        (json!({ "plugins": { "compact": false } }), false),
+        (json!({ "plugins": [] }), true),
+        (json!(null), false),
+        (json!(null), true),
+    ] {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let builder = env.host().config(config);
+            if all { builder.all_builtins() } else { builder.builtins(&["compact"]) }
+        }));
+        assert!(result.is_err(), "non-object test plugin config must panic");
+    }
+}
+
 fn preset() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mare-plugin/preset")
 }
@@ -111,7 +202,7 @@ async fn contracts_match_the_rpc_schema_and_the_runtime_catalog() {
     // the running catalog (services.list) is the same contract: same methods, same schemas
     local(async {
         let env = TestEnv::new().await;
-        let host = env.host().faux(json!([])).build().await;
+        let host = env.host().all_builtins().faux(json!([])).build().await;
         let contracts = contracts();
         for service in host.kernel.service_exports() {
             let name = service["name"].as_str().unwrap();
@@ -269,6 +360,7 @@ async fn builtin_providers_implement_every_contract() {
         let env = TestEnv::new().await;
         let host = env
             .host()
+            .all_builtins()
             .faux(json!([]))
             .config(json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": true } } }))
             .build()
@@ -1615,7 +1707,7 @@ async fn proc_contract_is_full_and_lua_only() {
     }
     local(async {
         let env = TestEnv::new().await;
-        let host = env.host().faux(json!([])).build().await;
+        let host = env.host().builtins(&["proc"]).faux(json!([])).build().await;
         assert!(host.kernel.service("proc").is_some(), "built-in `proc` service must be provided");
         host.shutdown().await;
     })

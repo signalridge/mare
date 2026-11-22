@@ -246,7 +246,13 @@ async fn the_full_output_file_is_paged_back_with_read() {
 async fn commands_waiting_for_input_get_empty_stdin_and_a_stall_hint() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().config(json!({ "plugins": { "tools": { "stall_ms": 600 } } })).build().await;
+        let h = env
+            .host()
+            .builtins(&["jobs"])
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "stall_ms": 600 } } }))
+            .build()
+            .await;
         expose(&h);
         let r = call(&h, "bash", json!({ "command": "read x; echo rc=$?" })).await;
         assert!(text(&r).contains("rc=1"), "a stdin read gets EOF: {r}");
@@ -270,6 +276,7 @@ async fn a_flooded_persistent_shell_stays_bounded() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(&["jobs"])
             .no_session()
             .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 65536 } } }))
             .build()
@@ -367,6 +374,7 @@ async fn command_tools_apply_tools_env_include_and_exclude() {
         env.set_var("CMD_TOOL_API_KEY", "included-secret");
         let h = env
             .host()
+            .builtins(&["jobs"])
             .config(json!({
                 "plugins": {
                     "tools": {

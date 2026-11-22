@@ -46,7 +46,7 @@ async fn news_is_shown_once_after_an_upgrade_and_not_on_a_fresh_install() {
         let mut env = TestEnv::new().await;
         let _catalog = catalog(&mut env);
         mare_pkg::set_extra("tools.docs", true).unwrap();
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["pkg"]).no_session().build().await;
         global(&h, "P", h.service_table("pkg").unwrap());
         // fresh install: versions recorded, nothing shown
         let shown: Vec<String> = eval(&h, "return P:news()").await;

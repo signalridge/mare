@@ -10,7 +10,7 @@ async fn new_during_stream_keeps_the_aborted_turn_in_the_old_session() {
             { "text": format!("OLD-STREAM-{}", "old ".repeat(1500)), "delay_ms": 10 },
             { "text": "NEW-REPLY" }
         ]);
-        let h = env.host().faux(script).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -67,6 +67,7 @@ async fn direct_session_switches_refuse_a_running_turn_without_cross_session_wri
             let env = TestEnv::new().await;
             let h = env
                 .host()
+                .builtins(&["compact", "usage"])
                 .faux(json!([{ "text": format!("OLD-{}", "slow ".repeat(500)), "delay_ms": 10 }]))
                 .build()
                 .await;
@@ -114,7 +115,7 @@ async fn direct_session_switches_refuse_a_running_turn_without_cross_session_wri
 async fn session_switch_waits_for_agent_end_listeners_to_finish() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "done" }])).build().await;
         expose(&h);
         exec(
             &h,
@@ -150,7 +151,12 @@ async fn session_switch_waits_for_agent_end_listeners_to_finish() {
 async fn reloading_current_session_rejects_a_concurrent_turn_and_allows_retry() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "seed" }, { "text": "concurrent reply" }])).build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([{ "text": "seed" }, { "text": "concurrent reply" }]))
+            .build()
+            .await;
         expose(&h);
         h.prompt("seed prompt", json!({})).await.unwrap();
         let path: String = eval(&h, "return S:info().path").await;
@@ -194,7 +200,7 @@ async fn reloading_current_session_rejects_a_concurrent_turn_and_allows_retry() 
 async fn new_refuses_to_switch_if_the_aborted_turn_never_finishes() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "old reply" }])).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "old reply" }])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -229,7 +235,7 @@ async fn new_refuses_to_switch_if_the_aborted_turn_never_finishes() {
 async fn new_does_not_reset_a_different_session_while_waiting() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -260,7 +266,7 @@ async fn new_does_not_reset_a_different_session_while_waiting() {
 async fn new_cancels_and_drains_a_running_side_request_before_switching() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "initial reply" }])).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "initial reply" }])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -317,7 +323,7 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
         for action in ["new", "load", "fork"] {
             let env = TestEnv::new().await;
             let target = env.write_session("target.jsonl", &[]);
-            let h = env.host().faux(json!([{ "text": "initial reply" }])).build().await;
+            let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "initial reply" }])).build().await;
             expose(&h);
             global(&h, "L", h.service_table("llm").unwrap());
             global(&h, "U", h.service_table("usage").unwrap());
@@ -369,7 +375,7 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
 async fn peer_session_create_can_cancel_in_process_compaction() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         let old_id: String = eval(&h, "return S:info().id").await;
@@ -424,7 +430,7 @@ async fn new_cancels_running_compaction_before_switching() {
             { "text": "slow summary ".repeat(1000), "delay_ms": 10 }
         ]);
         let cfg = json!({ "plugins": { "compact": { "auto": false, "keep_recent_tokens": 1, "stages": ["local"] } } });
-        let h = env.host().faux(script).config(cfg).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -459,7 +465,7 @@ async fn queued_side_commands_do_not_start_in_a_replaced_session() {
     local(async {
         for command in ["/btw question", "/compact"] {
             let env = TestEnv::new().await;
-            let h = env.host().faux(json!([])).build().await;
+            let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).build().await;
             expose(&h);
             fake_ui(&h).await;
             global(&h, "CM", h.service_table("commands").unwrap());
@@ -491,7 +497,7 @@ async fn queued_side_commands_do_not_start_in_a_replaced_session() {
 async fn new_refuses_to_switch_when_a_side_request_ignores_cancellation() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "initial reply" }])).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "initial reply" }])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -540,7 +546,7 @@ async fn new_refuses_to_switch_when_a_side_request_ignores_cancellation() {
 async fn reloading_current_session_accepts_an_equivalent_path_spelling() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "answer" }])).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([{ "text": "answer" }])).build().await;
         expose(&h);
         h.prompt("question", json!({})).await.unwrap();
         let path: String = eval(&h, "return S:info().path").await;
@@ -566,7 +572,12 @@ async fn reloading_current_session_accepts_an_equivalent_path_spelling() {
 async fn cancelled_new_during_side_request_drain_releases_switch_lease() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "SEED" }, { "text": "NEXT" }])).build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([{ "text": "SEED" }, { "text": "NEXT" }]))
+            .build()
+            .await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         h.prompt("BEFORE", json!({})).await.unwrap();

@@ -145,7 +145,8 @@ async fn assembled(env: &TestEnv, trust: &str, cfg: Value, model_lua: &str) -> S
     std::fs::create_dir_all(env.cwd.join(".git/objects")).unwrap();
     std::fs::create_dir_all(env.cwd.join(".git/refs")).unwrap();
     write(&env.cwd.join(".git/HEAD"), "ref: refs/heads/main\n");
-    let mut b = env.host().faux(json!([])).config(cfg).args(json!({ "no_session": true, "trust": trust }));
+    let mut b =
+        env.host().all_builtins().faux(json!([])).config(cfg).args(json!({ "no_session": true, "trust": trust }));
     b.opts.project_trusted = trust == "trusted";
     let h = b.build().await;
     global(&h, "X", h.service_table("context").unwrap());

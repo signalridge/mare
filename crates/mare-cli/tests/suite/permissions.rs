@@ -22,6 +22,7 @@ mod subagents;
 async fn host(env: &TestEnv, trusted: bool, opts: Value, args: Value) -> std::sync::Arc<mare_host::Host> {
     let h = env
         .host()
+        .builtins(&["jobs", "tools-apply-patch"])
         .config(json!({ "plugins": { "permissions": merge_into(json!({ "enabled": true }), opts) } }))
         .args(args)
         .project_trusted(trusted)

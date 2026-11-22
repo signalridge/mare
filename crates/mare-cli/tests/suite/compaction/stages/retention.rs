@@ -15,7 +15,7 @@ async fn failed_cancelled_or_concurrent_compactions_replace_nothing() {
             { "tool_calls": [{ "name": "ls", "arguments": {} }] },
             { "text": "## Summary\nAFTER-TOOL-RETRY" }
         ]);
-        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).no_session().build().await;
         expose(&h);
         exec(&h, &long_history(3)).await;
         exec(&h, r#"local m = A:list_messages().data m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } } A:set_messages(m)"#).await;
@@ -55,7 +55,7 @@ async fn oversized_candidates_are_not_persisted() {
             too_long, too_long, too_long]);
         let cfg = json!({ "plugins": { "compact": { "auto": false, "keep_recent_tokens": 1,
             "recent_user_tokens": 0, "stages": ["local"] } } });
-        let h = env.host().faux(script).config(cfg.clone()).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg.clone()).build().await;
         h.prompt(&"first request ".repeat(30), json!({})).await.unwrap();
         h.prompt(&"second request ".repeat(30), json!({})).await.unwrap();
         expose(&h);
@@ -73,7 +73,7 @@ async fn oversized_candidates_are_not_persisted() {
         h.shutdown().await;
         let raw = std::fs::read_to_string(path).unwrap();
         assert!(!raw.lines().any(|line| line.contains(r#""type":"compaction""#)), "no rejected candidate is recorded");
-        let h = env.host().faux(json!([])).config(cfg).resume().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).resume().build().await;
         expose(&h);
         let resumed: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert_eq!(resumed, before, "resume rebuilds the original history");
@@ -91,7 +91,7 @@ async fn auto_compaction_waits_for_context_growth() {
         let base = overhead(&env).await;
         let cfg = json!({ "plugins": { "compact": { "threshold_tokens": base + 10,
             "stages": ["local"] } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
@@ -122,7 +122,7 @@ async fn provider_failure_does_not_trip_compaction_circuit_breaker() {
         let base = overhead(&env).await;
         let cfg = json!({ "plugins": { "compact": { "threshold_tokens": base + 1500,
             "keep_recent_tokens": 1, "failure_backoff_ms": 600000, "stages": ["local"] } } });
-        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, PREPARE_REQUEST).await;
@@ -171,7 +171,7 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
         let script = json!([{ "text": answer }, { "text": answer }, summary, summary, summary, summary]);
         let cfg = json!({ "plugins": { "compact": { "auto": false, "threshold_tokens": limit,
             "keep_recent_tokens": 2000, "recent_user_tokens": 100, "stages": ["local"] } } });
-        let h = env.host().faux(script).config(cfg.clone()).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg.clone()).build().await;
         h.prompt(&"first request ".repeat(430), json!({})).await.unwrap();
         h.prompt(&"second request ".repeat(400), json!({})).await.unwrap();
         expose(&h);
@@ -197,7 +197,7 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
         assert_eq!(entries.len(), 1, "only the accepted candidate is persisted");
         assert!(entries[0]["tokens_after"].as_i64().unwrap() < entries[0]["tokens_before"].as_i64().unwrap());
         assert!(entries[0]["summary"].as_str().unwrap().contains("CONVERGED"));
-        let h = env.host().faux(json!([])).config(cfg).resume().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).resume().build().await;
         expose(&h);
         let resumed: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert!(resumed.contains("CONVERGED"), "resume restores the accepted summary: {resumed}");
@@ -215,7 +215,7 @@ async fn last_compaction_tier_keeps_the_latest_user_message_truncated() {
         let cfg = json!({ "plugins": { "compact": { "threshold_tokens": limit,
             "keep_recent_tokens": 10000, "recent_user_tokens": 10000, "stages": ["local"] } } });
         let summary = json!({ "text": "small summary" });
-        let h = env.host().faux(json!([summary, summary, summary])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([summary, summary, summary])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
@@ -265,7 +265,7 @@ async fn mid_turn_reuses_a_summary_when_only_user_retention_changes() {
             { "tool_calls": [{ "name": "read", "arguments": { "path": "notes.txt" } }] },
             { "text": "done" }
         ]);
-        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
@@ -325,7 +325,7 @@ async fn in_place_history_change_discards_the_stale_summary() {
             { "tool_calls": [{ "name": "read", "arguments": { "path": "notes.txt" } }] },
             { "text": "done" }
         ]);
-        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
@@ -384,7 +384,14 @@ async fn tier_preflight_does_not_reject_an_image_that_can_be_offloaded() {
         let limit = (base + 600) * 10 / 9;
         let cfg = json!({ "plugins": { "compact": { "auto": false, "threshold_tokens": limit,
             "keep_recent_tokens": 1, "recent_user_tokens": 20000, "stages": ["local"] } } });
-        let h = env.host().faux(json!([{ "text": "tiny summary" }])).config(cfg).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([{ "text": "tiny summary" }]))
+            .config(cfg)
+            .no_session()
+            .build()
+            .await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, err, messages): (bool, String, String) = eval(

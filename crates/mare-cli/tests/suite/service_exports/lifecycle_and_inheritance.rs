@@ -675,7 +675,7 @@ async fn a_plugin_checking_public_service_methods_sees_functions() {
               end }"#,
         )
         .unwrap();
-        let h = env.host().faux(json!([])).user_plugins().build().await;
+        let h = env.host().builtins(&["spill"]).faux(json!([])).user_plugins().build().await;
         let problems = h.kernel.problems();
         let native: bool = eval(&h, "return mare.g.native_contract_probe == true").await;
         h.shutdown().await;

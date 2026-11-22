@@ -327,7 +327,7 @@ async fn http_error_renders_wire_native_bodies_and_classifies_errors() {
                 ],
             )
             .await;
-            let h = mock.host(&mut env, false).await;
+            let h = mock.host(&mut env, false, &[]).await;
             let res = h.prompt("hi", json!({})).await.unwrap();
             assert_eq!(res["text"], "recovered", "{wire}: {res}");
             h.shutdown().await;

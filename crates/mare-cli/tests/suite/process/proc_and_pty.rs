@@ -5,7 +5,7 @@ use crate::common::*;
 async fn wait_honours_the_deadline_after_streams_close() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         let (timed_out, ms): (bool, f64) = eval(
             &h,
             r#"local t0 = mare.task.clock()
@@ -23,7 +23,7 @@ async fn wait_honours_the_deadline_after_streams_close() {
 async fn spill_file_holds_the_complete_output() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         let spill = env.cwd.join("spill.log");
         global(&h, "SPILL", spill.to_string_lossy().to_string());
         let (dropped, in_mem): (i64, usize) = eval(
@@ -94,7 +94,7 @@ async fn job_kill_and_dropped_handle_end_the_whole_process_tree() {
 async fn job_ring_buffer_keeps_head_and_tail_and_reports_dropped_bytes() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         let (dropped, text, peek, done): (i64, String, String, bool) = eval(
             &h,
             r#"local j = mare.proc.start({ cmd = "sh", args = { "-c", "printf 'FIRST'; seq 1 2000; printf 'LAST'" }, buffer_bytes = 100 })
@@ -121,7 +121,7 @@ async fn job_ring_buffer_keeps_head_and_tail_and_reports_dropped_bytes() {
 async fn spawned_commands_lead_their_own_session() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         // setsid (Codex detach_from_tty): the shell is a session leader, so a terminal hangup or
         // signal to mare's group doesn't reach it, and stop_tree's group signals cover its tree
         let out: String = eval(
@@ -141,7 +141,7 @@ async fn spawned_commands_lead_their_own_session() {
 async fn spawned_commands_get_the_parent_death_signal() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         // PR_SET_PDEATHSIG (Codex process_group.rs): the child gets SIGTERM if mare dies
         let out: String = eval(
             &h,
@@ -161,7 +161,7 @@ async fn spawned_commands_get_the_parent_death_signal() {
 async fn command_output_is_decoded_not_mangled() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         // non-UTF-8 output is decoded (Codex guess: Windows-1252 smart quotes, not Cyrillic),
         // UTF-8 stays whole (pi-rust output_decode)
         let out: String = eval(
@@ -181,7 +181,7 @@ async fn command_output_is_decoded_not_mangled() {
 async fn a_shell_that_exits_with_background_children_returns_promptly() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         // the background sleep keeps the pipes open; run returns once the shell exits (pi bash.ts)
         let (out, bg, ms): (String, bool, f64) = eval(
             &h,
@@ -202,7 +202,7 @@ async fn a_shell_that_exits_with_background_children_returns_promptly() {
 async fn an_interrupt_is_sigint_before_the_hard_stop() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         // the command's INT handler runs (Codex: interrupt first, then terminate the group)
         let out: String = eval(
             &h,
@@ -411,7 +411,7 @@ async fn headless_second_sigint_forces_exit_and_reaps_the_live_process_tree() {
 async fn stopping_a_pty_sends_the_interrupt_character_first() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         // a program that handles Ctrl+C itself gets to: \x03 arrives before any signal
         let out: String = eval(
             &h,
@@ -440,7 +440,7 @@ async fn stopping_a_pty_sends_the_interrupt_character_first() {
 async fn pty_write_does_not_block_the_runtime() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         let ms: f64 = eval(
             &h,
             r#"local p = mare.pty.spawn({ cmd = "sh", args = { "-c", "stty raw -echo; sleep 2" } })
@@ -473,7 +473,7 @@ async fn pty_write_does_not_block_the_runtime() {
 async fn background_groups_are_registered_on_disk_until_they_end() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         let reg = env.home.path().join("state/pgroups").join(std::process::id().to_string());
         let pid: i64 = eval(&h, r#"J = mare.proc.start({ cmd = "sleep", args = { "30" } }); return J:pid()"#).await;
         let text = std::fs::read_to_string(&reg).unwrap_or_default();
@@ -496,7 +496,7 @@ async fn proc_service_reaps_processes_and_lingering_descendants_on_reload_and_di
     local(async {
         let env = TestEnv::new().await;
         ctx_probes(&env, &["a", "b"]);
-        let h = env.host().user_plugins().no_session().build().await;
+        let h = env.host().builtins(&["proc"]).user_plugins().no_session().build().await;
         expose(&h);
         let dir = env.cwd.to_string_lossy().to_string();
         global(&h, "DIR", dir);

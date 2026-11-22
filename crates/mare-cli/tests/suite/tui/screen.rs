@@ -319,6 +319,7 @@ async fn the_dumb_terminal_session_is_plain_text() {
         // the first-open extras offer would take the first input line (the plain frontend asks it too)
         let mut b = env
             .host()
+            .builtins(&["copy"])
             .faux(json!([{ "text": "Hello **there**\n\n- one\n- two" }]))
             .config(json!({ "plugins": { "onboarding": { "extras": false } } }));
         b.opts.mode = Mode::Tui;

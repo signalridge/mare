@@ -47,7 +47,7 @@ async fn smaller_model_switch_summarizes_with_old_model_before_a_real_target_req
             { "text": "target reply" }
         ]);
         let cfg = switch_config(base);
-        let h = env.host().faux(script.clone()).config(cfg.clone()).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script.clone()).config(cfg.clone()).build().await;
         setup(&h, base).await;
         h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
         let selected: String = eval(&h, r#"return L:set_model("faux/echo2").ref"#).await;
@@ -69,7 +69,15 @@ async fn smaller_model_switch_summarizes_with_old_model_before_a_real_target_req
         );
         h.shutdown().await;
 
-        let h = env.host().faux(script).config(cfg).config(json!({ "model": "faux/echo2" })).resume().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(script)
+            .config(cfg)
+            .config(json!({ "model": "faux/echo2" }))
+            .resume()
+            .build()
+            .await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
@@ -94,6 +102,7 @@ async fn failed_model_switch_discards_projected_prunes_and_preserves_model_conte
         cfg["plugins"]["compact"]["prune_tail_chars"] = json!(10);
         let h = env
             .host()
+            .builtins(&["compact", "usage"])
             .faux(json!([
                 { "tool_calls": [{ "name": "read", "arguments": { "path": "large.txt" } }] },
                 { "text": "original answer" },
@@ -162,7 +171,7 @@ async fn model_switch_prunes_then_remeasures_without_a_summary_request() {
             { "text": "done reading" },
             { "text": "target reply" }
         ]);
-        let h = env.host().faux(script.clone()).config(cfg.clone()).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script.clone()).config(cfg.clone()).build().await;
         // ~18KB over many lines: `read` cuts a single line at 2000 bytes (MK5), which would
         // leave nothing worth pruning
         let large = format!("{}\n", "PRUNABLE ".repeat(10)).repeat(200);
@@ -185,7 +194,7 @@ async fn model_switch_prunes_then_remeasures_without_a_summary_request() {
         let result = h.prompt("continue", json!({})).await.unwrap();
         assert_eq!(result["text"], "target reply");
         h.shutdown().await;
-        let h = env.host().faux(script).config(cfg).resume().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).resume().build().await;
         expose(&h);
         let messages: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert!(messages.contains("tool result middle pruned"), "the projection must survive resume: {messages}");
@@ -200,7 +209,13 @@ async fn impossible_target_budget_rejects_before_any_summary_or_target_request()
     local(async {
         let env = TestEnv::new().await;
         let base = super::stages::overhead(&env).await;
-        let h = env.host().faux(json!([{ "text": "old reply" }])).config(switch_config(base)).build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([{ "text": "old reply" }]))
+            .config(switch_config(base))
+            .build()
+            .await;
         setup(&h, base).await;
         let (ok, err): (bool, String) = eval(
             &h,
@@ -230,7 +245,7 @@ async fn summary_and_image_projections_commit_together_and_survive_resume() {
         cfg["plugins"]["compact"]["offload_keep_images"] = json!(0);
         cfg["plugins"]["compact"]["recent_user_tokens"] = json!(1000);
         let script = json!([{ "text": "original answer" }, { "text": "IMAGE-SWITCH-SUMMARY" }]);
-        let h = env.host().faux(script.clone()).config(cfg.clone()).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script.clone()).config(cfg.clone()).build().await;
         setup(&h, base).await;
         let image = json!({ "type": "image", "mime": "image/png", "data": "UE5HLVNXSVRDSA==" });
         h.prompt(&"IMAGE-ORIGINAL ".repeat(2000), json!({ "images": [image] })).await.unwrap();
@@ -248,7 +263,15 @@ async fn summary_and_image_projections_commit_together_and_survive_resume() {
             "offload must not persist before the summary is accepted"
         );
         h.shutdown().await;
-        let h = env.host().faux(script).config(cfg).config(json!({ "model": "faux/echo2" })).resume().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(script)
+            .config(cfg)
+            .config(json!({ "model": "faux/echo2" }))
+            .resume()
+            .build()
+            .await;
         expose(&h);
         let resumed: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert_eq!(resumed, messages, "summary and candidate projections must replay identically");
@@ -458,7 +481,7 @@ async fn child_fork_to_a_smaller_model_passes_admission_before_its_first_request
             "#).unwrap();
             let cfg = switch_config(base);
             let h = env
-                .host()
+                .host().builtins(&["compact", "usage"])
                 .faux(json!([summary, { "text": "child target reply" }]))
                 .config(cfg)
                 .no_session()
@@ -520,7 +543,7 @@ async fn child_fork_to_a_smaller_model_passes_admission_before_its_first_request
 async fn resume_explicit_model_record_wins_over_conflicting_assistant_metadata() {
     local(async {
         let env = TestEnv::new().await;
-        let base = super::stages::overhead(&env).await;
+        let base = super::stages::overhead_for(env.host().all_builtins()).await;
         let mut assistant = msg("a1", Some("u1"), "assistant", "answer from a different routed model");
         assistant["message"]["provider"] = json!("faux");
         assistant["message"]["model"] = json!("echo2");
@@ -564,7 +587,7 @@ async fn resume_without_a_source_admits_only_history_already_below_the_target_bu
     local(async {
         for fits in [true, false] {
             let env = TestEnv::new().await;
-            let base = super::stages::overhead(&env).await;
+            let base = super::stages::overhead_for(env.host().all_builtins()).await;
             let text = if fits { "small history".to_string() } else { "UNSOURCED-DETAIL ".repeat(2000) };
             let path = env.write_session("no-model-source.jsonl", &[msg("u1", None, "user", &text)]);
             let h = env
@@ -606,7 +629,7 @@ async fn ui_resume_command_to_sourceless_session_with_cli_model_admits_via_llm_s
     local(async {
         for fits in [true, false] {
             let env = TestEnv::new().await;
-            let base = super::stages::overhead(&env).await;
+            let base = super::stages::overhead_for(env.host().all_builtins()).await;
             let text = if fits { "small history".to_string() } else { "UNSOURCED-DETAIL ".repeat(2000) };
             let path = env.write_session("no-model-source.jsonl", &[msg("u1", None, "user", &text)]);
             let h = env
@@ -677,6 +700,7 @@ async fn cancellation_after_summary_persistence_finishes_the_admitted_model_swit
         let base = super::stages::overhead(&env).await;
         let h = env
             .host()
+            .builtins(&["compact", "usage"])
             .faux(json!([
                 { "text": "original answer" }, { "text": "DURABLY-COMMITTED-SUMMARY" }, { "text": "target reply" }
             ]))
@@ -724,6 +748,7 @@ async fn failed_summary_persistence_preserves_the_model_defaults_and_live_contex
         let base = super::stages::overhead(&env).await;
         let h = env
             .host()
+            .builtins(&["compact", "usage"])
             .faux(json!([
                 { "text": "original answer" }, { "text": "UNCOMMITTED-SUMMARY" }, { "text": "old model reply" }
             ]))
@@ -772,7 +797,7 @@ async fn later_model_admission_failure_discards_prepared_summary_and_resumes_ori
         let base = super::stages::overhead(&env).await;
         let cfg = switch_config(base);
         let script = json!([{ "text": "original answer" }, { "text": "REJECTED-SUMMARY" }, { "text": "continued" }]);
-        let h = env.host().faux(script.clone()).config(cfg.clone()).build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script.clone()).config(cfg.clone()).build().await;
         setup(&h, base).await;
         h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
         exec(
@@ -803,7 +828,7 @@ async fn later_model_admission_failure_discards_prepared_summary_and_resumes_ori
         let result = h.prompt("continue original context", json!({})).await.unwrap();
         assert_eq!(result["text"], "continued");
         h.shutdown().await;
-        let h = env.host().faux(script).config(cfg).resume().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).resume().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo");
@@ -823,7 +848,7 @@ async fn committed_context_publication_failure_blocks_work_until_resume() {
             let base = super::stages::overhead(&env).await;
             let cfg = switch_config(base);
             let h = env
-                .host()
+                .host().builtins(&["compact", "usage"])
                 .faux(json!([
                     {"text":"original answer"}, {"text":"COMMITTED-PUBLICATION-SUMMARY"}, {"text":"MUST-NOT-SEND"}
                 ]))
@@ -893,7 +918,7 @@ async fn committed_context_publication_failure_blocks_work_until_resume() {
             assert_eq!(eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await, "faux/echo,faux/echo");
             h.shutdown().await;
 
-            let h = env.host().faux(json!([{"text":"RECOVERED-REPLY"}])).config(cfg).resume().build().await;
+            let h = env.host().builtins(&["compact", "usage"]).faux(json!([{"text":"RECOVERED-REPLY"}])).config(cfg).resume().build().await;
             expose(&h);
             global(&h, "L", h.service_table("llm").unwrap());
             assert!(mare_shared::session_barrier::barrier(h.lua()).reason().is_none());
@@ -917,6 +942,7 @@ async fn compaction_observers_can_yield_after_context_and_model_are_published() 
         let base = super::stages::overhead(&env).await;
         let h = env
             .host()
+            .builtins(&["compact", "usage"])
             .faux(json!([
                 {"text":"original answer"}, {"text":"OBSERVED-PUBLISHED-SUMMARY"}, {"text":"target reply"}
             ]))

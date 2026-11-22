@@ -29,14 +29,17 @@ async fn mcp_project_servers_need_approval_keyed_by_config_hash() {
             .await
         };
         // not approved: not started
-        let h = project_trusted(env.host().no_session()).build().await;
+        let h = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
         expose(&h);
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(state(h.clone()).await.contains("needs_approval"));
         assert_eq!(fake.count("start"), 0);
         h.shutdown().await;
         // --approve-mcps: approved and started; remembered
-        let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+        let h =
+            project_trusted(env.host().builtins(&["mcp"]).args(json!({ "no_session": true, "approve_mcps": true })))
+                .build()
+                .await;
         expose(&h);
         wait_until(15, "the approved server", || {
             let h = h.clone();
@@ -46,7 +49,7 @@ async fn mcp_project_servers_need_approval_keyed_by_config_hash() {
         h.shutdown().await;
         let approvals = std::fs::read_to_string(env.home.path().join("state/mcp-approvals.json")).unwrap();
         assert!(approvals.contains("proj|"), "{approvals}");
-        let h = project_trusted(env.host().no_session()).build().await;
+        let h = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
         expose(&h);
         wait_until(15, "the remembered approval", || {
             let h = h.clone();
@@ -57,7 +60,7 @@ async fn mcp_project_servers_need_approval_keyed_by_config_hash() {
         // the command changed: asks again
         write(json!({ "env": { "EXTRA": "1" } }));
         let starts = fake.count("start");
-        let h = project_trusted(env.host().no_session()).build().await;
+        let h = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
         expose(&h);
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(state(h.clone()).await.contains("needs_approval"));
@@ -86,7 +89,7 @@ async fn mcp_disabled_state_lives_in_the_state_dir_not_the_config() {
                    C.cordis:get("bus"):emit("mcp/cli", req) return table.concat(req.lines, "\n")"#
             )
         };
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).no_session().build().await;
         expose(&h);
         wait_until(15, "the user server", || {
             let h = h.clone();
@@ -100,7 +103,7 @@ async fn mcp_disabled_state_lives_in_the_state_dir_not_the_config() {
         let state = std::fs::read_to_string(env.home.path().join("state/mcp-disabled.json")).unwrap();
         assert!(state.contains("usr"), "{state}");
         let starts = fake.count("start");
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).no_session().build().await;
         expose(&h);
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert_eq!(fake.count("start"), starts, "stays disabled");
@@ -122,7 +125,7 @@ async fn required_mcp_request_waits_for_interactive_approval() {
         let fake = Fake::new(&env, "startup-approval");
         let entry = with(fake.entry(json!({})), json!({ "tier": "direct", "required": true }));
         std::fs::write(env.cwd.join(".mcp.json"), json!({ "mcpServers": { "project": entry } }).to_string()).unwrap();
-        let mut opts = env.host().faux(json!([{ "text": "approved" }])).no_session().opts;
+        let mut opts = env.host().builtins(&["mcp"]).faux(json!([{ "text": "approved" }])).no_session().opts;
         opts.mode = mare_shared::ui::Mode::Tui;
         opts.project_trusted = true;
         let ui = mare_shared::ui::UiShared::new();
@@ -161,7 +164,7 @@ async fn declined_required_mcp_approval_blocks_request_without_hanging() {
         let fake = Fake::new(&env, "startup-decline");
         let entry = with(fake.entry(json!({})), json!({ "tier": "direct", "required": true }));
         std::fs::write(env.cwd.join(".mcp.json"), json!({ "mcpServers": { "project": entry } }).to_string()).unwrap();
-        let mut opts = env.host().faux(json!([{ "text": "must not run" }])).no_session().opts;
+        let mut opts = env.host().builtins(&["mcp"]).faux(json!([{ "text": "must not run" }])).no_session().opts;
         opts.mode = mare_shared::ui::Mode::Tui;
         opts.project_trusted = true;
         let ui = mare_shared::ui::UiShared::new();
@@ -217,7 +220,10 @@ async fn mcp_changing_env_include_invalidates_approval() {
             )
             .await
         };
-        let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+        let h =
+            project_trusted(env.host().builtins(&["mcp"]).args(json!({ "no_session": true, "approve_mcps": true })))
+                .build()
+                .await;
         expose(&h);
         wait_until(15, "the approved server", || {
             let h = h.clone();
@@ -228,7 +234,7 @@ async fn mcp_changing_env_include_invalidates_approval() {
 
         write(json!({ "env_include": ["MCPT_API_KEY"] }));
         let starts = fake.count("start");
-        let h = project_trusted(env.host().no_session()).build().await;
+        let h = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
         expose(&h);
         wait_until(15, "needs_approval after env_include change", || {
             let h = h.clone();
@@ -268,7 +274,11 @@ async fn mcp_changing_tool_exposure_fields_invalidates_approval() {
             ("disabled_tools", json!({ "disabled_tools": ["echo"] })),
         ] {
             write(json!({}));
-            let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+            let h = project_trusted(
+                env.host().builtins(&["mcp"]).args(json!({ "no_session": true, "approve_mcps": true })),
+            )
+            .build()
+            .await;
             expose(&h);
             wait_until(15, &format!("approved server before {label}"), || {
                 let h = h.clone();
@@ -279,7 +289,7 @@ async fn mcp_changing_tool_exposure_fields_invalidates_approval() {
 
             write(mutation);
             let starts = fake.count("start");
-            let h = project_trusted(env.host().no_session()).build().await;
+            let h = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
             expose(&h);
             wait_until(15, &format!("needs_approval after {label} change"), || {
                 let h = h.clone();
@@ -309,7 +319,7 @@ async fn mcp_corrupt_disabled_and_approval_files_fail_closed() {
         let disabled_path = state_dir.join("mcp-disabled.json");
         std::fs::write(&disabled_path, "{corrupt").unwrap();
 
-        let h = env.host().no_session().build().await;
+        let h = env.host().builtins(&["mcp"]).no_session().build().await;
         expose(&h);
         let out: String = eval(
             &h,
@@ -340,7 +350,7 @@ async fn mcp_corrupt_disabled_and_approval_files_fail_closed() {
         let proj_cfg = json!({ "mcpServers": { "proj": with(fake.entry(json!({})), json!({ "tier": "direct" })) } });
         std::fs::write(env.cwd.join(".mcp.json"), proj_cfg.to_string()).unwrap();
 
-        let h = project_trusted(env.host().no_session()).build().await;
+        let h = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
         expose(&h);
         let aout: String = eval(
             &h,
@@ -381,8 +391,8 @@ async fn mcp_concurrent_disable_and_approve_writes_preserve_all_entries() {
         });
         std::fs::write(env.cwd.join(".mcp.json"), proj_cfg.to_string()).unwrap();
 
-        let h1 = project_trusted(env.host().no_session()).build().await;
-        let h2 = project_trusted(env.host().no_session()).build().await;
+        let h1 = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
+        let h2 = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
         expose(&h1);
         expose(&h2);
 
@@ -435,7 +445,10 @@ async fn mcp_false_approval_record_does_not_grant_approval() {
         let entry = with(fake.entry(json!({})), json!({ "tier": "direct" }));
         std::fs::write(env.cwd.join(".mcp.json"), json!({ "mcpServers": { "proj": entry } }).to_string()).unwrap();
 
-        let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+        let h =
+            project_trusted(env.host().builtins(&["mcp"]).args(json!({ "no_session": true, "approve_mcps": true })))
+                .build()
+                .await;
         expose(&h);
         wait_until(15, "the approved server", || {
             let h = h.clone();
@@ -454,7 +467,7 @@ async fn mcp_false_approval_record_does_not_grant_approval() {
         std::fs::write(&approvals_path, doc.to_string()).unwrap();
 
         let starts = fake.count("start");
-        let h = project_trusted(env.host().no_session()).build().await;
+        let h = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
         expose(&h);
         let listing: String = eval(
             &h,
@@ -500,7 +513,7 @@ async fn mcp_project_partial_override_on_user_server_requires_approval_and_trust
         };
 
         // Trusted project without approval: must require approval (not auto-start as user).
-        let h = project_trusted(env.host().no_session()).build().await;
+        let h = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
         expose(&h);
         let listing = state(h.clone()).await;
         assert!(listing.contains("needs_approval"), "expected needs_approval: {listing}");
@@ -508,7 +521,7 @@ async fn mcp_project_partial_override_on_user_server_requires_approval_and_trust
         h.shutdown().await;
 
         // Untrusted project even with --approve-mcps: project stdio override must be blocked as untrusted.
-        let mut untrusted = env.host().args(json!({ "no_session": true, "approve_mcps": true }));
+        let mut untrusted = env.host().builtins(&["mcp"]).args(json!({ "no_session": true, "approve_mcps": true }));
         untrusted.opts.project_trusted = false;
         let h = untrusted.build().await;
         expose(&h);
@@ -521,12 +534,15 @@ async fn mcp_project_partial_override_on_user_server_requires_approval_and_trust
         // above already persisted an approval, so drop it to prove this stage approves on its own.
         let approvals_path = env.home.path().join("state/mcp-approvals.json");
         let _ = std::fs::remove_file(&approvals_path);
-        let h = project_trusted(env.host().no_session()).build().await;
+        let h = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
         expose(&h);
         let listing = state(h.clone()).await;
         assert!(listing.contains("needs_approval"), "approval state was not reset: {listing}");
         h.shutdown().await;
-        let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+        let h =
+            project_trusted(env.host().builtins(&["mcp"]).args(json!({ "no_session": true, "approve_mcps": true })))
+                .build()
+                .await;
         expose(&h);
         wait_until(15, "the approved partially-overridden server", || {
             let h = h.clone();
@@ -544,7 +560,7 @@ async fn mcp_project_partial_override_on_user_server_requires_approval_and_trust
         )
         .unwrap();
         let starts = fake.count("start");
-        let h = project_trusted(env.host().no_session()).build().await;
+        let h = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
         expose(&h);
         let listing = state(h.clone()).await;
         assert!(listing.contains("needs_approval"), "changed tools must re-ask approval: {listing}");
@@ -573,7 +589,10 @@ async fn mcp_overlay_of_enabled_or_required_invalidates_existing_approval() {
             .await
         };
         // The approval of the plain definition, written by the current version.
-        let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+        let h =
+            project_trusted(env.host().builtins(&["mcp"]).args(json!({ "no_session": true, "approve_mcps": true })))
+                .build()
+                .await;
         expose(&h);
         wait_until(15, "the approved server", || {
             let h = h.clone();
@@ -589,7 +608,7 @@ async fn mcp_overlay_of_enabled_or_required_invalidates_existing_approval() {
             std::fs::write(env.cwd.join(".mare/mcp.json"), json!({ "mcpServers": { "proj": overlay } }).to_string())
                 .unwrap();
             let starts = fake.count("start");
-            let h = project_trusted(env.host().no_session()).build().await;
+            let h = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
             expose(&h);
             let listing = state(h.clone()).await;
             assert!(listing.contains("needs_approval"), "overlay {overlay} reused the old approval: {listing}");
@@ -627,7 +646,10 @@ async fn mcp_same_overlay_field_mutations_invalidate_existing_approval() {
         };
 
         // Approve the server while the project overlay already exists.
-        let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+        let h =
+            project_trusted(env.host().builtins(&["mcp"]).args(json!({ "no_session": true, "approve_mcps": true })))
+                .build()
+                .await;
         expose(&h);
         wait_until(15, "the approved overlaid server", || {
             let h = h.clone();
@@ -645,7 +667,7 @@ async fn mcp_same_overlay_field_mutations_invalidate_existing_approval() {
         for (field, overlay) in mutations {
             std::fs::write(&overlay_path, json!({ "mcpServers": { "proj": overlay } }).to_string()).unwrap();
             let starts = fake.count("start");
-            let h = project_trusted(env.host().no_session()).build().await;
+            let h = project_trusted(env.host().builtins(&["mcp"]).no_session()).build().await;
             expose(&h);
             let listing = state(h.clone()).await;
             assert!(
@@ -680,7 +702,7 @@ async fn cfg_root_loads_both_mcp_files_from_resource_root_and_keys_disabled_by_c
             .unwrap();
         mare_config::trust::set_dir(&repo, true).unwrap();
 
-        let mut b = project_trusted(env.host().no_session());
+        let mut b = project_trusted(env.host().builtins(&["mcp"]).no_session());
         b.opts.cwd = sub.clone();
         let h = b.build().await;
         expose(&h);

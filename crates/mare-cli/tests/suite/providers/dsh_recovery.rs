@@ -29,7 +29,7 @@ async fn run_wire(wire: Wire, steps: Vec<Step>, llm_cfg: Value, setup_lua: Optio
     }
     let mut cfg = mock.host_config();
     merge(&mut cfg, json!({ "plugins": { "llm": llm_cfg } }));
-    let h = env.host().config(cfg).build().await;
+    let h = env.host().builtins(&["compact", "usage"]).config(cfg).build().await;
     expose(&h);
     exec(
         &h,
@@ -107,7 +107,7 @@ async fn partial_disconnect_with_tool_call_discards_attempt_and_never_executes_t
             ],
         )
         .await;
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &[]).await;
         exec(
             &h,
             r#"RAN = 0
@@ -235,7 +235,7 @@ async fn truncated_mid_partial_tool_call_never_executes_and_recovers() {
             ],
         )
         .await;
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &[]).await;
         exec(
             &h,
             r#"RAN = 0
@@ -336,7 +336,7 @@ async fn context_overflow_400_triggers_compaction_and_retries() {
             .to_string(),
         ));
         let mock = ScriptedModel::start(Wire::Compat, vec![overflow, recovered()]).await;
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &["compact", "usage"]).await;
         exec(
             &h,
             r#"COMPACTED = 0
@@ -408,7 +408,7 @@ async fn max_tokens_does_not_leak_across_turns() {
             ],
         )
         .await;
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &[]).await;
         let first = h.prompt("turn 1", json!({})).await.unwrap();
         let second = h.prompt("turn 2", json!({})).await.unwrap();
         h.shutdown().await;
@@ -441,7 +441,7 @@ async fn pre_execute_tool_denial_skips_execution_and_reports_to_model() {
             ],
         )
         .await;
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &[]).await;
         exec(
             &h,
             r#"DENIED_RAN, ALLOWED_RAN = 0, 0

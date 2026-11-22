@@ -775,7 +775,7 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
                 t.until_vt("queued turn completed",|t|!t.vt.busy()).await;
             }
             t.vt.host.shutdown().await;
-            let h=t._env.host().resume().build().await;
+            let h=t._env.host().builtins(&["jobs", "compact", "shell-mode"]).resume().build().await;
             expose(&h);
             if selection==1 {
                 let after:String=eval(&h,"local q=A:list_queue().data;assert(#q==2);return q[1].input_id..','..q[2].input_id").await;
@@ -1365,6 +1365,7 @@ async fn m9_u7_plugin_action_default_keys_no_ui_key_and_no_key_event_fallback() 
         .unwrap();
         let mut b = env
             .host()
+            .builtins(&["review", "jobs"])
             .user_plugins()
             .faux(json!([]))
             .no_session()

@@ -32,7 +32,7 @@ async fn remote_compaction_keeps_images_inline_when_the_provider_has_none() {
 async fn remote_with_image(supported: bool) -> (bool, String, String) {
     let env = TestEnv::new().await;
     let cfg = json!({ "plugins": { "compact": { "stages": ["remote"] } } });
-    let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+    let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
     expose(&h);
     global(&h, "K", h.service_table("compact").unwrap());
     global(&h, "L", h.service_table("llm").unwrap());
@@ -74,6 +74,7 @@ async fn openai_host(env: &mut TestEnv, server: &MockServer) -> std::sync::Arc<m
     env.set_var("OPENAI_API_KEY", "test-openai");
     let h = env
         .host()
+        .builtins(&["compact", "usage"])
         .config(json!({ "model": "openai/gpt-6.1-terra", "plugins": {
             "provider-openai": { "base_url": format!("{}/openai", server.base) },
             "llm": { "retry_base_ms": 1, "retries": 0 },
@@ -199,6 +200,7 @@ async fn remote_compaction_discards_an_async_in_place_history_change() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(&["compact", "usage"])
             .faux(json!([]))
             .config(json!({ "plugins": { "compact": { "stages": ["remote"] } } }))
             .no_session()
@@ -250,6 +252,7 @@ async fn remote_compaction_rejects_unverifiable_input_before_requesting() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(&["compact", "usage"])
             .faux(json!([]))
             .config(json!({ "plugins": { "compact": { "stages": ["remote"] } } }))
             .no_session()
@@ -298,7 +301,13 @@ async fn remote_compaction_rejects_unverifiable_input_before_requesting() {
 async fn remote_compaction_revalidates_after_the_session_commit_call_yields() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).config(json!({"plugins":{"compact":{"stages":["remote"]}}})).build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([]))
+            .config(json!({"plugins":{"compact":{"stages":["remote"]}}}))
+            .build()
+            .await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());

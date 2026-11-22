@@ -30,7 +30,7 @@ async fn run_wire(wire: Wire, steps: Vec<Step>, llm_cfg: Value, setup_lua: Optio
     }
     let mut cfg = mock.host_config();
     merge(&mut cfg, json!({ "plugins": { "llm": llm_cfg } }));
-    let h = env.host().config(cfg).build().await;
+    let h = env.host().builtins(&["compact", "usage"]).config(cfg).build().await;
     expose(&h);
     exec(
         &h,
@@ -526,7 +526,7 @@ async fn pi_anthropic_empty_thinking_signature_dropped_on_cross_provider_handoff
         let mut env = TestEnv::new().await;
         env.set_var("ANTHROPIC_API_KEY", "test-anthropic");
         let mock = ScriptedModel::start(Wire::Anthropic, vec![Step::Reply(vec![Part::Text("ok".into())])]).await;
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &[]).await;
         global(&h, "LLM", h.service_table("llm").unwrap());
         let res = eval::<mlua::Value>(
             &h,
@@ -609,7 +609,7 @@ async fn pi_tool_call_without_result_is_repaired_before_next_turn() {
                 }),
             ],
         );
-        let h = mock.host(&mut env, true).await;
+        let h = mock.host(&mut env, true, &[]).await;
         let res = h.prompt("Never mind, what is 2+2?", json!({})).await.unwrap();
         assert_eq!(res["text"], "4", "{res}");
         let reqs = mock.requests();

@@ -42,7 +42,7 @@ fn assistant(id: &str, parent: &str, text: &str, input: u64, output: u64) -> Val
 async fn arguments_are_trimmed_and_idle_only_commands_wait_for_the_turn() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "slow answer ".repeat(100), "delay_ms": 40 }])).build().await;
+        let h = env.host().builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"]).faux(json!([{ "text": "slow answer ".repeat(100), "delay_ms": 40 }])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -95,7 +95,7 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         let env = TestEnv::new().await;
         let path = env.write_session("old.jsonl", &[msg("u1", None, "user", "q1"), msg("a1", Some("u1"), "assistant", "r1")]);
         let before = std::fs::read(&path).unwrap();
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env.host().builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"]).faux(json!([])).no_session().build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -154,7 +154,7 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         assert!(!std::path::Path::new(&format!("{}.lock", path.display())).exists());
 
         // -c under --no-session: an error, the file untouched
-        let h = env.host().faux(json!([])).args(json!({ "no_session": true, "continue": true })).build().await;
+        let h = env.host().builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"]).faux(json!([])).args(json!({ "no_session": true, "continue": true })).build().await;
         expose(&h);
         let err: String = eval(&h, "return S:info().resume_error or ''").await;
         assert!(err.contains("--no-session"), "{err}");
@@ -162,7 +162,7 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         assert_eq!(std::fs::read(&path).unwrap(), before, "-c --no-session leaves the file alone");
 
         // a persistence fault: the session commands wait until the writes recover
-        let h = env.host().faux(json!([])).build().await;
+        let h = env.host().builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"]).faux(json!([])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -177,7 +177,12 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
 async fn thinking_adjusts_unsupported_levels_out_loud_and_remembers_one_per_model() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).build().await;
+        let h = env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .build()
+            .await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -219,7 +224,13 @@ async fn model_preview_effort_and_profile_show_the_parameters() {
     local(async {
         let env = TestEnv::new().await;
         let models = json!({ "faux/echo2": { "params": { "thinking": { "type": "bool", "default": true } } } });
-        let h = env.host().faux(json!([])).config(json!({ "models": models })).build().await;
+        let h = env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref", "profile"])
+            .faux(json!([]))
+            .config(json!({ "models": models }))
+            .build()
+            .await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -279,14 +290,14 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
             ],
         );
         // -c: the totals of the resumed session, not 0
-        let h = env.host().faux(json!([])).resume().build().await;
+        let h = env.host().builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"]).faux(json!([])).resume().build().await;
         global(&h, "U", h.service_table("usage").unwrap());
         let (input, output, req): (u64, u64, u64) =
             eval(&h, "local t = U:totals() return t.input, t.output, t.requests").await;
         assert_eq!((input, output, req), (4000, 500, 2), "-c recounts the session");
         h.shutdown().await;
 
-        let h = env.host().faux(json!([{ "text": "fresh" }])).build().await;
+        let h = env.host().builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"]).faux(json!([{ "text": "fresh" }])).build().await;
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         h.prompt("hello", json!({})).await.unwrap();
@@ -340,7 +351,13 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
 async fn context_shows_the_summary_free_space_and_warns_over_the_window() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .no_session()
+            .build()
+            .await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -382,7 +399,7 @@ async fn context_shows_the_summary_free_space_and_warns_over_the_window() {
 async fn status_lists_tokens_context_permissions_and_quota() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
+        let h = env.host().builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"]).faux(json!([{ "text": "ok" }])).build().await;
         expose(&h);
         fake_ui(&h).await;
         h.prompt("hi", json!({})).await.unwrap();
@@ -409,7 +426,7 @@ async fn status_lists_tokens_context_permissions_and_quota() {
 async fn status_works_before_and_after_a_provider_reports_quota() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).build().await;
+        let h = env.host().builtins(&["status", "usage"]).faux(json!([])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -448,7 +465,7 @@ async fn status_includes_mcp_section_when_servers_configured() {
                 }
             }
         });
-        let h = env.host().config(cfg).faux(json!([])).build().await;
+        let h = env.host().builtins(&["mcp"]).config(cfg).faux(json!([])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -598,7 +615,12 @@ async fn review_runs_a_read_only_session_over_uncommitted_changes_or_a_commit() 
         std::fs::write(env.cwd.join("tracked.txt"), "one\ntwo\n").unwrap();
         std::fs::write(env.cwd.join("brand-new.txt"), "untracked content\n").unwrap();
         // an empty script: the faux model echoes the prompt it got, so the reply shows the diff
-        let h = env.host().faux(json!([])).build().await;
+        let h = env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .build()
+            .await;
         expose(&h);
         global(&h, "R", h.service_table("review").unwrap());
         let text: String = eval(&h, r#"return R:run({ kind = "uncommitted" })"#).await;
@@ -629,7 +651,12 @@ async fn per_turn_diffs_show_each_turns_own_change() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::write(env.cwd.join("a.txt"), "v1\n").unwrap();
-        let h = env.host().no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .no_session()
+            .build()
+            .await;
         expose(&h);
         global(&h, "CH", h.service_table("changes").unwrap());
         let call = |id: &str, name: &str, args: Value| {
@@ -664,7 +691,13 @@ async fn memory_add_appends_to_the_project_agents_md() {
         std::fs::create_dir_all(env.cwd.join(".git/refs")).unwrap();
         std::fs::write(env.cwd.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         std::fs::write(env.cwd.join("AGENTS.md"), "# Rules\n- old").unwrap();
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .no_session()
+            .build()
+            .await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -831,7 +864,12 @@ async fn a_command_completes_its_own_arguments() {
 async fn running_and_tui_availability_are_declared_not_hand_written() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "slow answer ".repeat(100), "delay_ms": 40 }])).build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([{ "text": "slow answer ".repeat(100), "delay_ms": 40 }]))
+            .build()
+            .await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -1019,7 +1057,7 @@ async fn tui_browse_double_esc_skills_and_model_key_isolate_command_errors() {
 async fn alias_completion_hints_status_exemption_and_doctor_redaction() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
         expose(&h);
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "A", h.service_table("agent").unwrap());

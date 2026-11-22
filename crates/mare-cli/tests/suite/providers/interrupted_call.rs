@@ -27,7 +27,7 @@ async fn abort_mid_tool_arguments_leaves_no_dangling_call_and_keeps_the_text_bef
                 ],
             )
             .await;
-            let h = mock.host(&mut env, false).await;
+            let h = mock.host(&mut env, false, &[]).await;
             global(&h, "AGENT", h.service_table("agent").unwrap());
             let run = {
                 let h = h.clone();

@@ -16,7 +16,7 @@ fn fixtures(dir: &str) -> String {
 }
 
 async fn context_host(env: &TestEnv, cfg: Value) -> std::sync::Arc<mare_host::Host> {
-    let h = env.host().faux(json!([{ "text": "ok" }])).config(cfg).no_session().build().await;
+    let h = env.host().builtins(&["file-ref"]).faux(json!([{ "text": "ok" }])).config(cfg).no_session().build().await;
     expose(&h);
     global(&h, "X", h.service_table("context").unwrap());
     global(&h, "CMD", h.service_table("commands").unwrap());
@@ -1027,8 +1027,11 @@ async fn agents_md_budget_keeps_the_nearest_file_and_skips_blank_bom_duplicate_a
         // user (10 bytes after U+FFFD) + D + B + A, and 10 bytes of the root file: "ROOT-DOC "
         // plus a third of a 中 — which must not be split
         let budget = 10 + 8 + 8 + 5 + 10;
-        let mut b =
-            env.host().no_session().config(json!({ "plugins": { "context": { "project_doc_max_bytes": budget } } }));
+        let mut b = env
+            .host()
+            .builtins(&["file-ref"])
+            .no_session()
+            .config(json!({ "plugins": { "context": { "project_doc_max_bytes": budget } } }));
         b.opts.cwd = cwd.clone();
         b.opts.project_trusted = true;
         let h = b.build().await;
@@ -1053,6 +1056,7 @@ async fn agents_md_budget_keeps_the_nearest_file_and_skips_blank_bom_duplicate_a
         // the budget can't hold the root file at all: it's omitted and said
         let mut b = env
             .host()
+            .builtins(&["file-ref"])
             .no_session()
             .config(json!({ "plugins": { "context": { "project_doc_max_bytes": 10 + 8 + 8 + 5 } } }));
         b.opts.cwd = cwd.clone();
@@ -1065,7 +1069,11 @@ async fn agents_md_budget_keeps_the_nearest_file_and_skips_blank_bom_duplicate_a
         h.shutdown().await;
 
         // 0 turns instruction files off
-        let mut b = env.host().no_session().config(json!({ "plugins": { "context": { "project_doc_max_bytes": 0 } } }));
+        let mut b = env
+            .host()
+            .builtins(&["file-ref"])
+            .no_session()
+            .config(json!({ "plugins": { "context": { "project_doc_max_bytes": 0 } } }));
         b.opts.cwd = cwd;
         let h = b.build().await;
         global(&h, "X", h.service_table("context").unwrap());
@@ -1088,7 +1096,7 @@ async fn context_file_refs_attach_quoted_paths_and_say_why_others_were_not() {
         write(&env.cwd.join("huge.txt"), "h".repeat(300));
         write(&env.cwd.join("second.txt"), "s".repeat(190));
         let cfg = json!({ "plugins": { "file-ref": { "max_bytes": 200, "max_total_bytes": 200 } } });
-        let h = env.host().faux(json!([{ "text": "ok" }])).config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["file-ref"]).faux(json!([{ "text": "ok" }])).config(cfg).no_session().build().await;
         expose(&h);
         let items: String = eval(
             &h,
@@ -1120,7 +1128,7 @@ async fn at_completion_follows_new_and_deleted_files() {
         let env = TestEnv::new().await;
         write(&env.cwd.join("src/old_module.rs"), "");
         let cfg = json!({ "plugins": { "file-ref": { "refresh_ms": 0 } } });
-        let h = env.host().config(cfg).no_session().build().await;
+        let h = env.host().builtins(&["file-ref"]).config(cfg).no_session().build().await;
         let complete = |q: &'static str| {
             let h = h.clone();
             async move {
@@ -1153,7 +1161,7 @@ async fn context_file_refs_obey_tool_before_when_permissions_disabled() {
         write(&env.cwd.join("errored.txt"), "ERRORED-SECRET");
         write(&env.cwd.join("sandboxed.txt"), "SANDBOXED-SECRET");
         write(&env.cwd.join("allowed.txt"), "ALLOWED-CONTENT");
-        let h = env.host().faux(json!([{ "text": "ok" }])).no_session().build().await;
+        let h = env.host().builtins(&["file-ref"]).faux(json!([{ "text": "ok" }])).no_session().build().await;
         expose(&h);
         let has_perms: bool = eval(&h, r#"return C.cordis:get("permissions") ~= nil"#).await;
         assert!(!has_perms, "TestEnv::host() should disable permissions");
@@ -1306,7 +1314,12 @@ async fn cfg_root_lua_skips_rejected_mare_symlink_even_with_sibling_mcp() {
         std::os::unix::fs::symlink(&evil, sub.join(".mare")).unwrap();
         mare_config::trust::set_dir(&sub, true).unwrap();
 
-        let mut b = env.host().faux(json!([])).no_session().args(json!({ "no_session": true, "trust": "trusted" }));
+        let mut b = env
+            .host()
+            .builtins(&["mcp"])
+            .faux(json!([]))
+            .no_session()
+            .args(json!({ "no_session": true, "trust": "trusted" }));
         b.opts.cwd = sub.clone();
         b.opts.project_trusted = true;
         let h = b.build().await;

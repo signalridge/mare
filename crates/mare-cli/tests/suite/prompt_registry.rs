@@ -11,7 +11,7 @@ const MODEL: &str = r#"{ id = "echo", provider = "faux", ref = "faux/echo", name
 
 /// A host with `CX` (the context service as the test ctx `C` reaches it) exposed.
 async fn host(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
-    let h = env.host().faux(json!([{ "text": "answered" }])).no_session().build().await;
+    let h = env.host().all_builtins().faux(json!([{ "text": "answered" }])).no_session().build().await;
     expose(&h);
     exec(&h, "CX = C.cordis:get('context')").await;
     h
@@ -152,7 +152,7 @@ async fn a_sub_agent_has_its_own_scoped_sections() {
         main.shutdown().await;
 
         let child = |args: serde_json::Value| {
-            let mut b = env.host().faux(json!([])).args(args);
+            let mut b = env.host().all_builtins().faux(json!([])).args(args);
             b.opts.mode = Mode::Child;
             b
         };
@@ -208,6 +208,7 @@ async fn reloads_re_register_sections() {
         let env = TestEnv::new().await;
         let mut b = env
             .host()
+            .all_builtins()
             .faux(json!([]))
             .config(json!({ "permission": "auto", "plugins": { "permissions": { "enabled": true } } }))
             .args(json!({ "no_session": true }));
@@ -260,6 +261,7 @@ async fn user_tool_description_is_reapplied_after_its_owner_reloads() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .builtins(&["tools-apply-patch", "user-config"])
             .faux(json!([]))
             .config(json!({ "tool_descriptions": { "apply_patch": "user patch description" } }))
             .no_session()
@@ -286,7 +288,7 @@ async fn user_tool_description_is_reapplied_after_its_owner_reloads() {
 async fn tool_schema_wrappers_follow_their_owners_across_reload() {
     local(async {
         let env = TestEnv::new().await;
-        let mut b = env.host().faux(json!([])).config(json!({
+        let mut b = env.host().all_builtins().faux(json!([])).config(json!({
             "permission": "auto", "tool_descriptions": {"bash": "custom shell description"},
             "plugins": { "permissions": { "enabled": true } }
         })).args(json!({ "no_session": true }));

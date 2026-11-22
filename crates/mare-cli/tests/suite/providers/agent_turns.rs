@@ -42,7 +42,7 @@ async fn tool_round_with_a_cut_answer_is_retried_saved_and_resumed(wire: Wire) {
         )
         .await;
 
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &[]).await;
         exec(
             &h,
             r#"
@@ -98,7 +98,7 @@ async fn tool_round_with_a_cut_answer_is_retried_saved_and_resumed(wire: Wire) {
         assert_eq!(answers.len(), 1, "{wire}: {answers:?}");
         assert_eq!(answers[0]["text"], ANSWER, "{wire}");
 
-        let h = mock.host(&mut env, true).await;
+        let h = mock.host(&mut env, true, &[]).await;
         let res = h.prompt("and now?", json!({})).await.unwrap();
         assert_eq!(res["text"], "Still hello.", "{wire}: {res}");
         h.shutdown().await;
@@ -126,7 +126,7 @@ async fn an_injected_empty_response_is_retried(wire: Wire) {
     local(async {
         let mut env = TestEnv::new().await;
         let mock = ScriptedModel::start(wire, vec![Step::Empty, Step::Reply(vec![Part::Text("hello".into())])]).await;
-        let h = mock.host(&mut env, false).await;
+        let h = mock.host(&mut env, false, &[]).await;
         let res = h.prompt("hi", json!({})).await.unwrap();
         assert_eq!(res["text"], "hello", "{wire}: {res}");
         h.shutdown().await;
