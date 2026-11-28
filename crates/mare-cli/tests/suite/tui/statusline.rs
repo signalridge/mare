@@ -2170,6 +2170,136 @@ async fn statusline_git_pr_probe_recovers_after_failure_refreshes_same_branch_an
     .await
 }
 
+/// Repro #211: string-form external statusline commands always invoke `sh` even on Windows, and
+/// launch failures produce no diagnostic while leaving statusline output blank/stale.
+#[tokio::test]
+async fn repro_211_external_statusline_windows_string_and_launch_failure() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().faux(json!([])).no_session().config(json!({
+            "logo": false,
+            "plugins": { "permissions": { "enabled": true }, "onboarding": { "plugins": false } }
+        }));
+        b.opts.mode = Mode::Tui;
+        let mut vt = OwnedVt::new(env, b.opts, 100, 16).await;
+        vt.frame().await;
+        expose(&vt.host);
+
+        let (win_cmd, win_args, crlf_text, launch_diags, launch_diags_after_recovery, recovered_text): (
+            String,
+            Vec<String>,
+            String,
+            i64,
+            i64,
+            String,
+        ) = eval(
+            &vt.host,
+            r#"
+            local orig_run = mare.proc.run
+            local orig_os = mare.os
+            local orig_notify = mare.notify
+            local _restore <close> = setmetatable({}, {
+                __close = function()
+                    mare.proc.run = orig_run
+                    mare.os = orig_os
+                    mare.notify = orig_notify
+                end,
+            })
+
+            local ext = require("statusline.external")
+            local captured_cmd = ""
+            local captured_args = {}
+            local task_done_tx, task_done_rx = mare.task.channel()
+            local S = {}
+            local diags = 0
+            local invalidations = 0
+            local fake_ctx = {
+                llm = C.cordis:get("llm"),
+                get = function(_, name) return C.cordis:get(name) end,
+                spawn = function(_, fn)
+                    return mare.task.spawn(function()
+                        local ok, err = pcall(fn)
+                        task_done_tx:send(true)
+                        if not ok then error(err) end
+                    end)
+                end,
+                ui = { invalidate = function() invalidations = invalidations + 1 end },
+                logger = {
+                    warn = function() diags = diags + 1 end,
+                    error = function() diags = diags + 1 end,
+                },
+            }
+            mare.notify = function() diags = diags + 1 end
+
+            local function wait_task(label)
+                local ok = mare.task.timeout(5000, function()
+                    return task_done_rx:recv()
+                end)
+                assert(ok, "timed out waiting for statusline task: " .. label)
+            end
+
+            -- 1) Under Windows, string-form command uses %COMSPEC%/cmd.exe with /d /s /c (keeping
+            --    quoted paths with spaces intact) and strips trailing \r from CRLF stdout.
+            local quoted_win_cmd = [["C:\Program Files\Tools\status.exe" --short]]
+            mare.os = "windows"
+            mare.proc.run = function(opts)
+                captured_cmd = tostring(opts.cmd)
+                captured_args = opts.args or {}
+                return { code = 0, stdout = "OK\r\nsecond line\r\n", timed_out = false }
+            end
+            local run_win = ext.create(fake_ctx, { command = quoted_win_cmd, command_timeout_ms = 5000 }, S)
+            run_win()
+            wait_task("windows command")
+            local crlf_text = S.external_text or ""
+
+            -- 2) Repeated identical launch failures emit one deduplicated diagnostic; a later success resets dedup.
+            local should_fail = true
+            mare.proc.run = function()
+                if should_fail then
+                    error("No such file or directory")
+                end
+                return { code = 0, stdout = "recovered\r\n", timed_out = false }
+            end
+            local run_fail = ext.create(fake_ctx, { command = { "nonexistent-statusline-bin" }, command_timeout_ms = 5000 }, S)
+            run_fail()
+            wait_task("first launch failure")
+            run_fail()
+            wait_task("deduplicated second launch failure")
+            local diags_dedup = diags
+
+            should_fail = false
+            run_fail()
+            wait_task("recovery run")
+            local recovered_text = S.external_text or ""
+            should_fail = true
+            run_fail()
+            wait_task("post-recovery failure")
+            return captured_cmd, captured_args, crlf_text, diags_dedup, diags, recovered_text
+            "#,
+        )
+        .await;
+        vt.shutdown().await;
+        let expected_comspec = std::env::var("COMSPEC").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "cmd.exe".into());
+        assert_eq!(
+            win_cmd, expected_comspec,
+            "Windows string-form statusline command must use COMSPEC/cmd.exe, not hardcoded `sh` (got `{win_cmd}`)"
+        );
+        assert_eq!(
+            win_args,
+            vec!["/d", "/s", "/c", r#""C:\Program Files\Tools\status.exe" --short"#],
+            "Windows string-form statusline args mismatch"
+        );
+        assert_eq!(crlf_text, "OK", "CRLF stdout must strip trailing \\r without producing a newline");
+        assert_eq!(recovered_text, "recovered", "CRLF stdout after recovery must strip trailing \\r");
+        assert_eq!(launch_diags, 1, "repeated identical launch failures must be deduplicated to one diagnostic");
+        assert_eq!(
+            launch_diags_after_recovery, 2,
+            "a successful run must clear launch-failure deduplication so later failures report again"
+        );
+    })
+    .await
+}
+
 /// External statusline command schedules a trailing rerun when triggered while already running and
 /// resets its guard cleanly on error; `git.lua` also schedules a trailing rerun on overlap while
 /// preserving per-branch PR caching so branches without a PR do not spam `gh pr view` every turn.
