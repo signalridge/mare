@@ -479,6 +479,8 @@ function ui.transcript_close(title) end
 ---@class mare.CompletionItem
 ---@field label string
 ---@field insert? string
+---@field cursor_offset? integer
+---@field consume_trailing? string
 ---@field detail? string
 ---@field hint? string
 ---@field icon? string
