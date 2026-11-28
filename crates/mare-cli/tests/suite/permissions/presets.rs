@@ -1357,3 +1357,84 @@ async fn documented_deny_read_config_merges_accept_partial_defaults_and_runs_com
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_412_reselecting_current_preset_in_picker_keeps_session_grants() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, false, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (
+            before_vote,
+            after_picker_vote,
+            grants_after_picker,
+            after_cmd_vote,
+            grants_after_cmd,
+            after_switch_vote,
+            grants_after_switch,
+        ): (String, String, bool, String, bool, String, bool) = eval(
+            &h,
+            r#"
+            -- 1. Grant a session-scoped approval in READ mode (both session_cache and approved.session).
+            local c = BASH("git push origin main", "all", "publish")
+            VOTE(c)
+            C.cordis:get("bus"):emit("pipeline/approval-decided", { call = c, decision = "allow_session" })
+            local req_res = P:request({ write = { mare.cwd } }, {
+                justification = "save",
+                scope = "session",
+                approve = function() return { decision = "allow_session", scope = "session" } end,
+            })
+            assert(not req_res.refused, req_res.content)
+            local before = VOTE(BASH("git push origin main", "all", "publish again")).decision
+
+            -- 2. Open the /permission picker and select the current preset (`read-only`, index 1) again.
+            local orig_select = mare.ui.select
+            mare.ui.select = function(opts)
+                return opts.selected or 1
+            end
+            C.cordis:get("commands"):run("/permission")
+            mare.ui.select = orig_select
+
+            local after_picker = VOTE(BASH("git push origin main", "all", "publish after picker")).decision
+            local grants_picker = P:grants()
+
+            -- 3. Explicit `/permission read-only` when already in `read-only` is also a no-op.
+            C.cordis:get("commands"):run("/permission read-only")
+            local after_cmd = VOTE(BASH("git push origin main", "all", "publish after cmd")).decision
+            local grants_cmd = P:grants()
+
+            -- 4. Switching to a different preset (`auto`) still clears session grants.
+            C.cordis:get("commands"):run("/permission auto")
+            local after_switch = VOTE(BASH("git push origin main", "all", "publish after switch")).decision
+            local grants_switch = P:grants()
+
+            return before,
+                after_picker,
+                grants_picker.write ~= nil and #grants_picker.write > 0,
+                after_cmd,
+                grants_cmd.write ~= nil and #grants_cmd.write > 0,
+                after_switch,
+                grants_switch.write ~= nil and #grants_switch.write > 0
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(before_vote, "allow", "session grant must allow repeated call before picker");
+        assert_eq!(
+            after_picker_vote, "allow",
+            "repro #412: re-selecting the current preset in /permission picker cleared session cache"
+        );
+        assert!(
+            grants_after_picker,
+            "repro #412: re-selecting the current preset in /permission picker cleared session grants"
+        );
+        assert_eq!(
+            after_cmd_vote, "allow",
+            "re-selecting the current preset via /permission read-only must keep session cache"
+        );
+        assert!(grants_after_cmd, "re-selecting the current preset via /permission read-only must keep session grants");
+        assert_eq!(after_switch_vote, "ask", "switching to a different preset must still clear session cache");
+        assert!(!grants_after_switch, "switching to a different preset must still clear session grants");
+    })
+    .await
+}
