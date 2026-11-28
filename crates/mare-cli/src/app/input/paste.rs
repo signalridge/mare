@@ -516,4 +516,68 @@ mod clipboard_tests {
             })
             .await;
     }
+
+    fn assert_late_main_editor_paste_is_dropped(app: &mut App, target: PasteTarget, expected: &str) {
+        app.handle_clipboard_paste_result(
+            target,
+            false,
+            Ok(Some(ClipboardPaste::Image(mare_binding::image::Encoded {
+                mime: "image/png",
+                data: "AAAA".into(),
+                width: 1,
+                height: 1,
+            }))),
+        );
+        app.handle_clipboard_paste_result(target, true, Ok(Some(ClipboardPaste::Text("late clipboard text".into()))));
+        assert_eq!(app.ed().text(), expected, "late text paste changed the navigated draft");
+        assert!(app.attachments.is_empty(), "late image paste attached to the navigated draft");
+    }
+
+    #[tokio::test]
+    async fn async_clipboard_paste_result_drops_targets_after_history_navigation() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let opts = mare_host::HostOptions {
+                    cwd: tmp.path().to_path_buf(),
+                    mode: mare_shared::ui::Mode::Tui,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                };
+                let ui = UiShared::new();
+                let host = mare_host::Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (app_tx, _app_rx) = tokio::sync::mpsc::unbounded_channel();
+                let mut app = App::new(host.clone(), ui, app_tx, 80, 24);
+                app.startup.starting = false;
+                app.history.record("older history entry");
+                app.history.record("newer history entry");
+
+                let target = app.capture_paste_target();
+                assert!(app.run_action("text.up"));
+                assert_eq!(app.ed().text(), "newer history entry");
+                assert_late_main_editor_paste_is_dropped(&mut app, target, "newer history entry");
+
+                let target = app.capture_paste_target();
+                assert!(app.run_action("text.up"));
+                assert_eq!(app.ed().text(), "older history entry");
+                assert_late_main_editor_paste_is_dropped(&mut app, target, "older history entry");
+
+                let target = app.capture_paste_target();
+                assert!(app.run_action("text.down"));
+                assert_eq!(app.ed().text(), "newer history entry");
+                assert_late_main_editor_paste_is_dropped(&mut app, target, "newer history entry");
+
+                let target = app.capture_paste_target();
+                assert!(app.run_action("text.down"));
+                assert_eq!(app.ed().text(), "");
+                assert_late_main_editor_paste_is_dropped(&mut app, target, "");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
 }

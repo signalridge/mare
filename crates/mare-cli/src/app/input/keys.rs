@@ -487,6 +487,7 @@ impl App {
                     if self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed) == mare_tui::queue_keys::EDITING {
                         self.cancel_queue_mode(true);
                     }
+                    self.bump_draft_generation();
                     self.ed().recall(&text, true);
                 }
             }
@@ -495,12 +496,14 @@ impl App {
                     if self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed) == mare_tui::queue_keys::EDITING {
                         self.cancel_queue_mode(true);
                     }
+                    self.bump_draft_generation();
                     self.ed().recall(&text, false);
                 }
                 HistNav::Draft(d) => {
                     if self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed) == mare_tui::queue_keys::EDITING {
                         self.cancel_queue_mode(true);
                     }
+                    self.bump_draft_generation();
                     self.ed().set_text(&d);
                 }
                 HistNav::Stay => {}
