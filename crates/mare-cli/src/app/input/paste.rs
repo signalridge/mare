@@ -193,8 +193,7 @@ impl App {
                             Ok(img) => loaded.push(img),
                             Err(e) => {
                                 self.push_notice((format!("image: {e}"), "warning".into(), Instant::now()));
-                                self.ed().handle_paste(&clean);
-                                self.sync_editor_state();
+                                self.finish_editor_text_paste(&clean);
                                 return;
                             }
                         }
@@ -207,9 +206,22 @@ impl App {
                     }
                     return;
                 }
-                self.ed().handle_paste(&clean);
-                self.sync_editor_state();
+                self.finish_editor_text_paste(&clean);
             }
+        }
+    }
+
+    /// Shared post-edit handling for every main-editor text paste path (regular bracketed paste,
+    /// clipboard text paste, and undecodable-image fallback): inline pastes reset history and
+    /// refresh completion; folded pastes invalidate any open completion popup.
+    fn finish_editor_text_paste(&mut self, clean: &str) {
+        let inline = self.ed().handle_paste(clean);
+        self.sync_editor_state();
+        if inline {
+            self.history.reset();
+            self.request_completion(false);
+        } else {
+            self.completion.invalidate();
         }
     }
 }

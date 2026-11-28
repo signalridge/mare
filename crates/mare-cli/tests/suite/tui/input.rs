@@ -1056,3 +1056,93 @@ async fn paste_sanitizes_ansi_escapes_in_select_and_help_filters() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_247_inline_bracketed_paste_refreshes_completion() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        // Inline bracketed paste of `/he` (e.g. short IME commit).
+        t.vt.paste("/he");
+        for _ in 0..8 {
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            t.screen().contains("/help"),
+            "inline bracketed paste '/he' did not open /help completion popup:\n{}",
+            t.screen()
+        );
+
+        // Large folded pastes (>10 lines) stay folded and do not trigger completion.
+        t.ctrl('c');
+        t.step().await;
+        let big = format!("/he\n{}", "line\n".repeat(12));
+        t.vt.paste(&big);
+        for _ in 0..5 {
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            t.screen().contains("[Pasted text #"),
+            "large paste must still fold into a placeholder token:\n{}",
+            t.screen()
+        );
+        assert!(!t.screen().contains("/help"), "folded large paste must not open command completion:\n{}", t.screen());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn undecodable_image_paste_fallback_refreshes_completion() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let broken = tmp.path().join("broken.png");
+        std::fs::write(&broken, b"not-a-valid-png").unwrap();
+        let broken_str = broken.to_string_lossy().into_owned();
+
+        exec(
+            &t.vt.host,
+            r#"
+            COMPLETION_QUERIES = {}
+            mare.ui.completion.register({
+                name = "test-broken-img",
+                triggers = { "@" },
+                min_prefix = 0,
+                complete = function(ev)
+                    COMPLETION_QUERIES[#COMPLETION_QUERIES + 1] = ev.token
+                    if ev.token:find("broken.png", 1, true) then
+                        return { { label = "broken-img-match", insert = "@broken.png" } }
+                    end
+                    return {}
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        t.key(KeyCode::Char('@'), Modifiers::NONE);
+        t.step().await;
+        t.vt.paste(&broken_str);
+        t.until_vt("undecodable image fallback triggers completion", |t| {
+            t.screen().contains("broken-img-match") && t.screen().contains("image:")
+        })
+        .await;
+        let saw_query: bool = eval(
+            &t.vt.host,
+            r#"for _, q in ipairs(COMPLETION_QUERIES) do
+                   if q:find("broken.png", 1, true) then return true end
+               end
+               return false"#,
+        )
+        .await;
+        assert!(saw_query, "undecodable image fallback must refresh completion with pasted path");
+    })
+    .await
+}
