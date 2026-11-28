@@ -45,15 +45,18 @@ impl StartupInput {
         use std::sync::atomic::Ordering::Relaxed;
         match event {
             Event::Key(key) => {
-                if key.kind == KeyEventKind::Press && key.modifiers.contains(Modifiers::CONTROL) {
-                    if key.code == KeyCode::Char('c') {
+                if key.kind == KeyEventKind::Press {
+                    if mare_tui::keys::is_ctrl_c(&key) {
                         if self.editor.text().is_empty() {
                             return false;
                         }
                         self.editor.clear_undoable();
                         return true;
                     }
-                    if key.code == KeyCode::Char('d') && self.editor.text().is_empty() {
+                    if key.modifiers == Modifiers::CONTROL
+                        && key.code == KeyCode::Char('d')
+                        && self.editor.text().is_empty()
+                    {
                         return false;
                     }
                 }
@@ -88,5 +91,47 @@ impl StartupInput {
             _ => {}
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modified_copy_shortcuts_do_not_clear_draft_or_cancel_startup_install_input() {
+        let ui = UiShared::new();
+        let mut input = StartupInput::new(80, 24, 0);
+        input.editor.set_text("draft while installing");
+
+        // Ctrl+Shift+C, Ctrl+Super+C, and Cyrillic Ctrl+Shift+С must not clear the draft.
+        for key in [
+            KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL | Modifiers::SHIFT),
+            KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL | Modifiers::SUPER),
+            KeyEvent::new(KeyCode::Char('С'), Modifiers::CONTROL | Modifiers::SHIFT).with_base_layout_key(Some('c')),
+        ] {
+            assert!(input.handle(Event::Key(key), &ui), "modified copy chord {key:?} must not cancel startup");
+            assert_eq!(
+                input.editor.text(),
+                "draft while installing",
+                "modified copy chord {key:?} must not clear startup draft"
+            );
+        }
+
+        // Plain Ctrl+C clears non-empty draft, then cancels when empty.
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL);
+        assert!(input.handle(Event::Key(ctrl_c), &ui));
+        assert!(input.editor.text().is_empty());
+
+        // On an empty box, Ctrl+Super+C and Ctrl+Shift+C still must NOT cancel startup.
+        assert!(
+            input.handle(Event::Key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL | Modifiers::SUPER)), &ui)
+        );
+        assert!(
+            input.handle(Event::Key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL | Modifiers::SHIFT)), &ui)
+        );
+
+        // Plain Ctrl+C on empty box cancels startup.
+        assert!(!input.handle(Event::Key(ctrl_c), &ui));
     }
 }

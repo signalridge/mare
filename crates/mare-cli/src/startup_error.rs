@@ -43,9 +43,12 @@ impl Dialog {
         if key.kind == KeyEventKind::Release {
             return None;
         }
-        let ctrl = key.modifiers.contains(Modifiers::CONTROL);
+        if mare_tui::keys::is_ctrl_c(&key) {
+            return Some(Choice::Exit);
+        }
+        let ctrl = key.modifiers == Modifiers::CONTROL;
         match key.code {
-            KeyCode::Char('c' | 'd') if ctrl => Some(Choice::Exit),
+            KeyCode::Char('d') if ctrl => Some(Choice::Exit),
             KeyCode::Escape => Some(Choice::Exit),
             KeyCode::Enter => Some(CHOICES[self.selected]),
             KeyCode::Char(d @ '1'..='3') => Some(CHOICES[d as usize - '1' as usize]),
@@ -274,5 +277,18 @@ mod tests {
         assert_eq!(d.key(k(KeyCode::Char('3'))), Some(Choice::Continue));
         assert_eq!(d.key(k(KeyCode::Escape)), Some(Choice::Exit));
         assert_eq!(d.key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL)), Some(Choice::Exit));
+        assert_eq!(
+            d.key(KeyEvent::new(KeyCode::Char('с'), Modifiers::CONTROL).with_base_layout_key(Some('c'))),
+            Some(Choice::Exit)
+        );
+        assert_eq!(d.key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL | Modifiers::SHIFT)), None);
+        assert_eq!(d.key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL | Modifiers::SUPER)), None);
+        assert_eq!(
+            d.key(
+                KeyEvent::new(KeyCode::Char('С'), Modifiers::CONTROL | Modifiers::SHIFT)
+                    .with_base_layout_key(Some('c'))
+            ),
+            None
+        );
     }
 }
