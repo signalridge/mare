@@ -61,6 +61,34 @@ pub(crate) fn build(lua: &Lua, o: &SpawnOpts, default_cwd: &str) -> mlua::Result
     Ok(c)
 }
 
+/// Detect a Windows `cmd.exe /d /s /c <command>` shell invocation so `build_with_prepared` can
+/// pass `<command>` via `CommandExt::raw_arg` without MSVC `\"` escaping while preserving direct
+/// argv semantics for every other executable.
+#[cfg(any(windows, test))]
+fn windows_cmd_shell_invocation<'a>(prog: &str, args: &'a [String]) -> Option<(&'a [String], &'a str)> {
+    let file = prog.rsplit(['\\', '/']).next().unwrap_or(prog);
+    if !file.eq_ignore_ascii_case("cmd") && !file.eq_ignore_ascii_case("cmd.exe") {
+        return None;
+    }
+    if args.len() < 3 {
+        return None;
+    }
+    let (cmd_str, flags) = args.split_last()?;
+    let (c_flag, leading_flags) = flags.split_last()?;
+    if !c_flag.eq_ignore_ascii_case("/c") || cmd_str.contains('\0') {
+        return None;
+    }
+    let mut saw_s = false;
+    for flag in leading_flags {
+        if flag.eq_ignore_ascii_case("/s") {
+            saw_s = true;
+        } else if !flag.eq_ignore_ascii_case("/d") {
+            return None;
+        }
+    }
+    saw_s.then_some((flags, cmd_str.as_str()))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_with_prepared(
     prog: &str,
@@ -75,8 +103,25 @@ pub(crate) fn build_with_prepared(
     let (mut c, extra_env) = match prepared {
         Some(sb) => build_sandboxed_command(prog, args, sb)?,
         None => {
-            let mut c = Command::new(prog);
-            c.args(args);
+            #[cfg(windows)]
+            let c = if let Some((flags, raw_cmd)) = windows_cmd_shell_invocation(prog, args) {
+                let mut c = Command::new(prog);
+                c.args(flags);
+                // With `/s /c`, cmd.exe always strips one outer pair of quotes and executes the
+                // interior command line verbatim, preserving quoted program paths with spaces.
+                c.raw_arg(format!("\"{raw_cmd}\""));
+                c
+            } else {
+                let mut c = Command::new(prog);
+                c.args(args);
+                c
+            };
+            #[cfg(not(windows))]
+            let c = {
+                let mut c = Command::new(prog);
+                c.args(args);
+                c
+            };
             (c, vec![])
         }
     };
@@ -220,4 +265,61 @@ pub fn spawn_confined(
     let stdout_h = child.stdout.take();
     let stderr_h = child.stderr.take();
     Ok(RawProcess { pid, child, stdin: stdin_h, stdout: stdout_h, stderr: stderr_h, sandbox, monitor, tree })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_cmd_shell_invocation_matches_cmd_d_s_c_and_keeps_direct_argv_untouched() {
+        let quoted = r#""C:\Program Files\Tools\status.exe" --short"#;
+        let args: Vec<String> = ["/d", "/s", "/c", quoted].into_iter().map(str::to_string).collect();
+        let matched = windows_cmd_shell_invocation(r"C:\Windows\System32\cmd.exe", &args);
+        assert_eq!(matched, Some((&args[..3], quoted)));
+
+        // Direct argv invocations must never take the cmd raw-arg path.
+        let direct_args = vec!["--short".to_string()];
+        assert_eq!(windows_cmd_shell_invocation(r"C:\Program Files\Tools\status.exe", &direct_args), None);
+
+        // Plain `/c` without `/s` keeps standard argv handling.
+        let no_s: Vec<String> = ["/c", quoted].into_iter().map(str::to_string).collect();
+        assert_eq!(windows_cmd_shell_invocation("cmd.exe", &no_s), None);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_cmd_shell_executes_quoted_path_with_spaces_real_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let spaced_dir = dir.path().join("Program Tools");
+        std::fs::create_dir_all(&spaced_dir).unwrap();
+        let script = spaced_dir.join("status tool.cmd");
+        std::fs::write(&script, "@echo off\r\necho OK %*\r\nexit /b 0\r\n").unwrap();
+
+        let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
+        let cmd_str = format!("\"{}\" --short", script.display());
+        let args = vec!["/d".into(), "/s".into(), "/c".into(), cmd_str];
+        let mut cmd = build_with_prepared(
+            &comspec,
+            &args,
+            dir.path().to_str().unwrap(),
+            &[],
+            false,
+            &super::super::super::subenv::EnvPolicy::default(),
+            false,
+            None,
+        )
+        .unwrap();
+        // `build_with_prepared` isolates the child with `CREATE_SUSPENDED` on Windows, so it
+        // must be spawned through `platform::spawn` to adopt it into its Job Object and resume it.
+        let child = platform::spawn(&mut cmd).expect("spawn isolated cmd child");
+        let out = tokio::time::timeout(std::time::Duration::from_secs(15), child.wait_with_output())
+            .await
+            .expect("cmd child timed out waiting to exit")
+            .expect("wait_with_output failed");
+        assert!(out.status.success(), "cmd failed: stderr={}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let first_line = stdout.split('\n').next().unwrap_or("").trim_end_matches('\r');
+        assert_eq!(first_line, "OK --short", "unexpected stdout: {stdout:?}");
+    }
 }
