@@ -187,7 +187,7 @@ return {
 				}, { "call" }),
 				order = { "call", "expected" },
 				result = { oneOf = { permission_profile, { type = "null" } } },
-				lua_result = { "mare.PermissionProfile|nil", '"turn"|"session"|nil' },
+				lua_result = { "mare.PermissionProfile|nil", '"turn"|"session"|nil', "string[]|nil" },
 			},
 			resolve_request = {
 				doc = "Intersect approval constraints with a frozen permission request and current policy.",

@@ -54,7 +54,9 @@ pub struct Snapshot {
     pub protected_arguments: bool,
     pub origin: Option<J>,
     pub scoped: bool,
+    pub via_call_tool: bool,
     pub reason: Option<String>,
+    pub reason_details: Option<Vec<String>>,
     pub amendment_description: Option<String>,
 }
 
@@ -160,7 +162,13 @@ impl Snapshot {
             info.and_then(|i| i.get("permission_request")).and_then(J::as_bool).unwrap_or(false)
                 || verdict.and_then(|v| v.get("permission_scope")).is_some_and(|v| !v.is_null())
         });
+        let via_call_tool = verdict.and_then(|v| v.get("via_call_tool")).and_then(J::as_bool).unwrap_or(false);
         let reason = verdict.and_then(|v| v.get("reason")).and_then(J::as_str).map(str::to_owned);
+        let reason_details = verdict.and_then(|v| v.get("reason_details")).and_then(|v| match v {
+            J::Array(arr) => Some(arr.iter().filter_map(J::as_str).map(str::to_owned).collect()),
+            J::Object(obj) if obj.is_empty() => Some(Vec::new()),
+            _ => None,
+        });
         let amendment_description = verdict.and_then(|v| v.get("amendment")).and_then(|a| {
             if origin.is_some() {
                 a.is_object().then(|| describe_rule(a))
@@ -185,7 +193,9 @@ impl Snapshot {
             protected_arguments,
             origin,
             scoped,
+            via_call_tool,
             reason,
+            reason_details,
             amendment_description,
         })
     }

@@ -31,6 +31,7 @@ function M:describe(name) end
 ---@param expected? string
 ---@return mare.PermissionProfile|nil
 ---@return "turn"|"session"|nil
+---@return string[]|nil
 function M:describe_request(call, expected) end
 
 --- Current active permission preset and policy revision for this session (`rules` and `grants` are included for primary/in-process callers and omitted for peer callers).

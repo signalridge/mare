@@ -447,10 +447,12 @@ return function(D, projection)
 						frozen
 				end
 				-- Literal rule matches cannot authorize an unseen substitution. A deny still wins.
+				local protected_note
 				if protected and verdict.decision ~= "deny" then
 					verdict.decision = "ask"
-					verdict.reason = (verdict.reason and (verdict.reason .. "; ") or "")
-						.. "Registered hidden values will be restored; explicit approval is required for this call"
+					protected_note =
+						"Registered hidden values will be restored; explicit approval is required for this call"
+					verdict.reason = (verdict.reason and (verdict.reason .. "; ") or "") .. protected_note
 					verdict.amendment = nil
 				end
 				if registry[call.name] ~= def or not definition_current(def) then
@@ -502,13 +504,44 @@ return function(D, projection)
 					})
 					local ask_ok, ask_status, ask_v1, ask_v2 = pcall(function()
 						local service = D.svc.permissions
+						local perm_reason_details
 						if service and service.describe_request then
-							verdict.requested_permissions, verdict.permission_scope =
+							verdict.requested_permissions, verdict.permission_scope, perm_reason_details =
 								service:describe_request(frozen, expected_binding)
 						end
 						local approval_verdict = verdict
-						if opts.origin == "call_tool" then
+						if perm_reason_details ~= nil or opts.origin == "call_tool" then
 							approval_verdict = clone(verdict)
+						end
+						if perm_reason_details ~= nil then
+							local details = mare.json.array()
+							for _, d in ipairs(perm_reason_details) do
+								details[#details + 1] = d
+							end
+							for _, entry in ipairs(verdict.reasons or {}) do
+								if entry.plugin ~= "permissions" and entry.decision == "ask" then
+									local r = type(entry.reason) == "string" and entry.reason ~= "" and entry.reason
+										or nil
+									if r then
+										details[#details + 1] = r
+									end
+								end
+							end
+							if protected_note then
+								details[#details + 1] = protected_note
+							end
+							approval_verdict.reason_details = details
+						elseif opts.origin == "call_tool" then
+							local details = mare.json.array()
+							local base = type(verdict.reason) == "string" and verdict.reason ~= "" and verdict.reason
+								or nil
+							if base then
+								details[#details + 1] = base
+							end
+							approval_verdict.reason_details = details
+						end
+						if opts.origin == "call_tool" then
+							approval_verdict.via_call_tool = true
 							local base = type(approval_verdict.reason) == "string"
 									and approval_verdict.reason ~= ""
 									and approval_verdict.reason

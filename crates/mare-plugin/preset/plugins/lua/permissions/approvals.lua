@@ -52,6 +52,9 @@ return function(D)
 			v.decision = "ask"
 			local reason = extra.reason or "a policy plugin asks before this call"
 			v.reason = v.reason and (v.reason .. " · " .. reason) or reason
+			if type(v.reason_details) == "table" then
+				v.reason_details[#v.reason_details + 1] = reason
+			end
 			v.key = v.key
 				or (
 					call.name
@@ -61,7 +64,7 @@ return function(D)
 					.. tostring(D.rules.command_text(call, info) or "")
 				)
 		end
-		if v.key or v.request or v.permissions or v.amendment then
+		if v.key or v.request or v.permissions or v.amendment or v.reason_details then
 			if type(call.execution_id) == "string" and (call.attempt or 0) > 1 then
 				-- Retrying a vote must not revive an approval from an ended turn.
 				for key, earlier in pairs(pending) do
@@ -100,11 +103,15 @@ return function(D)
 	-- Only the pipeline can commit a structured grant, after snapshot/cancellation checks.
 	D.describe_permissions = function(call, expected)
 		local v = pending[pending_key(call)]
-		if not v or not v.permissions then
+		if not v then
 			return nil
 		end
+		local details = type(v.reason_details) == "table" and copy(v.reason_details) or nil
+		if not v.permissions then
+			return nil, nil, details
+		end
 		assert(expected and v.binding == expected, "frozen permission request changed during policy evaluation")
-		return D.request.clean(copy(v.request or v.increment or v.permissions)), v.scope
+		return D.request.clean(copy(v.request or v.increment or v.permissions)), v.scope, details
 	end
 	D.resolve_permissions = function(call, constraints, scope, expected)
 		local v = pending[pending_key(call)]

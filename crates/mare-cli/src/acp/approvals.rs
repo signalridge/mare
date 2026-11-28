@@ -13,7 +13,7 @@ use mlua::{MultiValue, Value};
 use serde_json::{Map, Value as J};
 use tokio_util::sync::CancellationToken;
 
-use mare_binding::ui::{non_empty_str, split_reason_parts, title_first_line};
+use mare_binding::ui::{non_empty_str, title_first_line};
 use mare_host::Host;
 
 fn acp_tool_kind(info: &J) -> ToolKind {
@@ -54,6 +54,55 @@ fn permission_options(kind: &str, a: &[J]) -> (Vec<PermissionOption>, bool) {
     }
     options.push(PermissionOption::new("reject-once", "Reject", PermissionOptionKind::RejectOnce));
     (options, allow_always)
+}
+
+/// Structured requested permissions for ACP content, preferring the verdict's resolved profile
+/// over raw `additional_permissions` arguments. Never parses plugin-specific reason text.
+fn requested_permission_lines(verdict: &J, args: &J) -> Vec<String> {
+    let profile = verdict
+        .get("requested_permissions")
+        .filter(|v| v.is_object())
+        .or_else(|| args.get("additional_permissions").filter(|v| v.is_object()));
+    let Some(profile) = profile.and_then(J::as_object) else {
+        return Vec::new();
+    };
+    let values = |field: &str| -> Vec<&str> {
+        profile
+            .get(field)
+            .and_then(J::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(J::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let mut lines = Vec::new();
+    for (field, heading) in [("read", "Read paths"), ("write", "Write paths")] {
+        let items = values(field);
+        if !items.is_empty() {
+            lines.push(format!("{heading}: {}", items.join(", ")));
+        }
+    }
+    match profile.get("network") {
+        Some(J::Bool(true)) => lines.push("Network: all hosts".to_string()),
+        Some(J::Array(_)) => {
+            let hosts = values("network");
+            if !hosts.is_empty() {
+                lines.push(format!("Network: {}", hosts.join(", ")));
+            }
+        }
+        _ => {}
+    }
+    lines
+}
+
+fn permission_scope_label(scope: &str) -> &str {
+    match scope {
+        "turn" => "this turn",
+        "session" => "this session",
+        other => other,
+    }
 }
 
 fn build_tool_call_update(kind: &str, a: &[J], host_cwd: &Path) -> ToolCallUpdate {
@@ -157,12 +206,50 @@ fn build_tool_call_update(kind: &str, a: &[J], host_cwd: &Path) -> ToolCallUpdat
         if !cwd.is_empty() {
             content.push(ToolCallContent::from(format!("Working directory: {cwd}")));
         }
+        let requested = requested_permission_lines(verdict, &args);
+        if requested.is_empty() {
+            if let Some(access) = detail
+                .and_then(|d| d.pointer("/scope/requested_access"))
+                .and_then(J::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                content.push(ToolCallContent::from(format!("Requested access: {access}")));
+            }
+        } else {
+            for line in requested {
+                content.push(ToolCallContent::from(line));
+            }
+        }
+        if let Some(purpose) = non_empty_str(&args, "justification") {
+            content.push(ToolCallContent::from(format!("Purpose: {purpose}")));
+        }
+        let scope = detail
+            .and_then(|d| d.pointer("/scope/permission_scope"))
+            .and_then(J::as_str)
+            .or_else(|| verdict.get("permission_scope").and_then(J::as_str))
+            .or_else(|| args.get("scope").and_then(J::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(scope) = scope {
+            content.push(ToolCallContent::from(format!("Scope: {}", permission_scope_label(scope))));
+        }
+        let via_call_tool = verdict.get("via_call_tool").and_then(J::as_bool).unwrap_or(false);
+        if via_call_tool {
+            content.push(ToolCallContent::from("Via call_tool"));
+        }
         let reason = non_empty_str(verdict, "reason");
-        let shown_path = (cmd.is_none() || !locations.is_empty()).then_some(path).flatten();
-        if let Some(r) = reason
-            && let Some(clean) = split_reason_parts(r, name, shown_path, cmd, !cwd.is_empty(), false, false, None)
-        {
-            content.push(ToolCallContent::from(format!("Reason: {clean}")));
+        let reason_details: Option<Vec<&str>> = verdict
+            .get("reason_details")
+            .and_then(J::as_array)
+            .map(|arr| arr.iter().filter_map(J::as_str).map(str::trim).filter(|s| !s.is_empty()).collect());
+        let reason_text = match reason_details {
+            Some(details) if !details.is_empty() => Some(details.join(" · ")),
+            Some(_) => None,
+            None => reason.map(str::to_owned),
+        };
+        if let Some(text) = reason_text {
+            content.push(ToolCallContent::from(format!("Reason: {text}")));
         }
         let unconfined = info.get("unconfined").and_then(J::as_bool).unwrap_or(false);
         if unconfined {
@@ -381,7 +468,7 @@ mod tests {
                 "arguments": { "command": long_cmd }
             }),
             json!({ "command_tool": true, "side_effect": "external", "unconfined": true }),
-            json!({ "reason": raw_reason }),
+            json!({ "reason": raw_reason, "reason_details": ["runs outside sandbox"] }),
         ];
         let (opts, offered) = permission_options("tool", &args);
         assert!(offered);
@@ -397,7 +484,7 @@ mod tests {
         assert!(content_str.contains("Working directory: /repo/work"), "{serialized}");
         assert!(
             content_blocks.iter().any(|c| c["content"]["text"] == "Reason: runs outside sandbox"),
-            "ACP visible Reason must strip duplicate command & cwd while preserving policy warning: {serialized}"
+            "ACP visible Reason must render from structured reason_details while preserving policy warning: {serialized}"
         );
         assert!(content_str.contains("Runs outside the local sandbox"), "{serialized}");
         assert_eq!(serialized["_meta"]["unconfined"], json!(true));
@@ -569,6 +656,91 @@ mod tests {
             argv_json["_meta"]["command_argv"],
             json!(["deploy_tool", "--file", "my dir/report final.txt"]),
             "{argv_json}"
+        );
+    }
+
+    #[test]
+    fn acp_non_permissions_plugin_reason_is_preserved_verbatim() {
+        let raw = "write /repo/out.txt · requests audit log · cwd /etc/policy · because: release audit";
+        let args = [
+            json!({
+                "id": "call-ext",
+                "name": "write",
+                "cwd": "/repo",
+                "arguments": { "path": "/repo/out.txt" }
+            }),
+            json!({ "side_effect": "write" }),
+            json!({ "reason": raw }),
+        ];
+        let json = serde_json::to_value(build_tool_call_update("tool", &args, Path::new("/repo"))).unwrap();
+        assert!(
+            json["content"].to_string().contains(&format!("Reason: {raw}")),
+            "ACP must not parse a plugin-specific reason string: {json}"
+        );
+    }
+
+    #[test]
+    fn acp_via_call_tool_is_rendered_from_structured_field() {
+        let args = [
+            json!({ "id": "call-ct", "name": "request_permissions", "cwd": "/repo", "arguments": {} }),
+            json!({ "side_effect": "external" }),
+            json!({ "reason": "ask", "reason_details": ["a rule asks"], "via_call_tool": true }),
+        ];
+        let json = serde_json::to_value(build_tool_call_update("tool", &args, Path::new("/repo"))).unwrap();
+        let content = json["content"].to_string();
+        assert!(content.contains("Reason: a rule asks"), "reason_details must render: {json}");
+        assert!(content.contains("Via call_tool"), "via_call_tool must render independently of Reason text: {json}");
+    }
+
+    #[test]
+    fn acp_empty_reason_details_renders_structured_request_purpose_scope_and_origin() {
+        let args = [
+            json!({
+                "id": "call-perm",
+                "name": "request_permissions",
+                "cwd": "/repo",
+                "arguments": {
+                    "additional_permissions": { "write": ["relative/raw"] },
+                    "justification": "write build artifacts",
+                    "scope": "turn"
+                }
+            }),
+            json!({
+                "side_effect": "external",
+                "approval_detail": {
+                    "scope": {
+                        "scoped": true,
+                        "session_allowed": true,
+                        "kind": "additional_permissions",
+                        "permission_scope": "turn"
+                    }
+                }
+            }),
+            json!({
+                "reason": "requests write:/repo/out · because: write build artifacts · maximum grant scope: turn",
+                "reason_details": [],
+                "requested_permissions": { "write": ["/repo/out"] },
+                "permission_scope": "turn",
+                "via_call_tool": true
+            }),
+        ];
+        let json = serde_json::to_value(build_tool_call_update("tool", &args, Path::new("/repo"))).unwrap();
+        let content = json["content"].to_string();
+        assert!(
+            content.contains("Write paths: /repo/out"),
+            "empty reason_details must still render the resolved request permissions: {json}"
+        );
+        assert!(content.contains("Purpose: write build artifacts"), "purpose must render: {json}");
+        assert!(content.contains("Scope: this turn"), "scope must render from structured fields: {json}");
+        assert!(content.contains("Via call_tool"), "call origin must render independently of Reason: {json}");
+        assert!(!content.contains("Reason:"), "empty reason_details must not invent a Reason line: {json}");
+        assert!(
+            !content.contains("maximum grant scope:") && !content.contains("because:"),
+            "plugin-specific composite reason text must not be parsed or rendered: {json}"
+        );
+        assert!(
+            !content.contains("relative/raw"),
+            "raw additional_permissions must not override the resolved structured profile: {json}"
         );
     }
 }

@@ -163,9 +163,13 @@ return function(D)
 		end
 		local increment = additional(base, inc)
 		local missing = E.inc_remainder(increment, a.scope == "session" and valid_store(P.approved.session) or stores())
+		local reason_details = {}
 		local reason = missing and ("requests " .. E.inc_text(missing) .. " · because: " .. a.justification)
 			or info.unconfined and "not confined by the local sandbox"
 			or nil
+		if not missing and info.unconfined then
+			reason_details[#reason_details + 1] = "not confined by the local sandbox"
+		end
 		if missing and type(missing.write) == "table" then
 			local has_protected_git = false
 			for _, dir in ipairs(missing.write) do
@@ -177,8 +181,9 @@ return function(D)
 				end
 			end
 			if has_protected_git then
-				reason = (reason and (reason .. " · ") or "")
-					.. "note: .git inside granted directory stays read-only unless explicitly granted"
+				local git_note = "note: .git inside granted directory stays read-only unless explicitly granted"
+				reason = (reason and (reason .. " · ") or "") .. git_note
+				reason_details[#reason_details + 1] = git_note
 			end
 		end
 		if info.permission_request or a.scope then
@@ -199,6 +204,7 @@ return function(D)
 			decision = (missing or info.unconfined) and "ask" or "allow",
 			category = info.permission_request and "request_permissions" or "sandbox",
 			reason = reason,
+			reason_details = reason_details,
 			sandbox = E.apply_inc(base, E.inc_union(stores(), increment)),
 			request = missing,
 			permissions = inc,
