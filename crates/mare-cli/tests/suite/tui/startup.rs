@@ -269,7 +269,7 @@ async fn the_welcome_banner_is_shown_once_with_the_model() {
         let mut opts = env.host().user_config(false).args(json!({ "trust_pending": true })).opts;
         opts.mode = Mode::Tui;
         let vt = OwnedVt::new(env, opts, 100, 40).await;
-        let mut t = Term { owned: vt, parser: vt100::Parser::new(nz(40), nz(100), 2000), ended: 0 };
+        let mut t = Term::from_vt(vt, vt100::Parser::new(nz(40), nz(100), 2000));
         while t.vt.starting() {
             t.step().await;
             tokio::time::sleep(Duration::from_millis(10)).await;

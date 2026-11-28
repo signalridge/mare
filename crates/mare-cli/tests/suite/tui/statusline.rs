@@ -21,7 +21,7 @@ async fn snapshot_statusline_term(waiting: bool, layout: &str) -> (Term, std::pa
     }));
     b.opts.mode = Mode::Tui;
     let owned = OwnedVt::new(env, b.opts, 160, 20).await;
-    let mut t = Term { owned, parser: vt100::Parser::new(nz(20), nz(160), 2000), ended: 0 };
+    let mut t = Term::from_vt(owned, vt100::Parser::new(nz(20), nz(160), 2000));
     t.step().await;
     expose(&t.vt.host);
     (t, plugin)
@@ -270,7 +270,7 @@ async fn a_four_method_compact_replacement_preserves_the_statusline_after_a_repl
             .config(json!({ "logo": false, "plugins": { "permissions": { "enabled": true }, "onboarding": { "extras": false } } }));
         b.opts.mode = Mode::Tui;
         let vt = OwnedVt::new(env, b.opts, 120, 20).await;
-        let mut t = Term { owned: vt, parser: vt100::Parser::new(nz(20), nz(120), 2000), ended: 0 };
+        let mut t = Term::from_vt(vt, vt100::Parser::new(nz(20), nz(120), 2000));
         t.step().await;
         expose(&t.vt.host);
         global(&t.vt.host, "K", t.vt.host.service_table("compact").unwrap());
@@ -400,7 +400,7 @@ async fn status_single_surface_lifecycle_ordering_keep_and_reload() {
         let mut b = env.host().user_config(true).no_session();
         b.opts.mode = Mode::Tui;
         let vt = OwnedVt::new(env, b.opts, 100, 16).await;
-        let mut t = Term { owned: vt, parser: vt100::Parser::new(nz(16), nz(100), 2000), ended: 0 };
+        let mut t = Term::from_vt(vt, vt100::Parser::new(nz(16), nz(100), 2000));
         t.step().await;
         expose(&t.vt.host);
 
@@ -599,7 +599,7 @@ async fn command_replaces_true_hides_builtin_bars() {
             let mut b = env.host().user_config(true).no_session();
             b.opts.mode = Mode::Tui;
             let vt = OwnedVt::new(env, b.opts, 100, 16).await;
-            let mut t = Term { owned: vt, parser: vt100::Parser::new(nz(16), nz(100), 2000), ended: 0 };
+            let mut t = Term::from_vt(vt, vt100::Parser::new(nz(16), nz(100), 2000));
             t.until_vt("startup", |t| !t.vt.starting()).await;
             t.until("external status bar", |s| {
                 let bar = s.lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default();

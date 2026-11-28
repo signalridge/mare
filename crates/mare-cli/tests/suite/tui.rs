@@ -25,6 +25,7 @@ mod dialogs;
 mod editor_api;
 mod images;
 mod input;
+pub(in crate::suite) mod invariants;
 mod keys;
 mod layout;
 #[path = "onboarding_extras.rs"]
@@ -44,7 +45,7 @@ tokio::task_local! {
 }
 
 /// Keep Lua's LocalSet alive through asynchronous fixture teardown, even after an assertion.
-async fn local(future: impl Future<Output = ()>) {
+pub(in crate::suite) async fn local(future: impl Future<Output = ()>) {
     tokio::task::LocalSet::new()
         .run_until(CLEANUPS.scope(RefCell::new(Vec::new()), async {
             let result = AssertUnwindSafe(future).catch_unwind().await;
@@ -75,9 +76,9 @@ async fn local(future: impl Future<Output = ()>) {
         .await;
 }
 
-struct VtResources {
-    vt: Vt,
-    _env: TestEnv,
+pub(in crate::suite) struct VtResources {
+    pub(in crate::suite) vt: Vt,
+    pub(in crate::suite) _env: TestEnv,
 }
 
 impl Deref for VtResources {
@@ -93,7 +94,7 @@ impl DerefMut for VtResources {
     }
 }
 
-struct OwnedVt(Option<VtResources>);
+pub(in crate::suite) struct OwnedVt(Option<VtResources>);
 
 impl OwnedVt {
     async fn new(env: TestEnv, opts: mare_host::HostOptions, w: u16, h: u16) -> Self {
@@ -127,11 +128,23 @@ impl Drop for OwnedVt {
 }
 
 /// The app plus a virtual terminal with scrollback.
-struct Term {
-    owned: OwnedVt,
-    parser: vt100::Parser,
+pub(in crate::suite) struct Term {
+    pub(in crate::suite) owned: OwnedVt,
+    pub(in crate::suite) parser: vt100::Parser,
     /// turns ended before the last submit
     ended: usize,
+    pub(in crate::suite) saw_welcome_banner: bool,
+}
+
+impl Drop for Term {
+    fn drop(&mut self) {
+        if self.owned.0.is_none() || std::thread::panicking() {
+            return;
+        }
+        if let Err(msg) = self.check_invariants() {
+            panic!("{msg}");
+        }
+    }
 }
 
 impl Deref for Term {
@@ -148,7 +161,7 @@ impl DerefMut for Term {
 }
 
 impl Term {
-    async fn new(script: Value, w: u16, h: u16) -> Self {
+    pub(in crate::suite) async fn new(script: Value, w: u16, h: u16) -> Self {
         Self::with(script, json!({}), w, h).await
     }
 
@@ -159,47 +172,132 @@ impl Term {
         Self::in_env(env, script, json!({}), json!({}), w, h).await
     }
 
-    async fn with(script: Value, config: Value, w: u16, h: u16) -> Self {
+    pub(in crate::suite) async fn with(script: Value, config: Value, w: u16, h: u16) -> Self {
         Self::build(script, config, json!({}), w, h, |_| {}).await
     }
 
+    pub(in crate::suite) async fn with_all_builtins(
+        script: Value,
+        config: Value,
+        args: Value,
+        w: u16,
+        h: u16,
+        prepare: impl FnOnce(&mut TestEnv),
+    ) -> Self {
+        let mut env = TestEnv::new().await;
+        prepare(&mut env);
+        Self::in_env_inner(env, script, config, args, w, h, true).await
+    }
+
     /// `prepare` runs on the workspace before the host starts (e.g. project resources).
-    async fn build(script: Value, config: Value, args: Value, w: u16, h: u16, prepare: impl FnOnce(&TestEnv)) -> Self {
+    pub(in crate::suite) async fn build(
+        script: Value,
+        config: Value,
+        args: Value,
+        w: u16,
+        h: u16,
+        prepare: impl FnOnce(&TestEnv),
+    ) -> Self {
         let env = TestEnv::new().await;
         prepare(&env);
         Self::in_env(env, script, config, args, w, h).await
     }
 
-    async fn in_env(env: TestEnv, script: Value, config: Value, args: Value, w: u16, h: u16) -> Self {
-        // the logo and the welcome line (with the temp cwd) have their own render tests; the
-        // permissions plugin on, as in normal use
+    /// Build a TUI `Term` without `provider-faux` or onboarding configured (no active model).
+    #[cfg(unix)]
+    pub(in crate::suite) async fn without_model(config: Value, w: u16, h: u16) -> Self {
+        let env = TestEnv::new().await;
         let mut b = env
             .host()
-            .builtins(&[
-                "agents", "subagent", "jobs", "shell-mode", "compact", "lua-console", "mcp", "copy", "usage",
-                "tools-apply-patch", "user-config", "onboarding", "pkg", "images", "file-ref",
+            .builtins(&["user-config"])
+            .config(json!({
+                "model": "",
+                "logo": false,
+                "plugins": {
+                    "permissions": { "enabled": true },
+                    "provider-faux": { "enabled": false }
+                }
+            }))
+            .config(config);
+        b.opts.mode = Mode::Tui;
+        b.opts.load_init = false;
+        let owned = OwnedVt::new(env, b.opts, w, h).await;
+        let mut t = Self::from_vt(owned, vt100::Parser::new(nz(h), nz(w), 2000));
+        t.step().await;
+        t
+    }
+
+    async fn in_env(env: TestEnv, script: Value, config: Value, args: Value, w: u16, h: u16) -> Self {
+        Self::in_env_inner(env, script, config, args, w, h, false).await
+    }
+
+    async fn in_env_inner(
+        env: TestEnv,
+        script: Value,
+        config: Value,
+        args: Value,
+        w: u16,
+        h: u16,
+        all_builtins: bool,
+    ) -> Self {
+        // the logo and the welcome line (with the temp cwd) have their own render tests; the
+        // permissions plugin on, as in normal use
+        let host = env.host();
+        let mut b = if all_builtins {
+            host.all_builtins()
+        } else {
+            host.builtins(&[
+                "agents",
+                "subagent",
+                "jobs",
+                "shell-mode",
+                "compact",
+                "lua-console",
+                "mcp",
+                "copy",
+                "usage",
+                "tools-apply-patch",
+                "user-config",
+                "onboarding",
+                "pkg",
+                "images",
+                "file-ref",
             ])
+        };
+        b = b
             .faux(script)
-			.config(json!({ "logo": false, "plugins": { "permissions": { "enabled": true }, "onboarding": { "extras": false } } }))
+            .config(json!({ "logo": false, "plugins": { "permissions": { "enabled": true }, "onboarding": { "extras": false } } }))
             .config(config)
             .args(args);
         b.opts.mode = Mode::Tui;
         b.opts.load_init = env.config_dir().join("init.lua").exists();
         let owned = OwnedVt::new(env, b.opts, w, h).await;
-        let mut t = Self { owned, parser: vt100::Parser::new(nz(h), nz(w), 2000), ended: 0 };
+        let mut t = Self::from_vt(owned, vt100::Parser::new(nz(h), nz(w), 2000));
         t.step().await;
         t
     }
 
+    pub(in crate::suite) fn from_vt(owned: OwnedVt, parser: vt100::Parser) -> Self {
+        Self { owned, parser, ended: 0, saw_welcome_banner: false }
+    }
+
     /// One frame: run what's queued, draw, feed the bytes to the virtual terminal.
-    async fn step(&mut self) {
+    pub(in crate::suite) async fn step(&mut self) {
         self.vt.frame().await;
         let out = self.vt.output();
         self.parser.process(&out);
+        if !self.saw_welcome_banner && invariants::has_welcome_banner(&self.screen()) {
+            self.saw_welcome_banner = true;
+        }
+    }
+
+    pub(in crate::suite) fn check_invariants(&mut self) -> Result<(), String> {
+        let obs = invariants::observe_term(self, self.saw_welcome_banner);
+        invariants::check_global_invariants(&obs)
     }
 
     /// Draw frames until `f(screen)` holds (polling with a deadline; no fixed sleeps).
-    async fn until(&mut self, what: &str, f: impl Fn(&str) -> bool) {
+    pub(in crate::suite) async fn until(&mut self, what: &str, f: impl Fn(&str) -> bool) {
         let end = Instant::now() + WAIT;
         loop {
             self.step().await;
@@ -211,12 +309,12 @@ impl Term {
         }
     }
 
-    fn screen(&self) -> String {
+    pub(in crate::suite) fn screen(&self) -> String {
         self.parser.screen().contents()
     }
 
     /// Everything the terminal holds: scrollback (oldest first) and the visible screen.
-    fn history(&mut self) -> String {
+    pub(in crate::suite) fn history(&mut self) -> String {
         let rows = self.parser.screen().size().0.get() as usize;
         self.parser.screen_mut().set_scrollback(usize::MAX);
         let max = self.parser.screen().scrollback();
@@ -240,7 +338,7 @@ impl Term {
         out
     }
 
-    fn key(&mut self, code: KeyCode, m: Modifiers) {
+    pub(in crate::suite) fn key(&mut self, code: KeyCode, m: Modifiers) {
         self.vt.key(KeyEvent::new(code, m));
     }
 
@@ -248,7 +346,7 @@ impl Term {
     /// Waits for startup to finish first: Enter while startup is still in progress sends
     /// nothing by design (app/startup/gate.rs), and a slow `app/ready` handler under parallel
     /// load would otherwise swallow the submission and stall the test until its deadline.
-    async fn submit(&mut self, text: &str) {
+    pub(in crate::suite) async fn submit(&mut self, text: &str) {
         self.until_vt("startup to finish", |t| !t.vt.starting()).await;
         self.ended = self.vt.turns_ended();
         self.vt.type_str(text);
@@ -263,7 +361,7 @@ impl Term {
     }
 
     /// Wait until the turn started by the last [`Self::submit`] has ended, then draw.
-    async fn idle(&mut self) {
+    pub(in crate::suite) async fn idle(&mut self) {
         let end = Instant::now() + WAIT;
         loop {
             self.step().await;
@@ -279,7 +377,7 @@ impl Term {
 
 impl Term {
     /// Draw frames until `f(self)` holds (for conditions that aren't screen text).
-    async fn until_vt(&mut self, what: &str, f: impl Fn(&mut Self) -> bool) {
+    pub(in crate::suite) async fn until_vt(&mut self, what: &str, f: impl Fn(&mut Self) -> bool) {
         let end = Instant::now() + WAIT;
         loop {
             self.step().await;
@@ -291,7 +389,7 @@ impl Term {
         }
     }
 
-    fn ctrl(&mut self, c: char) {
+    pub(in crate::suite) fn ctrl(&mut self, c: char) {
         self.key(KeyCode::Char(c), Modifiers::CONTROL);
     }
 }

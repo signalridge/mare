@@ -1372,7 +1372,7 @@ async fn plugin_action_default_keys_no_ui_key_and_no_key_event_fallback() {
             .config(json!({ "logo": false, "plugins": { "onboarding": { "extras": false } } }));
         b.opts.mode = Mode::Tui;
         let owned = OwnedVt::new(env, b.opts, 80, 24).await;
-        let mut t = Term { owned, parser: vt100::Parser::new(nz(24), nz(80), 2000), ended: 0 };
+        let mut t = Term::from_vt(owned, vt100::Parser::new(nz(24), nz(80), 2000));
         t.step().await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
 
@@ -1493,7 +1493,7 @@ async fn existing_bindings_survive_plugin_load_and_reload() {
             .config(json!({ "logo": false, "plugins": { "onboarding": { "extras": false } } }));
         b.opts.mode = Mode::Tui;
         let owned = OwnedVt::new(env, b.opts, 80, 24).await;
-        let mut t = Term { owned, parser: vt100::Parser::new(nz(24), nz(80), 2000), ended: 0 };
+        let mut t = Term::from_vt(owned, vt100::Parser::new(nz(24), nz(80), 2000));
         t.step().await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
         exec(

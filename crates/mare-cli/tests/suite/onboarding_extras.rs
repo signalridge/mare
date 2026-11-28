@@ -20,7 +20,7 @@ async fn start_with(env: TestEnv, load_init: bool, config: Value, args: Value) -
     b.opts.load_init = load_init;
     b.opts.mode = Mode::Tui;
     let owned = OwnedVt::new(env, b.opts, 110, 32).await;
-    let mut t = Term { owned, parser: vt100::Parser::new(nz(32), nz(110), 2000), ended: 0 };
+    let mut t = Term::from_vt(owned, vt100::Parser::new(nz(32), nz(110), 2000));
     t.step().await;
     t
 }
