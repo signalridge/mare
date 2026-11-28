@@ -85,12 +85,18 @@ return {
 					else
 						matched = mare.text.fuzzy(q, list, cfg.limit)
 					end
+					local unclosed_quote = string.sub(tok, 1, 2) == '@"'
+						and not string.find(string.sub(tok, 3), '"', 1, true)
 					local items = {}
 					for _, p in ipairs(matched) do
-						local ref = string.find(p, "%s") and ('@"' .. p .. '"') or ("@" .. p)
+						local is_dir = string.sub(p, -1) == "/"
+						local quoted = string.find(p, "%s") ~= nil
+						local ref = quoted and ('@"' .. p .. '"') or ("@" .. p)
 						items[#items + 1] = {
 							label = ref,
-							insert = ref .. (string.sub(p, -1) == "/" and "" or " "),
+							insert = ref .. (is_dir and "" or " "),
+							cursor_offset = (quoted and is_dir) and (#ref - 1) or nil,
+							consume_trailing = unclosed_quote and '"' or nil,
 							icon = ui.file_icon(p),
 							style = ui.filetype_style(p),
 						}
