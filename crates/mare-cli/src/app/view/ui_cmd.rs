@@ -206,6 +206,7 @@ impl App {
             }
             UiCmd::Clear => {
                 self.clear_count += 1;
+                self.bump_draft_generation();
                 self.image_hold.clear();
                 self.blocks.clear();
                 self.committed = 0;
@@ -226,7 +227,7 @@ impl App {
     }
 
     pub(in crate::app) fn push_overlay_under_modal(&mut self) {
-        if let Some(m) = self.modal.take() {
+        if let Some(m) = self.take_modal() {
             self.modal_stack.push(m);
         }
     }
@@ -385,7 +386,7 @@ impl App {
                 }
                 self.disarm_quit();
                 self.push_overlay_under_modal();
-                self.modal = Some(Modal::Input { title, editor, secret, placeholder, reply: Some(reply), modal_id });
+                self.set_modal(Some(Modal::Input { title, editor, secret, placeholder, reply: Some(reply), modal_id }));
             }
             UiCmd::CancelModal { modal_id } if modal_id != 0 => {
                 self.delayed_approvals.retain(|m| m.modal_id() != Some(modal_id));
@@ -414,7 +415,7 @@ impl App {
                 }
                 let info = Modal::Info { title, node, scroll: 0, scroll_max: None, context, cursor };
                 if self.modal.is_none() || matches!(self.modal, Some(Modal::Info { .. })) {
-                    self.modal = Some(info);
+                    self.set_modal(Some(info));
                 } else if let Some(slot) = self.modal_stack.iter_mut().rev().find(|m| matches!(m, Modal::Info { .. })) {
                     *slot = info;
                 } else {
@@ -462,6 +463,7 @@ impl App {
                     {
                         self.cancel_queue_mode(true);
                     }
+                    self.bump_draft_generation();
                     self.ed().set_text(&text);
                     let live = self.ed().referenced_element_ids();
                     self.attachments.retain(|(id, _, _)| live.contains(id));

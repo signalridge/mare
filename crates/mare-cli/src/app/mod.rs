@@ -42,6 +42,7 @@ use event_loop::handle_event;
 pub(crate) use event_loop::resume_hint;
 pub use event_loop::run;
 use input::completion::{CompletionItem, CompletionState};
+use input::paste::{ClipboardPaste, PasteTarget};
 use input::prompt_history::PromptHistory;
 use mare_shared::ui::EditorBridge;
 use startup::gate::StartupGate;
@@ -82,6 +83,12 @@ enum AppMsg {
         chars: usize,
         bytes: usize,
         result: std::result::Result<mare_binding::clipboard::Method, String>,
+    },
+    /// Clipboard image/text read completed on a blocking worker thread.
+    ClipboardPasteReady {
+        target: PasteTarget,
+        report_error: bool,
+        result: std::result::Result<Option<ClipboardPaste>, String>,
     },
 }
 
@@ -176,6 +183,10 @@ struct App {
     deferred_clear: bool,
     /// Number of `UiCmd::Clear` commands processed by the app.
     clear_count: usize,
+    /// Monotonic generation bumped whenever the active modal changes (open, replace, close, pop).
+    modal_generation: u64,
+    /// Monotonic generation bumped whenever the main editor draft resets (submit, steer/follow-up, clear, replace).
+    draft_generation: u64,
     /// Deferred OSC 2 window title requested while the terminal was handed off
     deferred_title: Option<String>,
     /// In-flight in-band Cursor Position Report (`CSI 6n`) used to re-anchor `renderer.top`
@@ -533,6 +544,23 @@ impl App {
         })
     }
 
+    pub(in crate::app) fn set_modal(&mut self, modal: Option<Modal>) {
+        self.modal = modal;
+        self.modal_generation += 1;
+    }
+
+    pub(in crate::app) fn take_modal(&mut self) -> Option<Modal> {
+        let prev = self.modal.take();
+        if prev.is_some() {
+            self.modal_generation += 1;
+        }
+        prev
+    }
+
+    pub(in crate::app) fn bump_draft_generation(&mut self) {
+        self.draft_generation += 1;
+    }
+
     pub(in crate::app) fn activate_select_modal(&mut self, modal: Modal) {
         self.disarm_quit();
         if self.select.active() {
@@ -540,7 +568,7 @@ impl App {
         }
         self.push_overlay_under_modal();
         self.reset_select_row_failures();
-        self.modal = Some(modal);
+        self.set_modal(Some(modal));
         self.notify_highlight();
     }
 
@@ -565,7 +593,7 @@ impl App {
     }
 
     pub(in crate::app) fn pop_modal_or_promote_delayed(&mut self) {
-        self.modal = None;
+        self.set_modal(None);
         if let Some(mut popped) = self.modal_stack.pop() {
             if let Modal::Select { approval: true, drawn, .. } = &mut popped {
                 *drawn = false;
@@ -574,7 +602,7 @@ impl App {
                     return;
                 }
             }
-            self.modal = Some(popped);
+            self.set_modal(Some(popped));
             self.notify_highlight();
         } else {
             self.maybe_show_delayed_prompts(app_now());
@@ -608,6 +636,7 @@ impl App {
         if self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed) == mare_tui::queue_keys::EDITING {
             self.cancel_queue_mode(true);
         }
+        self.bump_draft_generation();
         self.ed().set_text(&text);
         self.reset_after_editor_replace();
     }

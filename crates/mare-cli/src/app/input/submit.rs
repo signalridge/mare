@@ -15,6 +15,7 @@ impl App {
             return;
         }
         self.record_editor_activity(app_now());
+        self.bump_draft_generation();
         self.history.record(&text);
         self.history.reset();
         // a completion request still on its way is for the text just sent: it must not reopen
@@ -30,6 +31,7 @@ impl App {
     /// images; a slash command or a `!cmd` goes through [`Self::submit`] like Enter instead.
     pub(super) fn send_special(&mut self, event: &'static str) {
         let (text, elements) = self.ed().text_with_elements();
+        self.bump_draft_generation();
         self.ed().clear();
         if is_command_or_shell(&text) {
             self.ed().set_submitted_elements(elements);

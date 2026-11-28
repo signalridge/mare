@@ -604,8 +604,9 @@ impl App {
     }
 
     fn dispatch_help_choice(&mut self, choice: Option<usize>) {
-        let Some(Modal::Help { acts, .. }) = self.modal.take() else { return };
-        self.modal = self.modal_stack.pop();
+        let Some(Modal::Help { acts, .. }) = self.take_modal() else { return };
+        let popped = self.modal_stack.pop();
+        self.set_modal(popped);
         let mut acts = acts;
         if let Some(i) = choice
             && i < acts.len()

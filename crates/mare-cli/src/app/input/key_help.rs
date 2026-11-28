@@ -95,11 +95,11 @@ impl App {
                 push_action(&action, desc);
             }
         }
-        if let Some(m) = self.modal.take() {
+        if let Some(m) = self.take_modal() {
             self.modal_stack.push(m);
         }
         self.reset_select_row_failures();
-        self.modal = Some(Modal::Help { items, acts, filter: String::new(), selected: 0 });
+        self.set_modal(Some(Modal::Help { items, acts, filter: String::new(), selected: 0 }));
     }
 
     /// `?` on an empty input: every key binding, searchable; Enter runs it.
@@ -190,7 +190,7 @@ impl App {
             self.leave_select_mode();
         }
         self.reset_select_row_failures();
-        self.modal = Some(Modal::Help { items, acts, filter: String::new(), selected: 1 });
+        self.set_modal(Some(Modal::Help { items, acts, filter: String::new(), selected: 1 }));
     }
 }
 

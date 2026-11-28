@@ -25,6 +25,7 @@ impl App {
                 if self.completion.is_open() {
                     self.completion.invalidate();
                 } else if self.working.is_none() && matches!(self.ed().raw_text().trim(), "!" | "!!") {
+                    self.bump_draft_generation();
                     self.ed().clear();
                 } else {
                     self.interrupt();
@@ -343,7 +344,7 @@ impl App {
 
     /// The reserved interrupt key acts on the topmost focus before any keymap lookup.
     fn handle_ctrl_c_at(&mut self, now: Instant) {
-        if let Some(modal) = self.modal.take() {
+        if let Some(modal) = self.take_modal() {
             self.disarm_quit();
             if matches!(self.pending_prefix, Some((_, KeyFocus::Select))) {
                 self.pending_prefix = None;

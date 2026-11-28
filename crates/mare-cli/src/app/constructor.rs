@@ -62,6 +62,8 @@ impl App {
             external_editor: None,
             deferred_clear: false,
             clear_count: 0,
+            modal_generation: 0,
+            draft_generation: 0,
             deferred_title: None,
             cpr_pending: false,
             cpr_stale_replies: 0,
