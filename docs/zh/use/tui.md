@@ -38,7 +38,7 @@ mare -c                    # continue the last session in this directory
 
 ### 外部编辑器
 
-`Ctrl+G` 把输入交给编辑器，编辑器成功退出后再把结果放回来。mare 依次使用 `editor` 选项、`$VISUAL`、`$EDITOR`，最后是 `vi`。值里可以带参数，例如 `code --wait`。
+`Ctrl+G` 把输入交给编辑器，编辑器成功退出后再把结果放回来。mare 依次使用 `editor` 选项、`$VISUAL`、`$EDITOR`（跳过空值），最后按平台选择首个可用的默认编辑器（Unix 为 `vi`、`nano`、`vim`；Windows 为 `notepad`、`nano`、`vim`、`nvim`）。值里可以带参数，例如 `code --wait`。
 
 ```lua
 -- ~/.config/mare/init.lua

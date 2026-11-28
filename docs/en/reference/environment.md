@@ -90,7 +90,7 @@ mare also recognizes a terminal from variables it sets, to pick key, image and c
 
 | Variable | Effect |
 |---|---|
-| `VISUAL`, `EDITOR` | The external editor, used after the `editor` option and in that order. The fallback is `vi`. The value may include arguments, such as `code --wait`. |
+| `VISUAL`, `EDITOR` | The external editor, used after the `editor` option and in that order (blank values are skipped). When none is set, mare picks the first available platform default (`vi`, `nano`, `vim` on Unix; `notepad`, `nano`, `vim`, `nvim` on Windows). The value may include arguments, such as `code --wait`. |
 | `SHELL` | The shell for the bash tool when the `tools` plugin's `shell` option is not set: `$SHELL` if it is bash or zsh, otherwise `bash`. |
 | `SSH_CONNECTION`, `SSH_TTY` | When either is set, `mare login` assumes there is no local browser and offers the device-code flow first. MCP OAuth login asks you to paste the redirected address. |
 | `DISPLAY`, `WAYLAND_DISPLAY` | On Linux, when both are empty `mare login` assumes there is no browser. |
