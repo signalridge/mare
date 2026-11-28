@@ -740,7 +740,7 @@ async fn openai_chat_reasoning_details_and_thought_signature_roundtrip_and_strip
         let out_json: String = eval(
             &h,
             r#"
-            local or_m = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5-5"))
+            local or_m = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5.5"))
             local kimi_m = assert(LLM:resolve("kimi/kimi-k2-thinking"))
             local deltas = {}
             local m1 = LLM:stream({

@@ -31,7 +31,7 @@ impl Wire {
         match self {
             Self::Responses => ("/openai", "openai/gpt-6.1-terra"),
             Self::Anthropic => ("/anthropic", "anthropic/claude-sonnet-5-5"),
-            Self::Chat => ("/compat", "deepseek/deepseek-chat"),
+            Self::Chat => ("/compat", "compat/chat-model"),
             Self::Gemini => ("/google", "google/gemini-2.5-pro"),
         }
     }
@@ -520,7 +520,7 @@ async fn second_turn(rel: &str) -> (Value, Value) {
         serde_json::from_str(&cassette.interactions[1].request.as_ref().expect("a recorded request").body).unwrap();
     // a gateway endpoint (OpenRouter's, pointed at the mock), not DeepSeek, whose own rule adds a
     // placeholder reasoning_content to every tool turn
-    let (prefix, model) = ("/gateway", "openrouter/anthropic/claude-sonnet-5-5");
+    let (prefix, model) = ("/gateway", "openrouter/anthropic/claude-sonnet-5.5");
     env.set_var("OPENROUTER_API_KEY", "test-openrouter");
     let replay = server.cassette(prefix, cassette, MatchMode::ResponseOnly);
     let gateway = json!({ "base_url": format!("{}{prefix}", server.base) });
@@ -653,7 +653,7 @@ async fn venice_text_signature_survives_the_recorded_three_turns() {
         let _: mlua::Value = eval(
             &h,
             r#"
-local model = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5-5"))
+local model = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5.5"))
 local function tool(name) return { name = name, description = name, parameters = { type = "object", properties = {} } } end
 local tools = { tool("lookup_rate"), tool("lookup_weather"), tool("get_weather") }
 local user = { role = "user", content = { { type = "text", text = "go" } } }
@@ -716,9 +716,9 @@ async fn venice_text_signature_only_returns_to_its_source() {
         let _: mlua::Value = eval(
             &h,
             r#"
-local original = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5-5"))
-local other_model = assert(LLM:resolve("openrouter/deepseek/deepseek-chat"))
-local foreign = assert(LLM:resolve("deepseek/deepseek-chat"))
+local original = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5.5"))
+local other_model = assert(LLM:resolve("openrouter/deepseek/deepseek-v4.1-flash"))
+local foreign = assert(LLM:resolve("compat/chat-model"))
 local user = { role = "user", content = { { type = "text", text = "go" } } }
 local function send(model, history)
   return LLM:stream({ model = model, messages = history }, function() end)
@@ -779,7 +779,7 @@ async fn venice_text_signature_survives_session_resume() {
             ],
         );
         let config = json!({
-            "model": "openrouter/anthropic/claude-sonnet-5-5",
+            "model": "openrouter/anthropic/claude-sonnet-5.5",
             "providers": { "openrouter": { "base_url": format!("{}/gateway", server.base) } },
             "plugins": { "llm": { "retries": 0 } }
         });
@@ -827,7 +827,7 @@ async fn replay_after_with_thinking_deltas(first: Vec<Value>) -> (Value, Value, 
     let m1: mlua::Value = eval(
         &h,
         r#"
-local m = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5-5"))
+local m = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5.5"))
 local user = { role = "user", content = { { type = "text", text = "go" } } }
 local thinking = {}
 local M1 = LLM:stream({ model = m, messages = { user } }, function(ev)

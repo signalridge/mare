@@ -608,7 +608,7 @@ async fn provider_anthropic_google_and_compat_apply_defer_wire_and_stream_until_
             r#"return L:describe_wire("anthropic-messages").route,
                       L:describe_wire("google-generate").route,
                       L:describe_wire("openai-chat").route,
-                      L:resolve("deepseek/deepseek-chat") ~= nil"#,
+                      L:resolve("deepseek/deepseek-flash") ~= nil"#,
         )
         .await;
         assert_eq!(a_route, "anthropic");
@@ -662,12 +662,12 @@ async fn provider_anthropic_google_and_compat_apply_defer_wire_and_stream_until_
         exec(
             &h,
             r#"pcall(L:wire("openai-chat"), {
-                   provider = "deepseek",
-                   label = "DeepSeek",
+                   provider = "kimi",
+                   label = "Kimi",
                    url = "http://127.0.0.1:1/chat/completions",
-                   key = "sk-ds-test",
+                   key = "sk-kimi-test",
                }, {
-                   model = L:resolve("deepseek/deepseek-chat"),
+                   model = L:resolve("kimi/kimi-k3.1-pro"),
                    system = "",
                    messages = {},
                }, function() end)"#,
@@ -704,7 +704,7 @@ async fn provider_plugins_apply_synchronously_and_hydrate_catalog_in_request_bar
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("anthropic.json"),
-            r#"{"fetched_at":9999999999,"models":[{"id":"cached-barrier-model","name":"Cached Barrier","context_window":333000,"max_output":12345,"reasoning":true}]}"#,
+            r#"{"fetched_at":9999999999,"models":[{"id":"claude-sonnet-4-5","name":"Claude Sonnet 4.5","context_window":333000,"max_output":12345,"reasoning":true},{"id":"cached-barrier-model","name":"Cached Barrier","context_window":333000,"max_output":12345,"reasoning":true}]}"#,
         )
         .unwrap();
 
@@ -738,22 +738,33 @@ async fn provider_plugins_apply_synchronously_and_hydrate_catalog_in_request_bar
         global(&h, "L", h.service_table("llm").unwrap());
 
         // Before the request barrier runs, disk-cached model metadata was not read during apply.
-        let ctx_before: i64 =
-            eval(&h, r#"return L:resolve("anthropic/cached-barrier-model").context_window"#).await;
+        let (ctx_before, cached_listed_before): (i64, bool) = eval(
+            &h,
+            r#"local ctx = L:resolve("anthropic/claude-sonnet-4-5").context_window
+               local found = false
+               for _, m in ipairs(L:models()) do
+                   if m.id == "cached-barrier-model" then found = true end
+               end
+               return ctx, found"#,
+        )
+        .await;
         assert_eq!(ctx_before, 200000, "catalog cache must stay unread during apply");
+        assert!(!cached_listed_before, "cached-only model must not be loaded during apply");
 
         // Request preparation barrier hydrates the selected provider's disk catalog synchronously.
-        let (ctx_after, max_out_after): (i64, i64) = eval(
+        let (ctx_after, max_out_after, cached_ctx_after): (i64, i64, i64) = eval(
             &h,
-            r#"local m = L:resolve("anthropic/cached-barrier-model")
+            r#"local m = L:resolve("anthropic/claude-sonnet-4-5")
                local ev = { model = m }
                L:prepare_request(ev)
-               local hydrated = ev.model or L:resolve("anthropic/cached-barrier-model")
-               return hydrated.context_window, hydrated.max_output"#,
+               local hydrated = ev.model or L:resolve("anthropic/claude-sonnet-4-5")
+               local cached = assert(L:resolve("anthropic/cached-barrier-model"))
+               return hydrated.context_window, hydrated.max_output, cached.context_window"#,
         )
         .await;
         assert_eq!(ctx_after, 333000, "request barrier must hydrate cached context_window");
         assert_eq!(max_out_after, 12345, "request barrier must hydrate cached max_output");
+        assert_eq!(cached_ctx_after, 333000, "request barrier must load cached-only models");
 
         h.shutdown().await;
 

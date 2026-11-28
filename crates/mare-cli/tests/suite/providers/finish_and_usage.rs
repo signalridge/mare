@@ -37,20 +37,20 @@ async fn compat_finish_reasons_error_filtered_and_unknown_never_become_stop() {
 
         let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
 
-        let err_msg = stream(&h, "deepseek/deepseek-chat").await;
+        let err_msg = stream(&h, "compat/chat-model").await;
         assert_eq!(err_msg["stop_reason"], "error", "{err_msg}");
         assert_eq!(err_msg["error_kind"], "server", "{err_msg}");
         assert_eq!(err_msg["usage"]["input"], 7, "usage must be preserved on finish_reason=error: {err_msg}");
         assert_eq!(err_msg["usage"]["output"], 2, "{err_msg}");
 
         for reason in ["sensitive", "data_inspection_failed", "DataInspectionFailed", "censorship_blocked"] {
-            let msg = stream(&h, "deepseek/deepseek-chat").await;
+            let msg = stream(&h, "compat/chat-model").await;
             assert_eq!(msg["stop_reason"], "filtered", "{reason}: {msg}");
             assert_eq!(msg["raw_stop_reason"], reason, "{reason}: {msg}");
             assert!(msg["error"].is_string(), "{reason}: {msg}");
         }
 
-        let unknown = stream(&h, "deepseek/deepseek-chat").await;
+        let unknown = stream(&h, "compat/chat-model").await;
         assert_eq!(unknown["stop_reason"], "error", "{unknown}");
         assert_eq!(unknown["raw_stop_reason"], "insufficient_system_resource", "{unknown}");
         assert_eq!(unknown["error"], "Provider finish_reason: insufficient_system_resource", "{unknown}");
@@ -109,7 +109,7 @@ async fn compat_refusals_streamed_non_streamed_and_finish_reason_refusal() {
 
         let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
 
-        let m1 = stream(&h, "deepseek/deepseek-chat").await;
+        let m1 = stream(&h, "compat/chat-model").await;
         assert_eq!(m1["stop_reason"], "filtered", "{m1}");
         assert_eq!(m1["raw_stop_reason"], "stop", "{m1}");
         assert_eq!(text_of(&m1), "I cannot assist with that.", "{m1}");
@@ -117,7 +117,7 @@ async fn compat_refusals_streamed_non_streamed_and_finish_reason_refusal() {
         assert_eq!(m1["usage"]["input"], 12, "{m1}");
         assert_eq!(m1["usage"]["output"], 6, "{m1}");
 
-        let m2 = stream(&h, "deepseek/deepseek-chat").await;
+        let m2 = stream(&h, "compat/chat-model").await;
         assert_eq!(m2["stop_reason"], "filtered", "{m2}");
         assert_eq!(m2["raw_stop_reason"], "stop", "{m2}");
         assert_eq!(text_of(&m2), "Sorry, I can't fulfill that request.", "{m2}");
@@ -125,13 +125,13 @@ async fn compat_refusals_streamed_non_streamed_and_finish_reason_refusal() {
         assert_eq!(m2["usage"]["input"], 9, "{m2}");
         assert_eq!(m2["usage"]["output"], 7, "{m2}");
 
-        let m3 = stream(&h, "deepseek/deepseek-chat").await;
+        let m3 = stream(&h, "compat/chat-model").await;
         assert_eq!(m3["stop_reason"], "filtered", "{m3}");
         assert_eq!(m3["raw_stop_reason"], "refusal", "{m3}");
         assert_eq!(text_of(&m3), "Blocked by policy.", "{m3}");
         assert_eq!(m3["error"], "Blocked by policy.", "{m3}");
 
-        let m4 = stream(&h, "deepseek/deepseek-chat").await;
+        let m4 = stream(&h, "compat/chat-model").await;
         assert_eq!(m4["stop_reason"], "filtered", "{m4}");
         assert_eq!(m4["raw_stop_reason"], "refusal", "{m4}");
         assert!(m4["error"].as_str().is_some_and(|e| e.contains("refusal")), "{m4}");
@@ -197,7 +197,7 @@ async fn repro_267_compat_model_context_window_exceeded_classifies_as_context_ov
         ]);
         server.route("/compat", vec![Resp::sse(overflow_sse)]);
         let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
-        let msg = stream(&h, "deepseek/deepseek-chat").await;
+        let msg = stream(&h, "compat/chat-model").await;
         h.shutdown().await;
         assert_eq!(
             msg["error_kind"], "context_overflow",
@@ -231,7 +231,7 @@ async fn compat_model_context_window_exceeded_routes_to_overflow_recovery_while_
             &mut env,
             &server,
             json!({
-                "model": "deepseek/deepseek-chat",
+                "model": "compat/chat-model",
                 "plugins": { "llm": { "retries": 0 } }
             }),
         )
@@ -248,7 +248,7 @@ async fn compat_model_context_window_exceeded_routes_to_overflow_recovery_while_
         assert_eq!(compacted, 1, "compat model_context_window_exceeded must trigger overflow recovery: {result}");
 
         // Ordinary finish_reason="length" still maps to stop_reason="length", not context_overflow.
-        let len_msg = stream(&h, "deepseek/deepseek-chat").await;
+        let len_msg = stream(&h, "compat/chat-model").await;
         assert_eq!(len_msg["stop_reason"], "length", "{len_msg}");
         assert!(len_msg["error_kind"].is_null(), "{len_msg}");
         h.shutdown().await;
@@ -324,12 +324,12 @@ async fn compat_usage_choice_fallback_and_placeholder_chunks() {
 
         let h = provider_host(&mut env, &server, json!({})).await;
 
-        let m1 = stream(&h, "deepseek/deepseek-chat").await;
+        let m1 = stream(&h, "compat/chat-model").await;
         assert_eq!(m1["usage"]["input"], 5, "{m1}");
         assert_eq!(m1["usage"]["output"], 1, "{m1}");
         assert!(m1["usage"].get("reasoning").is_none_or(Value::is_null), "unreported reasoning must be null: {m1}");
 
-        let m2 = stream(&h, "deepseek/deepseek-chat").await;
+        let m2 = stream(&h, "compat/chat-model").await;
         assert_eq!(m2["content"][0]["text"], "Hello", "{m2}");
         assert_eq!(m2["usage"]["input"], 10, "{m2}");
         assert_eq!(m2["usage"]["output"], 1, "{m2}");
@@ -375,7 +375,7 @@ async fn usage_edge_cases_empty_overwrite_reasoning_fallback_and_unknown() {
 
         let h = provider_host(&mut env, &server, json!({})).await;
 
-        let c1 = stream(&h, "deepseek/deepseek-chat").await;
+        let c1 = stream(&h, "compat/chat-model").await;
         assert_eq!(c1["usage"]["input"], 12, "usage:{{}} must not clobber prior usage: {c1}");
         assert_eq!(c1["usage"]["output"], 4, "{c1}");
         assert_eq!(c1["usage"]["reasoning"], 3, "top-level reasoning_tokens fallback: {c1}");
@@ -442,7 +442,7 @@ async fn vertex_thoughts_and_rotating_item_ids() {
 
         let h = provider_host(&mut env, &server, json!({})).await;
 
-        let v = stream(&h, "deepseek/deepseek-chat").await;
+        let v = stream(&h, "compat/chat-model").await;
         let v_content = v["content"].as_array().unwrap();
         assert_eq!(v_content[0]["type"], "reasoning", "{v}");
         assert!(v_content[0]["text"].as_str().unwrap().contains("Acknowledging Greeting"), "{v}");
