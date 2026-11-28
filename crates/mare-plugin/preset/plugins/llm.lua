@@ -460,6 +460,9 @@ return {
 		local function mark_startup_done()
 			mare.g[STARTUP_DONE_KEY] = true
 			D.startup_done = true
+			if D.catalog and D.catalog.ensure_static_enriched then
+				D.catalog.ensure_static_enriched()
+			end
 		end
 
 		ctx:on("app/ready", mark_startup_done)
