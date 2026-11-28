@@ -618,7 +618,9 @@ fn build_large_png(width: u32, height: u32, min_disk_bytes: usize) -> Vec<u8> {
 #[tokio::test]
 async fn large_png_read_turn_succeeds_with_and_without_stream_consumers() {
     crate::common::local(async {
-        let png = build_large_png(650, 650, 1_520_000);
+        // Opaque high-entropy PNG > 1.5 MiB re-encodes as JPEG under the 1.5 MiB limit;
+        // 1050x1050 keeps the encoded JPEG >= 1 MiB (> 1 MiB base64) so wire projection triggers.
+        let png = build_large_png(1050, 1050, 1_520_000);
         assert!(png.len() >= 1_500_000, "disk PNG must be >= 1.5MB ({})", png.len());
 
         // 1. Without any external stream consumer: turn must succeed without event_too_large.
@@ -674,7 +676,7 @@ async fn large_png_read_turn_succeeds_with_and_without_stream_consumers() {
                 .as_array()
                 .and_then(|arr| arr.iter().find(|b| b["type"] == "image"))
                 .expect("projected image reference block");
-            assert_eq!(img["mime"], "image/png", "{img}");
+            assert_eq!(img["mime"], "image/jpeg", "{img}");
             assert_eq!(img["path"], "shot.png", "{img}");
             assert_eq!(img["truncated"], true, "{img}");
             assert!(img.get("data").is_none(), "projected image ref must omit inline data: {img}");

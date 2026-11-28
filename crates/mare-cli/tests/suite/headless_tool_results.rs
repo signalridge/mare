@@ -304,7 +304,9 @@ fn headless_read_420kb_and_oversized_png_never_drop_and_get_item_returns_full_im
     //    and `session.get_item(item_id = call_id)` returns the complete base64 image.
     {
         let home = tempfile::tempdir().unwrap();
-        let png = build_high_entropy_png(650, 650, 1_520_000);
+        // Opaque high-entropy PNG > 1.5 MiB re-encodes as JPEG under the 1.5 MiB limit;
+        // 1050x1050 keeps the encoded JPEG >= 1 MiB (> 1 MiB base64) so wire projection triggers.
+        let png = build_high_entropy_png(1050, 1050, 1_520_000);
         assert!(png.len() >= 1_500_000);
         std::fs::write(home.path().join("big.png"), &png).unwrap();
         let script = home.path().join("faux.json");
@@ -360,7 +362,7 @@ fn headless_read_420kb_and_oversized_png_never_drop_and_get_item_returns_full_im
             .as_array()
             .and_then(|arr| arr.iter().find(|b| b["type"] == "image"))
             .expect("projected image block");
-        assert_eq!(img["mime"], "image/png", "{img}");
+        assert_eq!(img["mime"], "image/jpeg", "{img}");
         assert_eq!(img["path"], "big.png", "{img}");
         assert_eq!(img["truncated"], true, "{img}");
         assert!(img.get("data").is_none(), "projected image ref must omit base64 data: {img}");
