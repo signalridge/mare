@@ -118,6 +118,9 @@ return function(D)
 		if not verdict or verdict.decision ~= "allow" then
 			return nil, verdict and verdict.reason or "model step was not admitted"
 		end
+		if cancel:is_cancelled() then
+			return nil, "aborted", "cancelled"
+		end
 		if on_admit then
 			local ok_a, err_a = on_admit()
 			if not ok_a then
