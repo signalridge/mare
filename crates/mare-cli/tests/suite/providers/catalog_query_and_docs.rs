@@ -1206,3 +1206,62 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn global_models_dev_false_disables_bundled_enrichment_and_resolution() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .no_session()
+            .config(json!({
+                "model": "faux/echo",
+                "plugins": {
+                    "llm": { "models_dev": false }
+                }
+            }))
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let out_json: String = eval(
+            &h,
+            r#"
+            local gpt52 = LLM:resolve("openai/gpt-5.2")
+            local g25 = LLM:resolve("google/gemini-2.5-pro")
+            local gpt62 = assert(LLM:resolve("openai/gpt-6.2-sol"), "static seed must still resolve")
+            local src = LLM:model_sources("openai/gpt-6.2-sol") or {}
+            return mare.json.encode({
+                gpt52_found = gpt52 ~= nil,
+                g25_found = g25 ~= nil,
+                gpt62_name = gpt62.name,
+                gpt62_ctx = gpt62.context_window,
+                gpt62_has_cost = gpt62.cost ~= nil,
+                src_name = src.name,
+                src_ctx = src.context_window,
+            })
+            "#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(
+            v["gpt52_found"], false,
+            "llm.models_dev=false must not resolve models from bundled models_dev.json.gz: {v}"
+        );
+        assert_eq!(
+            v["g25_found"], false,
+            "llm.models_dev=false must not resolve google/gemini-2.5-pro from bundled snapshot: {v}"
+        );
+        assert_eq!(
+            v["gpt62_name"], "gpt-6.2-sol",
+            "llm.models_dev=false must not enrich static seed display name from models.dev: {v}"
+        );
+        assert_ne!(v["gpt62_ctx"], 922_000, "llm.models_dev=false must not pull context_window from models.dev: {v}");
+        assert_eq!(v["gpt62_has_cost"], false, "llm.models_dev=false must not pull pricing from models.dev: {v}");
+        assert_ne!(v["src_name"], "models_dev", "{v}");
+        assert_ne!(v["src_ctx"], "models_dev", "{v}");
+
+        h.shutdown().await;
+    })
+    .await;
+}

@@ -29,7 +29,7 @@ async fn openrouter_claude_attaches_cache_control_to_system_last_user_and_last_t
         exec(
             &h,
             r#"
-            local m = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5-5"))
+            local m = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5.5"))
             local msgs = {
               { role = "user", content = { { type = "text", text = "first turn" } } },
               { role = "assistant", content = { { type = "text", text = "first reply" } } },
@@ -121,7 +121,7 @@ async fn openrouter_claude_respects_cache_disable_and_matches_openrouter_url() {
         exec(
             &h,
             r#"
-            local m = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5-5"))
+            local m = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5.5"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
             local tools = { { name = "read", description = "Read", parameters = { type = "object", properties = {} } } }
             LLM:stream({ model = m, system = "S", messages = msgs, tools = tools, cache = false }, function() end)
@@ -253,7 +253,7 @@ async fn openrouter_sends_x_session_id_and_openai_compat_clamps_prompt_cache_key
         exec(
             &h,
             r#"
-            local m = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5-5"))
+            local m = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5.5"))
             LLM:stream({
               model = m,
               system = "S",
