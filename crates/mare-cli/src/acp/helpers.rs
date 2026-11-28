@@ -576,6 +576,7 @@ fn tool_result_diffs_and_locations(
                 blocks.push(diff_block(&abs, old, new));
             } else if obj.get("version").and_then(J::as_u64) == Some(2)
                 && obj.get("replaced").and_then(J::as_bool) != Some(true)
+                && obj.get("diff").and_then(J::as_str).is_none_or(str::is_empty)
                 && let Some(content) = arguments.and_then(|a| a.get("content")).and_then(J::as_str)
             {
                 blocks.push(diff_block(&abs, None, content));

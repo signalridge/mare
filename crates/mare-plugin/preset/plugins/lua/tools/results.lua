@@ -173,11 +173,12 @@ return function(D)
 		display = truncate_result(display)
 		display.terminate = program.terminate
 		if
-			type(raw) == "table"
-			and type(raw._mare_changes) == "table"
+			type(display.changes) ~= "table"
+			and type(raw) == "table"
+			and type(raw.changes) == "table"
 			and display.error_code ~= "tool_result_failed"
 		then
-			display._mare_changes = clone_json(raw._mare_changes)
+			display.changes = clone_json(raw.changes)
 		end
 		return display, program
 	end

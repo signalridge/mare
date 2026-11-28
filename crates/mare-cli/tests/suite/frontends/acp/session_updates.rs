@@ -558,3 +558,166 @@ fn acp_pushes_config_option_update_when_non_acp_plugin_registers_provider() {
 
     rpc.kill_and_wait();
 }
+
+#[test]
+fn acp_overwrite_write_replays_unified_diff_and_custom_tool_public_changes_emit_diff() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(work.path()).unwrap();
+    let target = cwd.join("overwrite_me.txt");
+    let custom_target = cwd.join("custom_mod.txt");
+    let old_text = "alpha old\nbeta old\n";
+    let new_text = "alpha new\nbeta old\n";
+    std::fs::write(&target, old_text).unwrap();
+    std::fs::write(&custom_target, "before custom\n").unwrap();
+
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("custom-changes.lua"),
+        r#"return {
+    name = "custom-changes",
+    inject = { "tools" },
+    apply = function(ctx)
+        ctx.tools:register("custom_rewrite", {
+            description = "rewrite a file and report public ToolResult.changes",
+            side_effect = "write",
+            parameters = {
+                type = "object",
+                properties = { path = { type = "string" } },
+                required = { "path" },
+                additionalProperties = false,
+            },
+            execute = function(a)
+                local p = mare.fs.resolve_path(a.path).logical
+                local prev = mare.fs.read(p) or ""
+                local nxt = "after custom\n"
+                mare.fs.write(p, nxt)
+                return {
+                    content = "custom updated " .. a.path,
+                    changes = {
+                        { path = p, kind = "update", old = prev, new = nxt },
+                    },
+                }
+            end,
+        })
+    end,
+}"#,
+    )
+    .unwrap();
+
+    let script = json!([
+        {
+            "tool_calls": [
+                { "name": "read", "arguments": { "path": "overwrite_me.txt" } }
+            ]
+        },
+        {
+            "tool_calls": [
+                { "name": "write", "arguments": { "path": "overwrite_me.txt", "content": new_text } },
+                { "name": "custom_rewrite", "arguments": { "path": "custom_mod.txt" } }
+            ]
+        },
+        { "text": "overwrite and custom rewrite done" }
+    ]);
+
+    let mut rpc = acp_in_home(home.path(), script, &["--permission", "auto", "--approval-policy", "never"], &[]);
+    let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
+
+    let p1 = rpc.request(
+        "session/prompt",
+        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "overwrite existing file" }] }),
+    );
+    let (r1, live_updates) = read_until(&mut rpc, p1, Some(&sid));
+    assert_eq!(r1["result"]["stopReason"], "end_turn", "{r1}");
+    for u in &live_updates {
+        assert_valid_session_update(&sid, u);
+    }
+
+    // Live overwrite `write` emits full oldText + newText diff block.
+    let write_call = live_updates
+        .iter()
+        .find(|u| {
+            u["sessionUpdate"] == "tool_call"
+                && u["rawInput"]["path"] == "overwrite_me.txt"
+                && u["rawInput"]["content"] == new_text
+        })
+        .unwrap_or_else(|| panic!("missing live overwrite write tool_call: {live_updates:?}"));
+    let write_id = write_call["toolCallId"].as_str().unwrap().to_string();
+    let live_write_done = live_updates
+        .iter()
+        .find(|u| u["sessionUpdate"] == "tool_call_update" && u["toolCallId"] == write_id)
+        .unwrap_or_else(|| panic!("missing live overwrite write tool_call_update: {live_updates:?}"));
+    let live_write_diff = live_write_done["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "diff")
+        .unwrap_or_else(|| panic!("live overwrite write must emit diff block: {live_write_done}"));
+    assert_eq!(live_write_diff["path"], target.to_string_lossy().as_ref());
+    assert_eq!(live_write_diff["oldText"], old_text, "{live_write_diff}");
+    assert_eq!(live_write_diff["newText"], new_text, "{live_write_diff}");
+
+    // Live custom tool returning public `ToolResult.changes` also emits structured ACP diff + locations.
+    let custom_call = live_updates
+        .iter()
+        .find(|u| u["sessionUpdate"] == "tool_call" && u["rawInput"]["path"] == "custom_mod.txt")
+        .unwrap_or_else(|| panic!("missing custom_rewrite tool_call: {live_updates:?}"));
+    let custom_id = custom_call["toolCallId"].as_str().unwrap().to_string();
+    let live_custom_done = live_updates
+        .iter()
+        .find(|u| u["sessionUpdate"] == "tool_call_update" && u["toolCallId"] == custom_id)
+        .unwrap_or_else(|| panic!("missing custom_rewrite tool_call_update: {live_updates:?}"));
+    assert_eq!(
+        live_custom_done["locations"],
+        json!([{ "path": custom_target.to_string_lossy() }]),
+        "{live_custom_done}"
+    );
+    let live_custom_diff = live_custom_done["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "diff")
+        .unwrap_or_else(|| panic!("custom tool using public changes must emit diff block: {live_custom_done}"));
+    assert_eq!(live_custom_diff["path"], custom_target.to_string_lossy().as_ref());
+    assert_eq!(live_custom_diff["oldText"], "before custom\n");
+    assert_eq!(live_custom_diff["newText"], "after custom\n");
+
+    let closed = rpc.call_raw("session/close", json!({ "sessionId": sid }), |_| json!(null));
+    assert!(closed.get("result").is_some(), "{closed}");
+    rpc.kill_and_wait();
+
+    // Replay via session/load: overwrite `write` MUST NOT fabricate a create-file diff (oldText absent);
+    // it must replay the persisted unified diff as plain text content.
+    let mut rpc2 = acp_in_home(home.path(), json!([]), &["--permission", "auto", "--approval-policy", "never"], &[]);
+    let _ = rpc2.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let load_id = rpc2.request("session/load", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }));
+    let (loaded, replay_updates) = read_until(&mut rpc2, load_id, Some(&sid));
+    assert!(loaded.get("error").is_none(), "{loaded}");
+    for u in &replay_updates {
+        assert_valid_session_update(&sid, u);
+    }
+
+    let replay_write_done = replay_updates
+        .iter()
+        .find(|u| u["sessionUpdate"] == "tool_call_update" && u["toolCallId"] == write_id)
+        .unwrap_or_else(|| panic!("missing replayed overwrite write tool_call_update: {replay_updates:?}"));
+    let replay_blocks = replay_write_done["content"].as_array().unwrap();
+    assert!(
+        replay_blocks.iter().all(|b| b["type"] != "diff"),
+        "replayed overwrite write must not emit a create-file diff block: {replay_write_done}"
+    );
+    assert!(
+        replay_blocks.iter().any(|b| {
+            b["type"] == "content"
+                && b["content"]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("@@ ") && t.contains("-alpha old") && t.contains("+alpha new"))
+        }),
+        "replayed overwrite write must emit persisted unified diff as text content: {replay_write_done}"
+    );
+
+    rpc2.kill_and_wait();
+}

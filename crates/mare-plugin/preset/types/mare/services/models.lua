@@ -204,11 +204,22 @@
 
 -- --- Tools, agent, jobs, permissions types ----------------------------------
 
+---@class mare.ToolChange
+---@field path string File path affected by the tool call.
+---@field move_to? string Destination path when a change moves or renames a file.
+---@field kind? "add"|"update"|"delete"|string Kind of file mutation.
+---@field status? string Per-file execution status (for multi-file tools like `apply_patch`).
+---@field old? string Full projected text before the change (omitted for newly created files or oversized payloads).
+---@field new? string Full projected text after the change (omitted for deletes or oversized payloads).
+---@field diff? string Compact unified diff fallback when full before/after snapshots exceed the live budget.
+---@field truncated? boolean Set when the snapshot was truncated and must not be treated as a full-file diff.
+
 ---@class mare.ToolResult
 ---@field content string|table[]
 ---@field is_error? boolean
 ---@field details? table
 ---@field display? mare.Node
+---@field changes? mare.ToolChange[] Transient live file changes emitted on `item/completed` (not persisted in session transcripts).
 ---@field max_line_chars? integer
 ---@field no_truncate? boolean
 ---@field output_notice? string Recovery notice reserved intact within the final output budget (text results).

@@ -299,6 +299,7 @@ return function(D)
 				local details = { version = 2, path = path, replaced = old and true or nil }
 				if old and mare.text.is_utf8(old) then
 					details = stored_change(path, old, a.content)
+					details.replaced = true
 				end
 				return {
 					content = (old and "Updated " or "Created ")
@@ -306,7 +307,7 @@ return function(D)
 						.. (" (%d line%s)"):format(lines, lines == 1 and "" or "s"),
 					details = details,
 					display = details.diff and stored_display(rel(path), details) or nil,
-					_mare_changes = live_file_change(path, old, a.content, details.diff),
+					changes = live_file_change(path, old, a.content, details.diff),
 				}
 			end)
 		end,
@@ -421,7 +422,7 @@ return function(D)
 				return {
 					content = out,
 					details = details,
-					_mare_changes = live_file_change(path, old, new, details.diff),
+					changes = live_file_change(path, old, new, details.diff),
 				}
 			end)
 		end,

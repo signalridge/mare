@@ -421,7 +421,7 @@ return {
 					-- the result keeps each written file's diff, not its old and new text (
 					-- `version = 2`; older results carry `old` / `new` per change). Live
 					-- consumers (e.g. ACP) also receive bounded projected full before/after
-					-- snapshots via transient `_mare_changes`, which are not persisted.
+					-- snapshots via transient `changes`, which are not persisted.
 					local LIVE_CHANGE_MAX_BYTES = 512 * 1024
 					local project = mare.projection and mare.projection.project or function(s)
 						return s
@@ -458,7 +458,7 @@ return {
 						return {
 							content = "Success. Updated the following files:\n" .. res.summary,
 							details = details,
-							_mare_changes = live_changes,
+							changes = live_changes,
 						}
 					end
 					local lines = {
@@ -475,7 +475,7 @@ return {
 						content = table.concat(lines, "\n"),
 						is_error = true,
 						details = details,
-						_mare_changes = live_changes,
+						changes = live_changes,
 					}
 				end)
 			end,
