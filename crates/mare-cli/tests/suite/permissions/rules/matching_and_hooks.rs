@@ -193,6 +193,68 @@ async fn shared_rules_reload_between_vote_and_decision_keeps_unrelated_amendment
 }
 
 #[tokio::test]
+async fn repro_411_intermediate_shared_rules_refresh_does_not_drop_confirmed_amendment() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({ "accept_partial": ["fs_protect"] }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let file = env.home.path().join("state/permissions.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, json!({ "version": 1, "rules": [] }).to_string()).unwrap();
+
+        // Session A votes on `git push` (shows approval).
+        exec(&h, r#"C_GIT = BASH("git push origin main", "all", "x"); V_GIT = VOTE(C_GIT)"#).await;
+        // Session B persists an unrelated rule on disk.
+        std::fs::write(
+            &file,
+            json!({ "version": 1, "rules": [{ "argv": ["cargo", "publish"], "decision": "allow" }] }).to_string(),
+        )
+        .unwrap();
+        // Something in Session A reads rules (`P:rules()`), calling `shared.refresh()` BEFORE the user confirms.
+        exec(&h, "P:rules()").await;
+        // User confirms "Always allow" (`allow_amend`); the rule must still be persisted.
+        exec(
+            &h,
+            r#"C.cordis:get("bus"):emit("pipeline/approval-decided", { call = C_GIT, decision = "allow_amend", amendment = V_GIT.amendment })"#,
+        )
+        .await;
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let mut argvs: Vec<String> =
+            doc["rules"].as_array().unwrap().iter().map(|r| r["argv"].as_array().unwrap()[0].to_string()).collect();
+        argvs.sort();
+        assert_eq!(
+            argvs,
+            ["\"cargo\"", "\"git\""],
+            "confirmed amendment must be saved even after intermediate P:rules() refresh: {doc}"
+        );
+
+        // If the intermediate refresh loaded a matching `forbidden` rule, re-voting must still reject the amendment.
+        exec(&h, r#"C_NPM = BASH("npm publish", "all", "x"); V_NPM = VOTE(C_NPM)"#).await;
+        std::fs::write(
+            &file,
+            json!({
+                "version": 1,
+                "rules": [{ "argv": ["npm", "publish"], "decision": "forbidden", "justification": "blocked" }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        exec(&h, "P:rules()").await;
+        exec(
+            &h,
+            r#"C.cordis:get("bus"):emit("pipeline/approval-decided", { call = C_NPM, decision = "allow_amend", amendment = V_NPM.amendment })"#,
+        )
+        .await;
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let rules = doc["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 1, "forbidden rule loaded via intermediate refresh must still block stale allow: {doc}");
+        assert_eq!(rules[0]["decision"], "forbidden");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn approval_and_saved_rule_use_the_command_working_directory() {
     local(async {
         let env = TestEnv::new().await;
