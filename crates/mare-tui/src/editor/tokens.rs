@@ -75,14 +75,15 @@ impl Editor {
     }
 
     /// Bracketed paste. Strips terminal escape sequences, normalizes line endings, and turns
-    /// pasted Tabs into two spaces. Large pastes collapse into an atomic placeholder token.
-    pub fn handle_paste(&mut self, text: &str) {
+    /// pasted Tabs into two spaces. Inserts pasted text inline when short (returns `true`),
+    /// or folds large pastes into an atomic `[Pasted text #N ...]` placeholder token (returns `false`).
+    pub fn handle_paste(&mut self, text: &str) -> bool {
         let norm = mare_shared::ansi::sanitize(text, false).replace('\t', "  ");
         let nlines = norm.split('\n').count();
         let nchars = norm.chars().count();
         if nlines <= 10 && nchars <= 800 {
             self.paste_inline(&norm);
-            return;
+            return true;
         }
         self.begin(LastOp::Other);
         self.delete_selection_internal();
@@ -94,6 +95,7 @@ impl Editor {
         };
         self.push_element(&token, &norm);
         self.last_op = LastOp::Other;
+        false
     }
 
     /// Snapshot tracked atomic elements in document order: `(id, placeholder_token, expanded_content)`.
