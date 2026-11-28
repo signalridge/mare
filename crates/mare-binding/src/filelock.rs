@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use mlua::{Lua, Table, UserData, UserDataMethods};
+use sha2::{Digest, Sha256};
 
 use mare_shared::lua::rt_err;
 use mare_shared::private::{LockError, LockGuard, create_dir_all, lock_file_async, lock_opened_file_async};
@@ -160,6 +161,84 @@ fn open_anchored_lock_file(root: &Path, path: &Path, create_parent: bool) -> std
     }
 }
 
+#[cfg(unix)]
+fn unix_passwd_home(euid: libc::uid_t) -> Option<PathBuf> {
+    use std::ffi::CStr;
+    use std::os::unix::ffi::OsStrExt;
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    let mut buf = vec![0u8; 4096];
+    loop {
+        let rc = unsafe {
+            libc::getpwuid_r(euid, &mut pwd, buf.as_mut_ptr().cast::<libc::c_char>(), buf.len(), &mut result)
+        };
+        if rc == 0 {
+            if result.is_null() || pwd.pw_dir.is_null() {
+                return None;
+            }
+            let bytes = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_bytes();
+            if bytes.is_empty() {
+                return None;
+            }
+            return Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)));
+        }
+        if rc == libc::ERANGE && buf.len() < 1024 * 1024 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        return None;
+    }
+}
+
+/// Resolve an OS-user-shared, environment-independent lock root so separate Mare processes
+/// running under different `MARE_HOME`, `XDG_RUNTIME_DIR`, or `TMPDIR` settings still serialize
+/// keyed resource locks in the same mutex domain for the same OS user.
+fn key_lock_root() -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let euid = unsafe { libc::geteuid() };
+        let tmp_base = dunce::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp"));
+        let tmp_root = tmp_base.join(format!("mare-locks-{euid}"));
+        let squatted = std::fs::symlink_metadata(&tmp_root)
+            .ok()
+            .is_some_and(|m| m.file_type().is_symlink() || !m.is_dir() || m.uid() != euid || (m.mode() & 0o077) != 0);
+        if !squatted && tmp_base.is_dir() {
+            return tmp_root;
+        }
+        if let Some(home) = unix_passwd_home(euid).or_else(dirs::home_dir) {
+            return home.join(".local").join("state").join("mare").join("locks");
+        }
+        tmp_root
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = dirs::data_local_dir() {
+            return local.join("mare").join("locks");
+        }
+        std::env::temp_dir().join("mare-locks")
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::env::temp_dir().join("mare-locks")
+    }
+}
+
+fn key_lock_paths(key: &str) -> mlua::Result<(PathBuf, PathBuf)> {
+    if key.is_empty() {
+        return Err(rt_err("lock key must not be empty"));
+    }
+    let root = key_lock_root();
+    let digest = Sha256::digest(key.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    let path = root.join(format!("{hex}.lock"));
+    Ok((root, path))
+}
+
 async fn acquire(
     path: String,
     root: Option<PathBuf>,
@@ -167,7 +246,7 @@ async fn acquire(
     cancel: Option<tokio_util::sync::CancellationToken>,
 ) -> mlua::Result<Guard> {
     let p = PathBuf::from(&path);
-    let poll = Duration::from_millis(25);
+    let poll = Duration::from_millis(10);
     let res = match root {
         Some(r) => match open_anchored_lock_file(&r, &p, true) {
             Ok(file) => lock_opened_file_async(file, &p, timeout, poll, cancel.as_ref()).await,
@@ -199,6 +278,18 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 .map(|ms| Duration::from_millis(ms as u64));
             let cancel = crate::task::opt_token(&opts);
             acquire(path, root, timeout, cancel).await
+        })?,
+    )?;
+    t.set(
+        "key",
+        lua.create_async_function(|_lua, (key, opts): (String, Option<Table>)| async move {
+            let (root, path) = key_lock_paths(&key)?;
+            let timeout = opts
+                .as_ref()
+                .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
+                .map(|ms| Duration::from_millis(ms as u64));
+            let cancel = crate::task::opt_token(&opts);
+            acquire(path.to_string_lossy().into_owned(), Some(root), timeout, cancel).await
         })?,
     )?;
     mare.set("lock", t)?;
@@ -291,5 +382,54 @@ mod tests {
         .unwrap();
         assert!(new_root.is_dir());
         drop(created);
+    }
+
+    #[tokio::test]
+    async fn keyed_lock_serializes_holders_and_rejects_empty_key() {
+        assert!(key_lock_paths("").is_err(), "empty lock key must be rejected");
+        let (root, path) = key_lock_paths("fs:path:/tmp/example.txt").unwrap();
+        assert_eq!(path.parent(), Some(root.as_path()));
+        if std::env::var_os("MARE_HOME").is_some_and(|v| !v.is_empty()) {
+            assert!(
+                !root.starts_with(mare_shared::paths::state_dir()),
+                "keyed lock root must be independent of MARE_HOME profile state_dir (root={}, state={})",
+                root.display(),
+                mare_shared::paths::state_dir().display()
+            );
+        }
+        let g =
+            acquire(path.to_string_lossy().into_owned(), Some(root.clone()), Some(Duration::from_millis(200)), None)
+                .await
+                .unwrap();
+        let busy =
+            acquire(path.to_string_lossy().into_owned(), Some(root.clone()), Some(Duration::from_millis(60)), None)
+                .await;
+        assert!(busy.is_err(), "second holder of same key must block and time out");
+        g.0.lock().unwrap().take().unwrap().release().unwrap();
+        let g2 = acquire(path.to_string_lossy().into_owned(), Some(root), Some(Duration::from_millis(200)), None)
+            .await
+            .unwrap();
+        drop(g2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keyed_lock_root_ignores_xdg_runtime_dir_and_tmpdir() {
+        let base = key_lock_root();
+        let dir = tempfile::tempdir().unwrap();
+        let xdg = dir.path().join("xdg");
+        let tmp = dir.path().join("tmp");
+        std::fs::create_dir_all(&xdg).unwrap();
+        std::fs::create_dir_all(&tmp).unwrap();
+        assert!(
+            !base.starts_with(&xdg) && !base.starts_with(&tmp),
+            "key_lock_root ({}) must not depend on process-local runtime/temp env dirs",
+            base.display()
+        );
+        let euid = unsafe { libc::geteuid() };
+        let expected_name = format!("mare-locks-{euid}");
+        if std::path::Path::new("/tmp").is_dir() {
+            assert_eq!(base.file_name().and_then(|s| s.to_str()), Some(expected_name.as_str()));
+        }
     }
 }
