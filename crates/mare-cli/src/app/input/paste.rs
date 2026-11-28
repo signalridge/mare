@@ -139,12 +139,24 @@ impl App {
         if self.modal.is_none() {
             self.record_editor_activity(at);
         }
+        // Genuine empty bracketed paste (`\x1b[200~\x1b[201~`): many terminals deliver this on
+        // Cmd+V of a copied image — fall back to reading the system clipboard for an image before
+        // text sanitization (an ANSI-only paste is not a genuine empty paste).
+        if self.modal.is_none() && text.is_empty() {
+            if let Ok(Some(img)) = mare_binding::image::from_clipboard(2000) {
+                self.attach(img);
+            }
+            return;
+        }
+        // Shared paste text normalization across every input control (main editor, modal input,
+        // select search filter, and help filter).
+        let clean = mare_shared::ansi::sanitize(text, false);
         match self.modal.as_mut() {
-            Some(Modal::Input { editor, .. }) => editor.paste_inline(text.trim_end_matches(['\n', '\r'])),
+            Some(Modal::Input { editor, .. }) => editor.paste_inline(clean.trim_end_matches('\n')),
             Some(Modal::Select { kind, allow_search, .. }) if kind == "confirm" || !*allow_search => {}
             Some(Modal::Select { filter, selected, tab, searching, .. }) => {
                 let (prev_selected, prev_tab) = (*selected, *tab);
-                let first_line = text.lines().next().unwrap_or("");
+                let first_line = clean.lines().next().unwrap_or("");
                 if !first_line.is_empty() {
                     filter.push_str(first_line);
                     *searching = true;
@@ -154,7 +166,7 @@ impl App {
                 self.notify_highlight();
             }
             Some(Modal::Help { filter, selected, .. }) => {
-                let first_line = text.lines().next().unwrap_or("");
+                let first_line = clean.lines().next().unwrap_or("");
                 if !first_line.is_empty() {
                     filter.push_str(first_line);
                     *selected = 0;
@@ -162,18 +174,13 @@ impl App {
             }
             Some(Modal::Info { .. }) => {}
             None => {
-                // Cmd+V of a copied image: many terminals deliver an *empty* bracketed paste —
-                // fall back to reading the system clipboard for an image
-                if text.is_empty() {
-                    if let Ok(Some(img)) = mare_binding::image::from_clipboard(2000) {
-                        self.attach(img);
-                    }
+                if clean.is_empty() {
                     return;
                 }
                 // terminals paste dropped files as (quoted / backslash-escaped / file://) paths,
                 // several at once separated by spaces: when every one is an image file, each
                 // becomes an `[Image #N]` attachment; anything else is pasted text
-                let paths = mare_tui::paste::dropped_paths(text);
+                let paths = mare_tui::paste::dropped_paths(&clean);
                 let images = !paths.is_empty()
                     && paths.iter().all(|p| {
                         let p = std::path::Path::new(p);
@@ -186,7 +193,7 @@ impl App {
                             Ok(img) => loaded.push(img),
                             Err(e) => {
                                 self.push_notice((format!("image: {e}"), "warning".into(), Instant::now()));
-                                self.ed().handle_paste(text);
+                                self.ed().handle_paste(&clean);
                                 self.sync_editor_state();
                                 return;
                             }
@@ -200,7 +207,7 @@ impl App {
                     }
                     return;
                 }
-                self.ed().handle_paste(text);
+                self.ed().handle_paste(&clean);
                 self.sync_editor_state();
             }
         }

@@ -992,3 +992,67 @@ async fn notify_delivers_turn_completion_after_input_without_focus_reports_and_s
     })
     .await
 }
+
+#[tokio::test]
+async fn paste_sanitizes_ansi_escapes_in_select_and_help_filters() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        // 1. Open Help modal (`?`) and paste ANSI-styled text into its filter.
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help modal opens", |s| s.contains("─ Keys ─")).await;
+        t.vt.paste("\x1b[31mquit\x1b[0m\r\nignored-second-line");
+        t.until("sanitized help filter matches quit", |s| s.contains("/ quit") && s.contains("1 of")).await;
+        let help_screen = t.screen();
+        assert!(
+            !help_screen.contains("[31m") && !help_screen.contains("[0m"),
+            "ANSI escape fragments leaked into Help filter:\n{help_screen}"
+        );
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("help modal closes", |s| !s.contains("─ Keys ─")).await;
+
+        // 2. Open Select modal and paste ANSI-styled text into its search filter.
+        exec(
+            &t.vt.host,
+            r#"
+            PICKED = nil
+            mare.task.spawn(function()
+                local idx = mare.ui.select({
+                    title = "Pick Target",
+                    items = {
+                        { label = "alpha-item" },
+                        { label = "needle-target" },
+                        { label = "omega-item" },
+                    },
+                })
+                PICKED = idx
+            end)
+            "#,
+        )
+        .await;
+        t.until("select modal opens", |s| s.contains("Pick Target")).await;
+        t.vt.paste("\x1b[1;32mneedle\x1b[0m\r\nsecond-line");
+        t.until("sanitized select filter narrows to needle-target", |s| {
+            s.contains("needle-target") && !s.contains("alpha-item")
+        })
+        .await;
+        let sel_screen = t.screen();
+        assert!(
+            !sel_screen.contains("[1;32m") && !sel_screen.contains("[0m"),
+            "ANSI escape fragments leaked into Select filter:\n{sel_screen}"
+        );
+        // Clear post-paste Enter guard (`PasteGuard`) with a non-Enter navigation key before accepting.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("select picked needle-target", |t| {
+            futures_util::FutureExt::now_or_never(eval::<Option<i64>>(&t.vt.host, "return PICKED")).flatten().is_some()
+        })
+        .await;
+        let picked: i64 = eval(&t.vt.host, "return PICKED").await;
+        assert_eq!(picked, 2, "pasting ANSI-styled text into Select filter must match needle-target");
+    })
+    .await
+}
