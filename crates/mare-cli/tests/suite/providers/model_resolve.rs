@@ -1153,6 +1153,57 @@ mare.provider("beta", {{
         h_cold.shutdown().await;
         drop(env_cold);
 
+        // 1c. Cold-cache real session restore (`session/lifecycle.lua` calls `reset_session_model()`
+        //     when restoring a session with no model record): must hydrate pending disk cache before
+        //     committing the default model so the ambiguous bare ID stays uncommitted and prompting
+        //     refuses with sorted candidates instead of silently committing `alpha/shared-cached`.
+        let env_sess = TestEnv::new().await;
+        std::fs::create_dir_all(env_sess.config_dir()).unwrap();
+        std::fs::write(env_sess.config_dir().join("init.lua"), &init_lua).unwrap();
+        let sess_cache_dir = env_sess.home.path().join("state/models-cache");
+        std::fs::create_dir_all(&sess_cache_dir).unwrap();
+        std::fs::write(sess_cache_dir.join("beta.json"), cache_json).unwrap();
+        let sess_path =
+            env_sess.write_session("no-model-record.jsonl", &[crate::common::msg("m1", None, "user", "HISTORY")]);
+        let h_sess = env_sess
+            .host()
+            .user_config(false)
+            .config(json!({
+                "model": "shared-cached",
+                "plugins": { "provider-faux": { "enabled": false } }
+            }))
+            .build()
+            .await;
+        global(&h_sess, "S", h_sess.service_table("session").unwrap());
+        global(&h_sess, "L", h_sess.service_table("llm").unwrap());
+        global(&h_sess, "TARGET", sess_path.to_string_lossy().to_string());
+        let (load_ok, load_err, cur_nil, sel_model): (bool, String, bool, String) = eval(
+            &h_sess,
+            r#"
+            local ok, err = pcall(S.load, S, { path = TARGET })
+            local sel = L:get_selection()
+            return ok, tostring(err), L:current() == nil, tostring(sel.model or "")
+            "#,
+        )
+        .await;
+        assert!(load_ok, "session load must succeed: {load_err}");
+        assert!(
+            cur_nil,
+            "cold-cache session restore must not commit pre-hydration alpha/shared-cached; sel.model={sel_model}"
+        );
+        assert_eq!(
+            sel_model, "shared-cached",
+            "cold-cache session restore must preserve the unresolved bare default model"
+        );
+        let sess_res = h_sess.prompt("hi", json!({})).await.unwrap();
+        let sess_err = sess_res["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            sess_err.contains("alpha/shared-cached, beta/shared-cached"),
+            "prompt after cold-cache session restore must still report bare-id ambiguity: {sess_res}"
+        );
+        h_sess.shutdown().await;
+        drop(env_sess);
+
         // 2. Headless CLI `-p --model shared-cached` (cold start, no ui/ready):
         //    must fail with sorted candidates and send 0 generation requests.
         let home_path = home.path().to_path_buf();

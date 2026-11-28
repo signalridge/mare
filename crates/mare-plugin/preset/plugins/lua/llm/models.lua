@@ -927,7 +927,9 @@ return function(D)
 		state.scoped_cleared = {}
 		state.model = state.default_model
 		local has_default = type(state.default_model) == "string" and state.default_model ~= ""
-		local m = self:current(caller)
+		-- Hydrate pending disk catalogs before committing an explicit default model so a bare ID
+		-- that becomes ambiguous once catalogs load cannot lock in a pre-hydration match.
+		local m = has_default and self:resolve(caller, state.default_model) or self:current(caller)
 		local p = m and providers[m.provider]
 		if
 			not m
@@ -955,8 +957,7 @@ return function(D)
 		then
 			return nil
 		end
-		local ref = state.default_model and self:resolve(caller, state.default_model) == m and state.default_model
-			or m.ref
+		local ref = has_default and state.default_model or m.ref
 		state.model = m.ref
 		if state.params[m.ref] then
 			state.params[m.ref].effort = nil
