@@ -19,7 +19,52 @@ return function(D)
 			view.wire_config = spec.config
 			endpoint = view
 
-			wire, state = spec.encode(req, endpoint)
+			-- Single wire-level tool filter site: screen tools once before encoding, narrow the
+			-- caller's local dispatch bindings to the exact same kept set, and degrade any
+			-- historical calls/results for omitted tools.
+			local encode_req = req
+			if type(spec.filter_tools) == "function" and type(req.tools) == "table" and #req.tools > 0 then
+				local meta = {
+					provider = endpoint.provider or (req.model and req.model.provider) or nil,
+					model = req.model,
+					dialect = endpoint.dialect,
+					base_url = endpoint.base_url,
+				}
+				local filtered = spec.filter_tools(req.tools, req, meta)
+				if type(filtered) == "table" then
+					local kept = {}
+					for _, tool in ipairs(filtered) do
+						if type(tool) == "table" and type(tool.name) == "string" then
+							kept[tool.name] = true
+						end
+					end
+					if type(req._on_wire_tools_filtered) == "function" then
+						req._on_wire_tools_filtered(kept)
+					end
+					local copy = {}
+					for k, v in pairs(req) do
+						copy[k] = v
+					end
+					copy.tools = filtered
+					if #filtered < #req.tools and type(req.messages) == "table" then
+						local p = D.providers and req.model and D.providers[req.model.provider] or nil
+						local route = (p and p.routes and req.routes and req.routes.gateway) or nil
+						local wire_name = (req.routes and req.routes.wire) or spec.name
+						copy.messages = D.history.transform_messages(
+							req.messages,
+							req.model,
+							filtered,
+							p and p.tool_id_policy or nil,
+							route,
+							p and p.route or nil,
+							wire_name
+						)
+					end
+					encode_req = copy
+				end
+			end
+
+			wire, state = spec.encode(encode_req, endpoint)
 			wire.method = wire.method or "POST"
 			method = wire.method
 			wire.provider = endpoint.provider

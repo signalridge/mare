@@ -142,6 +142,20 @@ return function(D)
 		local declared_tools, request_tools = ctx.tools:bind_declarations(req.tools)
 		local decl_holder = { tools = declared_tools }
 		req.tools = request_tools
+		local function narrow_declarations(kept)
+			local current = decl_holder.tools
+			if type(current) ~= "table" then
+				return
+			end
+			local narrowed = {}
+			for name, binding in pairs(current) do
+				if kept[name] then
+					narrowed[name] = binding
+				end
+			end
+			decl_holder.tools = narrowed
+		end
+		req._on_wire_tools_filtered = narrow_declarations
 		local function prepare_parameters(prepared)
 			local base = lib.output_limit(prepared.max_tokens, prepared.model.max_output)
 			if not base then
@@ -288,6 +302,7 @@ return function(D)
 			end
 			local bound, wire = ctx.tools:bind_declarations(fallback_req.tools)
 			fallback_req.tools, decl_holder.tools = wire, bound
+			fallback_req._on_wire_tools_filtered = narrow_declarations
 			if prepare(fallback_req, fallback_history) then
 				local start = lib.find_history(request_base.messages, fallback_history)
 				if start then
