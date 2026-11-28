@@ -731,7 +731,7 @@ return function(D)
 							error(err, 0)
 						end
 						if D.on_consume_inputs then
-							D.on_consume_inputs(consumed_ids)
+							D.on_consume_inputs(consumed_ids, A.turn_id)
 						end
 						enqueue_pub(snapshot(), result.messages, result.ids, "consumed")
 						committed_now = true
