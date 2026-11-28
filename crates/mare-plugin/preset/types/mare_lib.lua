@@ -572,4 +572,21 @@ function M.mutex() end
 ---@return mare_lib.CallIdAllocator
 function M.new_call_id_allocator(messages, opts) end
 
+--- Single-window input token count for `stop` silent context-overflow checks (prefers per-iteration
+--- window occupancy over cumulative billed totals).
+---@param u table|nil
+---@return number
+function M.usage_window_input(u) end
+
+--- Single-window `(input, output)` pair from the same window for `length` silent context-overflow checks.
+---@param u table|nil
+---@return number, number|nil
+function M.usage_length_window(u) end
+
+--- Final-window context occupancy (`context_tokens`, or `context_input + context_output`,
+--- falling back to total input + cache + output only when no per-iteration breakdown was reported).
+---@param u table|nil
+---@return number
+function M.usage_context_tokens(u) end
+
 return M

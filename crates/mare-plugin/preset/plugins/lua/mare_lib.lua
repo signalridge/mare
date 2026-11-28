@@ -2534,4 +2534,53 @@ function M.new_call_id_allocator(messages, opts)
 	return { alloc = alloc, reserve = reserve }
 end
 
+--- Authoritative single-window input token count for `stop` silent context-overflow checks.
+--- Prefers provider-reported per-iteration window occupancy over cumulative billed totals.
+function M.usage_window_input(u)
+	if type(u) ~= "table" then
+		return 0
+	end
+	return tonumber(u.max_iteration_input)
+		or tonumber(u.window_input)
+		or tonumber(u.context_input)
+		or ((tonumber(u.input) or 0) + (tonumber(u.cache_read) or 0))
+end
+
+--- Authoritative single-window (input, output) pair for `length` silent context-overflow checks.
+--- Both values always come from the same window (final iteration when per-iteration measurements
+--- are present, never mixing max-iteration input with final-iteration output and never treating
+--- cumulative multi-iteration output as final-iteration output).
+function M.usage_length_window(u)
+	if type(u) ~= "table" then
+		return 0, nil
+	end
+	if type(u.window_input) == "number" or type(u.context_input) == "number" then
+		local inp = tonumber(u.window_input) or tonumber(u.context_input) or 0
+		local out = tonumber(u.context_output)
+		if out == nil and tonumber(u.output) == 0 then
+			out = 0
+		end
+		return inp, out
+	end
+	return (tonumber(u.input) or 0) + (tonumber(u.cache_read) or 0), tonumber(u.output) or 0
+end
+
+--- Authoritative final-window context occupancy (`context_tokens`, or `context_input + context_output`,
+--- falling back to total input + cache + output only when no per-iteration breakdown was reported).
+function M.usage_context_tokens(u)
+	if type(u) ~= "table" then
+		return 0
+	end
+	if type(u.context_tokens) == "number" then
+		return u.context_tokens
+	end
+	if type(u.context_input) == "number" then
+		return u.context_input + (type(u.context_output) == "number" and u.context_output or 0)
+	end
+	return (tonumber(u.input) or 0)
+		+ (tonumber(u.cache_read) or 0)
+		+ (tonumber(u.cache_write) or 0)
+		+ (tonumber(u.output) or 0)
+end
+
 return M
