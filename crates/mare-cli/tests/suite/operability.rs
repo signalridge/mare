@@ -733,6 +733,14 @@ fn install_ps1_path_join_uses_array_and_matches_docs_copy() {
         root_ps1.contains("@(") && !root_ps1.contains("($PathEntries + $InstallDir) -join"),
         "install.ps1 must coerce PATH entries with @(...) instead of concatenating a scalar string"
     );
+    assert!(
+        !root_ps1.contains("$FileName.*.bak") && !root_ps1.contains("Get-ChildItem"),
+        "install.ps1 must not sweep unrelated mare.exe.*.bak files"
+    );
+    assert!(
+        root_ps1.contains("Remove-Item -LiteralPath $BackupPath"),
+        "install.ps1 must remove only the exact backup file created by the current run"
+    );
     let test_script = repo_root.join("scripts/test_install_ps1.ps1");
     assert!(test_script.is_file(), "missing {}", test_script.display());
     for shell in ["pwsh", "powershell"] {

@@ -59,7 +59,7 @@ if ($null -ne (Add-MarePathEntry -CurrentPath "C:\Tools;c:\users\me\appdata\loca
   throw "FAIL [case-insensitive duplicate]: expected null"
 }
 
-# 5. Executable replacement: fresh install, in-use upgrade, deferred .bak sweep, and failure preservation
+# 5. Executable replacement: fresh install, backup isolation, in-use upgrade, and failure preservation
 $TmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("mare-ps1-test-" + [guid]::NewGuid().ToString("N"))
 $TestInstallDir = Join-Path $TmpRoot "bin"
 $SrcDir = Join-Path $TmpRoot "src"
@@ -81,14 +81,24 @@ try {
   Install-MareExecutable -SourcePath $SrcV1 -InstallDir $TestInstallDir
   Assert-Equal ([System.IO.File]::ReadAllText($TargetExe)) "mare-v1" "fresh install"
 
-  # Stale .bak left by an earlier run is cleaned on the next install
-  $StaleBak = Join-Path $TestInstallDir "mare.exe.99999.deadbeef.bak"
-  [System.IO.File]::WriteAllText($StaleBak, "stale")
+  # Pre-existing backups (both user-named and PID-shaped from another run) must never be deleted;
+  # only the backup created by this run is removed after the swap.
+  $ManualBak = Join-Path $TestInstallDir "mare.exe.manual.bak"
+  $OtherRunBak = Join-Path $TestInstallDir "mare.exe.99999.deadbeef.bak"
+  [System.IO.File]::WriteAllText($ManualBak, "manual-backup")
+  [System.IO.File]::WriteAllText($OtherRunBak, "other-run-backup")
   Install-MareExecutable -SourcePath $SrcV2 -InstallDir $TestInstallDir
   Assert-Equal ([System.IO.File]::ReadAllText($TargetExe)) "mare-v2" "normal upgrade"
-  if (Test-Path -LiteralPath $StaleBak) {
-    throw "FAIL [stale bak cleanup]: expected stale .bak to be removed"
+  if (-not (Test-Path -LiteralPath $ManualBak)) {
+    throw "FAIL [backup isolation]: expected user backup mare.exe.manual.bak to be preserved"
   }
+  Assert-Equal ([System.IO.File]::ReadAllText($ManualBak)) "manual-backup" "user backup contents preserved"
+  if (-not (Test-Path -LiteralPath $OtherRunBak)) {
+    throw "FAIL [backup isolation]: expected pre-existing mare.exe.99999.deadbeef.bak to be preserved"
+  }
+  Assert-Equal ([System.IO.File]::ReadAllText($OtherRunBak)) "other-run-backup" "other-run backup contents preserved"
+  $BaksAfterV2 = @(Get-ChildItem -LiteralPath $TestInstallDir -Filter "mare.exe.*.bak" -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name | Sort-Object)
+  Assert-Equal ($BaksAfterV2 -join ",") "mare.exe.99999.deadbeef.bak,mare.exe.manual.bak" "current-run backup removed without touching pre-existing backups"
 
   # In-use upgrade: hold target open with Read + Delete sharing (matches Windows running-exe image lock:
   # overwrites fail with sharing violation, while same-volume rename succeeds).
@@ -117,13 +127,12 @@ try {
     $HeldStream.Dispose()
   }
 
-  # Subsequent install after running session exits sweeps any leftover .bak files.
+  # Subsequent unlocked install removes only the backup created by this run and leaves all earlier .bak files alone.
+  $BaksBeforeV4 = @(Get-ChildItem -LiteralPath $TestInstallDir -Filter "mare.exe.*.bak" -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name | Sort-Object)
   Install-MareExecutable -SourcePath $SrcV4 -InstallDir $TestInstallDir
   Assert-Equal ([System.IO.File]::ReadAllText($TargetExe)) "mare-v4" "post-release upgrade"
-  $LeftoverBaks = @(Get-ChildItem -LiteralPath $TestInstallDir -Filter "mare.exe.*.bak" -File -ErrorAction SilentlyContinue)
-  if ($LeftoverBaks.Count -ne 0) {
-    throw "FAIL [deferred bak cleanup]: leftover backups found: $($LeftoverBaks.Name -join ', ')"
-  }
+  $BaksAfterV4 = @(Get-ChildItem -LiteralPath $TestInstallDir -Filter "mare.exe.*.bak" -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name | Sort-Object)
+  Assert-Equal ($BaksAfterV4 -join ",") ($BaksBeforeV4 -join ",") "subsequent upgrade removes only its own backup"
 
   # Failure preservation: a missing source or non-renameable lock keeps the existing install working.
   $MissingFailed = $false

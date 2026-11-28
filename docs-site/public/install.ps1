@@ -31,11 +31,6 @@ function Install-MareExecutable {
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
   $ResolvedInstallDir = (Resolve-Path -LiteralPath $InstallDir).ProviderPath
 
-  # Best-effort sweep of backups left behind when an earlier upgrade replaced a running binary.
-  foreach ($Stale in @(Get-ChildItem -LiteralPath $ResolvedInstallDir -Filter "$FileName.*.bak" -File -ErrorAction SilentlyContinue)) {
-    Remove-Item -LiteralPath $Stale.FullName -Force -ErrorAction SilentlyContinue
-  }
-
   $TargetPath = Join-Path $ResolvedInstallDir $FileName
   $Nonce = "$PID." + [guid]::NewGuid().ToString("N").Substring(0, 8)
   $StagedPath = Join-Path $ResolvedInstallDir "$FileName.$Nonce.new"
@@ -63,7 +58,7 @@ function Install-MareExecutable {
     throw
   }
 
-  # Remove backup immediately when unlocked; otherwise a later install sweeps it after running sessions exit.
+  # Remove only the backup created by this run (best-effort if still held open by a running process).
   if ($MovedOld) {
     Remove-Item -LiteralPath $BackupPath -Force -ErrorAction SilentlyContinue
   }
