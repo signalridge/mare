@@ -33,11 +33,11 @@ The `context` plugin scans these directories in order. When two skills share a `
 | 1 | `~/.config/mare/skills/` | User | No |
 | 2 | `~/.agents/skills/` | User, shared across agents | No |
 | 3 | `.mare/skills/` | Project resource root (nearest `.mare/` or `.mcp.json` up to `.git`) | Yes |
-| 4 | `.agents/skills/` | Resolved against the same project resource root (`mare.project.root`) | Yes |
+| 4 | `.agents/skills/` | Resolved against `mare.project.root` when present; otherwise the nearest `.agents/skills/` from the working directory up to `.git` (or only the working directory outside a repo) | Yes |
 | 5 | `<package>/skills/` | Installed [packages](../configure/packages.md) | No |
 | 6 | `~/.local/share/mare/runtime/skills/` | Bundled skills shipped with mare (for example `plugin-authoring`) | No |
 
-Change search paths with `skill_dirs` in `init.lua`. Relative entries resolve via `mare.project.root` and require [project trust](permissions.md#project-trust). User, project, and package skills always shadow a bundled skill with the same name.
+Change search paths with `skill_dirs` in `init.lua`. Relative entries resolve via `mare.project.root` when a Mare resource root exists. Without one, non-`.mare` relative entries fall back from the working directory up to the `.git` project boundary (only the working directory outside a repo). All relative project entries require [project trust](permissions.md#project-trust). User, project, and package skills always shadow a bundled skill with the same name.
 
 ```lua
 mare.plugin("context", {
@@ -45,7 +45,7 @@ mare.plugin("context", {
 })
 ```
 
-> Startup trust detection walks ancestor directories up to `.git` for `.agents/skills`, so an ancestor `.agents/skills/` can trigger a trust prompt even though the skill loader only scans the resolved project root.
+> With a `.mare/` or `.mcp.json` resource root, startup trust detection still walks ancestors up to `.git` for `.agents/skills/`, so an ancestor can trigger a trust prompt even though the loader scans only the project directory resolved against `mare.project.root`.
 
 ### Frontmatter fields and validation
 

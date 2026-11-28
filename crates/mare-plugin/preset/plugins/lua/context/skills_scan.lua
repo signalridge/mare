@@ -31,6 +31,58 @@ return function(D)
 		end
 		return true
 	end
+	local function same_path(a, b)
+		return mare.fs.path_within(a, b) and mare.fs.path_within(b, a)
+	end
+
+	-- Same project boundary as `mare_shared::project::resource_root`: walk upward from cwd to
+	-- the nearest valid `.git` worktree root, or only `{ mare.cwd }` outside a repository (or
+	-- when Git discovery stops at an invalid `.git` file). Independent of `project_root_markers`.
+	local function project_boundary_dirs()
+		local dirs = {}
+		local d = mare.cwd
+		while d and d ~= "" do
+			dirs[#dirs + 1] = d
+			local gitdir, stop = mare.fs.git_dir(d)
+			if gitdir then
+				return dirs
+			end
+			if stop then
+				break
+			end
+			local parent = string.match(d, mare.os == "windows" and "^(.*)[/\\][^/\\]+$" or "^(.*)/[^/]+$")
+			if not parent or parent == d then
+				break
+			end
+			d = parent
+		end
+		return { mare.cwd }
+	end
+
+	local function resolve_project_skill_dir(dir)
+		local resolved = lib.resolve_project_dir(dir)
+		if resolved then
+			return resolved
+		end
+		local norm = dir:gsub("^%.[/\\]", "")
+		if norm == ".mare" or norm:match("^%.mare[/\\]") then
+			return nil
+		end
+		local candidates = project_boundary_dirs()
+		local cfg_real = mare.paths and mare.paths.config and mare.fs.realpath(mare.paths.config) or nil
+		for _, base in ipairs(candidates) do
+			local base_real = mare.fs.realpath(base)
+			if not (cfg_real and same_path(base_real, cfg_real)) then
+				local candidate = base .. "/" .. norm
+				local st = mare.fs.stat(candidate)
+				if st and st.kind == "dir" and mare.fs.path_within(mare.fs.realpath(candidate), base_real) then
+					return candidate
+				end
+			end
+		end
+		return nil
+	end
+
 	--- every skill directory as {root, project}: the configured ones (project-level =
 	--- relative, loaded only in trusted projects), then installed packages', then bundled runtime
 	--- skills (first name wins, so user/project/package skills always shadow bundled ones)
@@ -38,7 +90,7 @@ return function(D)
 		local out = {}
 		for _, dir in ipairs(cfg.skill_dirs or {}) do
 			local project = lib.is_project_relative(dir)
-			local root = lib.resolve_project_dir(dir)
+			local root = project and resolve_project_skill_dir(dir) or lib.resolve_project_dir(dir)
 			if root then
 				out[#out + 1] = { root = root, project = project }
 			end

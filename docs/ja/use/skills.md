@@ -33,10 +33,11 @@ argument-hint: "[tag]"
 | 1 | `~/.config/mare/skills/` | ユーザー | 不要 |
 | 2 | `~/.agents/skills/` | ユーザー (エージェント間で共有) | 不要 |
 | 3 | `.mare/skills/` | プロジェクトリソースルート (`.git` までの直近の `.mare/` または `.mcp.json`) | 必要 |
-| 4 | `.agents/skills/` | 同じプロジェクトリソースルート (`mare.project.root`) に対して解決 | 必要 |
+| 4 | `.agents/skills/` | `mare.project.root` がある場合はそのルートに対して解決。ない場合は作業ディレクトリから `.git` 境界まで遡って最寄りを探索（リポジトリ外では作業ディレクトリのみ） | 必要 |
 | 5 | `<package>/skills/` | インストール済み[パッケージ](../configure/packages.md) | 不要 |
+| 6 | `~/.local/share/mare/runtime/skills/` | mare に同梱されたスキル（例: `plugin-authoring`） | 不要 |
 
-検索パスは `init.lua` の `skill_dirs` で変更します。相対パスは `mare.project.root` から 1 ルートに解決され、[プロジェクトの信頼](permissions.md#プロジェクトの信頼) が必要です。
+検索パスは `init.lua` の `skill_dirs` で変更します。Mare リソースルートがある場合、相対パスは `mare.project.root` から解決されます。ない場合、`.mare` 以外の相対パスは作業ディレクトリから `.git` 境界まで遡って探します（リポジトリ外では作業ディレクトリのみ）。すべての相対プロジェクトディレクトリには[プロジェクトの信頼](permissions.md#プロジェクトの信頼) が必要です。同名の場合、ユーザー、プロジェクト、パッケージのスキルが同梱スキルより優先されます。
 
 ```lua
 mare.plugin("context", {
@@ -44,7 +45,7 @@ mare.plugin("context", {
 })
 ```
 
-> 起動時の信頼プローブは `.git` まで親ディレクトリを遡って `.agents/skills` を探すため、親ディレクトリの `.agents/skills/` で信頼確認が出る場合がありますが、スキルローダーがスキャンするのは解決されたプロジェクトルートのみです。
+> Mare リソースルート（`.mare/` または `.mcp.json`）がある場合も、起動時の信頼プローブは `.git` 境界まで親ディレクトリを確認します。そのため祖先の `.agents/skills/` で信頼確認が表示されることがありますが、スキルローダーは `mare.project.root` で解決したプロジェクトディレクトリだけをスキャンします。
 
 ### フロントマターのフィールドと検証
 

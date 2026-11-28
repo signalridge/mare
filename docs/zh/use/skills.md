@@ -33,10 +33,11 @@ argument-hint: "[tag]"
 | 1 | `~/.config/mare/skills/` | 用户级 | 否 |
 | 2 | `~/.agents/skills/` | 用户级，与其他工具共享 | 否 |
 | 3 | `.mare/skills/` | 项目资源根目录（到 `.git` 为止最近的 `.mare/` 或 `.mcp.json`） | 是 |
-| 4 | `.agents/skills/` | 同样按项目资源根目录（`mare.project.root`）解析 | 是 |
+| 4 | `.agents/skills/` | 有 `mare.project.root` 时按该目录解析；否则从当前工作目录向上到 `.git` 边界查找最近的目录（仓库外仅检查当前目录） | 是 |
 | 5 | `<package>/skills/` | 已安装的[包](../configure/packages.md) | 否 |
+| 6 | `~/.local/share/mare/runtime/skills/` | mare 随附的技能（例如 `plugin-authoring`） | 否 |
 
-在 `init.lua` 中用 `skill_dirs` 调整扫描目录。相对路径按 `mare.project.root` 解析为单个根目录，需要[项目信任](permissions.md#项目信任)。
+在 `init.lua` 中用 `skill_dirs` 调整扫描目录。存在 Mare 资源根目录时，相对路径按 `mare.project.root` 解析；不存在时，非 `.mare` 相对路径会从当前工作目录向上查找到 `.git` 项目边界（仓库外只检查当前目录）。所有相对项目目录均需要[项目信任](permissions.md#项目信任)。同名时，用户级、项目级和已安装包中的技能优先于内置技能。
 
 ```lua
 mare.plugin("context", {
@@ -44,7 +45,7 @@ mare.plugin("context", {
 })
 ```
 
-> 启动时的项目信任探测会上溯到 `.git` 查找 `.agents/skills`，祖先目录里的 `.agents/skills/` 可能触发信任提示，但技能加载器只扫描解析出的项目根。
+> 存在 `.mare/` 或 `.mcp.json` 资源根目录时，启动时的项目信任探测仍会向上检查到 `.git` 边界；因此祖先目录中的 `.agents/skills/` 可能触发信任提示，但技能加载器只扫描按 `mare.project.root` 解析出的项目目录。
 
 ### Frontmatter 字段与校验
 
