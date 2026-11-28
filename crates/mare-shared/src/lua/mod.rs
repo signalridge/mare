@@ -24,7 +24,7 @@ pub use json::{
 };
 pub use shape::{
     ShapeMarks, apply_shape, apply_shape_with, copy_json_metadata, copy_tool_schema_marker, deep_clone_value,
-    mark_tool_schema, order_schema,
+    is_external_tool_schema, mark_external_tool_schema, mark_tool_schema, order_schema,
 };
 #[cfg(debug_assertions)]
 pub use tasks::fail_next_task_wrap;
