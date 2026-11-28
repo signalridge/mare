@@ -322,6 +322,14 @@ return {
 				result = object({}),
 				errors = { "unknown_input" },
 			},
+			input_turn = {
+				doc = "Return the `turn_id` that claimed a queued `input_id` in the current session, independent of model context compaction.",
+				expose = "lua",
+				poisoned = "allow",
+				params = object({ input_id = string }, { "input_id" }),
+				order = { "input_id" },
+				result = object({ turn_id = string }),
+			},
 			list_messages = {
 				doc = "Current conversation messages visible to the model (optionally paginated by cursor and limit).",
 				expose = "both",

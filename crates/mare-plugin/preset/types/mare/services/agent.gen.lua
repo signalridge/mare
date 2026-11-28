@@ -60,6 +60,11 @@ function M:enqueue(input, owner, opts) end
 ---@return {activity?: {extra: table, extra_errors: table}, busy: boolean, effort?: string, interrupted?: boolean, message_count?: integer, model?: string, queued: integer, session_id?: string, turn_cancelled?: boolean, turn_id?: string}
 function M:get() end
 
+--- Return the `turn_id` that claimed a queued `input_id` in the current session, independent of model context compaction.
+---@param input_id string
+---@return {turn_id?: string}
+function M:input_turn(input_id) end
+
 --- True when the conversation context ends mid-turn and the loop can resume via `continue()`.
 ---@return boolean
 function M:interrupted() end

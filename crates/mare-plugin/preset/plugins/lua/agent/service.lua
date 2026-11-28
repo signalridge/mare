@@ -1442,12 +1442,37 @@ return function(D)
 		check_media_support = validate.check_media_support,
 		validate_output_schema = validate.validate_output_schema,
 	}
-	D.on_consume_inputs = function(ids)
+	local CONSUMED_INPUT_TURN_CAP = 256
+	s.consumed_input_turns = {}
+	local function record_consumed_input_turns(session_id, ids, turn_id)
+		if type(session_id) ~= "string" or session_id == "" or type(turn_id) ~= "string" or turn_id == "" then
+			return
+		end
+		local bucket = s.consumed_input_turns[session_id]
+		if not bucket then
+			bucket = { by_id = {}, order = {} }
+			s.consumed_input_turns[session_id] = bucket
+		end
+		for _, id in ipairs(ids or {}) do
+			if type(id) == "string" and id ~= "" then
+				if bucket.by_id[id] == nil then
+					bucket.order[#bucket.order + 1] = id
+				end
+				bucket.by_id[id] = turn_id
+				while #bucket.order > CONSUMED_INPUT_TURN_CAP do
+					local old = table.remove(bucket.order, 1)
+					bucket.by_id[old] = nil
+				end
+			end
+		end
+	end
+	D.on_consume_inputs = function(ids, turn_id)
 		if s.parked_inputs then
 			for _, id in ipairs(ids or {}) do
 				s.parked_inputs[id] = nil
 			end
 		end
+		record_consumed_input_turns(s.A.session_id, ids, turn_id or s.A.turn_id)
 	end
 	D.is_input_parked = function(id)
 		return s.parked_inputs ~= nil and id ~= nil and s.parked_inputs[id] == true
@@ -1906,6 +1931,11 @@ return function(D)
 		end
 		return { data = mare.json.array(projected) }
 	end
+	function agent.input_turn(_, _, input_id)
+		local bucket = s.consumed_input_turns[s.A.session_id]
+		local turn_id = bucket and bucket.by_id and bucket.by_id[input_id] or nil
+		return turn_id and { turn_id = turn_id } or {}
+	end
 	function agent.messages(_, _)
 		return s.A.messages
 	end
@@ -1955,6 +1985,7 @@ return function(D)
 			s.steer_pending[skey] = nil
 			s.cancel_receipts[skey] = nil
 			s.enqueue_receipts[skey] = nil
+			s.consumed_input_turns[skey] = nil
 		end
 	end)
 	-- compaction finished: the built-in compact signals every release (`compact/idle`, which

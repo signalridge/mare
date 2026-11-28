@@ -628,27 +628,161 @@ async fn remove_queued_input(host: &Host, input_id: &str) -> bool {
     call_service(host, "agent", "delete_queued", vec![json!(input_id)]).await.is_ok()
 }
 
-fn drain_for_consumed_turn(watch: &mut mare_kernel::EventCursor, input_id: &str) -> anyhow::Result<Option<String>> {
-    while let Ok(Some(rec)) = watch.try_recv() {
-        if let mare_kernel::CursorRecord::Event { event, selected: true } = rec
-            && event.name == "item/completed"
-            && event.payload.pointer("/item/message/input_id").and_then(J::as_str) == Some(input_id)
-        {
-            if let Some(turn_id) = event.payload["turn_id"].as_str() {
-                return Ok(Some(turn_id.to_string()));
+enum QueuedWatchEvent {
+    Consumed(String),
+    MissingFromQueue,
+    TurnCompleted { status: Option<String>, not_sent: bool, msg: Option<String> },
+    Lagged { from_seq: u64, to_seq: u64 },
+    Dropped { count: u64 },
+    Other,
+}
+
+fn classify_watch_record(
+    rec: mare_kernel::CursorRecord,
+    input_id: &str,
+    seen_in_queue: &mut bool,
+) -> anyhow::Result<QueuedWatchEvent> {
+    match rec {
+        mare_kernel::CursorRecord::Event { event, selected: true } => match event.name.as_str() {
+            "item/completed"
+                if event.payload.pointer("/item/message/input_id").and_then(J::as_str) == Some(input_id) =>
+            {
+                if let Some(turn_id) = event.payload["turn_id"].as_str() {
+                    return Ok(QueuedWatchEvent::Consumed(turn_id.to_string()));
+                }
+                anyhow::bail!("queued prompt was consumed without a turn_id");
             }
-            anyhow::bail!("queued prompt was consumed without a turn_id");
+            "queue/changed" => {
+                let present = event.payload["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|it| it["input_id"].as_str() == Some(input_id)));
+                if present {
+                    *seen_in_queue = true;
+                } else if *seen_in_queue && event.payload["action"].as_str() != Some("consumed") {
+                    return Ok(QueuedWatchEvent::MissingFromQueue);
+                }
+            }
+            "turn/completed" => {
+                let status = event.payload["status"].as_str().map(str::to_string);
+                let not_sent = event.payload["not_sent"].as_bool() == Some(true);
+                let msg = event.payload["error"]["message"]
+                    .as_str()
+                    .or_else(|| event.payload["error"].as_str())
+                    .map(str::to_string);
+                return Ok(QueuedWatchEvent::TurnCompleted { status, not_sent, msg });
+            }
+            _ => {}
+        },
+        mare_kernel::CursorRecord::Event { .. } => {}
+        mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
+            return Ok(QueuedWatchEvent::Lagged { from_seq, to_seq });
+        }
+        mare_kernel::CursorRecord::Dropped { count, .. } => {
+            return Ok(QueuedWatchEvent::Dropped { count });
+        }
+    }
+    Ok(QueuedWatchEvent::Other)
+}
+
+fn drain_for_consumed_turn(watch: &mut mare_kernel::EventCursor, input_id: &str) -> anyhow::Result<Option<String>> {
+    let mut seen_in_queue = false;
+    while let Ok(Some(rec)) = watch.try_recv() {
+        if let QueuedWatchEvent::Consumed(turn_id) = classify_watch_record(rec, input_id, &mut seen_in_queue)? {
+            return Ok(Some(turn_id));
         }
     }
     Ok(None)
 }
 
-async fn cancel_queued_input(host: &Host, watch: &mut mare_kernel::EventCursor, input_id: &str) {
-    if !remove_queued_input(host, input_id).await
-        && let Ok(Some(turn_id)) = drain_for_consumed_turn(watch, input_id)
-    {
-        let _ = host.abort_turn(&turn_id).await;
+enum CancelQueuedOutcome {
+    Consumed(String),
+    MissingFromQueue,
+    Pending,
+}
+
+fn inspect_watch_for_cancel(
+    watch: &mut mare_kernel::EventCursor,
+    input_id: &str,
+    seen_in_queue: &mut bool,
+) -> anyhow::Result<CancelQueuedOutcome> {
+    let mut saw_missing = false;
+    while let Ok(Some(rec)) = watch.try_recv() {
+        match classify_watch_record(rec, input_id, seen_in_queue)? {
+            QueuedWatchEvent::Consumed(turn_id) => return Ok(CancelQueuedOutcome::Consumed(turn_id)),
+            QueuedWatchEvent::MissingFromQueue => saw_missing = true,
+            QueuedWatchEvent::TurnCompleted { .. }
+            | QueuedWatchEvent::Lagged { .. }
+            | QueuedWatchEvent::Dropped { .. }
+            | QueuedWatchEvent::Other => {}
+        }
     }
+    Ok(if saw_missing { CancelQueuedOutcome::MissingFromQueue } else { CancelQueuedOutcome::Pending })
+}
+
+async fn wait_watch_for_cancel(
+    watch: &mut mare_kernel::EventCursor,
+    input_id: &str,
+    seen_in_queue: &mut bool,
+) -> anyhow::Result<CancelQueuedOutcome> {
+    match inspect_watch_for_cancel(watch, input_id, seen_in_queue)? {
+        CancelQueuedOutcome::Pending => {}
+        resolved => return Ok(resolved),
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Ok(CancelQueuedOutcome::Pending);
+        }
+        match tokio::time::timeout(remaining, watch.recv()).await {
+            Ok(Some(rec)) => match classify_watch_record(rec, input_id, seen_in_queue)? {
+                QueuedWatchEvent::Consumed(turn_id) => return Ok(CancelQueuedOutcome::Consumed(turn_id)),
+                QueuedWatchEvent::MissingFromQueue => return Ok(CancelQueuedOutcome::MissingFromQueue),
+                QueuedWatchEvent::TurnCompleted { .. }
+                | QueuedWatchEvent::Lagged { .. }
+                | QueuedWatchEvent::Dropped { .. }
+                | QueuedWatchEvent::Other => {}
+            },
+            Ok(None) | Err(_) => return Ok(CancelQueuedOutcome::Pending),
+        }
+    }
+}
+
+/// Resolve the owning `turn_id` for `input_id` from the agent's compaction-proof inbox claim table
+/// (`agent.input_turn`), recorded atomically when a queued input is claimed into a turn.
+/// Returns `None` unless `input_id` was verifiably claimed by a turn in this session.
+async fn lookup_consumed_turn_id(host: &Host, input_id: &str) -> Option<String> {
+    let res = call_service(host, "agent", "input_turn", vec![json!(input_id)]).await.ok()?;
+    res["turn_id"].as_str().filter(|id| !id.is_empty()).map(str::to_string)
+}
+
+async fn cancel_queued_input(
+    host: &Host,
+    watch: &mut mare_kernel::EventCursor,
+    input_id: &str,
+    seen_in_queue: &mut bool,
+    turn_cancel: &CancellationToken,
+) -> anyhow::Result<J> {
+    if remove_queued_input(host, input_id).await {
+        return Ok(json!({ "error_kind": "aborted" }));
+    }
+    match wait_watch_for_cancel(watch, input_id, seen_in_queue).await? {
+        CancelQueuedOutcome::Consumed(turn_id) => {
+            return wait_for_started_turn(host, &turn_id, turn_cancel).await;
+        }
+        // `MissingFromQueue` can be observed after cursor lag/drop missed `item/completed` and a
+        // later unrelated `queue/changed` (e.g., another prompt being enqueued) omitted `input_id`.
+        // Always check conversation history before concluding the input was externally removed.
+        CancelQueuedOutcome::MissingFromQueue | CancelQueuedOutcome::Pending => {}
+    }
+    // `delete_queued` reported the item is no longer queued and `watch` did not carry a matching
+    // `item/completed` event. Only abort/settle a turn if conversation history verifiably
+    // attributes `input_id` to that exact `turn_id`; never cancel an unrelated currently-active
+    // turn on timeout.
+    if let Some(turn_id) = lookup_consumed_turn_id(host, input_id).await {
+        return wait_for_started_turn(host, &turn_id, turn_cancel).await;
+    }
+    Ok(json!({ "error_kind": "aborted" }))
 }
 
 enum QueuedProbe {
@@ -667,40 +801,32 @@ async fn check_settled_idle_queued_input(
     // Let any `wakeup.wake_pending` task spawned immediately after `publish_end` claim `busy = true`.
     tokio::task::yield_now().await;
     while let Ok(Some(rec)) = watch.try_recv() {
-        match rec {
-            mare_kernel::CursorRecord::Event { event, selected } if selected => match event.name.as_str() {
-                "item/completed" => {
-                    if event.payload.pointer("/item/message/input_id").and_then(J::as_str) == Some(input_id) {
-                        if let Some(turn_id) = event.payload["turn_id"].as_str() {
-                            return Ok(QueuedProbe::Consumed(turn_id.to_string()));
-                        }
-                        remove_queued_input(host, input_id).await;
-                        anyhow::bail!("queued prompt was consumed without a turn_id");
-                    }
+        let classified = match classify_watch_record(rec, input_id, seen_in_queue) {
+            Ok(ev) => ev,
+            Err(err) => {
+                remove_queued_input(host, input_id).await;
+                return Err(err);
+            }
+        };
+        match classified {
+            QueuedWatchEvent::Consumed(turn_id) => return Ok(QueuedProbe::Consumed(turn_id)),
+            QueuedWatchEvent::MissingFromQueue => {
+                if let Some(turn_id) = lookup_consumed_turn_id(host, input_id).await {
+                    return Ok(QueuedProbe::Consumed(turn_id));
                 }
-                "queue/changed" => {
-                    let present = event.payload["items"]
-                        .as_array()
-                        .is_some_and(|items| items.iter().any(|it| it["input_id"].as_str() == Some(input_id)));
-                    if present {
-                        *seen_in_queue = true;
-                    } else if *seen_in_queue && event.payload["action"].as_str() != Some("consumed") {
-                        return Ok(QueuedProbe::Aborted);
-                    }
-                }
-                _ => {}
-            },
-            mare_kernel::CursorRecord::Event { .. } => {}
-            mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
+                return Ok(QueuedProbe::Aborted);
+            }
+            QueuedWatchEvent::Lagged { from_seq, to_seq } => {
                 remove_queued_input(host, input_id).await;
                 anyhow::bail!(
                     "event stream lagged (missed sequences {from_seq}..={to_seq}) while waiting for queued prompt"
                 );
             }
-            mare_kernel::CursorRecord::Dropped { count, .. } => {
+            QueuedWatchEvent::Dropped { count } => {
                 remove_queued_input(host, input_id).await;
                 anyhow::bail!("event stream dropped {count} events under backpressure while waiting for queued prompt");
             }
+            QueuedWatchEvent::TurnCompleted { .. } | QueuedWatchEvent::Other => {}
         }
     }
     let busy =
@@ -736,101 +862,84 @@ pub(super) async fn wait_for_queued_input(
     input_id: &str,
     turn_cancel: &CancellationToken,
 ) -> anyhow::Result<J> {
-    if turn_cancel.is_cancelled() {
-        cancel_queued_input(host, watch, input_id).await;
-        return Ok(json!({ "error_kind": "aborted" }));
-    }
     let mut seen_in_queue = false;
+    if turn_cancel.is_cancelled() {
+        return cancel_queued_input(host, watch, input_id, &mut seen_in_queue, turn_cancel).await;
+    }
     let owned_turn_id = loop {
         tokio::select! {
             biased;
             _ = turn_cancel.cancelled() => {
-                cancel_queued_input(host, watch, input_id).await;
-                return Ok(json!({ "error_kind": "aborted" }));
+                return cancel_queued_input(host, watch, input_id, &mut seen_in_queue, turn_cancel).await;
             }
             rec = watch.recv() => {
                 let Some(rec) = rec else {
                     let _ = remove_queued_input(host, input_id).await;
                     anyhow::bail!("session event stream closed while waiting for queued prompt");
                 };
-                match rec {
-                    mare_kernel::CursorRecord::Event { event, selected } if selected => {
-                        match event.name.as_str() {
-                            "item/completed" => {
-                                if event.payload.pointer("/item/message/input_id").and_then(J::as_str) == Some(input_id) {
-                                    if let Some(turn_id) = event.payload["turn_id"].as_str() {
-                                        break turn_id.to_string();
-                                    }
-                                    let _ = remove_queued_input(host, input_id).await;
-                                    anyhow::bail!("queued prompt was consumed without a turn_id");
-                                }
+                let classified = match classify_watch_record(rec, input_id, &mut seen_in_queue) {
+                    Ok(ev) => ev,
+                    Err(err) => {
+                        let _ = remove_queued_input(host, input_id).await;
+                        return Err(err);
+                    }
+                };
+                match classified {
+                    QueuedWatchEvent::Consumed(turn_id) => break turn_id,
+                    QueuedWatchEvent::MissingFromQueue => {
+                        if let Some(turn_id) = lookup_consumed_turn_id(host, input_id).await {
+                            break turn_id;
+                        }
+                        return Ok(json!({ "error_kind": "aborted" }));
+                    }
+                    QueuedWatchEvent::TurnCompleted { status, not_sent, msg } => {
+                        // `wakeup.park_failed_inputs` runs before `turn/completed` is emitted, so a
+                        // failing turn parks any unconsumed queued input instead of auto-waking it.
+                        // Delete our entry from the durable queue before bailing so a later prompt
+                        // cannot unexpectedly execute a request we already reported as failed.
+                        if seen_in_queue && (status.as_deref() == Some("failed") || not_sent) {
+                            if !remove_queued_input(host, input_id).await
+                                && let Some(turn_id) = drain_for_consumed_turn(watch, input_id)?
+                            {
+                                break turn_id;
                             }
-                            "queue/changed" => {
-                                let present = event.payload["items"]
-                                    .as_array()
-                                    .is_some_and(|items| items.iter().any(|it| it["input_id"].as_str() == Some(input_id)));
-                                if present {
-                                    seen_in_queue = true;
-                                } else if seen_in_queue && event.payload["action"].as_str() != Some("consumed") {
-                                    return Ok(json!({ "error_kind": "aborted" }));
-                                }
+                            let msg = msg.as_deref().unwrap_or("previous turn failed");
+                            anyhow::bail!("queued prompt was parked after previous turn failed: {msg}");
+                        }
+                        // A preceding turn cancelled with `halt` also parks queued inputs without
+                        // waking them (`wakeup.lua:34`), while a normal cancel without `halt`
+                        // spawns `wake_pending`. Probe once the turn settles to avoid hanging.
+                        if seen_in_queue && status.as_deref() == Some("cancelled") {
+                            let cancel_msg =
+                                Some(msg.unwrap_or_else(|| "previous turn was cancelled".to_string()));
+                            match check_settled_idle_queued_input(
+                                host,
+                                watch,
+                                input_id,
+                                &mut seen_in_queue,
+                                &cancel_msg,
+                            )
+                            .await?
+                            {
+                                QueuedProbe::KeepWaiting => {}
+                                QueuedProbe::Consumed(turn_id) => break turn_id,
+                                QueuedProbe::Aborted => return Ok(json!({ "error_kind": "aborted" })),
                             }
-                            "turn/completed" => {
-                                let status = event.payload["status"].as_str();
-                                let not_sent = event.payload["not_sent"].as_bool() == Some(true);
-                                let msg = event.payload["error"]["message"]
-                                    .as_str()
-                                    .or_else(|| event.payload["error"].as_str());
-                                // `wakeup.park_failed_inputs` runs before `turn/completed` is emitted, so a
-                                // failing turn parks any unconsumed queued input instead of auto-waking it.
-                                // Delete our entry from the durable queue before bailing so a later prompt
-                                // cannot unexpectedly execute a request we already reported as failed.
-                                if seen_in_queue && (status == Some("failed") || not_sent) {
-                                    if !remove_queued_input(host, input_id).await
-                                        && let Some(turn_id) = drain_for_consumed_turn(watch, input_id)?
-                                    {
-                                        break turn_id;
-                                    }
-                                    let msg = msg.unwrap_or("previous turn failed");
-                                    anyhow::bail!("queued prompt was parked after previous turn failed: {msg}");
-                                }
-                                // A preceding turn cancelled with `halt` also parks queued inputs without
-                                // waking them (`wakeup.lua:34`), while a normal cancel without `halt`
-                                // spawns `wake_pending`. Probe once the turn settles to avoid hanging.
-                                if seen_in_queue && status == Some("cancelled") {
-                                    let cancel_msg =
-                                        Some(msg.unwrap_or("previous turn was cancelled").to_string());
-                                    match check_settled_idle_queued_input(
-                                        host,
-                                        watch,
-                                        input_id,
-                                        &mut seen_in_queue,
-                                        &cancel_msg,
-                                    )
-                                    .await?
-                                    {
-                                        QueuedProbe::KeepWaiting => {}
-                                        QueuedProbe::Consumed(turn_id) => break turn_id,
-                                        QueuedProbe::Aborted => return Ok(json!({ "error_kind": "aborted" })),
-                                    }
-                                }
-                            }
-                            _ => {}
                         }
                     }
-                    mare_kernel::CursorRecord::Event { .. } => {}
-                    mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
+                    QueuedWatchEvent::Lagged { from_seq, to_seq } => {
                         let _ = remove_queued_input(host, input_id).await;
                         anyhow::bail!(
                             "event stream lagged (missed sequences {from_seq}..={to_seq}) while waiting for queued prompt"
                         );
                     }
-                    mare_kernel::CursorRecord::Dropped { count, .. } => {
+                    QueuedWatchEvent::Dropped { count } => {
                         let _ = remove_queued_input(host, input_id).await;
                         anyhow::bail!(
                             "event stream dropped {count} events under backpressure while waiting for queued prompt"
                         );
                     }
+                    QueuedWatchEvent::Other => {}
                 }
             }
         }
@@ -1769,6 +1878,468 @@ mod tests {
                 assert_eq!(stop.as_deref(), Some("cancelled"), "pre-cancelled token must abort the started turn: {res:?}");
                 assert!(!marker.exists(), "aborted turn must not execute tools");
 
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn repro_issue_201_cancel_consumed_queued_input_returns_before_turn_settles() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let slow_body = "x".repeat(400);
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Acp,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": {
+                            "permissions": { "enabled": false },
+                            "provider-faux": {
+                                "script_json": json!([{ "text": slow_body, "delay_ms": 20 }]).to_string()
+                            }
+                        }
+                    }),
+                    load_init: false,
+                    project_trusted: true,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                // Enqueue a real queued prompt and start a consuming turn via `agent.continue`,
+                // then wait until the prompt has been admitted into message history (`input_id`
+                // present on the persisted user message, removed from the queue) while `watch`
+                // never received the `item/completed` event before `turn_cancel` fires.
+                let queued = host
+                    .prompt("slow consuming turn", json!({ "source": "acp", "queue_only": true }))
+                    .await
+                    .unwrap();
+                assert_eq!(queued["status"], "queued", "{queued}");
+                let input_id = queued["input_id"].as_str().unwrap().to_string();
+                let started = call_service(&host, "agent", "continue", vec![]).await.unwrap();
+                assert!(started["turn_id"].as_str().is_some(), "{started}");
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                while lookup_consumed_turn_id(&host, &input_id).await.is_none() {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "running turn never admitted queued input_id={input_id} into message history"
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let log = mare_kernel::EventLog::new();
+                let mut watch = log.open_cursor(Arc::new(|_| Some(true)));
+
+                let cancel_tok = CancellationToken::new();
+                cancel_tok.cancel();
+                let res = wait_for_queued_input(&host, &mut watch, &input_id, &cancel_tok).await;
+                assert_eq!(res.unwrap()["error_kind"], "aborted");
+
+                let busy_after_return = call_service(&host, "agent", "activity", vec![])
+                    .await
+                    .ok()
+                    .and_then(|v| v["busy"].as_bool())
+                    .unwrap_or(false);
+                let _ = host.abort().await;
+                host.shutdown().await;
+
+                assert!(
+                    !busy_after_return,
+                    "wait_for_queued_input returned aborted while the consuming turn was still busy (not aborted/settled)"
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn cancel_unattributed_or_finished_input_never_cancels_unrelated_active_turn() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let slow_body = "z".repeat(400);
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Acp,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": {
+                            "permissions": { "enabled": false },
+                            "provider-faux": {
+                                "script_json": json!([
+                                    { "text": "finished-turn-a" },
+                                    { "text": slow_body, "delay_ms": 20 }
+                                ]).to_string()
+                            }
+                        }
+                    }),
+                    load_init: false,
+                    project_trusted: true,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                // Turn A consumes a real queued `input_a_id` and finishes cleanly.
+                let queued_a = host.prompt("turn A", json!({ "source": "acp", "queue_only": true })).await.unwrap();
+                assert_eq!(queued_a["status"], "queued", "{queued_a}");
+                let input_a_id = queued_a["input_id"].as_str().unwrap().to_string();
+                let started_a = call_service(&host, "agent", "continue", vec![]).await.unwrap();
+                let turn_a_id = started_a["turn_id"].as_str().unwrap().to_string();
+                let turn_a = call_service(&host, "agent", "wait", vec![json!(turn_a_id)]).await.unwrap();
+                assert_eq!(turn_a["text"], "finished-turn-a", "{turn_a}");
+
+                // Unrelated Turn B is now actively running.
+                let started_b = host.prompt("turn B", json!({ "source": "acp", "wait": false })).await.unwrap();
+                let turn_b_id = started_b["turn_id"].as_str().unwrap().to_string();
+
+                let log = mare_kernel::EventLog::new();
+                let mut watch = log.open_cursor(Arc::new(|_| Some(true)));
+                let cancel_tok = CancellationToken::new();
+                cancel_tok.cancel();
+
+                // 1. Unknown/unattributed input_id must NOT cancel unrelated active Turn B on timeout.
+                let res_unknown = wait_for_queued_input(&host, &mut watch, "never-existed-id", &cancel_tok).await;
+                assert_eq!(res_unknown.unwrap()["error_kind"], "aborted");
+                let busy_after_unknown = call_service(&host, "agent", "activity", vec![])
+                    .await
+                    .ok()
+                    .and_then(|v| v["busy"].as_bool())
+                    .unwrap_or(false);
+                assert!(
+                    busy_after_unknown,
+                    "cancelling unattributed input_id must leave unrelated active Turn B running"
+                );
+
+                // 2. Already-finished `input_a_id` (owned by finished Turn A) must settle Turn A without
+                //    cancelling unrelated active Turn B.
+                let res_finished = wait_for_queued_input(&host, &mut watch, &input_a_id, &cancel_tok).await;
+                assert_eq!(res_finished.unwrap()["text"], "finished-turn-a");
+                let busy_after_finished = call_service(&host, "agent", "activity", vec![])
+                    .await
+                    .ok()
+                    .and_then(|v| v["busy"].as_bool())
+                    .unwrap_or(false);
+                assert!(
+                    busy_after_finished,
+                    "cancelling already-finished input-a must not cancel unrelated active Turn B"
+                );
+
+                // Unrelated Turn B completes normally without error.
+                let b_settled = call_service(&host, "agent", "wait", vec![json!(turn_b_id)]).await.unwrap();
+                assert!(b_settled["error"].is_null(), "unrelated Turn B should finish normally: {b_settled}");
+                assert_eq!(b_settled["text"], slow_body);
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn cancel_after_lagged_consumed_event_and_unrelated_queue_update_still_settles_consuming_turn() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let slow_body = "q".repeat(400);
+                let host = std::rc::Rc::new(
+                    Host::new(mare_host::HostOptions {
+                        cwd: dir.path().to_owned(),
+                        mode: mare_plugin::Mode::Acp,
+                        config: json!({
+                            "model": "faux/echo",
+                            "plugins": {
+                                "permissions": { "enabled": false },
+                                "provider-faux": {
+                                    "script_json": json!([
+                                        { "text": slow_body, "delay_ms": 20 },
+                                        { "text": "b-reply" }
+                                    ])
+                                    .to_string()
+                                }
+                            }
+                        }),
+                        load_init: false,
+                        project_trusted: true,
+                        args: json!({ "no_session": true }),
+                        no_user_plugins: true,
+                    })
+                    .await
+                    .unwrap(),
+                );
+
+                // Enqueue A on the host and establish `seen_in_queue = true` deterministically by
+                // feeding A's `queue/changed` into the watch cursor directly before the lag.
+                let queued_a = host.prompt("prompt A", json!({ "source": "acp", "queue_only": true })).await.unwrap();
+                assert_eq!(queued_a["status"], "queued", "{queued_a}");
+                let input_a_id = queued_a["input_id"].as_str().unwrap().to_string();
+
+                let log = mare_kernel::EventLog::new();
+                let mut limits = log.limits();
+                limits.capacity = 4;
+                log.set_limits(limits);
+                let mut watch = log.open_cursor(Arc::new(|_| Some(true)));
+                let mut probe_watch = log.open_cursor(Arc::new(|_| Some(true)));
+                log.admit_json(
+                    "queue/changed",
+                    json!({ "action": "enqueued", "items": [{ "input_id": input_a_id }] }),
+                )
+                .await
+                .unwrap();
+
+                // Drain the initial enqueue record on both cursors so `seen_in_queue = true` is
+                // proven deterministically (never relying on `yield_now()` scheduling).
+                let mut seen_in_queue = false;
+                let init_rec = watch.recv().await.expect("initial queue/changed record");
+                assert!(matches!(
+                    classify_watch_record(init_rec, &input_a_id, &mut seen_in_queue).unwrap(),
+                    QueuedWatchEvent::Other
+                ));
+                assert!(seen_in_queue, "watch must have observed input A in queue before lag");
+                let mut probe_seen = false;
+                let _ = classify_watch_record(probe_watch.recv().await.unwrap(), &input_a_id, &mut probe_seen).unwrap();
+                assert!(probe_seen);
+
+                // Start A's consuming turn and wait until A is claimed into its owning turn.
+                let started_a = call_service(&host, "agent", "continue", vec![]).await.unwrap();
+                let turn_a_id = started_a["turn_id"].as_str().unwrap().to_string();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                while lookup_consumed_turn_id(&host, &input_a_id).await.is_none() {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "consuming turn never claimed input_a_id={input_a_id}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+
+                // Enqueue unrelated B while A's turn is running.
+                let queued_b = host.prompt("prompt B", json!({ "source": "acp", "queue_only": true })).await.unwrap();
+                assert_eq!(queued_b["status"], "queued", "{queued_b}");
+                let input_b_id = queued_b["input_id"].as_str().unwrap().to_string();
+
+                // Admit A's actual `item/completed`, then flood enough events to evict it into
+                // `CursorRecord::Lagged`, followed by an unrelated `queue/changed { action: "enqueued", items: [B] }`.
+                log.admit_json(
+                    "item/completed",
+                    json!({
+                        "turn_id": turn_a_id,
+                        "item": { "type": "user_message", "message": { "role": "user", "input_id": input_a_id } }
+                    }),
+                )
+                .await
+                .unwrap();
+                for i in 0..8 {
+                    push_text_event(&log, i).await;
+                }
+                log.admit_json(
+                    "queue/changed",
+                    json!({ "action": "enqueued", "items": [{ "input_id": input_b_id }] }),
+                )
+                .await
+                .unwrap();
+
+                // Prove on `probe_watch` (same sequence) that the cursor truly hits `Lagged` AND
+                // `inspect_watch_for_cancel` classifies the post-lag stream as `MissingFromQueue`.
+                let mut probe_saw_lag = false;
+                let mut probe_outcome = CancelQueuedOutcome::Pending;
+                while let Ok(Some(rec)) = probe_watch.try_recv() {
+                    match classify_watch_record(rec, &input_a_id, &mut probe_seen).unwrap() {
+                        QueuedWatchEvent::Lagged { .. } => probe_saw_lag = true,
+                        QueuedWatchEvent::MissingFromQueue => probe_outcome = CancelQueuedOutcome::MissingFromQueue,
+                        QueuedWatchEvent::Consumed(tid) => panic!("A's item/completed must have been lagged out: {tid}"),
+                        _ => {}
+                    }
+                }
+                assert!(probe_saw_lag, "bounded cursor must observe CursorRecord::Lagged");
+                assert!(
+                    matches!(probe_outcome, CancelQueuedOutcome::MissingFromQueue),
+                    "post-lag unrelated queue/changed must hit MissingFromQueue"
+                );
+
+                let cancel_tok = CancellationToken::new();
+                cancel_tok.cancel();
+                let res = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    cancel_queued_input(&host, &mut watch, &input_a_id, &mut seen_in_queue, &cancel_tok),
+                )
+                .await
+                .expect("cancel_queued_input timed out");
+                assert_eq!(res.unwrap()["error_kind"], "aborted");
+
+                // A's consuming turn must already be cancelled and settled (never bypassed by the
+                // post-lag unrelated `queue/changed` event), while unrelated queued B stays queued.
+                let activity = call_service(&host, "agent", "activity", vec![])
+                    .await
+                    .expect("agent.activity query must succeed");
+                let busy_after_return = activity["busy"].as_bool().expect("agent.activity.busy must be boolean");
+                let queue_after = call_service(&host, "agent", "list_queue", vec![]).await.unwrap();
+                let b_still_queued = queue_after["data"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|it| it["input_id"].as_str() == Some(input_b_id.as_str())));
+
+                let _ = host.abort().await;
+                host.shutdown().await;
+
+                assert!(
+                    !busy_after_return,
+                    "post-lag unrelated queue/changed must not bypass turn attribution and leave A's consuming turn running"
+                );
+                assert!(b_still_queued, "cancelling A must preserve unrelated queued prompt B: {queue_after}");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn cancel_consumed_queued_input_after_compaction_replaces_model_context_still_settles_turn() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let slow_body = "c".repeat(400);
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Acp,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": {
+                            "permissions": { "enabled": false },
+                            "provider-faux": {
+                                "script_json": json!([{ "text": slow_body, "delay_ms": 20 }]).to_string()
+                            }
+                        }
+                    }),
+                    load_init: false,
+                    project_trusted: true,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let queued_a = host.prompt("prompt A", json!({ "source": "acp", "queue_only": true })).await.unwrap();
+                assert_eq!(queued_a["status"], "queued", "{queued_a}");
+                let input_a_id = queued_a["input_id"].as_str().unwrap().to_string();
+
+                let started_a = call_service(&host, "agent", "continue", vec![]).await.unwrap();
+                let turn_a_id = started_a["turn_id"].as_str().unwrap().to_string();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                while lookup_consumed_turn_id(&host, &input_a_id).await.is_none() {
+                    assert!(tokio::time::Instant::now() < deadline, "consuming turn never claimed {input_a_id}");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+
+                // Simulate remote compaction replacing `agent.messages` with a summary that has no `input_id`.
+                call_service(
+                    &host,
+                    "agent",
+                    "set_messages",
+                    vec![
+                        json!([{ "role": "user", "content": [{ "type": "text", "text": "remote compaction summary" }] }]),
+                        json!(false),
+                    ],
+                )
+                .await
+                .expect("agent.set_messages must succeed");
+
+                // Prove model context (`agent.list_messages`) no longer contains `input_a_id`.
+                let msgs = call_service(&host, "agent", "list_messages", vec![]).await.unwrap();
+                let in_model_context = msgs["data"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|m| m["input_id"].as_str() == Some(input_a_id.as_str())));
+                assert!(
+                    !in_model_context,
+                    "compacted model context must no longer carry input_a_id={input_a_id}: {msgs}"
+                );
+                assert_eq!(
+                    lookup_consumed_turn_id(&host, &input_a_id).await.as_deref(),
+                    Some(turn_a_id.as_str()),
+                    "stable inbox claim table must retain input_id -> turn_id after compaction replaces model context"
+                );
+
+                // Cancel with a cursor that missed `item/completed`: must still cancel & settle Turn A.
+                let log = mare_kernel::EventLog::new();
+                let mut watch = log.open_cursor(Arc::new(|_| Some(true)));
+                let cancel_tok = CancellationToken::new();
+                cancel_tok.cancel();
+                let res = wait_for_queued_input(&host, &mut watch, &input_a_id, &cancel_tok).await;
+                assert_eq!(res.unwrap()["error_kind"], "aborted");
+
+                let activity = call_service(&host, "agent", "activity", vec![])
+                    .await
+                    .expect("agent.activity query must succeed");
+                let busy_after_return = activity["busy"].as_bool().expect("agent.activity.busy must be boolean");
+                let _ = host.abort().await;
+                host.shutdown().await;
+
+                assert!(
+                    !busy_after_return,
+                    "cancelling consumed input after compaction replaced model context must still settle Turn A"
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn cancel_consumed_queued_input_with_item_completed_on_watch_settles_exact_turn_and_keeps_other_queued() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let slow_body = "y".repeat(400);
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Acp,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": {
+                            "permissions": { "enabled": false },
+                            "provider-faux": {
+                                "script_json": json!([{ "text": slow_body, "delay_ms": 20 }]).to_string()
+                            }
+                        }
+                    }),
+                    load_init: false,
+                    project_trusted: true,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let started = host.prompt("slow turn", json!({ "source": "acp", "wait": false })).await.unwrap();
+                let running_turn_id = started["turn_id"].as_str().unwrap().to_string();
+                let unrelated =
+                    call_service(&host, "agent", "prompt", vec![json!("keep-me"), json!({ "when_busy": "queue" })])
+                        .await
+                        .unwrap();
+                let unrelated_id = unrelated["input_id"].as_str().unwrap().to_string();
+
+                let log = mare_kernel::EventLog::new();
+                let mut watch = log.open_cursor(Arc::new(|_| Some(true)));
+                log.admit_json(
+                    "item/completed",
+                    json!({ "turn_id": running_turn_id, "item": { "message": { "input_id": "consumed-on-watch" } } }),
+                )
+                .await
+                .unwrap();
+
+                let cancel_tok = CancellationToken::new();
+                cancel_tok.cancel();
+                let res = wait_for_queued_input(&host, &mut watch, "consumed-on-watch", &cancel_tok).await;
+                assert_eq!(map_turn_result(&res).ok().as_deref(), Some("cancelled"), "{res:?}");
+
+                let busy = call_service(&host, "agent", "activity", vec![])
+                    .await
+                    .ok()
+                    .and_then(|v| v["busy"].as_bool())
+                    .unwrap_or(true);
+                assert!(!busy, "consuming turn must be settled before wait_for_queued_input returns");
+
+                let queue = call_service(&host, "agent", "list_queue", vec![]).await.unwrap();
+                assert!(
+                    queue["data"].as_array().is_some_and(|a| a.iter().any(|x| x["input_id"] == unrelated_id)),
+                    "cancelling consumed queued input must preserve unrelated queued entries: {queue}"
+                );
+                let _ = host.abort().await;
                 host.shutdown().await;
             })
             .await;
