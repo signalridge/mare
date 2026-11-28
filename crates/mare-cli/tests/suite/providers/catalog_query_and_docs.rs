@@ -630,8 +630,10 @@ async fn models_dev_enriches_without_routing_honors_false_and_maps_interleaved()
             "/kimi/chat/completions",
             vec![Resp::sse(chat_sse.clone()), Resp::sse(chat_sse.clone()), Resp::sse(chat_sse)],
         );
-        server
-            .route("/no-enrich/models", vec![Resp::status(200, json!({ "data": [{ "id": "plain-m" }] }).to_string())]);
+        server.route(
+            "/no-enrich/models",
+            vec![Resp::status(200, json!({ "data": [{ "id": "plain-m" }, { "id": "kimi-listed" }] }).to_string())],
+        );
 
         let env = TestEnv::new().await;
         let h = env
@@ -669,6 +671,8 @@ async fn models_dev_enriches_without_routing_honors_false_and_maps_interleaved()
             local ks = assert(LLM:resolve("kimi/kimi-str"), "kimi/kimi-str missing")
             local kb = assert(LLM:resolve("kimi/kimi-bool"), "kimi/kimi-bool missing")
             local nm = assert(LLM:resolve("no-enrich/plain-m"), "no-enrich/plain-m missing")
+            local nm_shared = assert(LLM:resolve("no-enrich/kimi-listed"), "no-enrich/kimi-listed missing")
+            local nm_shared_src = LLM:model_sources("no-enrich/kimi-listed") or {}
             for _, m in ipairs({ km, ks, kb }) do
                 local msg = LLM:stream({
                   model = m,
@@ -693,6 +697,10 @@ async fn models_dev_enriches_without_routing_honors_false_and_maps_interleaved()
                 name = nm.name,
                 context_window = nm.context_window,
                 max_output = nm.max_output,
+                shared_name = nm_shared.name,
+                shared_ctx = nm_shared.context_window,
+                shared_out = nm_shared.max_output,
+                shared_src_ctx = nm_shared_src.context_window,
             }), LLM:base_url("kimi", "fallback"), tostring(LLM:api_key_source("kimi", { "MOONSHOT_API_KEY" }))
             "#,
         )
@@ -740,6 +748,19 @@ async fn models_dev_enriches_without_routing_honors_false_and_maps_interleaved()
         let nm: Value = serde_json::from_str(&no_enrich_json).unwrap();
         assert_eq!(nm["name"], "plain-m", "models_dev = false must skip enrichment: {nm}");
         assert_ne!(nm["context_window"], 999999, "models_dev = false must not pull limits from models.dev: {nm}");
+        assert_eq!(
+            nm["shared_name"], "kimi-listed",
+            "models_dev = false must not fall back to cross-provider consensus for shared model ids: {nm}"
+        );
+        assert_ne!(
+            nm["shared_ctx"], 300000,
+            "models_dev = false must not pull context_window from cross-provider consensus: {nm}"
+        );
+        assert_ne!(
+            nm["shared_out"], 16000,
+            "models_dev = false must not pull max_output from cross-provider consensus: {nm}"
+        );
+        assert_eq!(nm["shared_src_ctx"], "default", "{nm}");
 
         h.shutdown().await;
     })
