@@ -260,22 +260,74 @@ pub fn parse_termina_escape(ev: &termina::Event) -> Option<EscapeProbe> {
     any.then_some(out)
 }
 
-/// Decode raw terminal bytes buffered during the startup probe using `termina::Parser` (single
-/// input decoder: preserves bracketed paste `Event::Paste`, `FocusIn`/`FocusOut`, mouse, and keys).
+/// Decode raw terminal bytes buffered during the startup probe using the shared [`LiveDecoder`]
+/// (single input decoder for live input and startup replay: preserves bracketed paste
+/// `Event::Paste`, `FocusIn`/`FocusOut`, mouse, Kitty CSI-u `base_layout_key`, and xterm
+/// `modifyOtherKeys` while filtering terminal protocol responses).
 pub fn decode_events(bytes: &[u8]) -> Vec<crate::tty::Event> {
     if bytes.is_empty() {
         return Vec::new();
     }
-    let mut parser = termina::Parser::default();
-    parser.parse(bytes, false);
-    let mut out = Vec::new();
-    while let Some(ev) = parser.pop() {
-        let ev = crate::tty::Event::from(ev);
-        if !ev.is_escape() {
-            out.push(ev);
-        }
+    let mut decoder = crate::live_input::LiveDecoder::default();
+    let mut decoded = Vec::new();
+    decoder.feed_at(bytes, false, std::time::Instant::now(), &mut decoded);
+    decoder.flush_esc(&mut decoded);
+    decoded.into_iter().filter(|ev| !ev.is_escape()).collect()
+}
+
+fn csi_modifiers(m: u32) -> Modifiers {
+    let m = m.saturating_sub(1);
+    let mut k = Modifiers::NONE;
+    if m & 1 != 0 {
+        k |= Modifiers::SHIFT;
     }
-    out
+    if m & 2 != 0 {
+        k |= Modifiers::ALT;
+    }
+    if m & 4 != 0 {
+        k |= Modifiers::CONTROL;
+    }
+    if m & 8 != 0 {
+        k |= Modifiers::SUPER;
+    }
+    k
+}
+
+fn csi_u_code(cp: u32) -> Option<KeyCode> {
+    Some(match cp {
+        27 => KeyCode::Escape,
+        13 => KeyCode::Enter,
+        9 => KeyCode::Tab,
+        127 | 8 => KeyCode::Backspace,
+        c if c >= 0x20 && c != 0x7f && !(0xE000..=0xF8FF).contains(&c) => KeyCode::Char(char::from_u32(c)?),
+        _ => return None,
+    })
+}
+
+/// Decode the parameter body of an xterm `modifyOtherKeys` sequence (`27 ; <mods> ; <codepoint>`).
+fn decode_xterm_modify_other_keys_body(body: &str) -> Option<KeyEvent> {
+    if body.bytes().any(|b| !b.is_ascii_digit() && b != b';' && b != b':') {
+        return None;
+    }
+    let mut parts = body.split(';');
+    let first = parts.next()?.split(':').next()?.parse::<u32>().ok()?;
+    if first != 27 {
+        return None;
+    }
+    let mod_val = parts.next()?.split(':').next()?.parse::<u32>().ok()?;
+    let cp = parts.next()?.split(':').next()?.parse::<u32>().ok()?;
+    let code = csi_u_code(cp)?;
+    Some(KeyEvent::new(code, csi_modifiers(mod_val)))
+}
+
+/// Decode an xterm `modifyOtherKeys` sequence (`CSI 27 ; <mods> ; <codepoint> ~`), used by
+/// terminals like WezTerm and tmux extended-keys for Shift+Tab, Ctrl+Enter, Shift+Enter, etc.
+pub(crate) fn decode_xterm_modify_other_keys(seq: &[u8]) -> Option<KeyEvent> {
+    if seq.len() < 7 || !seq.starts_with(b"\x1b[") || !seq.ends_with(b"~") {
+        return None;
+    }
+    let body = std::str::from_utf8(&seq[2..seq.len() - 1]).ok()?;
+    decode_xterm_modify_other_keys_body(body)
 }
 
 /// Raw terminal input bytes → key events, for keys typed while the startup background query
@@ -297,33 +349,7 @@ pub fn decode_keys(bytes: &[u8]) -> Vec<KeyEvent> {
         })
     };
     // xterm / kitty modifier parameter: 1 + (shift 1 | alt 2 | ctrl 4 | super 8)
-    let mods = |m: u32| {
-        let m = m.saturating_sub(1);
-        let mut k = Modifiers::NONE;
-        if m & 1 != 0 {
-            k |= Modifiers::SHIFT;
-        }
-        if m & 2 != 0 {
-            k |= Modifiers::ALT;
-        }
-        if m & 4 != 0 {
-            k |= Modifiers::CONTROL;
-        }
-        if m & 8 != 0 {
-            k |= Modifiers::SUPER;
-        }
-        k
-    };
-    let csi_u_code = |cp: u32| -> Option<KeyCode> {
-        Some(match cp {
-            27 => KeyCode::Escape,
-            13 => KeyCode::Enter,
-            9 => KeyCode::Tab,
-            127 | 8 => KeyCode::Backspace,
-            c if c >= 0x20 && c != 0x7f && !(0xE000..=0xF8FF).contains(&c) => KeyCode::Char(char::from_u32(c)?),
-            _ => return None,
-        })
-    };
+    let mods = csi_modifiers;
     while i < cs.len() {
         let c = cs[i];
         if c != '\x1b' {
@@ -390,18 +416,18 @@ pub fn decode_keys(bytes: &[u8]) -> Vec<KeyEvent> {
                     i = j + 1;
                     continue;
                 }
+                if fin == '~' && raw.starts_with("27;") {
+                    if let Some(key) = decode_xterm_modify_other_keys_body(&raw) {
+                        out.push(key);
+                    }
+                    i = j + 1;
+                    continue;
+                }
                 let params: Vec<u32> = raw
                     .split(';')
                     .filter_map(|p| p.split(':').next().filter(|s| !s.is_empty()).and_then(|s| s.parse().ok()))
                     .collect();
                 let m = mods(params.get(1).copied().unwrap_or(1));
-                if fin == '~' && params.first() == Some(&27) && params.len() >= 3 {
-                    if let Some(code) = csi_u_code(params[2]) {
-                        out.push(KeyEvent::new(code, m));
-                    }
-                    i = j + 1;
-                    continue;
-                }
                 let f1_to_4_prefix = params.is_empty() || params.first() == Some(&1);
                 let code = match fin {
                     'A' => Some(KeyCode::Up),
@@ -1036,5 +1062,27 @@ mod tests {
         assert!(j2.push_with_replies(k(KeyCode::Escape), t0).keys.is_empty());
         assert!(j2.push_with_replies(k(KeyCode::Char(']')), t0 + Duration::from_millis(1)).keys.is_empty());
         assert_eq!(j2.flush(), vec![KeyEvent::new(KeyCode::Char(']'), Modifiers::ALT)]);
+    }
+
+    #[test]
+    fn startup_replay_and_live_decoder_share_xterm_modify_other_keys_decoding() {
+        use crate::tty::Event;
+        // Same byte sequence containing xterm Shift+Enter, Ctrl+Enter, Shift+Tab, a bracketed paste
+        // with literal `\x1b[27;2;13~`, and a terminal DA1 response (`\x1b[?62;c`).
+        let bytes = b"\x1b[27;2;13~\x1b[27;5;13~\x1b[27;2;9~\x1b[200~\x1b[27;2;13~\x1b[201~\x1b[?62;c";
+
+        let replay = decode_events(bytes);
+        let mut dec = crate::live_input::LiveDecoder::default();
+        let mut live = Vec::new();
+        dec.feed_at(bytes, false, std::time::Instant::now(), &mut live);
+        dec.flush_esc(&mut live);
+        let live_non_escape: Vec<_> = live.into_iter().filter(|ev| !ev.is_escape()).collect();
+
+        assert_eq!(replay, live_non_escape, "startup probe replay must match live decoder output");
+        assert_eq!(replay.len(), 4, "expected 3 modified keys + 1 paste (DA1 filtered), got {replay:?}");
+        assert_eq!(replay[0], Event::Key(KeyEvent::new(KeyCode::Enter, Modifiers::SHIFT)));
+        assert_eq!(replay[1], Event::Key(KeyEvent::new(KeyCode::Enter, Modifiers::CONTROL)));
+        assert_eq!(replay[2], Event::Key(KeyEvent::new(KeyCode::Tab, Modifiers::SHIFT)));
+        assert_eq!(replay[3], Event::Paste("\x1b[27;2;13~".into()));
     }
 }
