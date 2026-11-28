@@ -199,12 +199,11 @@ return function(D)
 	ctx:on("session/loaded", reset_pending)
 
 	local function current_pending(v, call, decision)
-		local rev_before = D.policy_revision()
 		shared.refresh()
-		if v.revision ~= rev_before or not v.call or call.snapshot ~= v.call.snapshot then
+		if not v.call or call.snapshot ~= v.call.snapshot then
 			return false
 		end
-		if D.policy_revision() ~= rev_before then
+		if v.revision ~= D.policy_revision() then
 			local co = coroutine.running()
 			local prev_quiet = D.quiet[co]
 			D.quiet[co] = true
