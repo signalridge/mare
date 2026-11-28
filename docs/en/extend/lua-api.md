@@ -969,6 +969,7 @@ Defined in `types/mare/ui.lua`.
 | `mare.image.clipboard(opts)` |  |
 | `mare.image.is_image(path)` |  |
 | `mare.image.to_png(data)` | Decode base64-encoded image bytes within safety limits, reusing fitting PNG/JPEG bytes or downscaling and encoding opaque images as the smaller of PNG/JPEG (transparent images stay PNG) within the attachment size limit. |
+| `mare.image.validate(data)` | Validate base64-encoded image bytes by magic bytes and bounded decode, returning the detected MIME type (`image/png`, `image/jpeg`, `image/gif`, or `image/webp`) and normalized base64. |
 
 ## mare.install
 

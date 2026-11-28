@@ -152,10 +152,12 @@ fn push_image_block(images: &mut Vec<J>, content: &mut Vec<J>, data: String, mim
     content.push(image);
 }
 
-fn supported_blob_image_mime(mime_type: Option<&str>) -> Option<String> {
-    let raw = mime_type?.trim();
-    let media_type = raw.split(';').next()?.trim().to_ascii_lowercase();
-    matches!(media_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp").then_some(media_type)
+fn is_declared_image_mime(mime_type: Option<&str>) -> bool {
+    mime_type
+        .map(str::trim)
+        .filter(|mime| !mime.is_empty())
+        .and_then(|mime| mime.split(';').next())
+        .is_some_and(|media_type| media_type.trim().to_ascii_lowercase().starts_with("image/"))
 }
 
 /// Extract ordered text and image blocks from an ACP `session/prompt` request.
@@ -174,7 +176,7 @@ pub(super) fn extract_prompt(blocks: &[ContentBlock]) -> Result<ExtractedPrompt,
                 }
                 EmbeddedResourceResource::BlobResourceContents(blob) => {
                     if let Some(declared) = blob.mime_type.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                        && supported_blob_image_mime(Some(declared)).is_none()
+                        && !is_declared_image_mime(Some(declared))
                     {
                         return Err("binary embedded resource prompt content is not supported".into());
                     }
@@ -190,7 +192,9 @@ pub(super) fn extract_prompt(blocks: &[ContentBlock]) -> Result<ExtractedPrompt,
                 push_text_block(&mut texts, &mut content, format!("[resource_link name={name} uri={uri}]"));
             }
             ContentBlock::Image(img) => {
-                push_image_block(&mut images, &mut content, img.data.clone(), img.mime_type.clone());
+                let validated = mare_binding::image::validate_base64(&img.data)
+                    .map_err(|e| format!("invalid image prompt content: {e}"))?;
+                push_image_block(&mut images, &mut content, validated.data, validated.mime.to_string());
             }
             ContentBlock::Audio(_) => return Err("audio prompt content is not supported".into()),
             _ => return Err("unsupported ACP prompt content".into()),
