@@ -375,6 +375,9 @@ return function(D)
 	local bundled_tried = false
 
 	local function load_bundled_models_dev()
+		if cfg.models_dev == false then
+			return nil
+		end
 		if bundled_tried then
 			return bundled_mem
 		end
@@ -394,6 +397,9 @@ return function(D)
 	end
 
 	local function load_disk_models_dev()
+		if cfg.models_dev == false then
+			return nil
+		end
 		if mdev_mem then
 			return mdev_mem
 		end
@@ -412,6 +418,9 @@ return function(D)
 	end
 
 	local function load_local_models_dev()
+		if cfg.models_dev == false then
+			return nil
+		end
 		return load_disk_models_dev() or load_bundled_models_dev()
 	end
 
@@ -1151,7 +1160,7 @@ return function(D)
 	local function build_static_model(ref, raw_seed, p, md_table)
 		local m = clone_model(raw_seed)
 		local src = init_sources(ref, m, "static", p)
-		if p and p._builtin_seeds ~= false then
+		if cfg.models_dev ~= false and p and p._builtin_seeds ~= false then
 			local pid = models_dev_id(p)
 			local entry = pid
 					and md_table
@@ -1162,6 +1171,23 @@ return function(D)
 			if type(entry) == "table" then
 				enrich(p, m, entry, src)
 			end
+		end
+		if m.name == nil then
+			m.name = m.id
+			src.name = "default"
+		end
+		if m.context_window == nil then
+			m.context_window = (p and p.default_context) or 128000
+			src.context_window = "default"
+		end
+		if m.max_output == nil then
+			m.max_output = (p and p.default_max_output) or 16384
+			m.max_output_default = true
+			src.max_output = "default"
+		end
+		if m.reasoning == nil and p and p.default_reasoning ~= nil then
+			m.reasoning = p.default_reasoning
+			src.reasoning = "default"
 		end
 		local saved_src = {}
 		for k, v in pairs(src) do
@@ -1341,7 +1367,7 @@ return function(D)
 	--- Adapted from magpie (`internal/catalog/catalog.go:1433-1488`): keeps `/model` focused on
 	--- flagship seeds while allowing explicit refs and resumed sessions to resolve any known model.
 	local function resolve_from_models_dev(prov, id)
-		if live_catalog[prov] then
+		if cfg.models_dev == false or live_catalog[prov] then
 			return nil
 		end
 		local p = providers[prov]
@@ -1354,13 +1380,8 @@ return function(D)
 		end
 		local md = D.startup_done and load_local_models_dev() or (mdev_mem or load_bundled_models_dev())
 		local pm = md and md.providers and md.providers[pid] or nil
+		-- Exact provider/id lookup only (pi model-resolver.ts:179-188, opencode model-resolver.ts:536).
 		local entry = type(pm) == "table" and pm[id] or nil
-		if type(entry) ~= "table" and type(pm) == "table" then
-			local dotted = id:gsub("(%d)%-(%d)", "%1.%2")
-			if dotted ~= id then
-				entry = pm[dotted]
-			end
-		end
 		if type(entry) ~= "table" then
 			return nil
 		end
@@ -1405,7 +1426,8 @@ return function(D)
 			raw_seeds[ref] = clone_model(m)
 			-- During apply(), hydrate slim built-in seeds from the in-memory bundled snapshot only
 			-- (zero disk I/O); disk models.dev.json overrides apply lazily on hydration/refresh.
-			local built, src = build_static_model(ref, m, p, mdev_mem or load_bundled_models_dev())
+			local md_init = cfg.models_dev ~= false and (mdev_mem or load_bundled_models_dev()) or nil
+			local built, src = build_static_model(ref, m, p, md_init)
 			for k, v in pairs(built) do
 				if k ~= "_seed_sources" then
 					m[k] = v
