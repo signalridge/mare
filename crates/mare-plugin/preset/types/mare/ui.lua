@@ -867,7 +867,7 @@ function mare.image.clipboard(opts) end
 ---@param path string
 ---@return boolean
 function mare.image.is_image(path) end
---- Decode base64-encoded image bytes within safety limits, downscale if oversized, and re-encode as PNG (or JPEG when large).
+--- Decode base64-encoded image bytes within safety limits, reusing fitting PNG/JPEG bytes or downscaling and encoding opaque images as the smaller of PNG/JPEG (transparent images stay PNG) within the attachment size limit.
 ---@async
 ---@param data string
 ---@return {mime: string, data: string}|nil, string|nil err
