@@ -290,8 +290,9 @@ async fn openai_compat_non_vision_model_downgrades_tool_result_images_to_text() 
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         server.route("/compat", vec![Resp::sse(fixture("openai-compat.sse"))]);
-        let h = provider_host(&mut env, &server, json!({ "models": { "compat/reasoner-model": { "images": false } } }))
-            .await;
+        let h =
+            provider_host(&mut env, &server, json!({ "models": { "compat/reasoner-model": { "input": ["text"] } } }))
+                .await;
 
         stream_history(
             &h,

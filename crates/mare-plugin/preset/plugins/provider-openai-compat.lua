@@ -58,6 +58,22 @@ local PRESETS = {
 				efforts = { "low", "high", "max" },
 				tool_update = "addition_only",
 			},
+			{
+				model_id = "kimi-k2-0905-preview",
+				name = "Kimi K2 0905 Preview",
+				context_window = 262144,
+				max_output = 32768,
+				reasoning = false,
+				hidden = true,
+			},
+			{
+				model_id = "kimi-k2-thinking",
+				name = "Kimi K2 Thinking",
+				context_window = 262144,
+				max_output = 32768,
+				reasoning = true,
+				hidden = true,
+			},
 		},
 	},
 	["kimi-code"] = {

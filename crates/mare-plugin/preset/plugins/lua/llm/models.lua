@@ -594,6 +594,10 @@ return function(D)
 		end
 		if prov and providers[prov] then
 			if provider_has_catalog(prov) then
+				local from_md = D.catalog.resolve_from_models_dev and D.catalog.resolve_from_models_dev(prov, id) or nil
+				if from_md then
+					return from_md
+				end
 				return nil, closest().format_unknown(ref, prov, models, providers)
 			end
 			local p = providers[prov]

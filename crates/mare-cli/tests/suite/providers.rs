@@ -103,7 +103,7 @@ async fn provider_host(env: &mut TestEnv, server: &MockServer, extra: Value) -> 
                     "list_models": false,
                     "models": [
                         { "model_id": "chat-model", "context_window": 128000, "max_output": 8192 },
-                        { "model_id": "reasoner-model", "context_window": 128000, "max_output": 8192, "reasoning": true, "images": true },
+                        { "model_id": "reasoner-model", "context_window": 128000, "max_output": 8192, "reasoning": true, "input": ["text", "image"] },
                     ],
                 },
             },
