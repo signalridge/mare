@@ -1262,6 +1262,125 @@ async fn global_models_dev_false_disables_bundled_enrichment_and_resolution() {
         assert_ne!(v["src_ctx"], "models_dev", "{v}");
 
         h.shutdown().await;
+        drop(env);
+
+        // Cross-restart counterexample: refresh catalog with models_dev enabled (default), then
+        // restart against the same cached provider file with `models_dev = false`. Enriched fields
+        // from models.dev (e.g. GPT-5.2's 400k context window and display name) must NOT survive
+        // in the provider cache or get misattributed to `server`.
+        let env2 = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai/models", vec![Resp::status(200, r#"{"object":"list","data":[{"id":"gpt-5.2"}]}"#)]);
+        server.route(
+            "/models.dev.json",
+            vec![Resp::status(
+                200,
+                r#"{"openai":{"models":{"gpt-5.2":{"name":"GPT-5.2","limit":{"context":777000,"output":128000},"cost":{"input":1.75,"output":14}}}}}"#,
+            )],
+        );
+        let h1 = env2
+            .host()
+            .no_session()
+            .config(json!({
+                "model": "faux/echo",
+                "plugins": {
+                    "llm": {
+                        "models_dev_url": format!("{}/models.dev.json", server.base),
+                        "catalog_refresh_ms": 0
+                    }
+                },
+                "providers": {
+                    "openai": {
+                        "base_url": format!("{}/openai", server.base),
+                        "api_key": "test-openai"
+                    }
+                }
+            }))
+            .build()
+            .await;
+        global(&h1, "LLM", h1.service_table("llm").unwrap());
+        let before_json: String = eval(
+            &h1,
+            r#"
+            LLM:refresh_catalog({ name = "openai", force = true })
+            local m = assert(LLM:resolve("openai/gpt-5.2"))
+            local src = LLM:model_sources("openai/gpt-5.2") or {}
+            return mare.json.encode({
+                name = m.name,
+                ctx = m.context_window,
+                has_cost = m.cost ~= nil,
+                src_ctx = src.context_window,
+                src_name = src.name,
+            })
+            "#,
+        )
+        .await;
+        let b: Value = serde_json::from_str(&before_json).unwrap();
+        assert_eq!(b["name"], "GPT-5.2", "enabled models_dev must enrich listed model: {b}");
+        assert_eq!(b["ctx"], 777_000, "enabled models_dev must enrich context_window: {b}");
+        assert_eq!(b["has_cost"], true, "{b}");
+        assert_eq!(b["src_ctx"], "models_dev", "{b}");
+        h1.shutdown().await;
+
+        // Restart with the exact same MARE_HOME (cached openai.json on disk) and models_dev = false.
+        let h2 = env2
+            .host()
+            .no_session()
+            .config(json!({
+                "model": "faux/echo",
+                "plugins": {
+                    "llm": {
+                        "models_dev": false,
+                        "models_dev_url": format!("{}/models.dev.json", server.base),
+                        "catalog_refresh_ms": 0
+                    }
+                },
+                "providers": {
+                    "openai": {
+                        "base_url": format!("{}/openai", server.base),
+                        "api_key": "test-openai"
+                    }
+                }
+            }))
+            .build()
+            .await;
+        global(&h2, "LLM", h2.service_table("llm").unwrap());
+        let after_json: String = eval(
+            &h2,
+            r#"
+            local m = assert(LLM:resolve("openai/gpt-5.2"), "cached server model must still load")
+            local src = LLM:model_sources("openai/gpt-5.2") or {}
+            return mare.json.encode({
+                listed = m.listed == true,
+                name = m.name,
+                ctx = m.context_window,
+                has_cost = m.cost ~= nil,
+                src_ctx = src.context_window,
+                src_name = src.name,
+            })
+            "#,
+        )
+        .await;
+        let a: Value = serde_json::from_str(&after_json).unwrap();
+        assert_eq!(a["listed"], true, "{a}");
+        assert_eq!(
+            a["name"], "gpt-5.2",
+            "models_dev=false after restart must not inherit cached models.dev display name: {a}"
+        );
+        assert_ne!(
+            a["ctx"], 777_000,
+            "models_dev=false after restart must not inherit cached models.dev context_window: {a}"
+        );
+        assert_eq!(
+            a["has_cost"], false,
+            "models_dev=false after restart must not inherit cached models.dev pricing: {a}"
+        );
+        assert_eq!(
+            a["src_ctx"], "default",
+            "models_dev=false after restart must not misattribute cached models.dev fields to server: {a}"
+        );
+        assert_eq!(a["src_name"], "default", "{a}");
+        h2.shutdown().await;
     })
     .await;
 }
