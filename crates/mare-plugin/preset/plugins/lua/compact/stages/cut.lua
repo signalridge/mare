@@ -38,14 +38,26 @@ return function(D)
 		return nil
 	end
 
-	--- cumulative file tracking from tool calls (+ lists carried by the previous summary)
+	--- cumulative file tracking from tool calls (+ lists carried by the previous summary),
+	--- preserving recency order (oldest to newest) so rendered checkpoints can favour recent paths
+	--- while retaining the complete lists in the compaction details record.
 	local function track_files(msgs, prev)
-		local read, modified = {}, {}
+		local access, is_modified = {}, {}
+		local seq = 0
+		local function touch(path, modified)
+			if type(path) == "string" and path ~= "" then
+				seq = seq + 1
+				access[path] = seq
+				if modified then
+					is_modified[path] = true
+				end
+			end
+		end
 		for _, p in ipairs(prev and prev.read_files or {}) do
-			read[p] = true
+			touch(p, false)
 		end
 		for _, p in ipairs(prev and prev.modified_files or {}) do
-			modified[p] = true
+			touch(p, true)
 		end
 		for _, m in ipairs(msgs) do
 			if m.role == "assistant" then
@@ -53,32 +65,37 @@ return function(D)
 					if b.type == "tool_call" then
 						local a = b.arguments or {}
 						if b.name == "read" and a.path then
-							read[a.path] = true
+							touch(a.path, false)
 						elseif (b.name == "write" or b.name == "edit") and a.path then
-							modified[a.path] = true
+							touch(a.path, true)
 						elseif b.name == "apply_patch" and a.input then
 							for _, path in string.gmatch(a.input, "%*%*%* (%a+) File: ([^\r\n]-)%s*\r?\n") do
-								modified[path] = true
+								touch(path, true)
 							end
 							for path in string.gmatch(a.input, "%*%*%* Move to: ([^\r\n]-)%s*\r?\n") do
-								modified[path] = true
+								touch(path, true)
 							end
 						end
 					end
 				end
 			end
 		end
-		local function list(t, exclude)
+		local function list(want_modified)
 			local out = {}
-			for p in pairs(t) do
-				if not (exclude and exclude[p]) then
+			for p in pairs(access) do
+				if (is_modified[p] == true) == want_modified then
 					out[#out + 1] = p
 				end
 			end
-			table.sort(out)
+			table.sort(out, function(a, b)
+				if access[a] ~= access[b] then
+					return access[a] < access[b]
+				end
+				return a < b
+			end)
 			return out
 		end
-		return { read_files = list(read, modified), modified_files = list(modified) }
+		return { read_files = list(false), modified_files = list(true) }
 	end
 
 	return { cut_point = cut_point, turn_start = turn_start, track_files = track_files }
