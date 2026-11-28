@@ -127,6 +127,7 @@ function M.convert_messages(messages, no_cache, opts)
 			end
 		end
 	end
+	local call_ids = require("mare_lib").new_call_id_allocator(messages, { sanitize = clean_id })
 	local out = {}
 	local function push(role, blocks)
 		if #blocks == 0 then
@@ -185,6 +186,41 @@ function M.convert_messages(messages, no_cache, opts)
 			else
 				flush_displaced()
 				push("user", blocks)
+				if
+					m.compaction
+					and unreferenced
+					and #blocks > 0
+					and type(m.details) == "table"
+					and type(m.details.loaded_tools) == "table"
+				then
+					local refs, names = {}, {}
+					for _, name in ipairs(m.details.loaded_tools) do
+						if type(name) == "string" and unreferenced[name] then
+							unreferenced[name] = nil
+							refs[#refs + 1] = { type = "tool_reference", tool_name = name }
+							names[#names + 1] = name
+						end
+					end
+					if #refs > 0 then
+						local call_id = call_ids.alloc("compact_loaded_tools")
+						push("assistant", {
+							{
+								type = "tool_use",
+								id = call_id,
+								name = "tool_search",
+								input = { query = "select:" .. table.concat(names, ",") },
+							},
+						})
+						push("user", {
+							{
+								type = "tool_result",
+								tool_use_id = call_id,
+								content = mare.json.array(refs),
+								is_error = false,
+							},
+						})
+					end
+				end
 			end
 		elseif m.role == "assistant" then
 			flush_displaced()

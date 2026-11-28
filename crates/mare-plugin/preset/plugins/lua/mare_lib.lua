@@ -2272,4 +2272,94 @@ function M.mutex()
 	return m
 end
 
+--- Shared unique tool-call ID allocator used by history normalization and wire adapters.
+--- Pre-registers all wire-level call identities present in `messages` (block `id`/`call_id`,
+--- `tool_call_id`, `remote.items`, and native wire `item`/`output_item` records) so synthetic
+--- calls never collide with retained or hosted wire items.
+function M.new_call_id_allocator(messages, opts)
+	opts = opts or {}
+	local used = {}
+	local sanitize = opts.sanitize
+	local max = opts.max
+	local sanitize_raw = opts.sanitize_raw == true
+	local function norm(id)
+		if sanitize then
+			return sanitize(id)
+		end
+		local s = tostring(id or "")
+		if sanitize_raw then
+			s = string.gsub(s, "[^%w_%-]", "_")
+		end
+		if max and #s > max then
+			s = s:sub(1, max)
+		end
+		return s
+	end
+	local function reserve(id)
+		if type(id) == "string" and id ~= "" then
+			used[id] = true
+			local n = norm(id)
+			if n ~= "" then
+				used[n] = true
+			end
+		end
+	end
+	local function reserve_item(item)
+		if type(item) ~= "table" then
+			return
+		end
+		reserve(item.id)
+		reserve(item.call_id)
+		reserve(item.tool_use_id)
+	end
+	if type(messages) == "table" then
+		for _, m in ipairs(messages) do
+			if type(m) == "table" then
+				reserve(m.tool_call_id)
+				if type(m.content) == "table" then
+					for _, b in ipairs(m.content) do
+						if type(b) == "table" then
+							if b.type == "tool_call" then
+								reserve(b.id)
+								reserve(b.call_id)
+							end
+							if type(b.native) == "table" then
+								for _, nv in pairs(b.native) do
+									if type(nv) == "table" then
+										reserve_item(nv)
+										reserve_item(nv.item)
+										reserve_item(nv.output_item)
+									end
+								end
+							end
+						end
+					end
+				end
+				if type(m.remote) == "table" and type(m.remote.items) == "table" then
+					for _, item in ipairs(m.remote.items) do
+						reserve_item(item)
+					end
+				end
+			end
+		end
+	end
+	local function alloc(id, fallback)
+		local n = norm(id)
+		if n ~= "" and not used[n] then
+			used[n] = true
+			return n
+		end
+		local base = n ~= "" and n or (fallback or "tool_call")
+		local cand, i = base, 1
+		while used[cand] do
+			i = i + 1
+			local suffix = "_" .. i
+			cand = (max and base:sub(1, max - #suffix) or base) .. suffix
+		end
+		used[cand] = true
+		return cand
+	end
+	return { alloc = alloc, reserve = reserve }
+end
+
 return M
