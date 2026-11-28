@@ -22,6 +22,10 @@ async fn http_watched_reports_the_first_expired_timeout_and_prioritizes_cancel()
             idle: Some(Duration::from_secs(idle_secs)),
             first_event_timeout: None,
             first_event_deadline: None,
+            manual_progress: false,
+            seen_progress: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            progress_idle_cap: None,
+            last_progress: std::sync::Arc::new(std::sync::Mutex::new(last)),
             deadline: Some(tokio::time::Instant::from_std(last + Duration::from_secs(total_secs))),
             last_activity: std::sync::Arc::new(std::sync::Mutex::new(last)),
         };

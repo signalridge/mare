@@ -45,6 +45,14 @@ pub struct Response {
     /// deadline for the first dispatched SSE data event (not reset by heartbeat comments).
     first_event_timeout: Option<Duration>,
     first_event_deadline: Option<tokio::time::Instant>,
+    /// when true, `next_event()` keeps `first_event_deadline` armed until the caller confirms
+    /// semantic progress via `resp:mark_progress()`.
+    manual_progress: bool,
+    seen_progress: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// optional upper bound on time between `mark_progress()` calls once progress has started,
+    /// so protocol-level keepalive/ping frames cannot keep a wedged stream alive forever.
+    progress_idle_cap: Option<Duration>,
+    last_progress: std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
     deadline: Option<tokio::time::Instant>,
     last_activity: std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
 }

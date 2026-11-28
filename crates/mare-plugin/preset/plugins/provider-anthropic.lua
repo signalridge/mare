@@ -355,6 +355,9 @@ return {
 			finalize = function(req, ep, wire, state)
 				return ensure_spec().finalize(req, ep, wire, state)
 			end,
+			is_progress = function(ev)
+				return ensure_spec().is_progress(ev)
+			end,
 			error = function(payload)
 				return ensure_spec().error(payload)
 			end,

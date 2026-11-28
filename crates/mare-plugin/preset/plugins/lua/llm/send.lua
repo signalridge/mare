@@ -146,6 +146,8 @@ return function(D)
 			if custom ~= nil then
 				return custom
 			end
+			local idle_ms = req.idle_timeout_ms or endpoint.idle_timeout_ms
+			local has_progress = type(spec.is_progress) == "function"
 			local ok, response = pcall(mare.http.request, {
 				method = wire.method or method,
 				url = wire.url,
@@ -155,13 +157,14 @@ return function(D)
 				fresh = req.fresh_connection,
 				proxy = wire.proxy,
 				connect_timeout_ms = wire.connect_timeout_ms,
-				idle_timeout_ms = req.idle_timeout_ms or endpoint.idle_timeout_ms,
+				idle_timeout_ms = idle_ms,
 				header_timeout_ms = req.header_timeout_ms,
 				first_event_timeout_ms = req.first_event_timeout_ms
 					or endpoint.first_event_timeout_ms
 					or req._default_first_event_timeout_ms
-					or req.idle_timeout_ms
-					or endpoint.idle_timeout_ms,
+					or idle_ms,
+				manual_progress = has_progress or nil,
+				progress_idle_cap_ms = (has_progress and idle_ms and idle_ms > 0) and (idle_ms * 3) or nil,
 				sse_max_line_bytes = req.sse_max_line_bytes,
 				sse_max_event_bytes = req.sse_max_event_bytes,
 				redirect = "same-origin",
@@ -220,6 +223,7 @@ return function(D)
 				decoder.body(resp:text(), resp.headers or {})
 			else
 				local bus, waterfall = ctx.bus, ctx.bus.waterfall
+				local is_progress = type(spec.is_progress) == "function" and spec.is_progress or nil
 				while true do
 					local ev = resp:next_event()
 					if not ev then
@@ -227,6 +231,9 @@ return function(D)
 					end
 					local wf = waterfall(bus, "provider/event", { event = ev, provider = endpoint.provider })
 					ev = (type(wf) == "table" and wf.event ~= nil and wf.event) or ev
+					if is_progress and resp.mark_progress and is_progress(ev) then
+						resp:mark_progress()
+					end
 					if decoder.event(ev) then
 						break
 					end

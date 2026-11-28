@@ -131,6 +131,7 @@ local WIRE_FIELDS = {
 	decoder = "function",
 	filter_tools = "function",
 	finalize = "function",
+	is_progress = "function",
 	error = "function",
 	retry = "function",
 	estimate_hints = "table",

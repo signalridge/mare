@@ -126,7 +126,7 @@ mare.http = {}
 --- event's lines together, exceed this many bytes (default 16 MiB each). `redirect`:
 --- `"follow"` (default), `"manual"` (return 3xx without following), or `"same-origin"`.
 --- `max_redirects`: maximum redirects allowed (default 10).
----@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, first_event_timeout_ms?: number, fresh?: boolean, proxy?: string, connect_timeout_ms?: number, sse_max_line_bytes?: number, sse_max_event_bytes?: number, redirect?: "follow"|"manual"|"same-origin", max_redirects?: integer}
+---@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, first_event_timeout_ms?: number, manual_progress?: boolean, progress_idle_cap_ms?: number, fresh?: boolean, proxy?: string, connect_timeout_ms?: number, sse_max_line_bytes?: number, sse_max_event_bytes?: number, redirect?: "follow"|"manual"|"same-origin", max_redirects?: integer}
 ---@return mare.Response
 function mare.http.request(opts) end
 --- `retry-after-ms`, or `Retry-After` in seconds or as an HTTP date, in milliseconds.

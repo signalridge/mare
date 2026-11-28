@@ -184,6 +184,7 @@
 ---@field encode fun(req: mare.LlmRequest, endpoint: table): table, any?
 ---@field filter_tools? fun(tools: table[], req: mare.LlmRequest, meta: table): table[] optional send-time filter; the final kept names narrow local dispatch bindings
 ---@field finalize? fun(req: mare.LlmRequest, endpoint: table, wire: table, state?: any)
+---@field is_progress? fun(ev: table): boolean optional predicate identifying semantic progress SSE events for first-event and ping-cap watchdogs
 ---@field decoder fun(sink: fun(ev: mare.StreamEvent), context?: {endpoint: table, request: table, response?: table, state?: any}): mare.WireDecoder
 ---@field error? fun(payload: any): {api_code?: any, api_type?: string, message?: string, status?: integer, request_id?: string, trace_id?: string}|nil
 ---@field errors? {codes?: table<string, string|{kind?: string, retryable?: boolean, hint?: string}>, overflow?: (fun(msg: string, code?: any): boolean), image_limit?: (fun(msg: string, code?: any): boolean), image_unsupported?: (fun(msg: string, code?: any): boolean|nil)}

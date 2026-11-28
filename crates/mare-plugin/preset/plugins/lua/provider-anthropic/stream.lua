@@ -226,6 +226,38 @@ return function(D)
 		return M.filter_tools(tools, dialect)
 	end
 
+	local function is_progress(ev)
+		if type(ev) ~= "table" then
+			return true
+		end
+		if ev.event == "ping" then
+			return false
+		end
+		local data = ev.data
+		if type(data) ~= "string" or data == "" then
+			return false
+		end
+		local d = mare.json.decode(data)
+		if type(d) ~= "table" then
+			return true
+		end
+		local t = d.type or ev.event
+		if t == "ping" then
+			return false
+		end
+		if t == "content_block_delta" and type(d.delta) == "table" then
+			local delta = d.delta
+			if delta.type == "text_delta" then
+				return type(delta.text) == "string" and delta.text ~= ""
+			elseif delta.type == "thinking_delta" then
+				return type(delta.thinking) == "string" and delta.thinking ~= ""
+			elseif delta.type == "input_json_delta" then
+				return type(delta.partial_json) == "string" and delta.partial_json ~= ""
+			end
+		end
+		return true
+	end
+
 	return {
 		name = "anthropic-messages",
 		config = cfg,
@@ -234,6 +266,7 @@ return function(D)
 		auth = { "x-api-key", "bearer" },
 		encode = encode,
 		filter_tools = filter_tools,
+		is_progress = is_progress,
 		finalize = finalize,
 		error = extract,
 		retry = retry,

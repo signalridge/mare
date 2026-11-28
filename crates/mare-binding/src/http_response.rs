@@ -18,7 +18,6 @@ impl Stream for GuardedStream {
 pub(super) struct SseStream {
     blocks: sse::Blocks<ByteStream>,
     last_id: String,
-    seen_event: bool,
 }
 
 /// Error prefixes the `llm` classifier keys on: `transport:` = any failure
@@ -71,11 +70,7 @@ fn sse_pipeline(
             *l = std::time::Instant::now();
         }
     });
-    SseStream {
-        blocks: sse::Blocks::new(utf8_guarded(body, bad), caps, on_comment),
-        last_id: String::new(),
-        seen_event: false,
-    }
+    SseStream { blocks: sse::Blocks::new(utf8_guarded(body, bad), caps, on_comment), last_id: String::new() }
 }
 
 /// Wrap a body stream so every chunk (heartbeat comments included) stamps `last`.
@@ -105,11 +100,12 @@ async fn next_watched<S: Stream + Unpin>(
     this: &Response,
     s: &mut S,
     first_event: Option<(tokio::time::Instant, Duration)>,
+    progress_cap: Option<Duration>,
 ) -> mlua::Result<Option<S::Item>> {
     if this.close_token.is_cancelled() {
         return Err(rt_err("aborted"));
     }
-    if this.idle.is_none() && this.deadline.is_none() && first_event.is_none() {
+    if this.idle.is_none() && this.deadline.is_none() && first_event.is_none() && progress_cap.is_none() {
         return tokio::select! {
             biased;
             _ = this.close_token.cancelled() => Err(rt_err("aborted")),
@@ -133,6 +129,11 @@ async fn next_watched<S: Stream + Unpin>(
                 this.last_activity.lock().map(|last| tokio::time::Instant::from_std(*last)).unwrap_or(now) + idle;
             consider(idle_at, WatchTimeout::Idle(idle));
         }
+        if let Some(cap) = progress_cap {
+            let cap_at =
+                this.last_progress.lock().map(|last| tokio::time::Instant::from_std(*last)).unwrap_or(now) + cap;
+            consider(cap_at, WatchTimeout::Idle(cap));
+        }
         if let Some((at, dur)) = first_event {
             consider(at, WatchTimeout::FirstEvent(dur));
         }
@@ -142,7 +143,7 @@ async fn next_watched<S: Stream + Unpin>(
         let (next_deadline, kind) = earliest.expect("at least one deadline checked above");
         if next_deadline <= now {
             return match kind {
-                WatchTimeout::Idle(idle) => Err(rt_err(format!("{TRANSPORT}stream idle for {}s", idle.as_secs()))),
+                WatchTimeout::Idle(idle) => Err(rt_err(format!("{TRANSPORT}stream idle for {}", format_timeout(idle)))),
                 WatchTimeout::FirstEvent(dur) => Err(rt_err(format!(
                     "{TRANSPORT}stream timed out waiting for first event ({})",
                     format_timeout(dur)
@@ -165,7 +166,7 @@ async fn read_all(this: &Response) -> mlua::Result<Vec<u8>> {
     let mut g = this.body.lock().await;
     let mut out = Vec::new();
     if let Some(mut s) = g.take() {
-        while let Some(c) = next_watched(this, &mut s, None).await? {
+        while let Some(c) = next_watched(this, &mut s, None, None).await? {
             let b = c.map_err(|e| {
                 let safe = mare_shared::redact::redact_str(&e.to_string());
                 if e.is_timeout() {
@@ -200,7 +201,7 @@ impl UserData for Response {
         m.add_async_method("read", |lua, this, ()| async move {
             let mut g = this.body.lock().await;
             let Some(s) = g.as_mut() else { return Ok(Value::Nil) };
-            match next_watched(&this, s, None).await {
+            match next_watched(&this, s, None, None).await {
                 Ok(Some(Ok(b))) => Ok(Value::String(lua.create_string(&b)?)),
                 Ok(Some(Err(e))) => {
                     g.take();
@@ -247,9 +248,10 @@ impl UserData for Response {
             }
             let s = sg.as_mut().unwrap();
             loop {
-                let first_event =
-                    (!s.seen_event).then(|| this.first_event_deadline.zip(this.first_event_timeout)).flatten();
-                let next = match next_watched(&this, &mut s.blocks, first_event).await {
+                let seen = this.seen_progress.load(std::sync::atomic::Ordering::SeqCst);
+                let first_event = (!seen).then(|| this.first_event_deadline.zip(this.first_event_timeout)).flatten();
+                let progress_cap = seen.then_some(this.progress_idle_cap).flatten();
+                let next = match next_watched(&this, &mut s.blocks, first_event, progress_cap).await {
                     Ok(v) => v,
                     Err(e) => {
                         sg.take();
@@ -281,7 +283,12 @@ impl UserData for Response {
                 };
                 // a block without data (only id / retry / event) dispatches nothing
                 let Some(ev) = sse::dispatch(&mut s.last_id, block) else { continue };
-                s.seen_event = true;
+                if !this.manual_progress {
+                    this.seen_progress.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if let Ok(mut last) = this.last_progress.lock() {
+                        *last = std::time::Instant::now();
+                    }
+                }
                 let t = lua.create_table()?;
                 t.set("event", ev.event)?;
                 t.set("data", ev.data)?;
@@ -290,6 +297,13 @@ impl UserData for Response {
                 }
                 return Ok(Value::Table(t));
             }
+        });
+        m.add_method("mark_progress", |_, this, ()| {
+            this.seen_progress.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Ok(mut last) = this.last_progress.lock() {
+                *last = std::time::Instant::now();
+            }
+            Ok(())
         });
         m.add_async_method("close", |_, this, ()| async move {
             this.close_token.cancel();
@@ -362,6 +376,11 @@ pub(super) async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx
         .filter(|ms| *ms > 0.0)
         .map(|ms| Duration::from_millis(ms as u64));
     let first_event_deadline = first_event_timeout.map(|d| tokio::time::Instant::now() + d);
+    let manual_progress = opts.get::<Option<bool>>("manual_progress")?.unwrap_or(false);
+    let progress_idle_cap = opts
+        .get::<Option<f64>>("progress_idle_cap_ms")?
+        .filter(|ms| *ms > 0.0)
+        .map(|ms| Duration::from_millis(ms as u64));
     let cap = |k: &str, d: usize| -> mlua::Result<usize> {
         Ok(opts.get::<Option<f64>>(k)?.filter(|n| *n >= 1.0).map_or(d, |n| n as usize))
     };
@@ -369,7 +388,9 @@ pub(super) async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx
         line: cap("sse_max_line_bytes", sse::DEFAULT_CAP)?,
         event: cap("sse_max_event_bytes", sse::DEFAULT_CAP)?,
     };
-    let last_activity = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let now = std::time::Instant::now();
+    let last_activity = std::sync::Arc::new(std::sync::Mutex::new(now));
+    let last_progress = std::sync::Arc::new(std::sync::Mutex::new(now));
     let mut raw_stream: ByteStream =
         Box::pin(GuardedStream { inner: Box::pin(resp.bytes_stream()), _guard: shim_guard });
     if let Some(req) = recording {
@@ -387,6 +408,10 @@ pub(super) async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx
         idle,
         first_event_timeout,
         first_event_deadline,
+        manual_progress,
+        seen_progress: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        progress_idle_cap,
+        last_progress,
         deadline,
         last_activity,
     })
@@ -414,6 +439,10 @@ mod tests {
             idle: None,
             first_event_timeout: None,
             first_event_deadline: None,
+            manual_progress: false,
+            seen_progress: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            progress_idle_cap: None,
+            last_progress: std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
             deadline: None,
             last_activity: std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
         }
@@ -468,6 +497,10 @@ mod tests {
             idle: Some(Duration::from_millis(300)),
             first_event_timeout: Some(Duration::from_millis(90)),
             first_event_deadline: Some(tokio::time::Instant::now() + Duration::from_millis(90)),
+            manual_progress: false,
+            seen_progress: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            progress_idle_cap: None,
+            last_progress: std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
             deadline: None,
             last_activity,
         };
@@ -507,6 +540,10 @@ mod tests {
             idle: Some(Duration::from_millis(200)),
             first_event_timeout: Some(Duration::from_millis(80)),
             first_event_deadline: Some(tokio::time::Instant::now() + Duration::from_millis(80)),
+            manual_progress: false,
+            seen_progress: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            progress_idle_cap: None,
+            last_progress: std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
             deadline: None,
             last_activity: last_ok,
         };
@@ -514,5 +551,46 @@ mod tests {
         let (d1, d2): (String, String) =
             lua.load("return r_ok:next_event().data, r_ok:next_event().data").eval_async().await.unwrap();
         assert_eq!((d1.as_str(), d2.as_str()), ("first", "second"));
+    }
+
+    #[tokio::test]
+    async fn manual_progress_keeps_first_event_deadline_until_mark_progress_and_caps_ping_only_idle() {
+        let lua = Lua::new();
+        let now = std::time::Instant::now();
+        let last_activity = std::sync::Arc::new(std::sync::Mutex::new(now));
+        let ping_stream: ByteStream = Box::pin(futures_util::stream::unfold(0u8, |i| async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Some((Ok(bytes::Bytes::from_static(b"event: ping\ndata: {\"type\":\"ping\"}\n\n")), i.wrapping_add(1)))
+        }));
+        let r_ping = Response {
+            status: 200,
+            url: "http://127.0.0.1/sse".into(),
+            headers: vec![],
+            body: AsyncMutex::new(Some(stamped(ping_stream, last_activity.clone()))),
+            sse: AsyncMutex::new(None),
+            close_token: CancellationToken::new(),
+            bad_utf8: Default::default(),
+            caps: SseCaps { line: sse::DEFAULT_CAP, event: sse::DEFAULT_CAP },
+            idle: Some(Duration::from_millis(300)),
+            first_event_timeout: Some(Duration::from_millis(90)),
+            first_event_deadline: Some(tokio::time::Instant::now() + Duration::from_millis(90)),
+            manual_progress: true,
+            seen_progress: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            progress_idle_cap: Some(Duration::from_millis(120)),
+            last_progress: std::sync::Arc::new(std::sync::Mutex::new(now)),
+            deadline: None,
+            last_activity,
+        };
+        lua.globals().set("r_ping", r_ping).unwrap();
+        let err = lua
+            .load("while true do local ev = r_ping:next_event(); if not ev then break end end")
+            .eval_async::<Value>()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("transport: stream timed out waiting for first event"),
+            "ping-only SSE stream with manual_progress must trip first-event timeout: {err}"
+        );
     }
 }

@@ -327,9 +327,22 @@ async fn heartbeat_only_stream_times_out_waiting_for_first_event_and_retries() {
             }),
         )
         .await;
+        exec(
+            &h,
+            r#"RETRY_ERRORS = {}
+            mare.on("llm/retry", function(ev)
+                RETRY_ERRORS[#RETRY_ERRORS + 1] = tostring(ev and ev.error and ev.error.message or "")
+            end)"#,
+        )
+        .await;
         let msg = stream(&h, "anthropic/claude-sonnet-5-5").await;
         assert_fixture_message("anthropic", &msg, 5);
         assert_eq!(server.count("/anthropic"), 2, "heartbeat-only stream must hit first-event timeout and retry once");
+        let retry_err: String = eval(&h, "return RETRY_ERRORS[1] or ''").await;
+        assert!(
+            retry_err.contains("timed out waiting for first event"),
+            "retry must be triggered by first-event timeout, not EOF stream_closed: {retry_err:?}"
+        );
         h.shutdown().await;
     })
     .await
@@ -381,6 +394,10 @@ async fn endpoint_first_event_timeout_takes_effect_and_request_overrides_it() {
             &h,
             &format!(
                 r#"
+                EP_RETRY_ERRORS = {{}}
+                mare.on("llm/retry", function(ev)
+                    EP_RETRY_ERRORS[#EP_RETRY_ERRORS + 1] = tostring(ev and ev.error and ev.error.message or "")
+                end)
                 local ep = function()
                     return {{
                         provider = "ep-deadline",
@@ -441,6 +458,11 @@ async fn endpoint_first_event_timeout_takes_effect_and_request_overrides_it() {
             2,
             "endpoint first_event_timeout_ms (200ms) must fire despite 30s idle default and retry once"
         );
+        let ep_retry_err: String = eval(&h, "return EP_RETRY_ERRORS[1] or ''").await;
+        assert!(
+            ep_retry_err.contains("timed out waiting for first event"),
+            "endpoint first-event retry must report timeout error, not EOF: {ep_retry_err:?}"
+        );
 
         let (stop2, text2): (String, String) = eval(
             &h,
@@ -458,6 +480,86 @@ async fn endpoint_first_event_timeout_takes_effect_and_request_overrides_it() {
         assert_eq!(stop2, "stop", "explicit req.first_event_timeout_ms must override endpoint timeout");
         assert_eq!(text2, "hello");
         assert_eq!(server.count("/ep-first-event"), 3, "explicit request deadline must succeed without retry");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Issue #416: protocol-level `event: ping` data frames must not satisfy the first-event deadline
+/// or keep a ping-only stream alive indefinitely.
+#[tokio::test]
+async fn anthropic_ping_only_stream_trips_first_event_timeout_error() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ping = "event: ping\ndata: {\"type\":\"ping\"}\n\n";
+        // Emit 15 ping frames 50ms apart (750ms total), well above the 200ms first-event deadline.
+        let body = ping.repeat(15);
+        let at: Vec<usize> = (1..15).map(|i| i * ping.len()).collect();
+        server.route("/anthropic", vec![Resp::sse(body).chunked(at, 50)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": {
+                        "stream_idle_timeout_ms": 200,
+                        "retries": 0
+                    }
+                }
+            }),
+        )
+        .await;
+        let msg = stream(&h, "anthropic/claude-sonnet-5-5").await;
+        assert_eq!(msg["stop_reason"], "error", "ping-only stream must error: {msg}");
+        assert_eq!(msg["error_kind"], "transport", "ping-only timeout must be transport: {msg}");
+        assert!(
+            msg["error"].as_str().unwrap_or("").contains("timed out waiting for first event"),
+            "expected first-event timeout error for ping-only stream, got: {msg}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Issue #416: once Anthropic emits real progress (`message_start`), subsequent pings bridge
+/// legitimate gaps up to the bounded progress cap (`3 * idle_timeout_ms`), after which a wedged
+/// ping-only stream trips the idle watchdog instead of hanging indefinitely.
+#[tokio::test]
+async fn anthropic_ping_only_after_message_start_trips_progress_idle_cap() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let start = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-5-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n";
+        let ping = "event: ping\ndata: {\"type\":\"ping\"}\n\n";
+        // 15 pings 50ms apart = 750ms > 3 * 120ms = 360ms progress idle cap (while each ping is
+        // well under the 120ms raw idle timeout).
+        let body = format!("{start}{}", ping.repeat(15));
+        let mut at = vec![start.len()];
+        for i in 1..15 {
+            at.push(start.len() + i * ping.len());
+        }
+        server.route("/anthropic", vec![Resp::sse(body).chunked(at, 50)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": {
+                        "stream_idle_timeout_ms": 120,
+                        "retries": 0
+                    }
+                }
+            }),
+        )
+        .await;
+        let msg = stream(&h, "anthropic/claude-sonnet-5-5").await;
+        assert_eq!(msg["stop_reason"], "error", "wedged ping-only stream must error: {msg}");
+        assert_eq!(msg["error_kind"], "transport", "ping-cap timeout must be transport: {msg}");
+        assert!(
+            msg["error"].as_str().unwrap_or("").contains("stream idle for"),
+            "expected idle timeout error after progress cap, got: {msg}"
+        );
         h.shutdown().await;
     })
     .await
