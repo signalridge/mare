@@ -827,6 +827,111 @@ async fn conversations_side_loop_inserts_synthetic_tool_results_after_owning_ass
     .await;
 }
 
+#[tokio::test]
+async fn conversations_side_loop_binds_only_tools_kept_by_the_send_time_filter() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("ANTHROPIC_API_KEY", "test-anthropic");
+        let server = MockServer::start().await;
+        let side_tools_sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_side_tools\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_kept\",\"name\":\"side_kept_read\",\"input\":{}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_omitted\",\"name\":\"unadaptable_root_oneof\",\"input\":{}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"a\\\":\\\"bad\\\"}\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":8}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        server.route(
+            "/anthropic",
+            vec![
+                Resp::sse(fixture("anthropic-text.sse")),
+                Resp::sse(side_tools_sse),
+                Resp::sse(fixture("anthropic-text.sse")),
+            ],
+        );
+        let h = env
+            .host()
+            .builtins(&["provider-anthropic"])
+            .config(json!({
+                "model": "anthropic/claude-sonnet-5-5",
+                "plugins": {
+                    "provider-anthropic": { "base_url": format!("{}/anthropic", server.base) },
+                    "llm": { "retries": 0 }
+                }
+            }))
+            .build()
+            .await;
+        expose(&h);
+        h.prompt("seed parent", json!({})).await.unwrap();
+
+        exec(
+            &h,
+            r#"
+            mare.g.SIDE_KEPT_EXECUTIONS = 0
+            mare.g.SIDE_OMITTED_EXECUTIONS = 0
+            T:register("side_kept_read", {
+                side_effect = "read",
+                description = "kept side read tool",
+                parameters = { type = "object" },
+                execute = function()
+                    mare.g.SIDE_KEPT_EXECUTIONS = mare.g.SIDE_KEPT_EXECUTIONS + 1
+                    return { content = "kept" }
+                end,
+            })
+            T:register("unadaptable_root_oneof", {
+                side_effect = "read",
+                description = "incompatible side schema",
+                parameters = {
+                    type = "object",
+                    oneOf = {
+                        { type = "string" },
+                        { type = "object", properties = { a = { type = "string" } } },
+                    },
+                },
+                execute = function()
+                    mare.g.SIDE_OMITTED_EXECUTIONS = mare.g.SIDE_OMITTED_EXECUTIONS + 1
+                    return { content = "must not execute" }
+                end,
+            })
+            local conv = C.cordis:get("conversations")
+            local info, err = conv:start()
+            assert(info ~= nil, tostring(err))
+            local started = A:prompt("check filtered side tools")
+            local reply = A:wait(started.turn_id)
+            assert(reply and reply.status == "completed", mare.json.encode(reply))
+            assert(conv:close() == true)
+            "#,
+        )
+        .await;
+
+        let (kept, omitted): (i64, i64) = eval(
+            &h,
+            "return mare.g.SIDE_KEPT_EXECUTIONS, mare.g.SIDE_OMITTED_EXECUTIONS",
+        )
+        .await;
+        assert_eq!(kept, 1, "the tool preserved by the wire filter must remain executable");
+        assert_eq!(omitted, 0, "a tool omitted by the wire filter must not remain bound");
+        let requests = server.requests();
+        let side_tools = requests[1].json()["tools"].as_array().unwrap().clone();
+        assert!(side_tools.iter().any(|tool| tool["name"] == "side_kept_read"));
+        assert!(side_tools.iter().all(|tool| tool["name"] != "unadaptable_root_oneof"));
+        h.shutdown().await;
+    })
+    .await;
+}
+
 /// A `/side` conversation must enforce its confined read-only gate on inner calls dispatched
 /// through `call_tool` (whose synthetic ids are `<parent>/nested/<n>`), even under `full-access`
 /// where a deferred unconfined MCP-like write tool would otherwise be auto-allowed, and must not

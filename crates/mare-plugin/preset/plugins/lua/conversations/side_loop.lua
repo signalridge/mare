@@ -180,6 +180,15 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 			bound, wire = tools:bind_declarations(req.tools or {})
 		end
 		req.tools = wire
+		req._on_wire_tools_filtered = function(kept)
+			local narrowed = {}
+			for name, binding in pairs(bound) do
+				if kept[name] then
+					narrowed[name] = binding
+				end
+			end
+			bound = narrowed
+		end
 		local ok_stream, response = pcall(llm.stream, llm, req, function(ev)
 			draw(ev)
 		end)

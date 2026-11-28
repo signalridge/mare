@@ -1585,6 +1585,10 @@ async fn openai_chat_kimi_system_tools_reach_decoder_and_dsml_recovery_emits_onc
             "DSML recovery must emit tool_call_delta exactly ONCE for the recovered id, not twice: {p}"
         );
         assert_eq!(p["dsml_starts"][0]["id"], p["dtc"]["id"], "start id must match final tool_call id: {p}");
+    })
+    .await
+}
+
 /// Issue #188: local tool registration accepts object-root `oneOf`, so the Anthropic Messages
 /// encoder must adapt it rather than sending top-level `oneOf` in `input_schema`, while keeping
 /// local validation against the original `oneOf` and isolating unadaptable schemas per tool.
