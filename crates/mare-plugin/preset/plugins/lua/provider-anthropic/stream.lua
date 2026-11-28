@@ -120,23 +120,31 @@ return function(D)
 			body.thinking = { type = "disabled" }
 			wire._invalidated_current_turn = true
 		end
+		local list, seen, beta_keys = {}, {}, {}
+		local function append_betas(raw)
+			if type(raw) ~= "string" or raw == "" then
+				return
+			end
+			for part in raw:gmatch("[^,]+") do
+				local trimmed = part:match("^%s*(.-)%s*$")
+				if trimmed ~= "" and not seen[trimmed] then
+					seen[trimmed] = true
+					list[#list + 1] = trimmed
+				end
+			end
+		end
+		for k in pairs(headers) do
+			if type(k) == "string" and string.lower(k) == "anthropic-beta" then
+				beta_keys[#beta_keys + 1] = k
+			end
+		end
+		table.sort(beta_keys)
+		for _, k in ipairs(beta_keys) do
+			append_betas(headers[k])
+			headers[k] = nil
+		end
 		local function add_beta(tag)
-			local beta_key
-			for k in pairs(headers) do
-				if type(k) == "string" and string.lower(k) == "anthropic-beta" then
-					beta_key = k
-					break
-				end
-			end
-			beta_key = beta_key or "anthropic-beta"
-			local cur = headers[beta_key]
-			if type(cur) == "string" and cur ~= "" then
-				if not cur:find(tag, 1, true) then
-					headers[beta_key] = cur .. "," .. tag
-				end
-			else
-				headers[beta_key] = tag
-			end
+			append_betas(tag)
 		end
 		if has_deferred then
 			add_beta("advanced-tool-use-2025-11-20")
@@ -157,6 +165,9 @@ return function(D)
 					add_beta(tag)
 				end
 			end
+		end
+		if #list > 0 then
+			headers["anthropic-beta"] = table.concat(list, ",")
 		end
 	end
 

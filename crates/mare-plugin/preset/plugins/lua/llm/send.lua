@@ -99,7 +99,9 @@ return function(D)
 			for name, value in pairs(endpoint.headers or {}) do
 				headers[name] = value
 			end
+			headers = D.api_keys.apply_config_headers(headers, endpoint.provider)
 			wire.headers = headers
+			wire._config_headers_applied = true
 			if spec.finalize then
 				spec.finalize(req, endpoint, wire, state)
 			end
@@ -108,6 +110,7 @@ return function(D)
 				D.params.cap_output(wire.body, req._reply_cap)
 			end
 			wire = ctx.bus:waterfall("provider/request", wire) or wire
+			wire._config_headers_applied = nil
 			guard_tools(wire)
 
 			err_opts = {

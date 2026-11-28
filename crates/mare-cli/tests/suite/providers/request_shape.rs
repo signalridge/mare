@@ -682,3 +682,120 @@ async fn openai_chat_wire_emits_empty_properties_map_for_bare_object_tool() {
     })
     .await
 }
+
+/// Issue #415: configured provider `headers` with `anthropic-beta` must merge with (not overwrite)
+/// beta flags appended by the Anthropic wire's `finalize` (e.g. deferred tool use, fine-grained
+/// tool streaming).
+#[tokio::test]
+async fn anthropic_provider_config_headers_merge_with_wire_beta_flags() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/anthropic",
+            vec![Resp::sse(fixture("anthropic-text.sse")), Resp::sse(fixture("anthropic-text.sse"))],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "provider-anthropic": {
+                        "headers": {
+                            "Anthropic-Beta": "x"
+                        }
+                    }
+                },
+                "providers": {
+                    "anthropic": {
+                        "headers": {
+                            "anthropic-beta": "y"
+                        }
+                    },
+                    "custom-anth": {
+                        "wire": "anthropic-messages",
+                        "base_url": format!("{}/anthropic", server.base),
+                        "api_key": "test-custom-anth",
+                        "headers": {
+                            "Anthropic-Beta": "x",
+                            "x-custom-hdr": "keep-me"
+                        },
+                        "models": [
+                            {
+                                "model_id": "claude-sonnet-5-5",
+                                "name": "Custom Sonnet",
+                                "context_window": 200000,
+                                "max_output": 8192
+                            }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let script = r#"
+            local tools = {
+                { name = "tool_search", description = "Search", parameters = { type = "object", properties = {} } },
+                { name = "mcp__fake__echo", description = "Echo", defer_loading = true, parameters = { type = "object", properties = {} } },
+            }
+            local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
+            local m1 = assert(LLM:resolve("custom-anth/claude-sonnet-5-5"))
+            LLM:stream({ model = m1, system = "SYS", messages = msgs, tools = tools }, function() end)
+            local m2 = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
+            return LLM:stream({ model = m2, system = "SYS", messages = msgs, tools = tools }, function() end)
+        "#;
+        let f = h.lua().load(script).into_function().unwrap();
+        let _: mlua::Value = f.call_async(()).await.unwrap();
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2, "expected 2 requests (custom + built-in anthropic)");
+
+        // 1) Custom provider with mixed-case `Anthropic-Beta` header -> single canonical header.
+        let custom_betas: Vec<&str> = reqs[0]
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("anthropic-beta"))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(custom_betas.len(), 1, "expected exactly one anthropic-beta header: {:?}", reqs[0].headers);
+        let custom_tags: Vec<&str> = custom_betas[0].split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        assert!(custom_tags.contains(&"x"), "configured beta must be preserved: {:?}", custom_betas[0]);
+        assert!(
+            custom_tags.contains(&"advanced-tool-use-2025-11-20"),
+            "deferred-tool beta must not be overwritten by provider config headers: {:?}",
+            custom_betas[0]
+        );
+        assert!(
+            custom_tags.contains(&"fine-grained-tool-streaming-2025-05-14"),
+            "fine-grained tool streaming beta must not be overwritten: {:?}",
+            custom_betas[0]
+        );
+        assert_eq!(reqs[0].header("x-custom-hdr"), Some("keep-me"));
+
+        // 2) Built-in provider with mixed-case `Anthropic-Beta: x` in plugin config AND
+        //    lowercase `anthropic-beta: y` in provider config -> merged into ONE single header.
+        let builtin_betas: Vec<&str> = reqs[1]
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("anthropic-beta"))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(
+            builtin_betas.len(),
+            1,
+            "mixed-case Anthropic-Beta and anthropic-beta must merge into one header: {:?}",
+            reqs[1].headers
+        );
+        let builtin_tags: Vec<&str> = builtin_betas[0].split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        for expected in ["x", "y", "advanced-tool-use-2025-11-20", "fine-grained-tool-streaming-2025-05-14"] {
+            assert!(
+                builtin_tags.contains(&expected),
+                "merged anthropic-beta header missing {expected}: {:?}",
+                builtin_betas[0]
+            );
+        }
+        h.shutdown().await;
+    })
+    .await
+}

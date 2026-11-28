@@ -300,6 +300,19 @@ return function(D)
 		end
 		return false
 	end
+	local function apply_config_headers(headers, provider)
+		if type(provider) ~= "string" then
+			return headers
+		end
+		local pc = provider_cfg(provider)
+		if type(pc.headers) == "table" then
+			headers = headers or {}
+			for k, v in pairs(pc.headers) do
+				headers[k] = resolve_value(v, provider)
+			end
+		end
+		return headers
+	end
 	-- every provider's wire request passes through `provider/request` (a waterfall: this
 	-- listener is around-form, `fn(wire, next)`, and passes the wire on): add the provider's
 	-- init.lua headers and query parameters, and its proxy / connect timeout for mare.http
@@ -308,11 +321,10 @@ return function(D)
 			return wire
 		end
 		local pc = provider_cfg(wire.provider)
-		if type(pc.headers) == "table" then
-			wire.headers = wire.headers or {}
-			for k, v in pairs(pc.headers) do
-				wire.headers[k] = resolve_value(v, wire.provider)
-			end
+		if wire._config_headers_applied then
+			wire._config_headers_applied = nil
+		else
+			wire.headers = apply_config_headers(wire.headers, wire.provider)
 		end
 		if type(pc.query_params) == "table" and type(wire.url) == "string" then
 			local q = {}
@@ -340,6 +352,7 @@ return function(D)
 
 	return {
 		provider_cfg = provider_cfg,
+		apply_config_headers = apply_config_headers,
 		key_cache = key_cache,
 		is_env_name = is_env_name,
 		known_envs = known_envs,
