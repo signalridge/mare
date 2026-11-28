@@ -3096,6 +3096,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `tool` | `string \| null` |  | tool name (kind = tool) |
 | `arguments` | `any` |  | the call's arguments (kind = tool) |
 | `command` | `string \| null` |  | shell command, when the tool runs one |
+| `command_argv` | `string[] \| null` |  | structured direct argv vector, when the tool runs a direct argv command |
 | `diff` | `string \| null` |  | proposed change (patch / edit), when the tool writes files |
 | `host` | `string \| null` |  | host:port (kind = network) |
 | `cwd` | `string` | 是 |  |
