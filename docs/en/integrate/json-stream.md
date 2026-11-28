@@ -83,12 +83,14 @@ Always the last line. Nothing follows it.
 | `error` | Structured error object `{code, message, data?}`, when the run failed. |
 | `exit_code` | The process exit code. |
 | `reason` | Why the run ended. |
+| `stop_reason` | Final model stop reason when reported (e.g., `stop`, `length`, `filtered`). |
+| `truncated` | `true` when the final model response stopped at the output token limit; omitted on normal completion. Partial answers can still finish with `reason: "completed"` and `exit_code: 0`. |
 
 `reason` and `exit_code` pair up like this (see [Exit codes](../reference/exit-codes.md)):
 
 | `reason` | `exit_code` | Meaning |
 |---|---|---|
-| `completed` | 0 | The turn finished. |
+| `completed` | 0 | The turn finished (partial answers truncated at the output token limit still use `completed` and `0`; check `truncated` / `stop_reason`). |
 | `error` | 1 | A provider, tool or runtime error, or the process got SIGTERM or SIGHUP. |
 | `usage` | 2 | Bad arguments or configuration; the run never started. |
 | `approval_unavailable` | 3 | An approval was answered with "deny and stop" (`abort`) and the turn was stopped. An approval nobody could answer is only denied and the run can still complete with `0`. |
