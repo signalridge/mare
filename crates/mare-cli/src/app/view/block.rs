@@ -52,7 +52,7 @@ impl Block {
         self.md.as_ref().map(|md| md.text())
     }
 
-    fn effective_expanded(&self, expanded: bool, show_reasoning: bool) -> bool {
+    pub(super) fn effective_expanded(&self, expanded: bool, show_reasoning: bool) -> bool {
         expanded || (self.kind == "reasoning" && show_reasoning)
     }
 
