@@ -247,8 +247,34 @@ return function(D)
 				end
 			elseif ty == "block" or ty == "indent" or ty == "clip" then
 				walk(n.child)
+			elseif ty == "split" then
+				walk(n.left)
+				walk(n.right)
+			elseif ty == "list" then
+				for _, item in ipairs(n.items or {}) do
+					walk(item)
+				end
+			elseif ty == "frames" then
+				if n.still ~= nil then
+					walk(n.still)
+				elseif type(n.frames) == "table" then
+					walk(n.frames[1])
+				end
+			elseif ty == "spinner" then
+				local label = flatten_spans(n.label)
+				if label ~= "" then
+					pending_lines[#pending_lines + 1] = label
+				end
+			elseif ty == "image" then
+				walk(n.fallback)
 			elseif ty == "row" then
 				local row_parts = {}
+				local function flush_row()
+					if #row_parts > 0 then
+						pending_lines[#pending_lines + 1] = table.concat(row_parts, " ")
+						row_parts = {}
+					end
+				end
 				for _, item in ipairs(n.items or {}) do
 					if type(item) == "string" then
 						row_parts[#row_parts + 1] = item
@@ -256,11 +282,12 @@ return function(D)
 						row_parts[#row_parts + 1] = flatten_spans(item.spans)
 					elseif type(item) == "table" and item.type == "span" then
 						row_parts[#row_parts + 1] = tostring(item.text or "")
+					else
+						flush_row()
+						walk(item)
 					end
 				end
-				if #row_parts > 0 then
-					pending_lines[#pending_lines + 1] = table.concat(row_parts, " ")
-				end
+				flush_row()
 			elseif ty == "gap" then
 				pending_lines[#pending_lines + 1] = ""
 			end

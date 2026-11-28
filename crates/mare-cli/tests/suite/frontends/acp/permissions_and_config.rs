@@ -1664,6 +1664,8 @@ fn acp_permission_request_projects_custom_preview_dynamic_command_and_shadowed_w
         json!({ "text": "custom-diff-done" }),
         json!({ "tool_calls": [{ "name": "custom_note", "arguments": { "env": "staging" } }] }),
         json!({ "text": "custom-text-done" }),
+        json!({ "tool_calls": [{ "name": "custom_split_preview", "arguments": { "label": "split-check" } }] }),
+        json!({ "text": "custom-split-done" }),
         json!({ "tool_calls": [{ "name": "dyn_runner", "arguments": { "dialect": "bash", "script": "echo DYN_CMD_PREVIEW" } }] }),
         json!({ "text": "dyn-cmd-done" }),
     ];
@@ -1716,6 +1718,22 @@ fn acp_permission_request_projects_custom_preview_dynamic_command_and_shadowed_w
                     end,
                     execute = function() return { content = "deployed" } end,
                 })
+                ctx.tools:register("custom_split_preview", {
+                    description = "custom tool returning ui.Split containing ui.Code",
+                    side_effect = "external",
+                    parameters = {
+                        type = "object",
+                        properties = { label = { type = "string" } },
+                        required = { "label" },
+                    },
+                    preview = function(a)
+                        return ui.Split(
+                            ui.Code("SPLIT_CODE_BLOCK_127:" .. tostring(a.label), "rust"),
+                            ui.Line({ ui.Span("SPLIT_RIGHT_PANE_127") })
+                        )
+                    end,
+                    execute = function() return { content = "split-ok" } end,
+                })
                 ctx.tools:register("dyn_runner", {
                     description = "dynamic command resolver tool",
                     side_effect = "external",
@@ -1744,6 +1762,7 @@ fn acp_permission_request_projects_custom_preview_dynamic_command_and_shadowed_w
                     preset = "read-only",
                     rules = {
                         { tool = "custom_note", decision = "prompt" },
+                        { tool = "custom_split_preview", decision = "prompt" },
                         { argv = { "echo" }, decision = "prompt" },
                     },
                 },
@@ -1801,6 +1820,14 @@ fn acp_permission_request_projects_custom_preview_dynamic_command_and_shadowed_w
     assert!(
         p_text["toolCall"]["content"].to_string().contains("Deploying release to staging"),
         "custom tool text preview must reach ACP: {p_text}"
+    );
+
+    // 2b. Custom tool `ui.Split` preview containing `ui.Code` projects both sides into ACP content.
+    let p_split = ask_turn("run custom_split_preview");
+    let split_str = p_split["toolCall"]["content"].to_string();
+    assert!(
+        split_str.contains("SPLIT_CODE_BLOCK_127:split-check") && split_str.contains("SPLIT_RIGHT_PANE_127"),
+        "ui.Split containing ui.Code must project into ACP content instead of dropping blocks: {p_split}"
     );
 
     // 3. Dynamic command resolver tool forwards frozen command text to ACP.

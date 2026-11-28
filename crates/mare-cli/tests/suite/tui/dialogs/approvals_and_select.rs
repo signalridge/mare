@@ -1028,10 +1028,8 @@ async fn long_bash_approval_shows_tail_marker_cwd_exact_scope_and_generic_tool_a
         );
         assert!(compact.contains("work-sub"), "working directory must be visible before approval:\n{screen}");
 
-        // Narrow & short terminal (76x10) must still show the approval preview (never drop it).
-        // With `max_h = 9` the preview interior is 1 row, so a long CI/TMPDIR `cwd:` line may wrap
-        // `work-sub` onto row 2; verify `Preview` + `cwd:` at 76x10 and `work-sub` when scrolled or
-        // given 1 row more (`76x12`).
+        // Narrow & short terminal (76x10) must still render the Preview pane and let the user
+        // scroll to the wrapped tail segment (`work-sub`) right at 76x10 without resizing taller.
         t.resize(76, 10).await;
         t.step().await;
         let tiny_screen = t.screen();
@@ -1039,18 +1037,28 @@ async fn long_bash_approval_shows_tail_marker_cwd_exact_scope_and_generic_tool_a
             tiny_screen.contains("Preview") && tiny_screen.contains("cwd:"),
             "narrow+short approval modal must still render Preview pane with cwd:\n{tiny_screen}"
         );
-        t.resize(76, 14).await;
-        t.step().await;
-        let narrow_screen = t.screen();
-        let narrow_compact: String = narrow_screen
-            .lines()
-            .filter(|l| l.contains('│'))
-            .map(|l| l.trim_matches(|c: char| c == ' ' || c == '│').trim())
-            .collect::<Vec<_>>()
-            .join("");
+        let mut saw_work_sub_at_76x10 = tiny_screen.contains("work-sub");
+        for _ in 0..8 {
+            if saw_work_sub_at_76x10 {
+                break;
+            }
+            t.key(KeyCode::Down, Modifiers::SHIFT);
+            t.step().await;
+            let s = t.screen();
+            let c: String = s
+                .lines()
+                .filter(|l| l.contains('│'))
+                .map(|l| l.trim_matches(|ch: char| ch == ' ' || ch == '│').trim())
+                .collect::<Vec<_>>()
+                .join("");
+            if c.contains("work-sub") {
+                saw_work_sub_at_76x10 = true;
+            }
+        }
         assert!(
-            narrow_screen.contains("Preview") && narrow_compact.contains("work-sub"),
-            "narrow stacked approval modal must render Preview pane with full cwd:\n{narrow_screen}"
+            saw_work_sub_at_76x10,
+            "narrow+short 76x10 approval modal must reach wrapped cwd tail segment (`work-sub`) via preview scroll:\n{}",
+            t.screen()
         );
         t.resize(110, 30).await;
         t.step().await;
@@ -1077,19 +1085,17 @@ async fn long_bash_approval_shows_tail_marker_cwd_exact_scope_and_generic_tool_a
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
 
-        // Verify non-web_fetch MCP tool with `url` displays full Arguments JSON without duplicate URL: line.
+        // Verify any tool with `url` displays URL: generically and puts remaining business args in
+        // Arguments: without duplicating `url`.
         t.submit("run mcp tool").await;
         t.until("mcp tool approval dialog with arguments", |screen| {
             screen.contains("Allow mcp__demo__query?")
                 && screen.contains("Allow this exact call for this session (a)")
+                && screen.contains("URL:")
                 && screen.contains("Arguments:")
         })
         .await;
         let mcp_screen = t.screen();
-        assert!(
-            !mcp_screen.contains("URL:"),
-            "non-web_fetch MCP tool must not duplicate url as a separate URL: line:\n{mcp_screen}"
-        );
         let mcp_compact: String = mcp_screen
             .lines()
             .filter(|l| l.contains('│'))
@@ -1097,10 +1103,11 @@ async fn long_bash_approval_shows_tail_marker_cwd_exact_scope_and_generic_tool_a
             .collect::<Vec<_>>()
             .join("");
         assert!(
-            mcp_compact.contains("\"url\":\"https://api.example.invalid/query\"")
+            mcp_compact.contains("URL: https://api.example.invalid/query")
                 && mcp_compact.contains("\"table\":\"orders\"")
-                && mcp_compact.contains("\"limit\":7"),
-            "MCP tool with url must display full argument summary:\n{mcp_screen}"
+                && mcp_compact.contains("\"limit\":7")
+                && !mcp_compact.contains("\"url\":"),
+            "tool with url + extra args must show URL: generically and keep remaining args without duplication:\n{mcp_screen}"
         );
         t.key(KeyCode::Char('n'), Modifiers::NONE);
         t.until("why prompt 2", |s| s.contains("Tell the model why")).await;

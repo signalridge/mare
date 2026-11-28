@@ -2,20 +2,34 @@
 
 use super::*;
 
-/// Collect unified diff text from the shared `info.approval_detail.preview` payload for RPC
-/// clients when the tool's raw arguments do not already carry a patch/diff string.
-fn approval_detail_diff_text(info: &J) -> Option<String> {
+/// Collect preview text (unified diffs and text preview blocks) from the shared
+/// `info.approval_detail.preview` payload for RPC clients.
+fn approval_detail_preview_text(info: &J) -> Option<String> {
     let blocks = info.pointer("/approval_detail/preview").and_then(J::as_array)?;
     let mut parts = Vec::new();
     for block in blocks {
-        if block.get("type").and_then(J::as_str) != Some("diff") {
-            continue;
-        }
-        if let Some(unified) = block.get("unified").and_then(J::as_str).filter(|s| !s.is_empty()) {
-            parts.push(unified.to_string());
+        match block.get("type").and_then(J::as_str) {
+            Some("diff") => {
+                if let Some(unified) = block.get("unified").and_then(J::as_str).filter(|s| !s.is_empty()) {
+                    parts.push(unified.to_string());
+                }
+            }
+            Some("text") => {
+                if let Some(text) = block.get("text").and_then(J::as_str).filter(|s| !s.is_empty()) {
+                    parts.push(text.to_string());
+                }
+            }
+            _ => {}
         }
     }
     (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// Prefer the tool-authored `approval_detail.preview` over raw arguments so a tool with an
+/// ordinary `arguments.input` description and a real preview never sends `input` as a diff.
+fn resolve_approval_diff(args: &J, info: &J) -> Option<String> {
+    let s = |v: &J, k: &str| v.get(k).and_then(J::as_str).filter(|x| !x.is_empty()).map(str::to_string);
+    approval_detail_preview_text(info).or_else(|| s(args, "patch")).or_else(|| s(args, "diff"))
 }
 
 /// `capabilities.approvals` as (re-)`initialize` sets it: the forwarding voters are registered
@@ -189,10 +203,7 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, c
                         .filter(|v| !v.is_empty())
                         .map(str::to_string)
                         .or_else(|| s(&args, "command"));
-                    let diff = s(&args, "patch")
-                        .or_else(|| s(&args, "input"))
-                        .or_else(|| s(&args, "diff"))
-                        .or_else(|| approval_detail_diff_text(info));
+                    let diff = resolve_approval_diff(&args, info);
                     proto::ApprovalRequestParams {
                         session_id: sid.clone(),
                         turn_id,
@@ -367,5 +378,47 @@ pub(super) mod tests {
         FLUSH_GATE.with(|cell| {
             *cell.borrow_mut() = None;
         });
+    }
+
+    #[test]
+    fn resolve_approval_diff_prefers_preview_text_and_diff_over_plain_input_argument() {
+        let args = serde_json::json!({ "input": "Plain description of what to change" });
+        let info_text_preview = serde_json::json!({
+            "approval_detail": {
+                "preview": [
+                    { "type": "text", "text": "--- a/file.txt\n+++ b/file.txt\n-old\n+new" }
+                ]
+            }
+        });
+        assert_eq!(
+            super::resolve_approval_diff(&args, &info_text_preview).as_deref(),
+            Some("--- a/file.txt\n+++ b/file.txt\n-old\n+new"),
+            "RPC diff must use tool text preview instead of arbitrary arguments.input"
+        );
+
+        let info_diff_preview = serde_json::json!({
+            "approval_detail": {
+                "preview": [
+                    { "type": "diff", "path": "/repo/file.txt", "unified": "@@ -1 +1 @@\n-a\n+b" }
+                ]
+            }
+        });
+        assert_eq!(
+            super::resolve_approval_diff(&args, &info_diff_preview).as_deref(),
+            Some("@@ -1 +1 @@\n-a\n+b"),
+            "RPC diff must use unified diff preview ahead of arguments.input"
+        );
+
+        assert_eq!(
+            super::resolve_approval_diff(&args, &serde_json::json!({})),
+            None,
+            "arbitrary arguments.input without preview must not be treated as a diff"
+        );
+        assert_eq!(
+            super::resolve_approval_diff(&serde_json::json!({ "patch": "--- a/x\n+++ b/x" }), &serde_json::json!({}))
+                .as_deref(),
+            Some("--- a/x\n+++ b/x"),
+            "explicit patch argument still falls back when no preview is present"
+        );
     }
 }

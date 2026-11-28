@@ -885,9 +885,8 @@ fn build_approval_presentation(
     if let Some(scope) = snapshot_requested_access(snapshot) {
         body.push(format!("Requested access: {scope}"));
     }
-    if (snapshot.tool == "web_fetch" || showed_specific_args)
-        && let Some(url) = non_empty_str(&snapshot.arguments, "url")
-    {
+    let shown_url = non_empty_str(&snapshot.arguments, "url");
+    if let Some(url) = shown_url {
         body.push(format!("URL: {url}"));
     }
     let mut has_structured_permissions = false;
@@ -927,7 +926,7 @@ fn build_approval_presentation(
     }
     if !showed_specific_args {
         let mut exclude = vec!["additional_permissions", "justification", "sandbox_permissions"];
-        if snapshot.tool == "web_fetch" {
+        if shown_url.is_some() {
             exclude.push("url");
         }
         if snapshot.scoped {
@@ -1188,13 +1187,17 @@ mod tests {
         assert_eq!(mcp_title, "Allow mcp__srv__request?");
         let mcp_joined = mcp_body.join("\n");
         assert!(
-            !mcp_joined.contains("URL:"),
-            "non-web_fetch MCP tool must not duplicate url as a separate URL: line: {mcp_joined}"
+            mcp_joined.contains("URL: https://api.example.invalid/orders"),
+            "any tool with url argument must render URL: generically: {mcp_joined}"
         );
         assert!(mcp_joined.contains("Network: api.example.invalid"), "{mcp_joined}");
         assert!(
-            mcp_joined.contains(r#"Arguments: {"url":"https://api.example.invalid/orders","method":"POST","limit":5}"#),
-            "MCP tools with additional_permissions and url must still display business Arguments JSON: {mcp_joined}"
+            mcp_joined.contains(r#"Arguments: {"method":"POST","limit":5}"#),
+            "remaining business arguments must appear without duplicating url: {mcp_joined}"
+        );
+        assert!(
+            !mcp_joined.contains(r#""url":"#),
+            "url must not be duplicated in Arguments when already shown on URL: line: {mcp_joined}"
         );
         assert_eq!(
             allow_session_choice_label(&mcp_snap),
@@ -1236,7 +1239,16 @@ mod tests {
         assert!(fetch_joined.contains("URL: https://example.invalid/doc"), "{fetch_joined}");
         assert!(
             !fetch_joined.contains("Arguments:"),
-            "web_fetch should not duplicate URL in Arguments: {fetch_joined}"
+            "url-only tool should not duplicate URL in Arguments: {fetch_joined}"
+        );
+        // Renaming web_fetch to a custom tool with the same arguments must render identically.
+        let mut renamed_fetch_snap = fetch_snap.clone();
+        renamed_fetch_snap.tool = "custom_http_fetch".into();
+        let (_, renamed_fetch_body) = build_approval_presentation(&renamed_fetch_snap, &choices, false);
+        assert_eq!(
+            renamed_fetch_body.iter().filter(|l| !l.starts_with("Tool:")).collect::<Vec<_>>(),
+            fetch_body.iter().filter(|l| !l.starts_with("Tool:")).collect::<Vec<_>>(),
+            "URL presentation must not depend on tool name"
         );
 
         let dyn_cmd_snap = Snapshot {
