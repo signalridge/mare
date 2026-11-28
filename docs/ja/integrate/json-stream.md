@@ -83,12 +83,14 @@ mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="item/d
 | `error` | 実行が失敗した場合の構造化エラーオブジェクト `{code, message, data?}`。 |
 | `exit_code` | プロセスの終了コード。 |
 | `reason` | 実行が終了した理由。 |
+| `stop_reason` | モデルが報告した最終の停止理由（例: `stop`、`length`、`filtered`）。 |
+| `truncated` | 最終のモデル応答が出力トークン上限に達した場合は `true`。通常完了時は省略されます。出力上限で打ち切られた部分的な回答でも `reason: "completed"`、`exit_code: 0` で終了することがあります。 |
 
 `reason` と `exit_code` は次のように対応します ([終了コード](../reference/exit-codes.md) を参照)。
 
 | `reason` | `exit_code` | 意味 |
 |---|---|---|
-| `completed` | 0 | ターンが完了した。 |
+| `completed` | 0 | ターンが完了した（出力トークン上限で打ち切られた部分的な回答も `completed` と `0` になるため、`truncated` / `stop_reason` を確認してください）。 |
 | `error` | 1 | プロバイダー、ツール、ランタイムのエラー、またはプロセスが SIGTERM か SIGHUP を受け取った。 |
 | `usage` | 2 | 引数または設定が不正。実行は開始されなかった。 |
 | `approval_unavailable` | 3 | 承認が「拒否して中止」(`abort`) で答えられ、ターンが停止された。誰も答えられなかった承認は拒否されるだけで、実行は `0` で完了することもある。 |
