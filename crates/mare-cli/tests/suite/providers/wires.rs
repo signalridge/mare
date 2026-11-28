@@ -1173,3 +1173,418 @@ async fn wire_estimate_hints_register_with_wire_and_dispose_on_unload() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_issue_193_openai_chat_split_function_name_across_streaming_deltas() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("DEEPSEEK_API_KEY", "test-key");
+        let server = MockServer::start().await;
+        let c0 = json!({
+            "id": "chatcmpl-split",
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": "deepseek-chat",
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_split_1",
+                            "type": "function",
+                            "function": { "name": "get_", "arguments": "" }
+                        },
+                        {
+                            "index": 1,
+                            "id": "call_repeat_2",
+                            "type": "function",
+                            "function": { "name": "read_file", "arguments": "{\"path\":" }
+                        },
+                        {
+                            "index": 2,
+                            "id": "call_prefix_3",
+                            "type": "function",
+                            "function": { "name": "a", "arguments": "{\"val\":" }
+                        }
+                    ]
+                },
+                "finish_reason": Value::Null
+            }]
+        });
+        let c1 = json!({
+            "id": "chatcmpl-split",
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": "deepseek-chat",
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "function": { "name": "weather", "arguments": "{\"city\":\"Tokyo\"}" }
+                        },
+                        {
+                            "index": 1,
+                            "function": { "name": "read_file", "arguments": "\"a.txt\"}" }
+                        },
+                        {
+                            "index": 2,
+                            "function": { "name": "append", "arguments": "42}" }
+                        }
+                    ]
+                },
+                "finish_reason": Value::Null
+            }]
+        });
+        let c2 = json!({
+            "id": "chatcmpl-split",
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": "deepseek-chat",
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+        });
+        server.route(
+            "/chat/completions",
+            vec![Resp::sse(format!("data: {c0}\n\ndata: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n"))],
+        );
+
+        let h = wire_host(
+            &mut env,
+            &server,
+            json!({
+                "model": "deepseek/deepseek-chat",
+                "providers": { "deepseek": { "base_url": server.base } }
+            }),
+        )
+        .await;
+        let out: String = eval(
+            &h,
+            r#"
+            local starts, start_counts, deltas, delta_before_start = {}, {}, {}, {}
+            local msg = LLM:stream({
+                model = LLM:resolve("deepseek/deepseek-chat"),
+                system = "sys",
+                messages = { { role = "user", content = { { type = "text", text = "weather?" } } } },
+                tools = {
+                    { name = "get_weather", description = "w", parameters = { type = "object" } },
+                    { name = "read_file", description = "r", parameters = { type = "object" } },
+                    { name = "a", description = "short", parameters = { type = "object" } },
+                    { name = "aappend", description = "a", parameters = { type = "object" } },
+                },
+            }, function(ev)
+                if ev.type == "tool_call_start" then
+                    starts[ev.tool_call_id] = ev.name
+                    start_counts[ev.tool_call_id] = (start_counts[ev.tool_call_id] or 0) + 1
+                elseif ev.type == "tool_call_delta" then
+                    if not starts[ev.tool_call_id] then
+                        delta_before_start[ev.tool_call_id] = true
+                    end
+                    deltas[ev.tool_call_id] = (deltas[ev.tool_call_id] or "") .. tostring(ev.delta or "")
+                end
+            end)
+            local calls = {}
+            for _, b in ipairs(msg.content or {}) do
+                if b.type == "tool_call" then
+                    calls[b.id] = b
+                end
+            end
+            return mare.json.encode({
+                c1 = calls["call_split_1"],
+                c2 = calls["call_repeat_2"],
+                c3 = calls["call_prefix_3"],
+                starts = starts,
+                start_counts = start_counts,
+                deltas = deltas,
+                delta_before_start = delta_before_start,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["c1"]["arguments"]["city"], "Tokyo", "arguments should be retained: {parsed}");
+        assert_eq!(parsed["c1"]["name"], "get_weather", "split function.name deltas should assemble: {parsed}");
+        assert_eq!(parsed["c2"]["name"], "read_file", "repeated full name must not concatenate: {parsed}");
+        assert_eq!(parsed["c2"]["arguments"]["path"], "a.txt", "repeated-name call arguments retained: {parsed}");
+        assert_eq!(
+            parsed["c3"]["name"], "aappend",
+            "split `a` + `append` must assemble to `aappend`, not be treated as cumulative snapshot: {parsed}"
+        );
+        assert_eq!(parsed["c3"]["arguments"]["val"], 42, "aappend arguments should be retained: {parsed}");
+        assert_eq!(
+            parsed["starts"]["call_split_1"], "get_weather",
+            "tool_call_start must emit complete assembled name, not truncated first fragment: {parsed}"
+        );
+        assert_eq!(parsed["starts"]["call_repeat_2"], "read_file", "tool_call_start must emit `read_file`: {parsed}");
+        assert_eq!(
+            parsed["starts"]["call_prefix_3"], "aappend",
+            "tool_call_start must emit `aappend`, not `a` even when `a` is also declared: {parsed}"
+        );
+        for id in ["call_split_1", "call_repeat_2", "call_prefix_3"] {
+            assert_eq!(parsed["start_counts"][id], 1, "{id} must emit tool_call_start exactly once: {parsed}");
+            assert!(
+                parsed["delta_before_start"][id].is_null(),
+                "{id} must not emit tool_call_delta before tool_call_start: {parsed}"
+            );
+        }
+        assert_eq!(
+            parsed["deltas"]["call_prefix_3"], "{\"val\":42}",
+            "buffered argument deltas must replay after deferred tool_call_start: {parsed}"
+        );
+        assert_eq!(
+            parsed["deltas"]["call_split_1"], "{\"city\":\"Tokyo\"}",
+            "tool_call_delta must carry full arguments: {parsed}"
+        );
+    })
+    .await
+}
+
+/// Review-fix round 3 (#364) counterexamples:
+/// 1) Only `aab` declared, deltas `a`, `a`, `b` on one index -> must assemble `aab` (not `ab`).
+/// 2) Both `get` and `get_weather` declared, deltas `get`, args-only, `_weather` -> must defer
+///    `tool_call_start` past the args-only delta and emit `get_weather` (not `get`).
+#[tokio::test]
+async fn openai_chat_split_tool_name_handles_repeated_short_fragments_and_ambiguous_prefix_args_gap() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("DEEPSEEK_API_KEY", "test-key");
+        let server = MockServer::start().await;
+        let mk = |tcs: Value, finish: Value| {
+            json!({
+                "id": "chatcmpl-r3",
+                "object": "chat.completion.chunk",
+                "created": 1700000001,
+                "model": "deepseek-chat",
+                "choices": [{ "index": 0, "delta": { "tool_calls": tcs }, "finish_reason": finish }]
+            })
+        };
+        let s1 = format!(
+            "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            mk(json!([{"index":0,"id":"call_aab","type":"function","function":{"name":"a","arguments":"{\"k\":"}}]), Value::Null),
+            mk(json!([{"index":0,"function":{"name":"a","arguments":"\"v\"}"}}]), Value::Null),
+            mk(json!([{"index":0,"function":{"name":"b","arguments":""}}]), Value::Null),
+            json!({"id":"chatcmpl-r3","object":"chat.completion.chunk","created":1700000001,"model":"deepseek-chat","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+        );
+        let s2 = format!(
+            "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            mk(json!([{"index":0,"id":"call_ambig","type":"function","function":{"name":"get","arguments":""}}]), Value::Null),
+            mk(json!([{"index":0,"function":{"arguments":"{\"city\":"}}]), Value::Null),
+            mk(json!([{"index":0,"function":{"name":"_weather","arguments":"\"Osaka\"}"}}]), Value::Null),
+            json!({"id":"chatcmpl-r3-2","object":"chat.completion.chunk","created":1700000002,"model":"deepseek-chat","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+        );
+        server.route("/chat/completions", vec![Resp::sse(s1), Resp::sse(s2)]);
+        let h = wire_host(
+            &mut env,
+            &server,
+            json!({
+                "model": "deepseek/deepseek-chat",
+                "providers": { "deepseek": { "base_url": server.base } }
+            }),
+        )
+        .await;
+        let out: String = eval(
+            &h,
+            r#"
+            local function run(tools)
+                local starts, deltas, before = {}, {}, {}
+                local msg = LLM:stream({
+                    model = LLM:resolve("deepseek/deepseek-chat"),
+                    system = "sys",
+                    messages = { { role = "user", content = { { type = "text", text = "go" } } } },
+                    tools = tools,
+                }, function(ev)
+                    if ev.type == "tool_call_start" then
+                        starts[ev.tool_call_id] = ev.name
+                    elseif ev.type == "tool_call_delta" then
+                        if not starts[ev.tool_call_id] then before[ev.tool_call_id] = true end
+                        deltas[ev.tool_call_id] = (deltas[ev.tool_call_id] or "") .. tostring(ev.delta or "")
+                    end
+                end)
+                local tc
+                for _, b in ipairs(msg.content or {}) do
+                    if b.type == "tool_call" then tc = b end
+                end
+                return { tc = tc, starts = starts, deltas = deltas, before = before }
+            end
+            local r1 = run({ { name = "aab", description = "aab", parameters = { type = "object" } } })
+            local r2 = run({
+                { name = "get", description = "g", parameters = { type = "object" } },
+                { name = "get_weather", description = "gw", parameters = { type = "object" } },
+            })
+            return mare.json.encode({ r1 = r1, r2 = r2 })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        let p: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(p["r1"]["tc"]["name"], "aab", "a + a + b with only aab declared must assemble aab: {p}");
+        assert_eq!(p["r1"]["starts"]["call_aab"], "aab", "tool_call_start must emit aab: {p}");
+        assert_eq!(p["r1"]["deltas"]["call_aab"], "{\"k\":\"v\"}", "args must replay cleanly: {p}");
+        assert!(p["r1"]["before"]["call_aab"].is_null(), "delta must not precede start: {p}");
+        assert_eq!(
+            p["r2"]["tc"]["name"], "get_weather",
+            "get + args-only + _weather must assemble get_weather: {p}"
+        );
+        assert_eq!(
+            p["r2"]["starts"]["call_ambig"], "get_weather",
+            "ambiguous prefix `get` must defer tool_call_start across args-only delta: {p}"
+        );
+        assert_eq!(p["r2"]["deltas"]["call_ambig"], "{\"city\":\"Osaka\"}", "args must replay: {p}");
+        assert!(p["r2"]["before"]["call_ambig"].is_null(), "delta must not precede start: {p}");
+    })
+    .await
+}
+
+/// Review-fix round 4 (#364) counterexamples:
+/// - Item ②: Kimi top-level `get` + deferred `get_weather` activated via `system.tools` must reach
+///   the decoder so `get` + args-only + `_weather` defers `tool_call_start` and emits `get_weather`.
+/// - Item ③: DSML markup-healed tool calls must emit `tool_call_start` and `tool_call_delta`
+///   exactly once per recovered call ID (never re-emitted in `finish_message`).
+#[tokio::test]
+async fn openai_chat_kimi_system_tools_reach_decoder_and_dsml_recovery_emits_once() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("DEEPSEEK_API_KEY", "test-key");
+        env.set_var("MOONSHOT_API_KEY", "test-kimi-key");
+        let server = MockServer::start().await;
+        let mk = |tcs: Value, finish: Value| {
+            json!({
+                "id": "chatcmpl-r4-kimi",
+                "object": "chat.completion.chunk",
+                "created": 1700000003,
+                "model": "kimi-k2.5",
+                "choices": [{ "index": 0, "delta": { "tool_calls": tcs }, "finish_reason": finish }]
+            })
+        };
+        let kimi_sse = format!(
+            "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            mk(json!([{"index":0,"id":"call_kimi_1","type":"function","function":{"name":"get","arguments":""}}]), Value::Null),
+            mk(json!([{"index":0,"function":{"arguments":"{\"city\":"}}]), Value::Null),
+            mk(json!([{"index":0,"function":{"name":"_weather","arguments":"\"Kyoto\"}"}}]), Value::Null),
+            json!({"id":"chatcmpl-r4-kimi","object":"chat.completion.chunk","created":1700000003,"model":"kimi-k2.5","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+        );
+        let dsml_sse = provider_fixture("compat/deepseek-dsml-leak.sse");
+        server.route("/kimi/chat/completions", vec![Resp::sse(kimi_sse)]);
+        server.route("/deepseek/chat/completions", vec![Resp::sse(&dsml_sse)]);
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "deepseek": { "base_url": format!("{}/deepseek", server.base) },
+                    "kimi": { "base_url": format!("{}/kimi", server.base) }
+                }
+            }),
+        )
+        .await;
+
+        let out: String = eval(
+            &h,
+            r#"
+            -- 1. Kimi: `get` eager, `get_weather` deferred & activated by a prior tool_search result.
+            local kimi_starts, kimi_deltas = {}, {}
+            local kmsg = LLM:stream({
+                model = LLM:resolve("kimi/kimi-k3"),
+                system = "sys",
+                messages = {
+                    { role = "user", content = { { type = "text", text = "weather" } } },
+                    { role = "assistant", content = { { type = "tool_call", id = "ts_1", name = "tool_search", arguments = { query = "weather" } } } },
+                    {
+                        role = "tool_result",
+                        tool_call_id = "ts_1",
+                        tool_name = "tool_search",
+                        content = { { type = "text", text = "loaded get_weather" } },
+                        details = { loaded_tools = { "get_weather" } },
+                    },
+                },
+                tools = {
+                    { name = "tool_search", description = "search", parameters = { type = "object" } },
+                    { name = "get", description = "short", parameters = { type = "object" } },
+                    { name = "get_weather", description = "gw", parameters = { type = "object" }, defer_loading = true },
+                },
+            }, function(ev)
+                if ev.type == "tool_call_start" then
+                    kimi_starts[#kimi_starts + 1] = { id = ev.tool_call_id, name = ev.name }
+                elseif ev.type == "tool_call_delta" then
+                    kimi_deltas[#kimi_deltas + 1] = { id = ev.tool_call_id, delta = ev.delta }
+                end
+            end)
+            local ktc
+            for _, b in ipairs(kmsg.content or {}) do
+                if b.type == "tool_call" then ktc = b end
+            end
+
+            -- 2. DeepSeek DSML recovery: must emit tool_call_start and tool_call_delta ONCE per id.
+            local dsml_starts, dsml_deltas = {}, {}
+            local dmsg = LLM:stream({
+                model = LLM:resolve("deepseek/deepseek-chat"),
+                system = "sys",
+                messages = { { role = "user", content = { { type = "text", text = "read" } } } },
+                tools = { { name = "read", description = "r", parameters = { type = "object" } } },
+            }, function(ev)
+                if ev.type == "tool_call_start" then
+                    dsml_starts[#dsml_starts + 1] = { id = ev.tool_call_id, name = ev.name }
+                elseif ev.type == "tool_call_delta" then
+                    dsml_deltas[#dsml_deltas + 1] = { id = ev.tool_call_id, delta = ev.delta }
+                end
+            end)
+            local dtc
+            for _, b in ipairs(dmsg.content or {}) do
+                if b.type == "tool_call" then dtc = b end
+            end
+
+            return mare.json.encode({
+                ktc = ktc,
+                kimi_starts = kimi_starts,
+                kimi_deltas = kimi_deltas,
+                dtc = dtc,
+                dsml_starts = dsml_starts,
+                dsml_deltas = dsml_deltas,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let p: Value = serde_json::from_str(&out).unwrap();
+        // Verify Kimi request actually sent `get_weather` in system.tools (not top-level tools).
+        let kimi_req = server
+            .requests()
+            .into_iter()
+            .find(|r| r.path.contains("/kimi/"))
+            .expect("kimi request")
+            .json();
+        assert!(
+            kimi_req["messages"].as_array().unwrap().iter().any(|m| {
+                m["role"] == "system"
+                    && m["tools"].as_array().is_some_and(|ts| ts.iter().any(|t| t["function"]["name"] == "get_weather"))
+            }),
+            "fixture must activate get_weather via Kimi system.tools: {kimi_req}"
+        );
+        assert_eq!(p["ktc"]["name"], "get_weather", "Kimi final tool name must be get_weather: {p}");
+        assert_eq!(p["kimi_starts"].as_array().unwrap().len(), 1, "must emit tool_call_start once: {p}");
+        assert_eq!(
+            p["kimi_starts"][0]["name"], "get_weather",
+            "Kimi system.tools-activated get_weather must defer start past `get` + args-only delta: {p}"
+        );
+
+        assert_eq!(p["dtc"]["name"], "read", "DSML healed call must recover `read`: {p}");
+        assert_eq!(
+            p["dsml_starts"].as_array().unwrap().len(),
+            1,
+            "DSML recovery must emit tool_call_start exactly ONCE for the recovered id, not twice: {p}"
+        );
+        assert_eq!(
+            p["dsml_deltas"].as_array().unwrap().len(),
+            1,
+            "DSML recovery must emit tool_call_delta exactly ONCE for the recovered id, not twice: {p}"
+        );
+        assert_eq!(p["dsml_starts"][0]["id"], p["dtc"]["id"], "start id must match final tool_call id: {p}");
+    })
+    .await
+}
