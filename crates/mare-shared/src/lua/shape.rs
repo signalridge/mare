@@ -26,6 +26,26 @@ pub fn mark_tool_schema(lua: &Lua, value: &Value) -> mlua::Result<()> {
     schema_markers(lua)?.raw_set(t.clone(), true)
 }
 
+/// Mark a detached schema table returned by an external `ToolSchema` so re-registering or
+/// aliasing it preserves its external compilation policy without exposing mutable Lua fields.
+pub fn mark_external_tool_schema(lua: &Lua, value: &Value) -> mlua::Result<()> {
+    let Value::Table(t) = value else {
+        return Err(rt_err("schema must be a table"));
+    };
+    schema_markers(lua)?.raw_set(t.clone(), "external")
+}
+
+/// Whether `value` is a detached Lua table marked by [`mark_external_tool_schema`].
+pub fn is_external_tool_schema(lua: &Lua, value: &Value) -> mlua::Result<bool> {
+    let Value::Table(t) = value else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        schema_markers(lua)?.raw_get::<Value>(t.clone())?,
+        Value::String(s) if s.as_bytes() == b"external"
+    ))
+}
+
 // Most messages contain no schema ordering hint. Detect it while sorting so ordinary
 // JSON avoids a second traversal of Lua tables and registry lookups.
 pub(super) fn sort_json(v: &mut serde_json::Value) -> bool {
@@ -53,8 +73,9 @@ pub(super) fn sort_json(v: &mut serde_json::Value) -> bool {
 /// Ordering annotations must remain schema-only; re-marking arbitrary tables changes user data.
 pub fn copy_tool_schema_marker(lua: &Lua, source: &Table, target: &Table) -> mlua::Result<()> {
     let markers = schema_markers(lua)?;
-    if markers.raw_get::<Option<bool>>(source.clone())? == Some(true) {
-        markers.raw_set(target.clone(), true)?;
+    let marker = markers.raw_get::<Value>(source.clone())?;
+    if !marker.is_nil() {
+        markers.raw_set(target.clone(), marker)?;
     }
     Ok(())
 }
@@ -107,7 +128,7 @@ pub(super) fn apply_marked_schemas(
     let Value::Table(t) = source else {
         return Ok(());
     };
-    if schema_markers(lua)?.raw_get::<Option<bool>>(t.clone())? == Some(true) {
+    if !schema_markers(lua)?.raw_get::<Value>(t.clone())?.is_nil() {
         order_schema(json);
         return Ok(());
     }
@@ -193,9 +214,7 @@ pub fn copy_json_metadata(lua: &Lua, source: &Value, target: &Value) -> mlua::Re
             return Err(rt_err("cyclic table in copy_json_metadata"));
         }
         let res = (|| {
-            if schema_markers(lua)?.raw_get::<Option<bool>>(source.clone())? == Some(true) {
-                mark_tool_schema(lua, &Value::Table(target.clone()))?;
-            }
+            copy_tool_schema_marker(lua, source, target)?;
             for pair in source.clone().pairs::<Value, Value>() {
                 let (key, value) = pair?;
                 let cloned = target.raw_get::<Value>(key)?;
