@@ -31,7 +31,6 @@ pub fn hooks() -> mare_shared::ui::UiHooks {
 pub mod capture;
 pub mod keyconflict;
 pub mod kitty_marker;
-#[cfg(unix)]
 pub(crate) mod live_input;
 pub mod paste;
 pub mod queue_keys;
