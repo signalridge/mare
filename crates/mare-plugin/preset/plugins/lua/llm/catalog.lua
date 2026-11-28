@@ -734,50 +734,56 @@ return function(D)
 				if not prev then
 					added = added + 1
 				end
-				local images
-				if type(l.images) == "boolean" then
-					images = l.images
-				end
-				local src = init_sources(ref, l, "server", p)
-				for k, sname in pairs(l._sources or {}) do
+				local entry = clone_model(l)
+				local src = init_sources(ref, entry, "server", p)
+				for k, sname in pairs(entry._sources or {}) do
 					src[k] = sname
 				end
-				if l.name == nil then
+				if cfg.models_dev ~= false and p.models_dev ~= false and type(pm) == "table" then
+					enrich(p, entry, pm[entry.id], src)
+				end
+				local images
+				if type(entry.images) == "boolean" then
+					images = entry.images
+				end
+				if entry.name == nil then
 					src.name = "default"
 				end
-				local listed_ctx = valid_window(l.context_window)
+				local listed_ctx = valid_window(entry.context_window)
 				if listed_ctx == nil then
 					src.context_window = "default"
 				end
-				if tonumber(l.max_output) == nil then
+				if tonumber(entry.max_output) == nil then
 					src.max_output = "default"
 				end
 				local next_entry = {
-					id = l.id,
-					name = l.name or l.id,
+					id = entry.id,
+					name = entry.name or entry.id,
 					provider = p.name,
 					ref = ref,
 					listed = true,
 					listed_index = idx,
-					hidden = l.hidden == true or nil,
+					hidden = entry.hidden == true or nil,
 					context_window = listed_ctx or p.default_context or 128000,
-					max_output = tonumber(l.max_output) or p.default_max_output or 16384,
-					max_output_default = tonumber(l.max_output) == nil or nil,
-					reasoning = l.reasoning,
-					truncation = type(l.truncation) == "table" and l.truncation or nil,
-					efforts = type(l.efforts) == "table" and l.efforts or nil,
-					default_effort = type(l.default_effort) == "string" and l.default_effort or nil,
-					edit_tool = type(l.edit_tool) == "string" and l.edit_tool or nil,
-					input = type(l.input) == "table" and l.input or nil,
+					max_output = tonumber(entry.max_output) or p.default_max_output or 16384,
+					max_output_default = tonumber(entry.max_output) == nil or nil,
+					reasoning = entry.reasoning,
+					truncation = type(entry.truncation) == "table" and entry.truncation or nil,
+					efforts = type(entry.efforts) == "table" and entry.efforts or nil,
+					default_effort = type(entry.default_effort) == "string" and entry.default_effort or nil,
+					edit_tool = type(entry.edit_tool) == "string" and entry.edit_tool or nil,
+					input = type(entry.input) == "table" and entry.input or nil,
 					images = images,
-					cost = type(l.cost) == "table" and l.cost or nil,
+					cost = type(entry.cost) == "table" and entry.cost or nil,
 					-- models.dev's wire protocol for the model (llm/routes layer 4)
-					protocol = type(l.protocol) == "string" and l.protocol or nil,
-					tool_update = (l.tool_update == "addition_only" or l.tool_update == false) and l.tool_update or nil,
+					protocol = type(entry.protocol) == "string" and entry.protocol or nil,
+					tool_update = (entry.tool_update == "addition_only" or entry.tool_update == false)
+							and entry.tool_update
+						or nil,
 				}
 				for k in pairs(wfields) do
-					if l[k] ~= nil then
-						next_entry[k] = l[k]
+					if entry[k] ~= nil then
+						next_entry[k] = entry[k]
 					end
 				end
 				local next_m = apply_overrides(next_entry, src)
@@ -1058,24 +1064,11 @@ return function(D)
 		end
 		local pid = models_dev_id(p, name)
 		local pm = pid and md and md.providers[pid] or nil
+		-- Persist raw server discovery entries (without baking in models.dev enrichment) so
+		-- toggling `models_dev = false` across restarts never inherits previously enriched fields.
 		local disk_list = {}
 		for i, l in ipairs(list) do
-			if type(l) == "table" and type(l.id) == "string" then
-				local ref = name .. "/" .. l.id
-				if not static_models[ref] then
-					l._sources = {}
-					for _, k in ipairs(SOURCE_FIELDS) do
-						if l[k] ~= nil then
-							l._sources[k] = "server"
-						end
-					end
-					for k in pairs(wire_model_fields(p)) do
-						if l[k] ~= nil then
-							l._sources[k] = "server"
-						end
-					end
-					enrich(p, l, pm and pm[l.id], l._sources)
-				end
+			if type(l) == "table" then
 				local clean = {}
 				for k, v in pairs(l) do
 					if k ~= "_sources" then
