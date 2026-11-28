@@ -77,6 +77,27 @@ impl Host {
         Self::with_ui(opts, ui).await
     }
 
+    /// Build a [`Host`] like [`Self::new`] without emitting `app/ready` yet, so callers enforcing
+    /// a startup deadline retain ownership of the [`Host`] and can run [`Self::shutdown`] if
+    /// `app/ready` times out.
+    pub async fn new_deferred(opts: HostOptions) -> Result<Arc<Self>> {
+        Self::with_ui_inherited_ready(
+            opts,
+            UiShared::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .await
+    }
+
     /// Build a [`Host`] with a pre-bound [`crate::SessionOrchestrator`] attached before
     /// `app/ready` fires (used by multi-runtime frontends such as ACP).
     pub async fn new_with_orchestrator(
