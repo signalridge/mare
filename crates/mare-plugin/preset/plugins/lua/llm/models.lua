@@ -7,7 +7,13 @@ return function(D)
 	local params = D.params
 	local apply_overrides = D.catalog.apply_overrides
 	local validate = require("llm.validate")
-	local closest = require("llm.closest")
+	local closest_mod
+	local function closest()
+		if not closest_mod then
+			closest_mod = require("llm.closest")
+		end
+		return closest_mod
+	end
 	local provider_accessor_mod
 	local function provider_accessor()
 		if not provider_accessor_mod then
@@ -587,7 +593,7 @@ return function(D)
 		end
 		if prov and providers[prov] then
 			if provider_has_catalog(prov) then
-				return nil, closest.format_unknown(ref, prov, models, providers)
+				return nil, closest().format_unknown(ref, prov, models, providers)
 			end
 			local p = providers[prov]
 			local m = {

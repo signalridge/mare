@@ -178,7 +178,7 @@ async fn ses_fork_non_switching_snapshot_mid_turn_synthesizes_tools_and_preserve
             r#"
             SNAP = S:snapshot({
                 session_id = PARENT_ID,
-                model = "faux/other",
+                model = "faux/echo2",
                 effort = "low",
                 name = "snap-mid",
                 request_id = "req-snap-1",
@@ -194,7 +194,7 @@ async fn ses_fork_non_switching_snapshot_mid_turn_synthesizes_tools_and_preserve
             -- Idempotent replay vs conflict.
             local replay = S:snapshot({
                 session_id = PARENT_ID,
-                model = "faux/other",
+                model = "faux/echo2",
                 effort = "low",
                 name = "snap-mid",
                 request_id = "req-snap-1",
@@ -275,10 +275,10 @@ async fn ses_fork_non_switching_snapshot_mid_turn_synthesizes_tools_and_preserve
             local loaded = S:load({ session_id = SNAP.session_id })
             assert(loaded.session_id == SNAP.session_id and loaded.loaded == true)
             local L = C.cordis:get("llm")
-            assert(L:current().ref == "faux/other", tostring(L:current().ref))
+            assert(L:current().ref == "faux/echo2", tostring(L:current().ref))
             local has_effort_entry = false
             for _, e in ipairs(S:entries()) do
-                if e.type == "model" and e.model == "faux/other" and e.effort == "low" then
+                if e.type == "model" and e.model == "faux/echo2" and e.effort == "low" then
                     has_effort_entry = true
                 end
             end
