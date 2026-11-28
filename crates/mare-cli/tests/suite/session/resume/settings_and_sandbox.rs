@@ -188,8 +188,9 @@ async fn unavailable_model_without_a_default_keeps_session_open_and_refuses_the_
         assert!(notices.contains("no available default model"), "{notices}");
         let request = h.prompt("NEXT", json!({})).await.unwrap();
         assert_eq!(request["not_sent"], true, "{request}");
-        assert!(request["error"]["message"].as_str().unwrap().contains("no model"), "{request}");
-        assert!(!request["error"]["message"].as_str().unwrap().contains("session committed"), "{request}");
+        let msg = request["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("unknown model") && msg.contains("missing-default/model"), "{request}");
+        assert!(!msg.contains("session committed"), "{request}");
         h.shutdown().await;
     })
     .await
