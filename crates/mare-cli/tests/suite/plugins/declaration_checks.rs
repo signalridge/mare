@@ -239,7 +239,7 @@ return {
             return st.active == true,
               p ~= nil,
               LLM:resolve("valid-sib/m1") ~= nil,
-              LLM:resolve("valid-sib/m2") == nil,
+              LLM:resolve("valid-sib/m2") ~= nil,
               p ~= nil and p.is_configured() == true,
               LLM:provider("bad-type") == nil and LLM:provider("bad-model") == nil and LLM:wire("bad-wire") == nil,
               mare.json.encode(st)
