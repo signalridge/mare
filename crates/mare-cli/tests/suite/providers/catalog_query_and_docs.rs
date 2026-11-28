@@ -512,7 +512,7 @@ async fn reasoning_placeholder_follows_data_capability_flag_before_heuristics() 
                       tools = { { name = "ping", description = "ping", input_schema = { type = "object" } } },
                       messages = {
                         { role = "user", content = { { type = "text", text = "hi" } } },
-                        { role = "assistant", content = { { type = "tool_use", id = "c1", name = "ping", input = {} } } },
+                        { role = "assistant", content = { { type = "tool_call", id = "c1", name = "ping", arguments = {} } } },
                         { role = "tool", tool_call_id = "c1", content = { { type = "text", text = "pong" } } },
                       },
                     }, function() end)
@@ -680,7 +680,7 @@ async fn models_dev_enriches_without_routing_honors_false_and_maps_interleaved()
                   tools = { { name = "ping", description = "ping", input_schema = { type = "object" } } },
                   messages = {
                     { role = "user", content = { { type = "text", text = "hi" } } },
-                    { role = "assistant", content = { { type = "tool_use", id = "c1", name = "ping", input = {} } } },
+                    { role = "assistant", content = { { type = "tool_call", id = "c1", name = "ping", arguments = {} } } },
                     { role = "tool", tool_call_id = "c1", content = { { type = "text", text = "pong" } } },
                   },
                 }, function() end)
@@ -818,7 +818,7 @@ async fn effective_config_drops_deleted_fields_and_endpoint_reads_live_headers_d
                         tools = { { name = "ping", description = "ping", input_schema = { type = "object" } } },
                         messages = {
                             { role = "user", content = { { type = "text", text = "hi" } } },
-                            { role = "assistant", content = { { type = "tool_use", id = "c1", name = "ping", input = {} } } },
+                            { role = "assistant", content = { { type = "tool_call", id = "c1", name = "ping", arguments = {} } } },
                             { role = "tool", tool_call_id = "c1", content = { { type = "text", text = "pong" } } },
                         },
                     }, function() end)
@@ -1011,7 +1011,7 @@ async fn reasoning_placeholder_precedence_user_model_provider_models_dev_preset_
                     tools = { { name = "ping", description = "ping", input_schema = { type = "object" } } },
                     messages = {
                         { role = "user", content = { { type = "text", text = "hi" } } },
-                        { role = "assistant", content = { { type = "tool_use", id = "c1", name = "ping", input = {} } } },
+                        { role = "assistant", content = { { type = "tool_call", id = "c1", name = "ping", arguments = {} } } },
                         { role = "tool", tool_call_id = "c1", content = { { type = "text", text = "pong" } } },
                     },
                 }, function() end)
