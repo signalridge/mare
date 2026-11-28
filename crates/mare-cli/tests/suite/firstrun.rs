@@ -219,26 +219,140 @@ async fn update_check_records_failed_403_attempts_and_throttles_repeat_requests(
             .await;
         expose(&h);
 
-        for _ in 0..2 {
-            exec(
-                &h,
-                r#"local orig_mode, orig_dbg = mare.mode, mare.debug_build
-                   mare.mode, mare.debug_build = "tui", false
-                   C.cordis:get("bus"):emit("ui/ready", {})
-                   mare.mode, mare.debug_build = orig_mode, orig_dbg"#,
-            )
-            .await;
-            wait_until(WAIT_SECS, "first 403 attempt", || async { mock.count("/releases/latest") >= 1 }).await;
-        }
+        let state_path = env.home.path().join("state/state.json");
+        exec(
+            &h,
+            r#"local orig_mode, orig_dbg = mare.mode, mare.debug_build
+               mare.mode, mare.debug_build = "tui", false
+               C.cordis:get("bus"):emit("ui/ready", {})
+               mare.mode, mare.debug_build = orig_mode, orig_dbg"#,
+        )
+        .await;
+        wait_until(WAIT_SECS, "first 403 attempt persisted", || {
+            let p = state_path.clone();
+            async move {
+                std::fs::read_to_string(&p)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .is_some_and(|v| v["update_check_at"].as_i64().unwrap_or(0) > 0)
+            }
+        })
+        .await;
+        assert_eq!(mock.count("/releases/latest"), 1);
+
+        // Emit a second ui/ready after state is persisted; throttle must suppress a repeat request.
+        exec(
+            &h,
+            r#"local orig_mode, orig_dbg = mare.mode, mare.debug_build
+               mare.mode, mare.debug_build = "tui", false
+               C.cordis:get("bus"):emit("ui/ready", {})
+               mare.mode, mare.debug_build = orig_mode, orig_dbg"#,
+        )
+        .await;
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         assert_eq!(mock.count("/releases/latest"), 1, "403 attempt must be throttled until interval expires");
-        let state: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(env.home.path().join("state/state.json")).unwrap()).unwrap();
+        let state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
         assert!(
             state["update_check_at"].as_i64().unwrap_or(0) > 0,
             "failed attempt must persist update_check_at: {state}"
         );
         h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#103 review-fix-9): a server `Retry-After` longer than `interval_hours` must be
+/// persisted separately from `update_check_at` so neither an immediate restart nor a restart
+/// after `interval_hours` (but before `Retry-After` expires) bypasses the backoff.
+#[tokio::test]
+async fn update_check_honors_retry_after_longer_than_interval_across_restarts() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mock = MockServer::start().await;
+        mock.route(
+            "/releases/latest",
+            vec![
+                Resp::status(429, r#"{"message":"rate limit"}"#).header("Retry-After", "7200"),
+                Resp::status(200, r#"{"tag_name":"v99.3.0"}"#),
+            ],
+        );
+        let url = format!("{}/releases/latest", mock.base);
+        let cfg = json!({ "plugins": { "update-check": { "url": url, "interval_hours": 1 } } });
+        let state_path = env.home.path().join("state/state.json");
+
+        let emit_ready = r#"local orig_mode, orig_dbg = mare.mode, mare.debug_build
+            mare.mode, mare.debug_build = "tui", false
+            C.cordis:get("bus"):emit("ui/ready", {})
+            mare.mode, mare.debug_build = orig_mode, orig_dbg"#;
+
+        // 1. Initial launch receives 429 + Retry-After: 7200 (> 3600s interval_hours).
+        let h1 = env.host().builtins(&["update-check"]).config(cfg.clone()).no_session().build().await;
+        expose(&h1);
+        exec(&h1, emit_ready).await;
+        wait_until(WAIT_SECS, "retry-after state persisted", || {
+            let p = state_path.clone();
+            async move {
+                std::fs::read_to_string(&p)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .is_some_and(|v| v["update_check_retry_after"].as_i64().unwrap_or(0) > 0)
+            }
+        })
+        .await;
+        h1.shutdown().await;
+        assert_eq!(mock.count("/releases/latest"), 1);
+
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let st1: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+        let check_at = st1["update_check_at"].as_i64().unwrap();
+        let retry_after = st1["update_check_retry_after"].as_i64().unwrap();
+        assert!(check_at <= now + 5, "update_check_at must stay at actual check time, not future: {st1}");
+        assert!(
+            retry_after >= check_at + 7200,
+            "update_check_retry_after must record the 7200s backoff deadline: {st1}"
+        );
+
+        // 2. Immediate restart: must NOT re-check (previously failed because update_check_at was in the future).
+        let h2 = env.host().builtins(&["update-check"]).config(cfg.clone()).no_session().build().await;
+        expose(&h2);
+        exec(&h2, emit_ready).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        h2.shutdown().await;
+        assert_eq!(mock.count("/releases/latest"), 1, "immediate restart must honor Retry-After backoff");
+
+        // 3. Restart after interval_hours (1h) has elapsed, while Retry-After (2h) is still active.
+        let mut st2 = st1.clone();
+        st2["update_check_at"] = json!(now - 4000);
+        std::fs::write(&state_path, serde_json::to_string(&st2).unwrap()).unwrap();
+        let h3 = env.host().builtins(&["update-check"]).config(cfg.clone()).no_session().build().await;
+        expose(&h3);
+        exec(&h3, emit_ready).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        h3.shutdown().await;
+        assert_eq!(
+            mock.count("/releases/latest"),
+            1,
+            "restart after interval_hours must still honor active update_check_retry_after"
+        );
+
+        // 4. Restart after Retry-After expires: checks again and clears update_check_retry_after.
+        st2["update_check_retry_after"] = json!(now - 10);
+        std::fs::write(&state_path, serde_json::to_string(&st2).unwrap()).unwrap();
+        let h4 = env.host().builtins(&["update-check"]).config(cfg).no_session().build().await;
+        expose(&h4);
+        exec(&h4, emit_ready).await;
+        wait_until(WAIT_SECS, "post-backoff update check", || {
+            let p = state_path.clone();
+            async move {
+                std::fs::read_to_string(&p)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .is_some_and(|v| v.get("update_check_retry_after").is_none_or(serde_json::Value::is_null))
+            }
+        })
+        .await;
+        h4.shutdown().await;
+        assert_eq!(mock.count("/releases/latest"), 2, "expired Retry-After must allow next startup check");
     })
     .await
 }

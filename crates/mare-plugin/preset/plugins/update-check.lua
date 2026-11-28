@@ -23,6 +23,7 @@ return {
 		plugins = { type = "boolean", default = true, desc = "Also check declared git plugins for updates." },
 	},
 	apply = function(ctx, cfg)
+		local MAX_RETRY_AFTER_SECS = 7 * 86400
 		local function policy()
 			local o = mare.o or mare.config or {}
 			if mare.install and mare.install.policy then
@@ -51,19 +52,19 @@ return {
 				timeout_ms = cfg.timeout_ms,
 			})
 			local now = os.time()
-			local next_check = now
-			if ok and type(r) == "table" and type(r.headers) == "table" then
+			local retry_until = nil
+			if ok and type(r.headers) == "table" then
 				local ra = tonumber(r.headers["retry-after"] or r.headers["Retry-After"])
 				if ra and ra > 0 then
-					local interval_secs = (tonumber(cfg.interval_hours) or 24) * 3600
-					local backoff = math.min(ra, 7 * 86400)
-					if backoff > interval_secs then
-						next_check = now + (backoff - interval_secs)
-					end
+					retry_until = now + math.min(math.floor(ra), MAX_RETRY_AFTER_SECS)
 				end
 			end
-			-- Always record attempted checks (including HTTP errors / rate limits) so failures stay throttled.
-			pcall(mare.state.set, "update_check_at", next_check)
+			-- Keep the ordinary startup interval anchored to the actual attempt. A server backoff
+			-- must not move that timestamp into the future and suppress the startup throttle.
+			pcall(mare.state.update, function(s)
+				s.update_check_at = now
+				s.update_check_retry_after = retry_until
+			end)
 			if not ok or not r.ok then
 				return nil, ok and ("HTTP " .. tostring(r.status)) or tostring(r)
 			end
@@ -121,9 +122,15 @@ return {
 				return
 			end
 			local state = mare.state.read() or {}
+			local now = os.time()
 			local last = tonumber(state.update_check_at) or 0
-			local age = os.time() - last
-			if age >= 0 and age < cfg.interval_hours * 3600 then
+			local age = now - last
+			local interval_secs = (tonumber(cfg.interval_hours) or 24) * 3600
+			if age >= 0 and age < interval_secs then
+				return
+			end
+			local retry_until = tonumber(state.update_check_retry_after) or 0
+			if retry_until > now and (retry_until - now) <= MAX_RETRY_AFTER_SECS then
 				return
 			end
 			ctx:spawn(function()
