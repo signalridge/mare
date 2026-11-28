@@ -261,9 +261,9 @@ return function(D)
 			cut = #msgs + 1
 		end
 		if not cut or cut <= 1 then
-			-- Manual /compact preserves the previous no-op when the first retention budget
-			-- contains the whole conversation. Automatic pressure recovery may still shrink it.
-			if st.reason == "manual" and attempt == 1 then
+			-- Manual /compact stays a no-op below target; over-target history may retry the
+			-- existing smaller retention tiers.
+			if st.reason == "manual" and attempt == 1 and not st.over then
 				return nil, "nothing to compact"
 			end
 			if attempt < 3 then
@@ -287,7 +287,7 @@ return function(D)
 			and cut <= start
 			and (not prev or estimate(msgs) + D.overhead() <= D.threshold() * 0.9)
 		then
-			if st.reason == "manual" and attempt == 1 then
+			if st.reason == "manual" and attempt == 1 and not st.over then
 				return nil, "nothing to compact"
 			end
 			if not prev and attempt < 3 then
