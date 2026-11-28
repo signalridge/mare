@@ -118,6 +118,15 @@ local function is_valid_thought_signature(sig)
 	return body ~= nil and #pad <= 2
 end
 
+local function is_signature_only_part(part)
+	for k, v in pairs(part) do
+		if k ~= "thoughtSignature" and not (k == "thought" and type(v) == "boolean") then
+			return false
+		end
+	end
+	return true
+end
+
 function M.convert_messages(messages, model_id, own_provider)
 	own_provider = own_provider or "google"
 	local include_id = requires_tool_call_id(model_id)
@@ -180,7 +189,15 @@ function M.convert_messages(messages, model_id, own_provider)
 				local sig = (raw_sig and is_valid_thought_signature(raw_sig)) and raw_sig or nil
 				if b.type == "reasoning" then
 					if sig ~= nil then
-						parts[#parts + 1] = { text = b.text or "", thought = true, thoughtSignature = sig }
+						local meta = b.native and b.native[WIRE]
+						if type(meta) == "table" and meta.signature_only == true then
+							parts[#parts + 1] = {
+								thought = (meta.thought == true) or nil,
+								thoughtSignature = sig,
+							}
+						else
+							parts[#parts + 1] = { text = b.text or "", thought = true, thoughtSignature = sig }
+						end
 					end
 				elseif b.type == "text" then
 					local has_text = type(b.text) == "string" and b.text:match("%S") ~= nil
@@ -206,6 +223,15 @@ function M.convert_messages(messages, model_id, own_provider)
 						functionCall = fc,
 						thoughtSignature = call_sig,
 					}
+				elseif type(b.type) == "string" and b.type:sub(1, #WIRE + 1) == WIRE .. "." then
+					local ng = same and native_of(b) or nil
+					if ng and type(ng.part) == "table" then
+						local replayed = table.copy(ng.part)
+						replayed.thoughtSignature = sig
+						if next(replayed) ~= nil then
+							parts[#parts + 1] = replayed
+						end
+					end
 				end
 			end
 			push("model", parts)
@@ -440,6 +466,7 @@ function M.new_parser(sink, on_error)
 			and b.type == kind
 			and not (sig and prev_sig)
 			and not (prev_sig and not open_has_text)
+			and not (sig and text == "")
 		if not continues then
 			b = stream.stream_record({ type = kind, text = "" }, { "text" })
 			P.content[#P.content + 1] = b
@@ -564,6 +591,50 @@ function M.new_parser(sink, on_error)
 					if part.text ~= "" then
 						sink({ type = kind == "reasoning" and "reasoning_delta" or "text_delta", delta = part.text })
 					end
+				elseif type(part.thoughtSignature) == "string" and part.thoughtSignature ~= "" then
+					if is_signature_only_part(part) then
+						-- Replay-only signed part without any other payload: store as an invisible
+						-- `reasoning` block with `signature_only = true` metadata so shared stream
+						-- visibility still treats signature-only STOP responses as empty output.
+						P.content[#P.content + 1] = {
+							type = "reasoning",
+							text = "",
+							native = {
+								[WIRE] = {
+									thought_signature = part.thoughtSignature,
+									thought = part.thought == true or nil,
+									signature_only = true,
+								},
+							},
+						}
+					else
+						-- Signed non-text/non-functionCall part (e.g. executableCode, inlineData):
+						-- preserve the full lossless part payload in a wire-scoped extension block
+						-- so same-model replay retains both the payload and its thoughtSignature.
+						if not lossless_parts then
+							local lossless = mare.json.decode_lossless(data)
+							local candidate = lossless.candidates[1]
+							lossless_parts = type(candidate.content) == "table" and candidate.content.parts or {}
+						end
+						local raw_part = lossless_parts[part_index] or part
+						local kind = "part"
+						for _, key in ipairs({ "executableCode", "codeExecutionResult", "inlineData", "fileData" }) do
+							if part[key] ~= nil then
+								kind = key
+								break
+							end
+						end
+						P.content[#P.content + 1] = {
+							type = WIRE .. "." .. kind,
+							native = {
+								[WIRE] = {
+									thought_signature = part.thoughtSignature,
+									part = raw_part,
+								},
+							},
+						}
+					end
+					open_has_text = false
 				end
 			end
 			if type(c.finishReason) == "string" and c.finishReason ~= "" then
