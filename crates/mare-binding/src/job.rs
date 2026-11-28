@@ -16,6 +16,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use super::platform::{self, ProcessBackend, Signal};
 use super::proc::{build, kill_group, parse_opts, signal_num};
 use super::task::opt_token;
+use super::text::truncate::{split_utf8_boundary, trailing_incomplete_utf8_len};
 use mare_shared::lua::rt_err;
 
 const DEFAULT_CAP: usize = 1024 * 1024;
@@ -77,6 +78,48 @@ impl Ring {
         }
     }
 
+    fn drain_front_bytes(&mut self, mut n: usize, tail_buf: &mut Vec<u8>) {
+        while n > 0 {
+            let Some(front) = self.chunks.front_mut() else {
+                break;
+            };
+            if front.data.len() <= n {
+                let take = front.data.len();
+                let keep_start = take.saturating_sub(3);
+                tail_buf.extend_from_slice(&front.data[keep_start..]);
+                if tail_buf.len() > 3 {
+                    tail_buf.drain(..tail_buf.len() - 3);
+                }
+                self.size -= take;
+                n -= take;
+                self.chunks.pop_front();
+            } else {
+                let keep_start = n.saturating_sub(3);
+                tail_buf.extend_from_slice(&front.data[keep_start..n]);
+                if tail_buf.len() > 3 {
+                    tail_buf.drain(..tail_buf.len() - 3);
+                }
+                front.data.drain(..n);
+                front.off += n as u64;
+                self.size -= n;
+                n = 0;
+            }
+        }
+    }
+
+    fn peek_front_bytes(&self, max: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(max);
+        for c in &self.chunks {
+            for &b in &c.data {
+                out.push(b);
+                if out.len() == max {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+
     fn push(&mut self, stream: Stream, mut data: &[u8]) {
         let room = self.head_cap - self.head_size;
         if room > 0 {
@@ -95,49 +138,187 @@ impl Ring {
         push_merged(&mut self.chunks, stream, self.total, data);
         self.total += data.len() as u64;
         self.size += data.len();
-        while self.size > self.cap {
+        if self.size > self.cap {
             let over = self.size - self.cap;
-            let front = self.chunks.front_mut().expect("size > 0");
-            if front.data.len() <= over {
-                self.size -= front.data.len();
-                self.chunks.pop_front();
-            } else {
-                front.data.drain(..over);
-                front.off += over as u64;
-                self.size -= over;
+            let mut dropped_tail = Vec::with_capacity(6);
+            if self.chunks.front().is_some_and(|f| f.off == self.head_size as u64) {
+                dropped_tail.extend_from_slice(&self.peek_bytes_before(self.head_size as u64, 3, None));
+            }
+            self.drain_front_bytes(over, &mut dropped_tail);
+            let next = self.peek_front_bytes(3);
+            if let Some((_, cont)) = split_utf8_boundary(&dropped_tail, &next) {
+                let mut ignore = Vec::new();
+                self.drain_front_bytes(cont, &mut ignore);
             }
         }
+    }
+
+    /// Peek up to `max` contiguous bytes starting at `offset` across buffered chunks.
+    /// Stops at any ring eviction gap (`c.off > offset`), returning `(bytes, hit_gap, next_offset)`
+    /// where `hit_gap` is true iff the lookahead stopped immediately at an eviction gap and
+    /// `next_offset` is the byte offset right after the last peeked byte (or `offset` if none).
+    fn peek_bytes_at_with_gap(&self, mut offset: u64, max: usize, only: Option<Stream>) -> (Vec<u8>, bool, u64) {
+        let mut out = Vec::with_capacity(max);
+        let mut end_off = offset;
+        for c in self.head.iter().chain(self.chunks.iter()) {
+            let end = c.off + c.data.len() as u64;
+            if end <= offset {
+                continue;
+            }
+            if c.off > offset {
+                return (out, true, end_off);
+            }
+            let skip = (offset - c.off) as usize;
+            if only.is_none_or(|s| s == c.stream) {
+                let take = (c.data.len() - skip).min(max - out.len());
+                out.extend_from_slice(&c.data[skip..skip + take]);
+                end_off = c.off + (skip + take) as u64;
+                if out.len() == max {
+                    break;
+                }
+            }
+            offset = end;
+        }
+        (out, false, end_off)
+    }
+
+    /// Peek up to `max` contiguous bytes immediately ending at `offset` across buffered chunks
+    /// (optionally filtered to a single stream).
+    fn peek_bytes_before(&self, offset: u64, max: usize, only: Option<Stream>) -> Vec<u8> {
+        let mut cur = if only.is_none() { offset.saturating_sub(max as u64) } else { 0 };
+        let mut out = Vec::with_capacity(max);
+        for c in self.head.iter().chain(self.chunks.iter()) {
+            let end = c.off + c.data.len() as u64;
+            if end <= cur {
+                continue;
+            }
+            if c.off >= offset {
+                break;
+            }
+            if c.off > cur {
+                out.clear();
+                cur = c.off;
+            }
+            let skip = (cur - c.off) as usize;
+            let stop = (offset.min(end) - c.off) as usize;
+            if only.is_none_or(|s| s == c.stream) {
+                out.extend_from_slice(&c.data[skip..stop]);
+                if out.len() > max {
+                    out.drain(..out.len() - max);
+                }
+            }
+            cur = c.off + stop as u64;
+        }
+        if cur < offset {
+            out.clear();
+        }
+        out
+    }
+
+    /// Last `n` bytes of the ring, aligned forward off any split valid multi-byte UTF-8 character
+    /// while preserving genuinely invalid raw bytes.
+    fn tail(&self, n: usize) -> Vec<u8> {
+        if n == 0 || self.total == 0 {
+            return Vec::new();
+        }
+        let from = self.total.saturating_sub(n as u64);
+        self.read(from, n, None).0
     }
 
     /// Bytes from `offset`, at most `max`, optionally one stream only.
     /// -> (bytes, next offset, bytes lost). Bytes lost before the first returned byte are only
     /// counted; a gap crossed after some data (head → tail) is also marked inline.
+    /// Both start and end boundaries are aligned to valid UTF-8 characters when `offset` or `max`
+    /// lands mid-character (preserving genuinely invalid raw bytes verbatim).
     fn read(&self, offset: u64, max: usize, only: Option<Stream>) -> (Vec<u8>, u64, u64) {
+        if max == 0 {
+            return (Vec::new(), offset, 0);
+        }
         let mut out = Vec::new();
+        let mut last_offs: Vec<u64> = Vec::with_capacity(4);
         let mut from = offset;
         let mut dropped = 0u64;
+        if from > 0 {
+            let prev = self.peek_bytes_before(from, 3, only);
+            let (next, hit_gap, next_end) = self.peek_bytes_at_with_gap(from, 3, only);
+            if let Some((_, cont)) = split_utf8_boundary(&prev, &next) {
+                let (_, _, aligned_end) = self.peek_bytes_at_with_gap(from, cont, only);
+                from = aligned_end;
+            } else if hit_gap && !next.is_empty() {
+                let pre = trailing_incomplete_utf8_len(&prev);
+                if pre > 0 {
+                    let mut probe = Vec::with_capacity(pre + next.len());
+                    probe.extend_from_slice(&prev[prev.len() - pre..]);
+                    probe.extend_from_slice(&next);
+                    if trailing_incomplete_utf8_len(&probe) == pre + next.len() {
+                        dropped += next.len() as u64;
+                        from = next_end;
+                    }
+                }
+            }
+        }
         for c in self.head.iter().chain(self.chunks.iter()) {
             let end = c.off + c.data.len() as u64;
             if end <= from {
                 continue;
             }
-            if out.len() >= max {
-                break;
-            }
             if c.off > from {
-                let gap = c.off - from;
-                dropped += gap;
+                let mut gap = c.off - from;
                 if !out.is_empty() {
-                    out.extend_from_slice(super::headtail::marker(gap as usize).as_bytes());
+                    let trim = trailing_incomplete_utf8_len(&out);
+                    if trim > 0 {
+                        out.truncate(out.len() - trim);
+                        gap += trim as u64;
+                    }
+                    if !out.is_empty() {
+                        out.extend_from_slice(super::headtail::marker(gap as usize).as_bytes());
+                    }
+                    last_offs.clear();
                 }
+                dropped += gap;
                 from = c.off;
             }
             let skip = (from - c.off) as usize;
-            let take = (c.data.len() - skip).min(max.saturating_sub(out.len()));
             if only.is_none_or(|s| s == c.stream) {
+                let avail = c.data.len() - skip;
+                let remaining = max.saturating_sub(out.len());
+                let take = avail.min(remaining);
+                let base_off = c.off + skip as u64;
                 out.extend_from_slice(&c.data[skip..skip + take]);
+                for idx in take.saturating_sub(3)..take {
+                    last_offs.push(base_off + idx as u64);
+                }
+                if last_offs.len() > 3 {
+                    last_offs.drain(..last_offs.len() - 3);
+                }
+                from = base_off + take as u64;
+                if out.len() >= max {
+                    let (after, hit_gap, after_end) = self.peek_bytes_at_with_gap(from, 3, only);
+                    let tail_start = out.len().saturating_sub(3);
+                    if let Some((pre, _)) = split_utf8_boundary(&out[tail_start..], &after)
+                        && pre <= last_offs.len()
+                    {
+                        let rewind_off = last_offs[last_offs.len() - pre];
+                        out.truncate(out.len() - pre);
+                        from = rewind_off;
+                    } else if hit_gap {
+                        let trim = trailing_incomplete_utf8_len(&out);
+                        if trim > 0 {
+                            let mut probe = Vec::with_capacity(trim + after.len());
+                            probe.extend_from_slice(&out[out.len() - trim..]);
+                            probe.extend_from_slice(&after);
+                            if trailing_incomplete_utf8_len(&probe) == trim + after.len() {
+                                out.truncate(out.len() - trim);
+                                from = after_end;
+                                dropped += (trim + after.len()) as u64;
+                            }
+                        }
+                    }
+                    break;
+                }
+            } else {
+                from = end;
             }
-            from = c.off + (skip + take) as u64;
         }
         (out, from, dropped)
     }
@@ -278,8 +459,7 @@ impl UserData for Job {
         m.add_method("tail", |lua, this, n: Option<usize>| {
             let n = n.unwrap_or(4096);
             let st = this.state.lock().unwrap();
-            let from = st.ring.total.saturating_sub(n as u64);
-            let (data, _, _) = st.ring.read(from, n, None);
+            let data = st.ring.tail(n);
             lua.create_string(&data)
         });
         // wait{timeout_ms?, cancel?} -> status table + timed_out / cancelled
@@ -972,5 +1152,199 @@ mod tests {
                 }
             })
             .await;
+    }
+
+    #[test]
+    fn repro_issue_203_ring_buffer_cuts_inside_multibyte_utf8_character() {
+        // Capacity 20 bytes: head_cap = 10, cap = 20.
+        // Push 10 ASCII bytes (fills head) + 10 3-byte UTF-8 chars ("中" = E4 B8 AD, 30 bytes > cap 20).
+        // Ring drains 10 bytes from front of tail (10 % 3 != 0), cutting inside a valid UTF-8 character.
+        let mut ring = Ring::new(20);
+        ring.push(Stream::Out, b"0123456789");
+        let cjk = "中".repeat(10);
+        ring.push(Stream::Out, cjk.as_bytes());
+        let (bytes, _next, dropped) = ring.read(10, 64, None);
+        assert!(dropped > 0, "expected tail overflow drop");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains('\u{FFFD}'),
+            "ring tail cut inside valid UTF-8 character, producing U+FFFD: {text:?} (raw={bytes:?})"
+        );
+    }
+
+    #[test]
+    fn ring_preserves_utf8_on_head_gap_and_max_read_and_keeps_genuinely_invalid_bytes() {
+        // 1. Head->gap->tail cut inside multi-byte UTF-8: head_cap = 10 cuts 4th "中" (bytes 9..12).
+        let mut ring = Ring::new(20);
+        let cjk = "中".repeat(12); // 36 bytes
+        ring.push(Stream::Out, cjk.as_bytes());
+        let (bytes, next, dropped) = ring.read(0, 128, None);
+        assert_eq!(next, 36);
+        assert!(dropped > 0);
+        let text = std::str::from_utf8(&bytes).expect("head + marker + tail must be valid UTF-8");
+        assert!(text.starts_with("中中中"), "head should keep complete chars: {text:?}");
+        assert!(text.ends_with("中中中"), "tail should keep complete chars: {text:?}");
+        assert!(text.contains("bytes omitted"), "gap marker missing: {text:?}");
+
+        // 2. Reading with `max` cutting inside a valid UTF-8 char aligns to whole chars and preserves offsets.
+        let mut ring2 = Ring::new(64);
+        ring2.push(Stream::Out, "a中b中c".as_bytes()); // 1 + 3 + 1 + 3 + 1 = 9 bytes
+        let (part1, off1, _) = ring2.read(0, 3, None); // byte 3 is mid-"中"
+        assert_eq!(std::str::from_utf8(&part1).unwrap(), "a");
+        assert_eq!(off1, 1);
+        let (part2, off2, _) = ring2.read(off1, 4, None); // "中b" = 4 bytes
+        assert_eq!(std::str::from_utf8(&part2).unwrap(), "中b");
+        assert_eq!(off2, 5);
+        let (part3, off3, _) = ring2.read(off2, 16, None);
+        assert_eq!(std::str::from_utf8(&part3).unwrap(), "中c");
+        assert_eq!(off3, 9);
+
+        // 3. Genuinely invalid UTF-8 bytes after an eviction are NOT swallowed as valid continuations.
+        let mut ring3 = Ring::new(10); // head_cap = 5, cap = 5
+        ring3.push(Stream::Out, b"01234");
+        // Push 6 bytes into cap 5: byte 0 is 0xFF (evicted), followed by invalid lone 0x80 + "abcd" (5 bytes).
+        ring3.push(Stream::Out, b"\xff\x80abcd");
+        let (raw, next3, dropped3) = ring3.read(5, 64, None);
+        assert_eq!(dropped3, 1);
+        assert_eq!(next3, 11);
+        assert_eq!(raw, b"\x80abcd", "genuinely invalid 0x80 after 0xFF must be preserved");
+        assert_eq!(ring3.tail(5), b"\x80abcd");
+
+        // 4. Multi-chunk read backoff must stop immediately without treating buffered bytes as a gap.
+        let mut ring4 = Ring::new(10); // head_cap = 5 ("a中b"), tail = "cdef"
+        ring4.push(Stream::Out, "a中bcdef".as_bytes());
+        let (p1, n1, d1) = ring4.read(0, 3, None);
+        assert_eq!(std::str::from_utf8(&p1).unwrap(), "a");
+        assert_eq!((n1, d1), (1, 0), "backed-off read must stop at first unconsumed byte with 0 dropped");
+        let (p2, n2, d2) = ring4.read(n1, 4, None);
+        assert_eq!(std::str::from_utf8(&p2).unwrap(), "中b");
+        assert_eq!((n2, d2), (5, 0));
+        let (p3, n3, d3) = ring4.read(n2, 16, None);
+        assert_eq!(std::str::from_utf8(&p3).unwrap(), "cdef");
+        assert_eq!((n3, d3), (9, 0));
+
+        // 5. Cross-chunk multi-byte UTF-8 character split across head/tail boundary (no eviction).
+        let mut ring5 = Ring::new(6); // head_cap = 3 ("ab\xe4"), tail = "\xb8\xadc" (6 bytes total)
+        ring5.push(Stream::Out, "ab中c".as_bytes());
+        let (c1, cn1, cd1) = ring5.read(0, 3, None);
+        assert_eq!(std::str::from_utf8(&c1).unwrap(), "ab");
+        assert_eq!((cn1, cd1), (2, 0));
+        let (c2, cn2, cd2) = ring5.read(0, 4, None);
+        assert_eq!(std::str::from_utf8(&c2).unwrap(), "ab");
+        assert_eq!((cn2, cd2), (2, 0));
+        let (c3, cn3, cd3) = ring5.read(2, 4, None);
+        assert_eq!(std::str::from_utf8(&c3).unwrap(), "中c");
+        assert_eq!((cn3, cd3), (6, 0));
+
+        // 5b. Cross-chunk split at head/tail followed immediately by eviction of the 1st continuation byte.
+        let mut ring5b = Ring::new(4); // head_cap = 2 ("a\xe4"), cap = 2, push "a中b" (5 bytes -> evicts "\xb8" + "\xad")
+        ring5b.push(Stream::Out, "a中b".as_bytes());
+        let (ev_out, ev_next, ev_drop) = ring5b.read(0, 32, None);
+        let ev_text = std::str::from_utf8(&ev_out).expect("head-split eviction must produce valid UTF-8");
+        assert!(ev_text.starts_with('a') && ev_text.ends_with('b'), "{ev_text:?}");
+        assert_eq!((ev_next, ev_drop), (5, 3));
+
+        // 5c. Small read budget stopping right at an eviction gap boundary must trim trailing incomplete
+        //     UTF-8 bytes instead of emitting an orphaned leading byte.
+        let mut ring5c = Ring::new(10); // head_cap = 5 ("1234\xe4"), tail = "abcde" (gap at 5..7 = "\xb8\xad")
+        ring5c.push(Stream::Out, "1234中abcde".as_bytes());
+        let (g1, gn1, gd1) = ring5c.read(0, 5, None);
+        assert_eq!(std::str::from_utf8(&g1).expect("read stopping at eviction gap must be valid UTF-8"), "1234");
+        assert_eq!((gn1, gd1), (5, 1));
+        let (g2, gn2, gd2) = ring5c.read(gn1, 16, None);
+        assert_eq!(std::str::from_utf8(&g2).unwrap(), "abcde");
+        assert_eq!((gn2, gd2), (12, 2));
+
+        // 5d. Same with 2 leading bytes before gap: reading up to the gap, stopping 1 byte before
+        //     the gap (`read(0, 4)`), and a 1-byte read starting on the orphaned byte must all emit
+        //     valid UTF-8, advance past the truncated prefix, and preserve cumulative dropped bytes.
+        let mut ring5d = Ring::new(10); // head_cap = 5 ("123\xe4\xb8"), gap at 5..6 = "\xad", tail = "abcde"
+        ring5d.push(Stream::Out, "123中abcde".as_bytes());
+        let (h1, hn1, hd1) = ring5d.read(0, 5, None);
+        assert_eq!(std::str::from_utf8(&h1).expect("2-byte prefix before gap must be trimmed"), "123");
+        assert_eq!((hn1, hd1), (5, 2));
+        let (h2, hn2, hd2) = ring5d.read(hn1, 16, None);
+        assert_eq!(std::str::from_utf8(&h2).unwrap(), "abcde");
+        assert_eq!((hn2, hd2), (11, 1));
+        let (p1, pn1, pd1) = ring5d.read(0, 4, None);
+        assert_eq!(
+            std::str::from_utf8(&p1).expect("read stopping 1 byte before eviction gap must not emit half UTF-8 char"),
+            "123"
+        );
+        assert_eq!((pn1, pd1), (5, 2));
+        let (p2, pn2, pd2) = ring5d.read(pn1, 16, None);
+        assert_eq!(std::str::from_utf8(&p2).unwrap(), "abcde");
+        assert_eq!((pn2, pd2), (11, 1));
+        assert_eq!(pd1 + pd2, 3, "cumulative dropped bytes must equal the 3 bytes of '中'");
+        let (o1, on1, od1) = ring5d.read(3, 1, None);
+        assert_eq!(o1, b"");
+        assert_eq!((on1, od1), (5, 2), "1-byte read on pre-gap truncated lead byte must advance to gap");
+        // 4-byte char truncated at gap (`head = "12\xf0\x9f\x98"`, gap `"\x80"`, tail `"abcde"`):
+        // reading with budget 3 or 4 (stopping 2 or 1 bytes before the gap) must trim and advance to gap.
+        let mut ring5e = Ring::new(10);
+        ring5e.push(Stream::Out, "12😀abcde".as_bytes());
+        for budget in [3usize, 4, 5] {
+            let (e1, en1, ed1) = ring5e.read(0, budget, None);
+            assert_eq!(
+                std::str::from_utf8(&e1).expect("4-byte pre-gap split must be valid UTF-8"),
+                "12",
+                "budget={budget}"
+            );
+            assert_eq!((en1, ed1), (5, 3), "budget={budget}");
+            let (e2, en2, ed2) = ring5e.read(en1, 16, None);
+            assert_eq!(std::str::from_utf8(&e2).unwrap(), "abcde");
+            assert_eq!((en2, ed2), (11, 1));
+        }
+        // Genuinely invalid byte followed by ASCII before a gap must still be preserved verbatim.
+        let mut ring5f = Ring::new(10);
+        ring5f.push(Stream::Out, b"123\xe4aXabcde"); // head = "123\xe4a" (0..5), gap = "X" (5..6), tail = "abcde"
+        let (inv1, invn1, invd1) = ring5f.read(0, 4, None);
+        assert_eq!(inv1, b"123\xe4", "invalid raw lead byte before ASCII must be preserved");
+        assert_eq!((invn1, invd1), (4, 0));
+        let (z1, zn1, zd1) = ring5c.read(4, 1, None);
+        assert_eq!(z1, b"");
+        assert_eq!((zn1, zd1), (5, 1), "1-byte read on orphaned pre-gap byte must advance past it");
+
+        // 6. Budget smaller than one multi-byte codepoint returns empty valid UTF-8 with 0 consumed/dropped.
+        let mut ring6 = Ring::new(16);
+        ring6.push(Stream::Out, "中a".as_bytes());
+        let (s1, sn1, sd1) = ring6.read(0, 2, None);
+        assert_eq!(s1, b"");
+        assert_eq!((sn1, sd1), (0, 0));
+        // tail(2) on "中" must align past continuation bytes (empty valid UTF-8).
+        let mut ring7 = Ring::new(16);
+        ring7.push(Stream::Out, "中".as_bytes());
+        assert_eq!(ring7.tail(2), b"", "tail(2) on 3-byte char must not start on continuation byte");
+        let mut ring8 = Ring::new(16);
+        ring8.push(Stream::Out, b"\xff\x80a");
+        assert_eq!(ring8.tail(2), b"\x80a", "genuinely invalid bytes preserved by tail");
+
+        // 7. Non-consuming `read` (backing `read_at`) must align mid-character start offsets forward
+        //    for ASCII, 3-byte Chinese, 4-byte emoji, EOF-ending chars, pre-gap orphaned bytes,
+        //    and preserve genuinely invalid raw bytes.
+        let mut ring9 = Ring::new(32);
+        ring9.push(Stream::Out, "a中b😀c".as_bytes()); // a=0, 中=1..4, b=4, 😀=5..9, c=9 (total 10)
+        assert_eq!(ring9.read(0, 10, None), ("a中b😀c".as_bytes().to_vec(), 10, 0));
+        assert_eq!(ring9.read(1, 10, None), ("中b😀c".as_bytes().to_vec(), 10, 0));
+        assert_eq!(ring9.read(2, 10, None), ("b😀c".as_bytes().to_vec(), 10, 0));
+        assert_eq!(ring9.read(3, 10, None), ("b😀c".as_bytes().to_vec(), 10, 0));
+        assert_eq!(ring9.read(4, 10, None), ("b😀c".as_bytes().to_vec(), 10, 0));
+        assert_eq!(ring9.read(5, 10, None), ("😀c".as_bytes().to_vec(), 10, 0));
+        for mid_emoji in [6u64, 7, 8] {
+            assert_eq!(
+                ring9.read(mid_emoji, 10, None),
+                (b"c".to_vec(), 10, 0),
+                "mid-emoji start offset {mid_emoji} must align forward to 'c'"
+            );
+        }
+        let mut ring9_eof = Ring::new(16);
+        ring9_eof.push(Stream::Out, "a中".as_bytes()); // total 4
+        assert_eq!(ring9_eof.read(2, 10, None), (Vec::new(), 4, 0));
+        // Mid-char start inside orphaned pre-gap prefix (`ring5d` offset 4 = 0xB8 before gap 5..6 = 0xAD)
+        let (pg_out, pg_next, pg_drop) = ring5d.read(4, 16, None);
+        assert_eq!(std::str::from_utf8(&pg_out).unwrap(), "abcde");
+        assert_eq!((pg_next, pg_drop), (11, 2));
+        // Invalid raw byte start is preserved verbatim.
+        assert_eq!(ring8.read(1, 10, None), (b"\x80a".to_vec(), 3, 0));
     }
 }

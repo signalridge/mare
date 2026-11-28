@@ -23,6 +23,74 @@ pub struct Truncated {
     pub tail_lines: usize,
 }
 
+/// If a byte cut between `prev` (up to 3 trailing bytes before the cut) and `next` (leading bytes
+/// after the cut) splits a single valid multi-byte UTF-8 character, returns `(prefix_len, cont_len)`
+/// where `prefix_len` bytes are at the end of `prev` and `cont_len` continuation bytes are at the
+/// start of `next`. Returns `None` for complete characters or genuinely invalid UTF-8 bytes.
+pub(crate) fn split_utf8_boundary(prev: &[u8], next: &[u8]) -> Option<(usize, usize)> {
+    let cont_max = next.iter().take(3).take_while(|&&b| (0x80..0xC0).contains(&b)).count();
+    if cont_max == 0 || prev.is_empty() {
+        return None;
+    }
+    let prev_max = prev.len().min(3);
+    for pre in 1..=prev_max {
+        let lead = prev[prev.len() - pre];
+        if !(0xC2..=0xF4).contains(&lead) {
+            continue;
+        }
+        for cont in 1..=cont_max {
+            let total = pre + cont;
+            if total > 4 {
+                break;
+            }
+            let mut buf = [0u8; 4];
+            buf[..pre].copy_from_slice(&prev[prev.len() - pre..]);
+            buf[pre..total].copy_from_slice(&next[..cont]);
+            if std::str::from_utf8(&buf[..total]).ok().is_some_and(|s| s.chars().count() == 1) {
+                return Some((pre, cont));
+            }
+        }
+    }
+    None
+}
+
+/// Length of an incomplete valid UTF-8 prefix at the end of `bytes` (0 for complete characters or
+/// genuinely invalid raw bytes).
+pub(crate) fn trailing_incomplete_utf8_len(bytes: &[u8]) -> usize {
+    let max_back = bytes.len().min(3);
+    for len in 1..=max_back {
+        let slice = &bytes[bytes.len() - len..];
+        if let Err(e) = std::str::from_utf8(slice)
+            && e.valid_up_to() == 0
+            && e.error_len().is_none()
+        {
+            return len;
+        }
+    }
+    0
+}
+
+/// Align a 0-based start byte cut `pos` (keeping `bytes[start..]`) forward past any continuation
+/// bytes of a split valid UTF-8 character. Preserves genuinely invalid raw bytes untouched.
+pub(crate) fn align_start_cut(bytes: &[u8], pos: usize) -> usize {
+    let pos = pos.min(bytes.len());
+    if pos == 0 || pos == bytes.len() {
+        return pos;
+    }
+    if let Some((_, cont)) = split_utf8_boundary(&bytes[..pos], &bytes[pos..]) { pos + cont } else { pos }
+}
+
+/// Align a 0-based end byte cut `stop` (keeping `bytes[..end]`) backward before any lead byte of a
+/// split valid UTF-8 character (may return `0` when `stop` is smaller than the first codepoint).
+/// Preserves genuinely invalid raw bytes untouched.
+pub(crate) fn align_end_cut(bytes: &[u8], stop: usize) -> usize {
+    let stop = stop.min(bytes.len());
+    if stop == 0 || stop == bytes.len() {
+        return stop;
+    }
+    if let Some((pre, _)) = split_utf8_boundary(&bytes[..stop], &bytes[stop..]) { stop - pre } else { stop }
+}
+
 /// The first (`tail = false`) or last `n` units of `s`, never splitting a UTF-8 sequence — the
 /// one boundary helper behind `mare.text.cut`. `chars = false`: `n` bytes, the cut moved inward
 /// off continuation bytes (so the result may be shorter than `n`). `chars = true`: `n` code
@@ -225,5 +293,277 @@ pub(super) fn register_truncate_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             lua.create_string(cut(&b, n.max(0) as usize, tail, chars))
         })?,
     )?;
+    // Shared UTF-8 byte-boundary helpers (same rules as Rust `job::Ring`): never split a valid
+    // multi-byte UTF-8 sequence while leaving genuinely invalid raw bytes untouched.
+    // Indices follow Lua 1-based byte conventions (`align_start` returns 1..=#s+1; `align_end`
+    // returns 0..=#s so `string.sub(s, 1, stop)` returns `""` when budget < first codepoint).
+    t.set(
+        "utf8_align_start",
+        lua.create_function(|_, (s, start): (mlua::LuaString, i64)| {
+            let b = s.as_bytes();
+            let pos = if start <= 1 { 0 } else { ((start - 1) as usize).min(b.len()) };
+            Ok(align_start_cut(&b, pos) + 1)
+        })?,
+    )?;
+    t.set(
+        "utf8_align_end",
+        lua.create_function(|_, (s, stop): (mlua::LuaString, i64)| {
+            let b = s.as_bytes();
+            let pos = if stop <= 0 { 0 } else { (stop as usize).min(b.len()) };
+            Ok(align_end_cut(&b, pos))
+        })?,
+    )?;
+    t.set(
+        "utf8_trim_tail",
+        lua.create_function(|lua, s: mlua::LuaString| {
+            let b = s.as_bytes();
+            let trim = trailing_incomplete_utf8_len(&b);
+            lua.create_string(&b[..b.len() - trim])
+        })?,
+    )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_utf8_boundary_helpers_handle_small_budgets_and_invalid_bytes() {
+        // Budget smaller than a single 3-byte codepoint ("中" = 3 bytes).
+        assert_eq!(align_end_cut("中a".as_bytes(), 2), 0);
+        assert_eq!(align_start_cut("中".as_bytes(), 1), 3);
+        assert_eq!(align_start_cut("中a".as_bytes(), 1), 3);
+        assert_eq!(align_end_cut("a中b".as_bytes(), 3), 1);
+        assert_eq!(trailing_incomplete_utf8_len(&"中".as_bytes()[..2]), 2);
+        assert_eq!(trailing_incomplete_utf8_len("中".as_bytes()), 0);
+        // Genuinely invalid raw bytes are preserved untouched.
+        assert_eq!(align_start_cut(b"\xff\x80abcd", 1), 1);
+        assert_eq!(align_end_cut(b"\xff\x80abcd", 1), 1);
+        assert_eq!(trailing_incomplete_utf8_len(b"abc\xff"), 0);
+    }
+
+    #[test]
+    fn lua_bash_output_and_persistent_shell_share_utf8_boundary_semantics() {
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        let text = lua.create_table().unwrap();
+        register_truncate_ops(&lua, &text).unwrap();
+        text.set("trunc_width", lua.create_function(|_, (s, _): (String, usize)| Ok(s)).unwrap()).unwrap();
+        mare.set("text", text).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+
+        let bash_output_src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../mare-plugin/preset/plugins/lua/tools/bash_output.lua"),
+        )
+        .unwrap();
+        let (out, dropped, tail, tail_small, end_small, invalid_start, split_start, split_end): (
+            String,
+            i64,
+            String,
+            String,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = lua
+            .load(format!(
+                r###"
+                mare.paths = {{ tmp = "/tmp", state = "/tmp" }}
+                mare.date = function() return "20260101-000000" end
+                mare.crypto = {{ random_hex = function() return "abc" end }}
+                mare.proc = {{ spill_write = function() end }}
+                mare.fs = {{ list = function() return {{}} end }}
+                local mod = (function() {bash_output_src} end)()({{
+                    ctx = {{ on = function() end, spawn = function() end }},
+                    cfg = {{ max_lines = 100, max_bytes = 1024 }},
+                }})
+                local acc = mod.new_output_acc(20)
+                acc:push(string.rep("中", 12))
+                local r = acc:result()
+                assert(utf8.len(r.out) ~= nil, "acc:result produced invalid UTF-8")
+                local t = acc:tail_of(10)
+                assert(utf8.len(t) ~= nil, "acc:tail_of produced invalid UTF-8")
+                local small = mod.new_output_acc(20)
+                small:push("中")
+                local ts = small:tail_of(2)
+                assert(utf8.len(ts) ~= nil, "tail_of(2) on 中 produced invalid UTF-8")
+                return r.out,
+                    r.dropped,
+                    t,
+                    ts,
+                    mod.utf8_align_end("中a", 2),
+                    mod.utf8_align_start("\255\128abcd", 2),
+                    mod.utf8_align_start("中a", 2),
+                    mod.utf8_align_end("a中b", 3)
+                "###
+            ))
+            .eval()
+            .unwrap();
+        assert!(out.starts_with("中中中"), "head must keep whole chars: {out:?}");
+        assert!(out.ends_with("中中中"), "tail must keep whole chars: {out:?}");
+        assert_eq!(dropped, 18, "dropped byte count must match trimmed head/tail");
+        assert_eq!(tail, "中中中");
+        assert_eq!(tail_small, "", "tail_of(2) on 中 must not start on continuation byte");
+        assert_eq!(end_small, 0, "utf8_align_end on 中a with budget 2 must return 0 (no split UTF-8)");
+        assert_eq!(invalid_start, 2, "genuinely invalid 0x80 after 0xFF must not be swallowed");
+        assert_eq!(split_start, 4, "valid split UTF-8 start must advance past continuation bytes");
+        assert_eq!(split_end, 1, "valid split UTF-8 end must back up before lead byte");
+    }
+
+    #[test]
+    fn persistent_shell_background_scanner_preserves_utf8_across_end_marker_carry_boundary() {
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        let text = lua.create_table().unwrap();
+        register_truncate_ops(&lua, &text).unwrap();
+        text.set("trunc_width", lua.create_function(|_, (s, _): (String, usize)| Ok(s)).unwrap()).unwrap();
+        mare.set("text", text).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+
+        let bash_output_src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../mare-plugin/preset/plugins/lua/tools/bash_output.lua"),
+        )
+        .unwrap();
+        let bash_persistent_src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../mare-plugin/preset/plugins/lua/tools/bash_persistent.lua"),
+        )
+        .unwrap();
+
+        let (fg_out, bg1_text, bg1_dropped, bg2_text, bg2_dropped, bg2_done): (String, String, i64, String, i64, bool) =
+            lua.load(format!(
+                r###"
+                package.loaded["mare_lib"] = {{
+                    guard = function(fn)
+                        return setmetatable({{}}, {{ __close = fn }})
+                    end,
+                }}
+                local clock_ms = 0
+                local nonce = "1234567890abcdef"
+                local START = "__MARE_BASH_START_" .. nonce .. "__"
+                local END = "__MARE_BASH_END_" .. nonce .. ":"
+                -- Chunk 1 (foreground): ends mid-char on the leading byte 0xE4 of "中" when promoted to background.
+                -- Chunk 2 (background): finishes "中", then adds "a中" + padding so `#win - (#END - 1)` lands on 0xE4 of the 2nd "中".
+                -- Chunk 3 (background): emits trailing Chinese + END marker.
+                local pad = string.rep("x", #END - 3)
+                local reads = {{
+                    START .. "\n开始\228",
+                    "\184\173a中" .. pad,
+                    "结尾" .. END .. "0:/tmp\n",
+                }}
+                local read_idx = 0
+                local mock_h = {{
+                    write = function() return true end,
+                    read = function()
+                        read_idx = read_idx + 1
+                        return {{ text = reads[read_idx] or "" }}
+                    end,
+                    wait = function()
+                        clock_ms = clock_ms + 5000
+                        return {{ state = "running" }}
+                    end,
+                    status = function()
+                        return {{ state = "running" }}
+                    end,
+                    stop = function() end,
+                    kill = function() end,
+                }}
+                mare.os = "linux"
+                mare.paths = {{ tmp = "/tmp", state = "/tmp" }}
+                mare.date = function() return "20260101-000000" end
+                mare.crypto = {{ random_hex = function() return nonce end }}
+                mare.json = {{ encode = function(v) return tostring(v) end }}
+                mare.exec = {{ current = function() return nil end }}
+                mare.task = {{ clock = function() return clock_ms end }}
+                mare.proc = {{
+                    spill_write = function() end,
+                    start = function() return mock_h end,
+                }}
+                mare.fs = {{ list = function() return {{}} end }}
+
+                local bash_output = (function() {bash_output_src} end)()({{
+                    ctx = {{ on = function() end, spawn = function() end }},
+                    cfg = {{ max_lines = 100, max_bytes = 1024 }},
+                }})
+                local tracked_handle = nil
+                local persistent = (function() {bash_persistent_src} end)()({{
+                    ctx = {{
+                        on = function() end,
+                        spawn = function(fn) end,
+                        effect = function() end,
+                    }},
+                    cfg = {{
+                        shell_buffer_bytes = 4096,
+                        bash_timeout_ms = 1000,
+                        bash_max_timeout_ms = 1000,
+                        update_interval_ms = 1000,
+                        live_tail_bytes = 512,
+                        stall_ms = 0,
+                    }},
+                    svc = {{
+                        jobs = {{
+                            track = function(_, spec)
+                                tracked_handle = spec.handle
+                                return {{ job_id = "job-1" }}
+                            end,
+                        }},
+                    }},
+                    registry = {{
+                        tools = {{
+                            env_policy = function() return {{}} end,
+                            process_env = function() return {{}} end,
+                            shell_command = function() return nil, {{ ":" }}, nil end,
+                        }},
+                    }},
+                    approval = {{ policy_version = function() return "1" end }},
+                    shell_env = {{ shell_config = function() return {{ path = "/bin/sh", args = {{ "-c" }} }} end }},
+                    bash_output = bash_output,
+                }}, {{
+                    sandbox_report = function() return nil end,
+                    ensure_shell_cwd = function() return "/tmp", nil end,
+                    set_shell_cwd = function() end,
+                    get_shell_cwd = function() return "/tmp" end,
+                    get_detach_gen = function() return 0 end,
+                }})
+
+                local fg = persistent.run_persistent({{ command = "demo" }}, {{}})
+                assert(tracked_handle ~= nil, "expected command to promote to background job handle")
+                assert(utf8.len(fg.out) ~= nil, "foreground snapshot before promotion must be valid UTF-8")
+
+                local r1 = tracked_handle:read({{ max_bytes = 50 * 1024 }})
+                assert(utf8.len(r1.text) ~= nil, "first background read must not split multi-byte UTF-8 char")
+                local r2 = tracked_handle:read({{ max_bytes = 50 * 1024 }})
+                assert(utf8.len(r2.text) ~= nil, "second background read must be valid UTF-8")
+                -- Also verify non-consuming read_at aligns mid-character start offsets forward
+                -- (q.tail starts with "中a中...结尾": 中=0..3, a=3, 中=4..7).
+                local ra0 = tracked_handle:read_at(0, {{ max_bytes = 4 }})
+                assert(ra0.text == "中a" and ra0.next == 4 and ra0.dropped == 0, "read_at(0) mismatch: " .. tostring(ra0.text))
+                local ra1 = tracked_handle:read_at(1, {{ max_bytes = 4 }})
+                assert(utf8.len(ra1.text) ~= nil and ra1.text == "a中" and ra1.next == 7 and ra1.dropped == 0,
+                    "read_at(1) mid-char must align forward to 'a中': " .. tostring(ra1.text) .. " next=" .. tostring(ra1.next))
+                local ra2 = tracked_handle:read_at(2, {{ max_bytes = 4 }})
+                assert(utf8.len(ra2.text) ~= nil and ra2.text == "a中" and ra2.next == 7 and ra2.dropped == 0,
+                    "read_at(2) mid-char must align forward to 'a中': " .. tostring(ra2.text))
+                -- Mid-char start inside trailing "结尾" near EOF must advance cleanly to EOF.
+                local total = tracked_handle:status().bytes
+                local ra_eof = tracked_handle:read_at(total - 2, {{ max_bytes = 10 }})
+                assert(utf8.len(ra_eof.text) ~= nil and ra_eof.text == "" and ra_eof.next == total and ra_eof.dropped == 0,
+                    "read_at inside final char must align to EOF: " .. tostring(ra_eof.text) .. " next=" .. tostring(ra_eof.next))
+                return fg.out, r1.text, r1.dropped, r2.text, r2.dropped, r2.done
+                "###
+            ))
+            .eval()
+            .unwrap();
+
+        let pad = "x".repeat(30); // END = "__MARE_BASH_END_1234567890abcdef:" (33 bytes) -> #END - 3 = 30
+        assert_eq!(fg_out, "开始", "so_far(true) must hold trailing incomplete 0xE4 in carry");
+        assert_eq!(bg1_text, "中a", "scanner must align END-marker carry cut before 2nd '中'");
+        assert_eq!(bg1_dropped, 0);
+        assert_eq!(bg2_text, format!("中{pad}结尾"), "2nd read must deliver complete '中' + tail");
+        assert_eq!(bg2_dropped, 0);
+        assert!(bg2_done);
+    }
 }
