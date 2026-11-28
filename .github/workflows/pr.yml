@@ -1,0 +1,224 @@
+name: PR checks
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && 'title' || 'checks' }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      heavy: ${{ steps.classify.outputs.heavy }}
+      nix: ${{ steps.classify.outputs.nix }}
+      docs: ${{ steps.classify.outputs.docs }}
+      security: ${{ steps.classify.outputs.security }}
+      release: ${{ steps.classify.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify PR changes
+        id: classify
+        env:
+          EVENT_ACTION: ${{ github.event.action }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+
+          PATH_GROUPS: dict[str, tuple[str, ...]] = {
+              "nix": (
+                  "flake.nix",
+                  "flake.lock",
+                  "rust-toolchain.toml",
+                  "Cargo.toml",
+                  "Cargo.lock",
+                  "crates/**",
+                  ".github/workflows/nix.yaml",
+              ),
+              "docs": (
+                  "docs/**",
+                  "docs-site/**",
+                  "scripts/gen_docs.py",
+                  "crates/**",
+                  ".nvmrc",
+                  "rust-toolchain.toml",
+                  ".github/ci-tools.json",
+                  ".github/workflows/docs.yml",
+              ),
+              "security": (
+                  "crates/**",
+                  "Cargo.toml",
+                  "Cargo.lock",
+                  "rust-toolchain.toml",
+                  ".cargo/**",
+                  "deny.toml",
+                  "about.toml",
+                  "Dockerfile",
+                  "Dockerfile.release",
+                  "flake.lock",
+                  "docs-site/package.json",
+                  "docs-site/package-lock.json",
+                  ".github/workflows/security.yaml",
+                  ".github/actions/**",
+              ),
+              "release": (
+                  ".github/ci-tools.json",
+                  ".github/actions/**",
+                  "about.toml",
+                  "deny.toml",
+                  "scripts/check_notices.py",
+                  "rust-toolchain.toml",
+                  ".python-version",
+                  ".github/workflows/release.yaml",
+                  ".github/workflows/release-dry-run.yaml",
+                  ".github/workflows/release-please.yaml",
+                  "release-please-config.json",
+                  ".release-please-manifest.json",
+                  "Dockerfile.release",
+                  "Cargo.toml",
+                  "Cargo.lock",
+                  "scripts/release_manifests.py",
+                  "scripts/check_release_gate.py",
+                  "scripts/check_release_policy.py",
+                  "scripts/verify_release_archive.py",
+              ),
+          }
+
+          def git(*args: str) -> subprocess.CompletedProcess[str]:
+              return subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+
+          def changed_files(base: str) -> list[str] | None:
+              if git("cat-file", "-e", f"{base}^{{commit}}").returncode != 0:
+                  if git("fetch", "--no-tags", "--depth=1", "origin", base).returncode != 0:
+                      return None
+              res = git("diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--")
+              if res.returncode != 0:
+                  return None
+              return [p for p in res.stdout.split("\0") if p]
+
+          def match_pattern(path: str, pattern: str) -> bool:
+              if pattern.endswith("/**"):
+                  return path.startswith(pattern[:-2])
+              return path == pattern
+
+          heavy = os.environ.get("EVENT_ACTION", "") != "edited"
+          if git("rev-parse", "--verify", "HEAD^2").returncode == 0:
+              files = changed_files("HEAD^1")
+          else:
+              base = os.environ.get("PR_BASE_SHA", "")
+              files = changed_files(base) if base else None
+
+          if files is None:
+              print("pr-changes: unable to resolve PR diff; enabling all path-filtered checks")
+              flags = {k: True for k in PATH_GROUPS}
+          else:
+              print(f"pr-changes: {len(files)} changed files: {files}")
+              flags = {
+                  group: any(match_pattern(path, pat) for path in files for pat in patterns)
+                  for group, patterns in PATH_GROUPS.items()
+              }
+
+          lines = [f"heavy={'true' if heavy else 'false'}"]
+          lines.extend(f"{k}={'true' if flags[k] else 'false'}" for k in PATH_GROUPS)
+          print("\n".join(lines))
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(lines) + "\n")
+          PY
+
+  start:
+    name: start
+    if: github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: pr-checks
+    steps:
+      - run: echo "approved"
+
+  title:
+    uses: ./.github/workflows/pr-title.yaml
+    permissions:
+      pull-requests: read
+
+  ci:
+    needs: [start, changes]
+    if: needs.changes.outputs.heavy == 'true'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  nix:
+    needs: [start, changes]
+    if: needs.changes.outputs.heavy == 'true' && needs.changes.outputs.nix == 'true'
+    uses: ./.github/workflows/nix.yaml
+    permissions:
+      contents: read
+
+  docs:
+    needs: [start, changes]
+    if: needs.changes.outputs.heavy == 'true' && needs.changes.outputs.docs == 'true'
+    uses: ./.github/workflows/docs.yml
+    permissions:
+      contents: read
+
+  security:
+    needs: [start, changes]
+    if: needs.changes.outputs.heavy == 'true' && needs.changes.outputs.security == 'true'
+    uses: ./.github/workflows/security.yaml
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+  release-dry-run:
+    needs: [start, changes]
+    if: needs.changes.outputs.heavy == 'true' && needs.changes.outputs.release == 'true'
+    uses: ./.github/workflows/release-dry-run.yaml
+    permissions:
+      contents: read
+
+  summary:
+    name: PR checks
+    if: always() && github.event.action != 'edited'
+    needs: [start, changes, title, ci, nix, docs, security, release-dry-run]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check job results
+        shell: bash
+        env:
+          R_START: ${{ needs.start.result }}
+          R_CHANGES: ${{ needs.changes.result }}
+          R_TITLE: ${{ needs.title.result }}
+          R_CI: ${{ needs.ci.result }}
+          R_NIX: ${{ needs.nix.result }}
+          R_DOCS: ${{ needs.docs.result }}
+          R_SECURITY: ${{ needs.security.result }}
+          R_RELEASE: ${{ needs.release-dry-run.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for kv in "start=$R_START" "changes=$R_CHANGES" "title=$R_TITLE" \
+            "ci=$R_CI" "nix=$R_NIX" "docs=$R_DOCS" "security=$R_SECURITY" "release-dry-run=$R_RELEASE"; do
+            name="${kv%%=*}"
+            res="${kv#*=}"
+            echo "$name: $res"
+            if [ "$res" = "failure" ] || [ "$res" = "cancelled" ]; then
+              failed=1
+            fi
+          done
+          exit "$failed"

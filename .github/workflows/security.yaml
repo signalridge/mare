@@ -17,24 +17,8 @@ on:
       - "docs-site/package-lock.json"
       - ".github/workflows/security.yaml"
       - ".github/actions/**"
-  pull_request:
-    branches: [main]
-    paths:
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - ".cargo/**"
-      - "deny.toml"
-      - "about.toml"
-      - "Dockerfile"
-      - "Dockerfile.release"
-      - "flake.lock"
-      - "docs-site/package.json"
-      - "docs-site/package-lock.json"
-      - ".github/workflows/security.yaml"
-      - ".github/actions/**"
   workflow_dispatch:
+  workflow_call:
 concurrency:
   group: security-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

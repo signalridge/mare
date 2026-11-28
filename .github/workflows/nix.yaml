@@ -11,17 +11,8 @@ on:
       - Cargo.lock
       - "crates/**"
       - ".github/workflows/nix.yaml"
-  pull_request:
-    branches: [main]
-    paths:
-      - flake.nix
-      - flake.lock
-      - rust-toolchain.toml
-      - Cargo.toml
-      - Cargo.lock
-      - "crates/**"
-      - ".github/workflows/nix.yaml"
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
   group: nix-${{ github.ref }}

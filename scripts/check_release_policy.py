@@ -309,10 +309,24 @@ def check_companion_workflows_and_files(root: pathlib.Path) -> list[str]:
     if not docs_wf.is_file():
         errors.append("missing .github/workflows/docs.yml")
     else:
-        deploy_block = extract_job_block(docs_wf.read_text(encoding="utf-8"), "deploy")
-        expected_if = "if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'"
-        if expected_if not in deploy_block:
-            errors.append(f"docs.yml deploy job must guard deployment with {expected_if!r}")
+        docs_text = docs_wf.read_text(encoding="utf-8")
+        if extract_job_block(docs_text, "deploy"):
+            errors.append("docs.yml must be build-only; Pages deployment belongs in docs-deploy.yml")
+        for forbidden in ("pages: write", "id-token: write", "actions/deploy-pages"):
+            if forbidden in docs_text:
+                errors.append(f"docs.yml must not request or run Pages deployment ({forbidden!r})")
+
+    docs_deploy_wf = root / ".github" / "workflows" / "docs-deploy.yml"
+    if not docs_deploy_wf.is_file():
+        errors.append("missing .github/workflows/docs-deploy.yml")
+    else:
+        docs_deploy_text = docs_deploy_wf.read_text(encoding="utf-8")
+        if re.search(r"(?m)^\s*pull_request\s*:", docs_deploy_text):
+            errors.append("docs-deploy.yml must not trigger on pull_request")
+        deploy_block = extract_job_block(docs_deploy_text, "deploy")
+        for guard in ("github.event_name != 'pull_request'", "github.ref == 'refs/heads/main'"):
+            if guard not in deploy_block:
+                errors.append(f"docs-deploy.yml deploy job must guard deployment with {guard!r}")
 
     sec_wf = root / ".github" / "workflows" / "security.yaml"
     if not sec_wf.is_file():

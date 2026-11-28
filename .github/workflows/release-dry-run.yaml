@@ -1,29 +1,8 @@
 name: Release Dry Run
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - ".github/ci-tools.json"
-      - ".github/actions/**"
-      - "about.toml"
-      - "deny.toml"
-      - "scripts/check_notices.py"
-      - "rust-toolchain.toml"
-      - ".python-version"
-      - ".github/workflows/release.yaml"
-      - ".github/workflows/release-dry-run.yaml"
-      - ".github/workflows/release-please.yaml"
-      - "release-please-config.json"
-      - ".release-please-manifest.json"
-      - "Dockerfile.release"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "scripts/release_manifests.py"
-      - "scripts/check_release_gate.py"
-      - "scripts/check_release_policy.py"
-      - "scripts/verify_release_archive.py"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

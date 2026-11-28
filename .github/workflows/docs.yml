@@ -11,18 +11,8 @@ on:
       - "rust-toolchain.toml"
       - ".github/ci-tools.json"
       - ".github/workflows/docs.yml"
-  pull_request:
-    branches: [main]
-    paths:
-      - "docs/**"
-      - "docs-site/**"
-      - "scripts/gen_docs.py"
-      - "crates/**"
-      - ".nvmrc"
-      - "rust-toolchain.toml"
-      - ".github/ci-tools.json"
-      - ".github/workflows/docs.yml"
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
@@ -63,22 +53,10 @@ jobs:
         run: |
           npm ci
           npm run build
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+      - name: Upload built site artifact for Pages deploy
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
+          name: docs-site-dist
           path: docs-site/dist
-  deploy:
-    name: Deploy docs
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5
+          retention-days: 1
