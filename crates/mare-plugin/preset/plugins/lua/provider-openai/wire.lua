@@ -690,10 +690,13 @@ function M.new_parser(sink, on_error, opts)
 	local stream = require("mare_lib")
 	local heal_pattern = type(opts.markup_healing) == "string" and opts.markup_healing or nil
 	local healer_mod = heal_pattern and require("provider-openai.dsml_strip") or nil
+	local AMBIGUOUS_INDEX = {}
 	local P = {
 		content = {},
 		tools = {},
+		tools_by_call_id = {},
 		tools_by_index = {},
+		completed_tools = {},
 		item_key_by_id = {},
 		item_key_by_index = {},
 		pending_tool_search = {},
@@ -813,6 +816,108 @@ function M.new_parser(sink, on_error, opts)
 		sink({ type = "text_delta", delta = delta })
 	end
 
+	local function non_empty_string(v)
+		return type(v) == "string" and v:match("%S") ~= nil and v or nil
+	end
+
+	local function malformed_tool_call(item, reason)
+		error({
+			message = ("OpenAI: malformed %s item: %s"):format(tostring(item.type), reason),
+			kind = "malformed_response",
+		})
+	end
+
+	local function tool_identity_keys(item_id, call_id, output_index)
+		local keys = {}
+		if item_id then
+			keys[#keys + 1] = "item:" .. item_id
+		end
+		if call_id then
+			keys[#keys + 1] = "call:" .. call_id
+		end
+		if output_index ~= nil then
+			keys[#keys + 1] = "idx:" .. tostring(output_index)
+		end
+		return keys
+	end
+
+	local function is_completed_tool(item_id, call_id, output_index)
+		for _, k in ipairs(tool_identity_keys(item_id, call_id, output_index)) do
+			if P.completed_tools[k] then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function mark_tool_completed(item_id, call_id, output_index, tc)
+		for _, k in ipairs(tool_identity_keys(item_id, call_id, output_index)) do
+			P.completed_tools[k] = true
+		end
+		if tc then
+			tc.done = true
+			for _, k in ipairs(tool_identity_keys(tc.item_id, tc.id, tc.output_index)) do
+				P.completed_tools[k] = true
+			end
+		end
+	end
+
+	local function resolve_tool_call_identity(item, output_index)
+		local item_id = non_empty_string(item.id)
+		local raw_call_id = non_empty_string(item.call_id)
+		local raw_name = non_empty_string(item.name)
+		local tc
+		if item_id or raw_call_id then
+			local by_item = item_id and P.tools[item_id] or nil
+			local by_call = raw_call_id and P.tools_by_call_id[raw_call_id] or nil
+			if by_item == AMBIGUOUS_INDEX then
+				malformed_tool_call(item, "ambiguous item.id")
+			end
+			if by_call == AMBIGUOUS_INDEX then
+				malformed_tool_call(item, "ambiguous call_id")
+			end
+			if by_item and by_call and by_item ~= by_call then
+				malformed_tool_call(item, "conflicting item.id and call_id")
+			end
+			tc = by_item or by_call
+		elseif output_index ~= nil then
+			local by_idx = P.tools_by_index[output_index]
+			if by_idx == AMBIGUOUS_INDEX then
+				malformed_tool_call(item, "ambiguous output_index")
+			end
+			if by_idx then
+				tc = by_idx
+			end
+		end
+		-- Uniform completion check across all identity keys (item.id, call_id, output_index):
+		-- once a logical tool call has completed, duplicate completion events are idempotent no-ops.
+		if (tc and tc.done) or is_completed_tool(item_id, raw_call_id, output_index) then
+			mark_tool_completed(item_id, raw_call_id, output_index, tc)
+			return nil, nil
+		end
+		if tc then
+			if tc.item_type and item.type and tc.item_type ~= item.type then
+				malformed_tool_call(item, "conflicting item type")
+			end
+			if raw_call_id and tc.id and tc.id ~= raw_call_id then
+				malformed_tool_call(item, "conflicting call_id")
+			end
+			if raw_name and tc.name and tc.name ~= raw_name then
+				malformed_tool_call(item, "conflicting tool name")
+			end
+		end
+		local name = raw_name or (tc and non_empty_string(tc.name))
+		local call_id = raw_call_id or (tc and non_empty_string(tc.id))
+		if not name or not call_id then
+			local what = (not name and not call_id) and "tool name and call_id"
+				or (not name and "tool name")
+				or "call_id"
+			malformed_tool_call(item, "missing " .. what)
+		end
+		mark_tool_completed(item_id, call_id, output_index, tc)
+		return call_id, name
+	end
+
 	function P.feed(ev)
 		local data = ev.data or ""
 		if data == "[DONE]" then
@@ -835,14 +940,48 @@ function M.new_parser(sink, on_error, opts)
 				has_text_part, need_part_sep, in_newline_only_boundary, last_text_key, trailing_nl =
 					false, false, false, nil, 0
 			elseif item.type == "function_call" or item.type == "custom_tool_call" then
-				local rec = stream.stream_record({ id = item.call_id, name = item.name, args = "" }, { "args" })
-				if item.id or item.call_id then
-					P.tools[item.id or item.call_id] = rec
+				local item_id = non_empty_string(item.id)
+				local call_id = non_empty_string(item.call_id)
+				local name = non_empty_string(item.name)
+				if is_completed_tool(item_id, call_id, d.output_index) then
+					mark_tool_completed(item_id, call_id, d.output_index, nil)
+				else
+					local rec = stream.stream_record({
+						item_id = item_id,
+						id = call_id,
+						name = name,
+						item_type = item.type,
+						output_index = d.output_index,
+						args = "",
+					}, { "args" })
+					if item_id then
+						local existing = P.tools[item_id]
+						if existing == nil then
+							P.tools[item_id] = rec
+						elseif existing ~= rec then
+							P.tools[item_id] = AMBIGUOUS_INDEX
+						end
+					end
+					if call_id then
+						local existing = P.tools_by_call_id[call_id]
+						if existing == nil then
+							P.tools_by_call_id[call_id] = rec
+						elseif existing ~= rec then
+							P.tools_by_call_id[call_id] = AMBIGUOUS_INDEX
+						end
+					end
+					if d.output_index ~= nil then
+						local existing = P.tools_by_index[d.output_index]
+						if existing == nil then
+							P.tools_by_index[d.output_index] = rec
+						elseif existing ~= rec then
+							P.tools_by_index[d.output_index] = AMBIGUOUS_INDEX
+						end
+					end
+					if name then
+						sink({ type = "tool_call_start", tool_call_id = call_id, name = name })
+					end
 				end
-				if d.output_index ~= nil then
-					P.tools_by_index[d.output_index] = rec
-				end
-				sink({ type = "tool_call_start", tool_call_id = item.call_id, name = item.name })
 			elseif item.type == "web_search_call" then
 				sink({
 					type = "hosted_tool_start",
@@ -914,10 +1053,22 @@ function M.new_parser(sink, on_error, opts)
 		elseif t == "response.refusal.delta" then
 			emit_text_delta(d)
 		elseif t == "response.function_call_arguments.delta" or t == "response.custom_tool_call_input.delta" then
-			local tc = P.tools[d.item_id] or (d.output_index ~= nil and P.tools_by_index[d.output_index])
-			if tc then
-				stream.stream_append(tc, "args", d.delta or "")
-				sink({ type = "tool_call_delta", tool_call_id = tc.id, delta = d.delta })
+			local item_id = non_empty_string(d.item_id)
+			if not is_completed_tool(item_id, nil, d.output_index) then
+				local tc
+				local by_item = item_id and P.tools[item_id] or nil
+				if by_item and by_item ~= AMBIGUOUS_INDEX then
+					tc = by_item
+				elseif by_item ~= AMBIGUOUS_INDEX and d.output_index ~= nil then
+					local by_idx = P.tools_by_index[d.output_index]
+					if by_idx and by_idx ~= AMBIGUOUS_INDEX then
+						tc = by_idx
+					end
+				end
+				if tc and not tc.done then
+					stream.stream_append(tc, "args", d.delta or "")
+					sink({ type = "tool_call_delta", tool_call_id = tc.id, delta = d.delta })
+				end
 			end
 		elseif t == "response.output_item.done" then
 			local item = d.item or {}
@@ -1086,29 +1237,35 @@ function M.new_parser(sink, on_error, opts)
 					})
 				end
 			elseif item.type == "function_call" then
-				local args, perr = require("mare_lib").parse_args(item.arguments)
-				if not perr and healer_mod and type(args) == "table" then
-					args = healer_mod.clean_arguments(heal_pattern, args)
+				local call_id, name = resolve_tool_call_identity(item, d.output_index)
+				if call_id then
+					local args, perr = require("mare_lib").parse_args(item.arguments)
+					if not perr and healer_mod and type(args) == "table" then
+						args = healer_mod.clean_arguments(heal_pattern, args)
+					end
+					table.insert(P.content, {
+						type = "tool_call",
+						id = call_id,
+						name = name,
+						arguments = args,
+						parse_error = perr,
+						raw_arguments = perr and item.arguments or nil,
+					})
+					P.stop = "tool_use"
 				end
-				table.insert(P.content, {
-					type = "tool_call",
-					id = item.call_id,
-					name = item.name,
-					arguments = args,
-					parse_error = perr,
-					raw_arguments = perr and item.arguments or nil,
-				})
-				P.stop = "tool_use"
 			elseif item.type == "custom_tool_call" then
-				-- freeform input arrives raw; tools see it as arguments.input
-				table.insert(P.content, {
-					type = "tool_call",
-					id = item.call_id,
-					name = item.name,
-					arguments = type(item.input) == "string" and { input = item.input } or nil,
-					parse_error = type(item.input) ~= "string" and "custom tool input must be a string" or nil,
-				})
-				P.stop = "tool_use"
+				local call_id, name = resolve_tool_call_identity(item, d.output_index)
+				if call_id then
+					-- freeform input arrives raw; tools see it as arguments.input
+					table.insert(P.content, {
+						type = "tool_call",
+						id = call_id,
+						name = name,
+						arguments = type(item.input) == "string" and { input = item.input } or nil,
+						parse_error = type(item.input) ~= "string" and "custom tool input must be a string" or nil,
+					})
+					P.stop = "tool_use"
+				end
 			end
 		elseif t == "codex.response.metadata" or t == "response.metadata" then
 			if type(opts.on_metadata) == "function" then
