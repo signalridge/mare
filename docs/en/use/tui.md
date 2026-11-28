@@ -38,7 +38,7 @@ Not every terminal sends `Shift+Enter` and `Alt+Enter` distinctly. Run `/termina
 
 ### External editor
 
-`Ctrl+G` hands the input to an editor and puts the result back when the editor exits successfully. mare uses the `editor` option, then `$VISUAL`, then `$EDITOR`, then `vi`. The value may contain arguments, for example `code --wait`.
+`Ctrl+G` hands the input to an editor and puts the result back when the editor exits successfully. mare uses the `editor` option, then `$VISUAL`, then `$EDITOR` (skipping blank values), and finally the first available platform default (`vi`, `nano`, `vim` on Unix; `notepad`, `nano`, `vim`, `nvim` on Windows). The value may contain arguments, for example `code --wait`.
 
 ```lua
 -- ~/.config/mare/init.lua

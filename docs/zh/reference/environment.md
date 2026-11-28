@@ -90,7 +90,7 @@ mare 还会根据终端设置的变量识别终端，以选择按键、图像和
 
 | 变量 | 效果 |
 |---|---|
-| `VISUAL`、`EDITOR` | 外部编辑器，在 `editor` 选项之后按此顺序使用。后备是 `vi`。值中可以包含参数，例如 `code --wait`。 |
+| `VISUAL`、`EDITOR` | 外部编辑器，在 `editor` 选项之后按此顺序使用（空值会被跳过）。均未设置时，mare 会按平台依次选择首个可用的默认编辑器（Unix 为 `vi`、`nano`、`vim`；Windows 为 `notepad`、`nano`、`vim`、`nvim`）。值中可以包含参数，例如 `code --wait`。 |
 | `SHELL` | 当 `tools` 插件的 `shell` 选项未设置时，bash 工具所用的 shell：如果 `$SHELL` 是 bash 或 zsh 就用它，否则用 `bash`。 |
 | `SSH_CONNECTION`、`SSH_TTY` | 设置了其中任何一个时，`mare login` 会假定没有本地浏览器，并优先提供设备码流程。MCP OAuth 登录会请你粘贴重定向后的地址。 |
 | `DISPLAY`、`WAYLAND_DISPLAY` | 在 Linux 上，当两者都为空时，`mare login` 会假定没有浏览器。 |

@@ -75,7 +75,8 @@ impl App {
         // Every mode off and our kitty entry popped while the editor owns the terminal; an exit
         // signal meanwhile writes no resets.
         hand_off_terminal();
-        let spawned = tokio::process::Command::new(&exe)
+        let resolved_exe = crate::editor_cmd::resolve_executable(&exe);
+        let spawned = tokio::process::Command::new(&resolved_exe)
             .args(&args)
             .arg(&path)
             .stdin(Stdio::inherit())

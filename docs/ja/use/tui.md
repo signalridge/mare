@@ -38,7 +38,7 @@ mare -c                    # continue the last session in this directory
 
 ### 外部エディター
 
-`Ctrl+G` は入力をエディターに渡し、エディターが正常に終了すると結果を戻します。mare は `editor` オプション、次に `$VISUAL`、次に `$EDITOR`、最後に `vi` を使います。値には引数を含められます。例: `code --wait`。
+`Ctrl+G` は入力をエディターに渡し、エディターが正常に終了すると結果を戻します。mare は `editor` オプション、次に `$VISUAL`、次に `$EDITOR`（空白のみの値は無視）を使い、最後はプラットフォーム既定の候補から最初に見つかったものを使います（Unix は `vi`、`nano`、`vim`、Windows は `notepad`、`nano`、`vim`、`nvim`）。値には引数を含められます。例: `code --wait`。
 
 ```lua
 -- ~/.config/mare/init.lua
