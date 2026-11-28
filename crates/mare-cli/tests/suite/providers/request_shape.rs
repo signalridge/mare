@@ -641,7 +641,7 @@ async fn openai_chat_wire_emits_empty_properties_map_for_bare_object_tool() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         server.route("/compat", vec![Resp::sse(compat_events(&[compat_text("ok"), compat_stop()]))]);
-        let h = provider_host(&mut env, &server, json!({ "model": "deepseek/deepseek-chat" })).await;
+        let h = provider_host(&mut env, &server, json!({ "model": "compat/chat-model" })).await;
         expose(&h);
         exec(
             &h,

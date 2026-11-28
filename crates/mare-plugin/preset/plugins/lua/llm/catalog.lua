@@ -129,6 +129,7 @@ return function(D)
 	local pending_catalog = {}
 	local scheduled_catalog = {}
 	local hydrated_gen = {}
+	local live_catalog = {}
 	local catalog_locks = {}
 
 	local function has_catalog(p)
@@ -673,6 +674,7 @@ return function(D)
 					has_live = true
 				end
 			end
+			live_catalog[p.name] = has_live or nil
 			for ref, m in pairs(models) do
 				if m.provider == p.name and not keep[ref] then
 					if m.listed then
@@ -806,6 +808,7 @@ return function(D)
 		end
 		pending_catalog[name] = nil
 		scheduled_catalog[name] = nil
+		live_catalog[name] = nil
 		refresh_gen[name] = (refresh_gen[name] or 0) + 1
 		local inv_gen = refresh_gen[name]
 		local changed = false
@@ -1333,11 +1336,64 @@ return function(D)
 		end
 	end
 
+	--- Resolve an explicit `provider/id` reference from the local models.dev catalog (disk cache
+	--- or bundled snapshot) when no live `/models` listing has replaced the provider's seeds.
+	--- Adapted from magpie (`internal/catalog/catalog.go:1433-1488`): keeps `/model` focused on
+	--- flagship seeds while allowing explicit refs and resumed sessions to resolve any known model.
+	local function resolve_from_models_dev(prov, id)
+		if live_catalog[prov] then
+			return nil
+		end
+		local p = providers[prov]
+		if not p or p._builtin_seeds == false then
+			return nil
+		end
+		local pid = models_dev_id(p, prov)
+		if not pid then
+			return nil
+		end
+		local md = D.startup_done and load_local_models_dev() or (mdev_mem or load_bundled_models_dev())
+		local pm = md and md.providers and md.providers[pid] or nil
+		local entry = type(pm) == "table" and pm[id] or nil
+		if type(entry) ~= "table" and type(pm) == "table" then
+			local dotted = id:gsub("(%d)%-(%d)", "%1.%2")
+			if dotted ~= id then
+				entry = pm[dotted]
+			end
+		end
+		if type(entry) ~= "table" then
+			return nil
+		end
+		local ref = prov .. "/" .. id
+		local m = { id = id, provider = prov, ref = ref }
+		local src = {}
+		enrich(p, m, entry, src)
+		if m.name == nil then
+			m.name = id
+			src.name = "default"
+		end
+		if m.context_window == nil then
+			m.context_window = p.default_context or 128000
+			src.context_window = "default"
+		end
+		if m.max_output == nil then
+			m.max_output = p.default_max_output or 16384
+			m.max_output_default = true
+			src.max_output = "default"
+		end
+		if m.reasoning == nil and p.default_reasoning ~= nil then
+			m.reasoning = p.default_reasoning
+			src.reasoning = "default"
+		end
+		return apply_overrides(m, src)
+	end
+
 	return {
 		apply_overrides = apply_overrides,
 		read_catalog = read_catalog,
 		add_listed = add_listed,
 		catalog_scope = catalog_scope,
+		resolve_from_models_dev = resolve_from_models_dev,
 		mark_pending = function(name)
 			pending_catalog[name] = true
 			scheduled_catalog[name] = nil
@@ -1361,6 +1417,7 @@ return function(D)
 		clear_provider = function(name)
 			pending_catalog[name] = nil
 			scheduled_catalog[name] = nil
+			live_catalog[name] = nil
 			refresh_gen[name] = (refresh_gen[name] or 0) + 1
 			active_scopes[name] = nil
 			for ref, m in pairs(static_models) do

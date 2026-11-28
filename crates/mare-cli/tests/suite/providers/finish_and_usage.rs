@@ -109,7 +109,7 @@ async fn compat_refusals_streamed_non_streamed_and_finish_reason_refusal() {
 
         let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
 
-        let m1 = stream(&h, "deepseek/deepseek-chat").await;
+        let m1 = stream(&h, "compat/chat-model").await;
         assert_eq!(m1["stop_reason"], "filtered", "{m1}");
         assert_eq!(m1["raw_stop_reason"], "stop", "{m1}");
         assert_eq!(text_of(&m1), "I cannot assist with that.", "{m1}");
@@ -117,7 +117,7 @@ async fn compat_refusals_streamed_non_streamed_and_finish_reason_refusal() {
         assert_eq!(m1["usage"]["input"], 12, "{m1}");
         assert_eq!(m1["usage"]["output"], 6, "{m1}");
 
-        let m2 = stream(&h, "deepseek/deepseek-chat").await;
+        let m2 = stream(&h, "compat/chat-model").await;
         assert_eq!(m2["stop_reason"], "filtered", "{m2}");
         assert_eq!(m2["raw_stop_reason"], "stop", "{m2}");
         assert_eq!(text_of(&m2), "Sorry, I can't fulfill that request.", "{m2}");
@@ -125,13 +125,13 @@ async fn compat_refusals_streamed_non_streamed_and_finish_reason_refusal() {
         assert_eq!(m2["usage"]["input"], 9, "{m2}");
         assert_eq!(m2["usage"]["output"], 7, "{m2}");
 
-        let m3 = stream(&h, "deepseek/deepseek-chat").await;
+        let m3 = stream(&h, "compat/chat-model").await;
         assert_eq!(m3["stop_reason"], "filtered", "{m3}");
         assert_eq!(m3["raw_stop_reason"], "refusal", "{m3}");
         assert_eq!(text_of(&m3), "Blocked by policy.", "{m3}");
         assert_eq!(m3["error"], "Blocked by policy.", "{m3}");
 
-        let m4 = stream(&h, "deepseek/deepseek-chat").await;
+        let m4 = stream(&h, "compat/chat-model").await;
         assert_eq!(m4["stop_reason"], "filtered", "{m4}");
         assert_eq!(m4["raw_stop_reason"], "refusal", "{m4}");
         assert!(m4["error"].as_str().is_some_and(|e| e.contains("refusal")), "{m4}");
@@ -197,7 +197,7 @@ async fn repro_267_compat_model_context_window_exceeded_classifies_as_context_ov
         ]);
         server.route("/compat", vec![Resp::sse(overflow_sse)]);
         let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
-        let msg = stream(&h, "deepseek/deepseek-chat").await;
+        let msg = stream(&h, "compat/chat-model").await;
         h.shutdown().await;
         assert_eq!(
             msg["error_kind"], "context_overflow",
@@ -231,7 +231,7 @@ async fn compat_model_context_window_exceeded_routes_to_overflow_recovery_while_
             &mut env,
             &server,
             json!({
-                "model": "deepseek/deepseek-chat",
+                "model": "compat/chat-model",
                 "plugins": { "llm": { "retries": 0 } }
             }),
         )
@@ -248,7 +248,7 @@ async fn compat_model_context_window_exceeded_routes_to_overflow_recovery_while_
         assert_eq!(compacted, 1, "compat model_context_window_exceeded must trigger overflow recovery: {result}");
 
         // Ordinary finish_reason="length" still maps to stop_reason="length", not context_overflow.
-        let len_msg = stream(&h, "deepseek/deepseek-chat").await;
+        let len_msg = stream(&h, "compat/chat-model").await;
         assert_eq!(len_msg["stop_reason"], "length", "{len_msg}");
         assert!(len_msg["error_kind"].is_null(), "{len_msg}");
         h.shutdown().await;

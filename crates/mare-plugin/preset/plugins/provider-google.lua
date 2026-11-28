@@ -371,6 +371,17 @@ return {
 					model_id = "gemini-3.5-flash-lite",
 					efforts = efforts,
 				},
+				{
+					model_id = "gemini-3-pro-preview",
+					name = "Gemini 3 Pro Preview",
+					context_window = 1048576,
+					max_output = 65536,
+					reasoning = true,
+					reasoning_level = true,
+					efforts = { "low", "medium", "high" },
+					input = { "text", "image" },
+					hidden = true,
+				},
 			},
 		})
 	end,
