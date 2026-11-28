@@ -371,6 +371,12 @@ return function(D)
 				("a sub-agent can't widen permissions beyond %s"):format(ceiling),
 				"permissions.ceiling_exceeded"
 		end
+		if D.sync_external_sandbox then
+			D.sync_external_sandbox()
+		end
+		if P.sandbox_ready and P.preset == name and opts.source == "user" then
+			return P.preset
+		end
 		-- first switch to full access (and any interactive switch in an untrusted folder): confirm
 		if LIKE[name] == "full-access" and opts.confirm and LIKE[P.preset] ~= "full-access" then
 			local st = mare.state.read() or {}

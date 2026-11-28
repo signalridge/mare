@@ -33,7 +33,7 @@ return function(D)
 			title = title .. "  ·  PARTIAL (some sandbox controls unavailable)"
 		end
 		local i = mare.ui.select({ title = title, items = items, selected = sel })
-		if i then
+		if i and (PRESETS[i] ~= P.preset or not P.sandbox_ready) then
 			local ok, err = set_preset(PRESETS[i], { source = "user", confirm = true })
 			if not ok and err ~= "cancelled" then
 				mare.ui.notify("permission: " .. tostring(err), "warning")
