@@ -538,13 +538,22 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("binary validation: ValueError: binary manifest version or commit SHA mismatch", errors.getvalue())
 
     def test_container_build_can_stamp_the_mounted_checkout(self):
+        regular_clone = self.root / "regular-clone"
+        (regular_clone / ".git").mkdir(parents=True)
         with mock.patch.object(run, "BIN_DIR", self.root), mock.patch.object(run, "sh") as execute:
-            run.build()
+            run.build(src_dir=regular_clone)
         command = execute.call_args.args[0]
         pairs = list(itertools.pairwise(command))
         self.assertIn(("-e", "GIT_CONFIG_COUNT=1"), pairs)
         self.assertIn(("-e", "GIT_CONFIG_KEY_0=safe.directory"), pairs)
         self.assertIn(("-e", "GIT_CONFIG_VALUE_0=/src"), pairs)
+        self.assertFalse(any(k == "-e" and v.startswith("GIT_DIR=") for k, v in pairs), pairs)
+
+        with mock.patch.object(run, "BIN_DIR", self.root), mock.patch.object(run, "sh") as execute_root:
+            run.build()
+        root_pairs = list(itertools.pairwise(execute_root.call_args.args[0]))
+        self.assertIn(("-e", "GIT_CONFIG_KEY_0=safe.directory"), root_pairs)
+        self.assertIn(("-e", "GIT_CONFIG_VALUE_0=/src"), root_pairs)
 
     def test_dataset_task_identity_preserves_double_underscore(self):
         add_result(self.root, "django__django-11179")
