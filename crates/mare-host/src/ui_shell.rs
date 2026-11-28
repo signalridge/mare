@@ -37,6 +37,10 @@ struct Inner {
     editor_shell_mode: bool,
     editor_image_markers: Vec<String>,
     editor_attachments: Vec<UiEditorAttachment>,
+    /// Per-submission snapshots `(text, image_markers, attachments)` keyed by unique submission id,
+    /// released immediately on admission/settlement or consumed when that exact submission restores.
+    pending_submitted_drafts: HashMap<String, (String, Vec<String>, Vec<UiEditorAttachment>)>,
+    next_submit_seq: u64,
     editor_revision: u64,
     external_editor_owner: Option<ConnId>,
     callback_editor_active: bool,
@@ -192,6 +196,7 @@ impl UiShellState {
         guard.overlays.clear();
         guard.flags.clear();
         guard.editor_hint = None;
+        guard.pending_submitted_drafts.clear();
     }
 
     pub fn attached_conns(&self) -> Vec<ConnId> {
@@ -298,18 +303,29 @@ impl UiShellState {
             return (false, guard.editor_state(session_id));
         }
         if prepend && !guard.editor_text.is_empty() {
-            if text.is_empty() {
+            if text.is_empty() && image_markers.is_empty() && attachments.is_empty() {
                 return (false, guard.editor_state(session_id));
             }
-            guard.editor_text = format!("{text}\n\n{}", guard.editor_text);
+            if !text.is_empty() {
+                guard.editor_text = format!("{text}\n\n{}", guard.editor_text);
+            }
         } else {
             guard.editor_text = text.to_string();
         }
         guard.editor_cursor = guard.editor_text.chars().count();
-        if !image_markers.is_empty() || !prepend {
+        if prepend {
+            if !image_markers.is_empty() {
+                let mut merged = image_markers;
+                merged.extend(std::mem::take(&mut guard.editor_image_markers));
+                guard.editor_image_markers = merged;
+            }
+            if !attachments.is_empty() {
+                let mut merged = attachments;
+                merged.extend(std::mem::take(&mut guard.editor_attachments));
+                guard.editor_attachments = merged;
+            }
+        } else {
             guard.editor_image_markers = image_markers;
-        }
-        if !attachments.is_empty() || !prepend {
             guard.editor_attachments = attachments;
         }
         guard.editor_revision = guard.editor_revision.wrapping_add(1);
@@ -387,6 +403,31 @@ impl UiShellState {
         guard.editor_revision = guard.editor_revision.wrapping_add(1);
         let state = guard.editor_state(session_id);
         Some((text, markers, attachments, state))
+    }
+
+    /// Record a submitted shared draft under a unique submission id so restoration is strictly
+    /// scoped to that exact submission attempt and never leaks across later submissions.
+    pub fn record_pending_draft(
+        &self,
+        text: String,
+        markers: Vec<String>,
+        attachments: Vec<UiEditorAttachment>,
+    ) -> String {
+        let mut guard = self.inner.borrow_mut();
+        guard.next_submit_seq = guard.next_submit_seq.wrapping_add(1);
+        let id = format!("rpc-submit-{}", guard.next_submit_seq);
+        guard.pending_submitted_drafts.insert(id.clone(), (text, markers, attachments));
+        id
+    }
+
+    /// Consume and return the exact `(text, image_markers, attachments)` recorded for `submit_id`.
+    pub fn take_pending_draft(&self, submit_id: &str) -> Option<(String, Vec<String>, Vec<UiEditorAttachment>)> {
+        self.inner.borrow_mut().pending_submitted_drafts.remove(submit_id)
+    }
+
+    /// Discard any pending draft snapshot for `submit_id` once the submission has settled.
+    pub fn discard_pending_draft(&self, submit_id: &str) {
+        self.inner.borrow_mut().pending_submitted_drafts.remove(submit_id);
     }
 
     /// Restore a previously taken draft only if `editor_revision` has not changed since clearing,

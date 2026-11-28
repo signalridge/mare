@@ -348,6 +348,8 @@
 --- Submit prompt input to the active UI or agent.
 --- `input/submit` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.input__submit
+---@field content? table<string, any>[]
+---@field image_markers? table<string, any>[]
 ---@field images? table<string, any>[]
 ---@field text string
 

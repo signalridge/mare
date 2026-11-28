@@ -310,16 +310,75 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
                     ),
                     None => (false, false),
                 };
-                let markers: Vec<String> = opts
-                    .as_ref()
-                    .and_then(|o| o.get::<Option<Table>>("image_markers").ok().flatten())
-                    .map(|t| t.sequence_values::<String>().collect::<mlua::Result<_>>())
-                    .transpose()?
-                    .unwrap_or_default();
-                super::ui_bridge::validate_editor_attachments(Some(&markers), None)
+                let mut markers: Vec<String> = Vec::new();
+                if let Some(tbl) = opts.as_ref().and_then(|o| o.get::<Option<Table>>("image_markers").ok().flatten()) {
+                    for v in tbl.sequence_values::<Value>() {
+                        match v? {
+                            Value::String(s) => markers.push(s.to_str()?.to_string()),
+                            Value::Table(t) => {
+                                if let Some(label) = t
+                                    .get::<Option<String>>("label")?
+                                    .or(t.get::<Option<String>>("text")?)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    markers.push(label);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let mut attachments: Vec<proto::UiEditorAttachment> = Vec::new();
+                if let Some(tbl) = opts.as_ref().and_then(|o| o.get::<Option<Table>>("attachments").ok().flatten()) {
+                    for v in tbl.sequence_values::<Value>() {
+                        if let Value::Table(t) = v?
+                            && let Some(attachment_id) = t.get::<Option<String>>("attachment_id")?
+                        {
+                            attachments.push(proto::UiEditorAttachment {
+                                attachment_id,
+                                label: t.get("label")?,
+                                mime_type: t.get("mime_type")?,
+                                width: t.get("width")?,
+                                height: t.get("height")?,
+                            });
+                        }
+                    }
+                }
+                let mut image_mimes: Vec<Option<String>> = Vec::new();
+                if let Some(tbl) = opts.as_ref().and_then(|o| o.get::<Option<Table>>("images").ok().flatten()) {
+                    for v in tbl.sequence_values::<Value>() {
+                        if let Value::Table(t) = v? {
+                            let mime = t
+                                .get::<Option<String>>("mime")?
+                                .or(t.get::<Option<String>>("mime_type")?)
+                                .filter(|s| !s.is_empty());
+                            image_mimes.push(mime);
+                        }
+                    }
+                }
+                if attachments.is_empty() && !image_mimes.is_empty() {
+                    for (idx, mime_type) in image_mimes.into_iter().enumerate() {
+                        let label = markers.get(idx).cloned().unwrap_or_else(|| format!("[Image #{}]", idx + 1));
+                        attachments.push(proto::UiEditorAttachment {
+                            attachment_id: format!("restored-image-{}", idx + 1),
+                            label: Some(label),
+                            mime_type,
+                            width: None,
+                            height: None,
+                        });
+                    }
+                }
+                if markers.is_empty() && !attachments.is_empty() {
+                    markers = attachments
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| a.label.clone().unwrap_or_else(|| format!("[Image #{}]", i + 1)))
+                        .collect();
+                }
+                super::ui_bridge::validate_editor_attachments(Some(&markers), Some(&attachments))
                     .map_err(|e| mlua::Error::runtime(e.message()))?;
                 let (_changed, state) =
-                    host.shell.apply_set_editor(Some(&sid), &text, keep_draft, prepend, markers, Vec::new());
+                    host.shell.apply_set_editor(Some(&sid), &text, keep_draft, prepend, markers, attachments);
                 rpc.broadcast_ui(
                     &host,
                     methods::UI_SET_EDITOR,

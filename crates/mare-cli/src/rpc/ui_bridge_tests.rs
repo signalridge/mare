@@ -2521,3 +2521,773 @@ async fn commands_run_tree_completes_navigation_before_returning() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn rpc_send_editor_slash_command_preserves_resolved_attachments() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
+            let rt = rpc.manager.session(&sid).unwrap();
+            let lua = rt.host.lua();
+            let cmds = rt.host.service_table("commands").unwrap();
+            lua.globals().set("TEST_CMDS", cmds).unwrap();
+            lua.load(
+                r#"
+                _G.RPC_SLASH_RECEIVED = nil
+                TEST_CMDS:register("rpc-img-check", {
+                    description = "verify RPC slash command receives resolved attachments",
+                    run = function(args, input)
+                        _G.RPC_SLASH_RECEIVED = {
+                            args = args,
+                            content = input and input.content or nil,
+                        }
+                    end,
+                })
+                "#,
+            )
+            .exec()
+            .unwrap();
+
+            let png_b64 =
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 77,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "text": "/rpc-img-check inspect",
+                        "attachments": [
+                            { "kind": "image", "mime": "image/png", "data": png_b64 },
+                            { "kind": "image", "mime": "image/png", "data": png_b64 }
+                        ]
+                    }
+                }),
+            )
+            .await;
+            let rep = read_reply(&mut cr, 77).await;
+            assert!(rep.get("error").is_none(), "ui.send_editor slash command failed: {rep}");
+
+            let received: String = lua.load("return mare.json.encode(_G.RPC_SLASH_RECEIVED)").eval().unwrap();
+            let val: J = serde_json::from_str(&received).unwrap();
+            assert_eq!(val["args"], "inspect", "slash args mismatch: {val}");
+            let parts = val["content"].as_array().expect("content array");
+            let img_count = parts
+                .iter()
+                .filter(|p| p["type"] == "image" && p["mime"] == "image/png" && p["data"] == png_b64)
+                .count();
+            assert_eq!(
+                img_count, 2,
+                "RPC ui.send_editor slash submission must preserve exact duplicate image count without dropping or doubling: {val}"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let host_guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let prompts_dir = dir.path().join("prompts");
+            std::fs::create_dir_all(&prompts_dir).unwrap();
+            std::fs::write(
+                prompts_dir.join("img-tpl.md"),
+                "---\ndescription: inspect attached image\n---\nInspect: $ARGUMENTS\n",
+            )
+            .unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "permissions": { "enabled": false },
+                        "context": { "prompt_dirs": [prompts_dir] }
+                    }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
+
+            let (client, server) = tokio::io::duplex(131072);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocol_version": "3.0",
+                        "capabilities": { "ui": true, "hooks": true }
+                    }
+                }),
+            )
+            .await;
+            let init = read_reply(&mut cr, 1).await;
+            assert!(init.get("error").is_none(), "{init}");
+            let _guard = host_guard;
+
+            // Attach UI so the RPC shell mirror (`mare.ui.set_editor`) and editor_state broadcasts are active.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 70,
+                    "method": "ui.attach",
+                    "params": { "session_id": sid, "responder": true }
+                }),
+            )
+            .await;
+            let attach_rep = read_reply(&mut cr, 70).await;
+            assert!(attach_rep.get("error").is_none(), "ui.attach failed: {attach_rep}");
+
+            // Refuse readiness (`not_sent = true`) so the slash prompt fails before admission.
+            let policy = rt.host.service_table("policy").unwrap();
+            rt.host.lua().globals().set("TEST_POLICY", policy).unwrap();
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    TEST_POLICY:voter("request/ready", function()
+                        return { decision = "deny", reason = "model not configured" }
+                    end)
+                    "#,
+                )
+                .exec()
+                .unwrap();
+
+            let png_b64 =
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+            // Case 1: Stage shared draft with original RPC attachment metadata, then submit via `ui.send_editor`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 71,
+                    "method": "ui.update_editor",
+                    "params": {
+                        "session_id": sid,
+                        "text": "/img-tpl look [Image #1]",
+                        "image_markers": ["[Image #1]"],
+                        "attachments": [
+                            {
+                                "attachment_id": "att-1",
+                                "label": "[Image #1]",
+                                "mime_type": "image/png",
+                                "width": 1,
+                                "height": 1
+                            }
+                        ]
+                    }
+                }),
+            )
+            .await;
+            let upd_rep = read_reply(&mut cr, 71).await;
+            assert!(upd_rep.get("error").is_none(), "ui.update_editor failed: {upd_rep}");
+
+            let send_and_wait_restore =
+                |id: i64, expected_text: &str| -> (i64, String) { (id, expected_text.to_string()) };
+            let (id1, expect1) = send_and_wait_restore(72, "/img-tpl look [Image #1]");
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id1,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "attachments": [
+                            { "kind": "image", "mime": "image/png", "data": png_b64 }
+                        ]
+                    }
+                }),
+            )
+            .await;
+
+            // Collect both the `ui.send_editor` reply and the restored `ui.editor_state` notification
+            // regardless of arrival order (the spawned turn rejection can broadcast before or after the RPC reply).
+            let mut send_rep: Option<J> = None;
+            let mut restored_state: Option<J> = None;
+            let mut seen_msgs: Vec<J> = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                while send_rep.is_none() || restored_state.is_none() {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == id1 {
+                        send_rep = Some(msg);
+                    } else if msg["method"] == methods::UI_EDITOR_STATE
+                        && msg["params"]["text"].as_str() == Some(expect1.as_str())
+                    {
+                        restored_state = Some(msg["params"].clone());
+                    } else {
+                        seen_msgs.push(msg);
+                    }
+                }
+            })
+            .await;
+            let send_rep = send_rep.unwrap_or_else(|| panic!("missing send_editor reply; seen={seen_msgs:?}"));
+            assert!(send_rep.get("error").is_none(), "ui.send_editor failed: {send_rep}");
+            assert_eq!(send_rep["result"]["handled"], true, "{send_rep}");
+            let restored_state = restored_state.unwrap_or_else(|| {
+                panic!("missing restored ui.editor_state; shell={:?}; seen={seen_msgs:?}", rt.host.shell.peek_editor())
+            });
+
+            assert_eq!(restored_state["image_markers"], json!(["[Image #1]"]), "{restored_state}");
+            assert_eq!(
+                restored_state["attachments"],
+                json!([{
+                    "attachment_id": "att-1",
+                    "label": "[Image #1]",
+                    "mime_type": "image/png",
+                    "width": 1,
+                    "height": 1
+                }]),
+                "unadmitted RPC slash submit must restore original shared-draft attachment metadata: {restored_state}"
+            );
+            let (shell_text, shell_atts) = rt.host.shell.peek_editor();
+            assert_eq!(shell_text, "/img-tpl look [Image #1]");
+            assert_eq!(shell_atts.len(), 1);
+            assert_eq!(shell_atts[0].attachment_id, "att-1");
+            assert_eq!(shell_atts[0].mime_type.as_deref(), Some("image/png"));
+
+            // Case 2: Clear shared draft, submit explicit override text + image without prior update_editor metadata.
+            rt.host.shell.apply_set_editor(Some(&sid), "", false, false, Vec::new(), Vec::new());
+            let (id2, expect2) = send_and_wait_restore(73, "/img-tpl explicit");
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id2,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "text": "/img-tpl explicit",
+                        "attachments": [
+                            { "kind": "image", "mime": "image/png", "data": png_b64 }
+                        ]
+                    }
+                }),
+            )
+            .await;
+
+            let mut send_rep2: Option<J> = None;
+            let mut restored_state2: Option<J> = None;
+            let mut seen_msgs2: Vec<J> = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                while send_rep2.is_none() || restored_state2.is_none() {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == id2 {
+                        send_rep2 = Some(msg);
+                    } else if msg["method"] == methods::UI_EDITOR_STATE
+                        && msg["params"]["text"].as_str() == Some(expect2.as_str())
+                    {
+                        restored_state2 = Some(msg["params"].clone());
+                    } else {
+                        seen_msgs2.push(msg);
+                    }
+                }
+            })
+            .await;
+            let send_rep2 = send_rep2.unwrap_or_else(|| panic!("missing send_editor2 reply; seen={seen_msgs2:?}"));
+            assert!(send_rep2.get("error").is_none(), "{send_rep2}");
+            let restored_state2 = restored_state2.unwrap_or_else(|| {
+                panic!(
+                    "missing restored ui.editor_state2; shell={:?}; seen={seen_msgs2:?}",
+                    rt.host.shell.peek_editor()
+                )
+            });
+
+            assert_eq!(restored_state2["image_markers"], json!(["[Image #1]"]), "{restored_state2}");
+            assert_eq!(
+                restored_state2["attachments"].as_array().map(Vec::len),
+                Some(1),
+                "explicit RPC slash submit failure must also restore attachment metadata from images: {restored_state2}"
+            );
+            assert_eq!(restored_state2["attachments"][0]["mime_type"], "image/png", "{restored_state2}");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_send_editor_busy_slash_with_image_markers_queues_cleanly() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let host_guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let prompts_dir = dir.path().join("prompts");
+            std::fs::create_dir_all(&prompts_dir).unwrap();
+            std::fs::write(
+                prompts_dir.join("img-tpl.md"),
+                "---\ndescription: inspect attached image\n---\nInspect: $ARGUMENTS\n",
+            )
+            .unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "permissions": { "enabled": false },
+                        "context": { "prompt_dirs": [prompts_dir] }
+                    }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
+
+            let (client, server) = tokio::io::duplex(131072);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocol_version": "3.0",
+                        "capabilities": { "ui": true, "hooks": true }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+            let _guard = host_guard;
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "ui.attach",
+                    "params": { "session_id": sid, "responder": true }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+
+            // Register a gated provider so Turn 1 stays busy while we submit a slash command with image markers.
+            let llm = rt.host.service_table("llm").unwrap();
+            let agent = rt.host.service_table("agent").unwrap();
+            rt.host.lua().globals().set("TEST_LLM", llm).unwrap();
+            rt.host.lua().globals().set("TEST_AGENT", agent).unwrap();
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    local started_tx, started_rx = mare.task.channel()
+                    local release_tx, release_rx = mare.task.channel()
+                    local done2_tx, done2_rx = mare.task.channel()
+                    _G.TEST_STARTED_RX = started_rx
+                    _G.TEST_RELEASE_TX = release_tx
+                    _G.TEST_DONE2_RX = done2_rx
+                    _G.TEST_CAPTURED = {}
+                    local call_n = 0
+                    TEST_LLM:register_provider({
+                        provider = "gate",
+                        default_model = "m1",
+                        is_configured = function() return true end,
+                        models = {
+                            { model_id = "m1", name = "Gate", context_window = 100000, max_output = 4096 },
+                        },
+                        stream = function(req, sink)
+                            call_n = call_n + 1
+                            if call_n == 1 then
+                                started_tx:send(true)
+                                release_rx:recv()
+                            else
+                                local last = req.messages[#req.messages]
+                                local text, imgs = "", 0
+                                for _, b in ipairs(last and last.content or {}) do
+                                    if b.type == "text" then text = text .. b.text end
+                                    if b.type == "image" then imgs = imgs + 1 end
+                                end
+                                _G.TEST_CAPTURED[#_G.TEST_CAPTURED + 1] = { text = text, images = imgs }
+                                done2_tx:send(true)
+                            end
+                            sink({ type = "text_delta", delta = "ok" })
+                            return {
+                                role = "assistant",
+                                content = { { type = "text", text = "ok" } },
+                                stop_reason = "stop",
+                                usage = { input = 1, output = 1, cache_read = 0, cache_write = 0 },
+                            }
+                        end,
+                    })
+                    assert(TEST_LLM:set_model("gate/m1"))
+                    TEST_AGENT:prompt("hold turn 1 busy")
+                    "#,
+                )
+                .eval_async::<()>()
+                .await
+                .unwrap();
+
+            let started: bool = rt
+                .host
+                .lua()
+                .load("return mare.task.timeout(5000, function() return _G.TEST_STARTED_RX:recv() end) == true")
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(started, "turn 1 must enter stream and hold agent busy");
+
+            let png_b64 =
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "ui.update_editor",
+                    "params": {
+                        "session_id": sid,
+                        "text": "/img-tpl queued [Image #1]",
+                        "image_markers": ["[Image #1]"],
+                        "attachments": [
+                            {
+                                "attachment_id": "att-busy-1",
+                                "label": "[Image #1]",
+                                "mime_type": "image/png",
+                                "width": 3,
+                                "height": 3
+                            }
+                        ]
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "attachments": [
+                            { "kind": "image", "mime": "image/png", "data": png_b64 }
+                        ]
+                    }
+                }),
+            )
+            .await;
+            let send_rep = read_reply(&mut cr, 4).await;
+            assert!(send_rep.get("error").is_none(), "busy RPC slash submit failed: {send_rep}");
+            assert_eq!(send_rep["result"]["handled"], true, "{send_rep}");
+
+            // Wait until the slash command lands in the durable follow-up queue (validates `image_markers` contract).
+            let queued_json: String = rt
+                .host
+                .lua()
+                .load(
+                    r#"
+                    local deadline = mare.task.clock() + 5000
+                    while mare.task.clock() < deadline do
+                        local q = TEST_AGENT:list_queue().data
+                        if #q > 0 then
+                            return mare.json.encode(q)
+                        end
+                        mare.task.sleep(10)
+                    end
+                    return mare.json.encode(TEST_AGENT:list_queue().data)
+                    "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            let queued: J = serde_json::from_str(&queued_json).unwrap();
+            assert_eq!(
+                queued.as_array().map(Vec::len),
+                Some(1),
+                "busy RPC slash command with image markers must queue cleanly without inbox validation failure: {queued}; shell={:?}",
+                rt.host.shell.peek_editor()
+            );
+            assert_eq!(queued[0]["text"], "/img-tpl queued [Image #1]", "{queued}");
+            assert_eq!(queued[0]["images"].as_array().map(Vec::len), Some(1), "{queued}");
+            assert!(
+                rt.host.shell.editor_is_empty(),
+                "accepted queued slash submit must not restore draft back into editor"
+            );
+
+            // Release Turn 1 and verify the queued slash turn executes with expanded text + image.
+            let captured_json: String = rt
+                .host
+                .lua()
+                .load(
+                    r#"
+                    _G.TEST_RELEASE_TX:send(true)
+                    assert(
+                        mare.task.timeout(5000, function() return _G.TEST_DONE2_RX:recv() end) == true,
+                        "timed out waiting for queued slash turn to execute"
+                    )
+                    return mare.json.encode(_G.TEST_CAPTURED)
+                    "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            let captured: J = serde_json::from_str(&captured_json).unwrap();
+            assert_eq!(captured[0]["images"], 1, "{captured}");
+            assert!(
+                captured[0]["text"].as_str().unwrap_or("").contains("Inspect: queued"),
+                "{captured}"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_attachment_id() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let host_guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let prompts_dir = dir.path().join("prompts");
+            std::fs::create_dir_all(&prompts_dir).unwrap();
+            std::fs::write(
+                prompts_dir.join("img-tpl.md"),
+                "---\ndescription: inspect attached image\n---\nInspect: $ARGUMENTS\n",
+            )
+            .unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "permissions": { "enabled": false },
+                        "context": { "prompt_dirs": [prompts_dir] }
+                    }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
+
+            let (client, server) = tokio::io::duplex(131072);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocol_version": "3.0",
+                        "capabilities": { "ui": true, "hooks": true }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+            let _guard = host_guard;
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "ui.attach",
+                    "params": { "session_id": sid, "responder": true }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+
+            let policy = rt.host.service_table("policy").unwrap();
+            let agent = rt.host.service_table("agent").unwrap();
+            rt.host.lua().globals().set("TEST_POLICY", policy).unwrap();
+            rt.host.lua().globals().set("TEST_AGENT", agent).unwrap();
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    _G.DENY_READY = false
+                    TEST_POLICY:voter("request/ready", function()
+                        if _G.DENY_READY then
+                            return { decision = "deny", reason = "model not configured" }
+                        end
+                        return nil
+                    end)
+                    "#,
+                )
+                .exec()
+                .unwrap();
+
+            let png_b64 =
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+            // Submission 1: shared draft with screenshot A (`att-A`, width=11) succeeds.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "ui.update_editor",
+                    "params": {
+                        "session_id": sid,
+                        "text": "/img-tpl look [Image #1]",
+                        "image_markers": ["[Image #1]"],
+                        "attachments": [
+                            {
+                                "attachment_id": "att-A",
+                                "label": "[Image #1]",
+                                "mime_type": "image/png",
+                                "width": 11,
+                                "height": 11
+                            }
+                        ]
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 10).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "attachments": [
+                            { "kind": "image", "mime": "image/png", "data": png_b64 }
+                        ]
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 11).await.get("error").is_none());
+
+            // Wait for Turn 1 to finish settling cleanly.
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    local deadline = mare.task.clock() + 5000
+                    while mare.task.clock() < deadline do
+                        if not TEST_AGENT:activity().busy and #TEST_AGENT:list_messages().data >= 2 then
+                            break
+                        end
+                        mare.task.sleep(10)
+                    end
+                    assert(#TEST_AGENT:list_messages().data >= 2, "turn 1 should have completed")
+                    _G.DENY_READY = true
+                    "#,
+                )
+                .eval_async::<()>()
+                .await
+                .unwrap();
+
+            // Submission 2: explicit text with the EXACT SAME command text, different image B (`image/jpeg`),
+            // denied before admission -> MUST NOT restore Submission 1's `att-A` metadata.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "text": "/img-tpl look [Image #1]",
+                        "attachments": [
+                            { "kind": "image", "mime": "image/jpeg", "data": png_b64 }
+                        ]
+                    }
+                }),
+            )
+            .await;
+
+            let mut send_rep2: Option<J> = None;
+            let mut restored_state: Option<J> = None;
+            let mut seen: Vec<J> = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                while send_rep2.is_none() || restored_state.is_none() {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == 12 {
+                        send_rep2 = Some(msg);
+                    } else if msg["method"] == methods::UI_EDITOR_STATE
+                        && msg["params"]["text"].as_str() == Some("/img-tpl look [Image #1]")
+                    {
+                        restored_state = Some(msg["params"].clone());
+                    } else {
+                        seen.push(msg);
+                    }
+                }
+            })
+            .await;
+            assert!(send_rep2.is_some(), "missing reply 12; seen={seen:?}");
+            let restored = restored_state.unwrap_or_else(|| {
+                panic!("missing restored ui.editor_state; shell={:?}; seen={seen:?}", rt.host.shell.peek_editor())
+            });
+            assert_eq!(restored["attachments"].as_array().map(Vec::len), Some(1), "{restored}");
+            assert_ne!(
+                restored["attachments"][0]["attachment_id"], "att-A",
+                "second submission must never restore first submission's attachment_id: {restored}"
+            );
+            assert_eq!(
+                restored["attachments"][0]["mime_type"], "image/jpeg",
+                "restored attachment must reflect submission 2's image/jpeg payload: {restored}"
+            );
+            assert!(
+                restored["attachments"][0].get("width").is_none_or(J::is_null),
+                "restored attachment must not inherit submission 1's width: {restored}"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

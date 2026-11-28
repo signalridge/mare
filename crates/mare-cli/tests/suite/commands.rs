@@ -1303,3 +1303,413 @@ async fn profile_warns_when_third_party_plugin_apply_yields() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_issue_200_skill_and_template_slash_prompts_drop_image_attachments() {
+    local(async {
+        let env = TestEnv::new().await;
+        let skills_root = env.config_dir().join("skills");
+        let prompts_root = env.config_dir().join("prompts");
+        std::fs::create_dir_all(skills_root.join("img-skill")).unwrap();
+        std::fs::create_dir_all(&prompts_root).unwrap();
+        std::fs::write(
+            skills_root.join("img-skill/SKILL.md"),
+            "---\nname: img-skill\ndescription: inspect attached image\n---\nInspect the image carefully.\n",
+        )
+        .unwrap();
+        std::fs::write(prompts_root.join("img-tpl.md"), "---\ndescription: template with image\n---\nDescribe: $@\n")
+            .unwrap();
+
+        let cfg = json!({
+            "plugins": {
+                "context": {
+                    "skill_dirs": [skills_root],
+                    "prompt_dirs": [prompts_root]
+                }
+            }
+        });
+        let mut b = env.host().faux(json!([{ "text": "ok1" }, { "text": "ok2" }])).config(cfg).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        exec(&h, r#"mare.ui.connected = function() return true end"#).await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+
+        let (skill_images, tpl_images): (i64, i64) = eval(
+            &h,
+            r#"
+            local U = C.cordis:get("ui")
+            local seen = {}
+            C.cordis:on("request/build", function(req, next)
+                local last = req.messages[#req.messages]
+                local n = 0
+                for _, b in ipairs(last and last.content or {}) do
+                    if b.type == "image" then n = n + 1 end
+                end
+                seen[#seen + 1] = n
+                return next()
+            end)
+            local img = { type = "image", mime = "image/png", data = mare.crypto.base64_encode("PNG") }
+            C.cordis:emit("input/submit", { text = "/skill:img-skill check this", images = { img } })
+            while #seen < 1 do mare.task.sleep(10) end
+            C.cordis:emit("input/submit", { text = "/img-tpl check that", images = { img } })
+            while #seen < 2 do mare.task.sleep(10) end
+            return seen[1], seen[2]
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(
+            (skill_images, tpl_images),
+            (1, 1),
+            "slash skill/template submit dropped attached images (skill_images={skill_images}, tpl_images={tpl_images})"
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn slash_skill_and_template_preserve_untyped_tui_images_and_file_parts() {
+    local(async {
+        let env = TestEnv::new().await;
+        let skills_root = env.config_dir().join("skills");
+        let prompts_root = env.config_dir().join("prompts");
+        std::fs::create_dir_all(skills_root.join("img-skill")).unwrap();
+        std::fs::create_dir_all(&prompts_root).unwrap();
+        std::fs::write(
+            skills_root.join("img-skill/SKILL.md"),
+            "---\nname: img-skill\ndescription: inspect attached image\n---\nInspect carefully.\n",
+        )
+        .unwrap();
+        std::fs::write(prompts_root.join("img-tpl.md"), "---\ndescription: template\n---\nReview: $@\n").unwrap();
+
+        let cfg = json!({
+            "plugins": {
+                "context": {
+                    "skill_dirs": [skills_root],
+                    "prompt_dirs": [prompts_root]
+                }
+            }
+        });
+        let mut b =
+            env.host().faux(json!([{ "text": "ok1" }, { "text": "ok2" }, { "text": "ok3" }])).config(cfg).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        exec(&h, r#"mare.ui.connected = function() return true end"#).await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local cmds = C.cordis:get("commands")
+            local seen = {}
+            C.cordis:on("request/build", function(req, next)
+                local last = req.messages[#req.messages]
+                local entry = { text = "", images = 0, mentions = 0 }
+                for _, b in ipairs(last and last.content or {}) do
+                    if b.type == "text" then entry.text = entry.text .. b.text end
+                    if b.type == "image" then entry.images = entry.images + 1 end
+                    if b.type == "mention" then entry.mentions = entry.mentions + 1 end
+                end
+                seen[#seen + 1] = entry
+                return next()
+            end)
+            -- Untyped TUI pasted image (`{ mime, data }` without explicit `type`)
+            C.cordis:emit("input/submit", {
+                text = "/skill:img-skill look",
+                images = { { mime = "image/png", data = mare.crypto.base64_encode("PNG") } },
+            })
+            while #seen < 1 do mare.task.sleep(10) end
+            -- Direct commands:run with typed file ContentPart
+            cmds:run("/img-tpl hello", {
+                content = {
+                    { type = "text", text = "hello" },
+                    { type = "file", path = "notes.txt" },
+                },
+            })
+            while #seen < 2 do mare.task.sleep(10) end
+            -- Mixed `ev.content` (image A + file) and distinct `ev.images` (image B) must keep both images.
+            C.cordis:emit("input/submit", {
+                text = "/skill:img-skill both",
+                content = {
+                    { type = "text", text = "/skill:img-skill both" },
+                    { type = "image", mime = "image/png", data = mare.crypto.base64_encode("PNG-A") },
+                    { type = "file", path = "notes.txt" },
+                },
+                images = {
+                    { mime = "image/png", data = mare.crypto.base64_encode("PNG-B") },
+                },
+            })
+            while #seen < 3 do mare.task.sleep(10) end
+            return mare.json.encode(seen)
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        let seen: Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(seen[0]["images"], 1, "{seen}");
+        assert!(seen[0]["text"].as_str().unwrap().contains("Inspect carefully."), "{seen}");
+        assert_eq!(seen[1]["mentions"], 1, "{seen}");
+        assert!(seen[1]["text"].as_str().unwrap().contains("Review: hello"), "{seen}");
+        assert_eq!(seen[2]["images"], 2, "distinct images from ev.content and ev.images must both survive: {seen}");
+        assert_eq!(seen[2]["mentions"], 1, "{seen}");
+        assert!(seen[2]["text"].as_str().unwrap().contains("Inspect carefully."), "{seen}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn slash_skill_preserves_duplicate_pasted_images_to_provider() {
+    local(async {
+        let env = TestEnv::new().await;
+        let skills_root = env.config_dir().join("skills");
+        std::fs::create_dir_all(skills_root.join("img-skill")).unwrap();
+        std::fs::write(
+            skills_root.join("img-skill/SKILL.md"),
+            "---\nname: img-skill\ndescription: inspect attached image\n---\nInspect duplicate images.\n",
+        )
+        .unwrap();
+
+        let cfg = json!({
+            "plugins": {
+                "context": {
+                    "skill_dirs": [skills_root]
+                }
+            }
+        });
+        let mut b = env.host().faux(json!([])).config(cfg).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        exec(&h, r#"mare.ui.connected = function() return true end"#).await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local captured = {}
+            local llm = C.cordis:get("llm")
+            llm:register_provider({
+                provider = "capture",
+                default_model = "m1",
+                is_configured = function() return true end,
+                models = {
+                    { model_id = "m1", name = "Capture", context_window = 100000, max_output = 4096 },
+                },
+                stream = function(req, sink)
+                    local user_imgs = {}
+                    local has_skill = false
+                    for _, m in ipairs(req.messages or {}) do
+                        if m.role == "user" then
+                            for _, blk in ipairs(type(m.content) == "table" and m.content or {}) do
+                                if blk.type == "image" then
+                                    user_imgs[#user_imgs + 1] = tostring(blk.data or "")
+                                elseif blk.type == "text" and tostring(blk.text):find("Inspect duplicate images.", 1, true) then
+                                    has_skill = true
+                                end
+                            end
+                        end
+                    end
+                    captured[#captured + 1] = { images = user_imgs, has_skill = has_skill }
+                    sink({ type = "text_delta", delta = "ok" })
+                    return {
+                        role = "assistant",
+                        content = { { type = "text", text = "ok" } },
+                        stop_reason = "stop",
+                        usage = { input = 1, output = 1, cache_read = 0, cache_write = 0 },
+                    }
+                end,
+            })
+            assert(llm:set_model("capture/m1"))
+
+            local img_a = mare.crypto.base64_encode("PNG-SAME")
+            local img_b = mare.crypto.base64_encode("PNG-OTHER")
+
+            -- 1. TUI passes `ev.images` alone when the same image is pasted twice: both copies must reach the provider.
+            C.cordis:emit("input/submit", {
+                text = "/skill:img-skill compare both",
+                images = {
+                    { mime = "image/png", data = img_a },
+                    { mime = "image/png", data = img_a },
+                },
+            })
+            while #captured < 1 do mare.task.sleep(10) end
+            while A:activity().busy do mare.task.sleep(10) end
+
+            -- 2. RPC/bridge passes both `ev.content` and `ev.images` for two identical copies: must stay 2 (not 1 or 4).
+            C.cordis:emit("input/submit", {
+                text = "/skill:img-skill compare rpc",
+                content = {
+                    { type = "text", text = "/skill:img-skill compare rpc" },
+                    { type = "image", mime = "image/png", data = img_a },
+                    { type = "image", mime = "image/png", data = img_a },
+                },
+                images = {
+                    { mime = "image/png", data = img_a },
+                    { mime = "image/png", data = img_a },
+                },
+            })
+            while #captured < 2 do mare.task.sleep(10) end
+            while A:activity().busy do mare.task.sleep(10) end
+
+            -- 3. Mixed: 1 copy in `ev.content`, 2 copies of A + 1 copy of B in `ev.images` -> exact order [A, A, B].
+            C.cordis:emit("input/submit", {
+                text = "/skill:img-skill mixed",
+                content = {
+                    { type = "text", text = "/skill:img-skill mixed" },
+                    { type = "image", mime = "image/png", data = img_a },
+                },
+                images = {
+                    { mime = "image/png", data = img_a },
+                    { mime = "image/png", data = img_a },
+                    { mime = "image/png", data = img_b },
+                },
+            })
+            while #captured < 3 do mare.task.sleep(10) end
+            while A:activity().busy do mare.task.sleep(10) end
+            return mare.json.encode({ captured = captured, img_a = img_a, img_b = img_b })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        let out: Value = serde_json::from_str(&summary).unwrap();
+        let img_a = out["img_a"].as_str().unwrap();
+        let img_b = out["img_b"].as_str().unwrap();
+        let c = out["captured"].as_array().unwrap();
+        assert_eq!(c[0]["has_skill"], true, "{out}");
+        assert_eq!(
+            c[0]["images"],
+            json!([img_a, img_a]),
+            "pasting the same image twice in TUI must deliver both copies to the provider: {out}"
+        );
+        // Cumulative conversation history now has 2 + 2 = 4 images on turn 2, and +3 = 7 on turn 3.
+        assert_eq!(c[1]["has_skill"], true, "{out}");
+        assert_eq!(
+            c[1]["images"],
+            json!([img_a, img_a, img_a, img_a]),
+            "RPC duplicate images in both ev.content and ev.images must deliver exact count (2 new): {out}"
+        );
+        assert_eq!(c[2]["has_skill"], true, "{out}");
+        assert_eq!(
+            c[2]["images"],
+            json!([img_a, img_a, img_a, img_a, img_a, img_a, img_b]),
+            "mixed ev.content + ev.images must preserve exact order and multiplicity [A, A, B]: {out}"
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn slash_skill_restores_draft_and_images_when_unadmitted() {
+    local(async {
+        let env = TestEnv::new().await;
+        let skills_root = env.config_dir().join("skills");
+        std::fs::create_dir_all(skills_root.join("img-skill")).unwrap();
+        std::fs::write(
+            skills_root.join("img-skill/SKILL.md"),
+            "---\nname: img-skill\ndescription: inspect attached image\n---\nInspect attached image.\n",
+        )
+        .unwrap();
+
+        let cfg = json!({
+            "plugins": {
+                "context": {
+                    "skill_dirs": [skills_root]
+                }
+            }
+        });
+        let mut b = env.host().faux(json!([{ "text": "unused" }])).config(cfg).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        exec(&h, r#"mare.ui.connected = function() return true end"#).await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local restored = {}
+            local restored_tx, restored_rx = mare.task.channel()
+            local orig_set_editor = mare.ui.set_editor
+            mare.ui.set_editor = function(text, opts)
+                restored[#restored + 1] = {
+                    text = text,
+                    prepend = opts and opts.prepend == true,
+                    images = opts and opts.images or nil,
+                    image_markers = opts and opts.image_markers or nil,
+                }
+                restored_tx:send(true)
+            end
+
+            local img_a = { mime = "image/png", data = mare.crypto.base64_encode("PNG-UNADMITTED") }
+            local draft1 = "/skill:img-skill keep my draft [Image #1]"
+            local markers1 = { { text = "[Image #1]", offset = #"/skill:img-skill keep my draft " } }
+
+            -- Case 1: Turn fails readiness before admission (`not_sent = true`), e.g. via request/ready denial.
+            local deny_once = true
+            C.cordis:get("policy"):voter("request/ready", function()
+                if deny_once then
+                    deny_once = false
+                    return { decision = "deny", reason = "model not configured" }
+                end
+                return nil
+            end)
+            C.cordis:emit("input/submit", {
+                text = draft1,
+                images = { img_a },
+                image_markers = markers1,
+            })
+            assert(
+                mare.task.timeout(5000, function() return restored_rx:recv() end) == true,
+                "timed out waiting for unadmitted slash draft restoration (not_sent)"
+            )
+            while A:activity().busy do mare.task.sleep(10) end
+
+            -- Case 2: Synchronous rejection from agent:prompt (e.g. startup/busy failure).
+            local orig_prompt = A.prompt
+            A.prompt = function()
+                return { error = "agent unavailable" }
+            end
+            local draft2 = "/skill:img-skill sync fail [Image #1]"
+            local markers2 = { { text = "[Image #1]", offset = #"/skill:img-skill sync fail " } }
+            C.cordis:emit("input/submit", {
+                text = draft2,
+                images = { img_a },
+                image_markers = markers2,
+            })
+            assert(
+                mare.task.timeout(5000, function() return restored_rx:recv() end) == true,
+                "timed out waiting for synchronous slash prompt failure draft restoration"
+            )
+            A.prompt = orig_prompt
+            mare.ui.set_editor = orig_set_editor
+            return mare.json.encode({ restored = restored, expected_data = img_a.data })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let out: Value = serde_json::from_str(&summary).unwrap();
+        let expected_data = out["expected_data"].as_str().unwrap();
+        let r = out["restored"].as_array().unwrap();
+        assert_eq!(r.len(), 2, "expected both unadmitted cases to restore editor: {out}");
+
+        // Case 1: not_sent must restore original `/skill:...` draft + image + marker (NOT expanded `<skill>` XML).
+        assert_eq!(r[0]["text"], "/skill:img-skill keep my draft [Image #1]", "{out}");
+        assert_eq!(r[0]["prepend"], true, "{out}");
+        assert_eq!(r[0]["images"].as_array().map(Vec::len), Some(1), "{out}");
+        assert_eq!(r[0]["images"][0]["data"], expected_data, "{out}");
+        assert_eq!(r[0]["image_markers"][0]["text"], "[Image #1]", "{out}");
+        assert_eq!(r[0]["image_markers"][0]["offset"], 31, "{out}");
+
+        // Case 2: synchronous rejection must also restore original `/skill:...` draft + image + marker.
+        assert_eq!(r[1]["text"], "/skill:img-skill sync fail [Image #1]", "{out}");
+        assert_eq!(r[1]["prepend"], true, "{out}");
+        assert_eq!(r[1]["images"].as_array().map(Vec::len), Some(1), "{out}");
+        assert_eq!(r[1]["images"][0]["data"], expected_data, "{out}");
+        assert_eq!(r[1]["image_markers"][0]["text"], "[Image #1]", "{out}");
+        assert_eq!(r[1]["image_markers"][0]["offset"], 27, "{out}");
+    })
+    .await
+}

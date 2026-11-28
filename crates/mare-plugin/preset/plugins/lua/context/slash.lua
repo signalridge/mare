@@ -91,6 +91,184 @@ return function(D)
 		return load_templates()
 	end
 
+	local function prompt_with_attachments(expanded, input)
+		local blocks = type(input) == "table" and type(input.content) == "table" and input.content or nil
+		if not blocks then
+			return expanded, nil
+		end
+		local out = {}
+		local replaced = false
+		local has_extra = false
+		for _, b in ipairs(blocks) do
+			if type(b) == "table" and b.type == "text" then
+				if not replaced then
+					out[#out + 1] = { type = "text", text = expanded }
+					replaced = true
+				end
+			elseif type(b) == "table" and type(b.type) == "string" then
+				has_extra = true
+				out[#out + 1] = b
+			end
+		end
+		if not replaced then
+			table.insert(out, 1, { type = "text", text = expanded })
+		end
+		return has_extra and out or expanded, out
+	end
+
+	local function draft_images_from(input, blocks)
+		if type(input) == "table" and type(input.images) == "table" and #input.images > 0 then
+			return input.images
+		end
+		local imgs = {}
+		for _, b in ipairs(blocks or {}) do
+			if type(b) == "table" and b.type == "image" then
+				imgs[#imgs + 1] = b
+			end
+		end
+		return #imgs > 0 and imgs or nil
+	end
+
+	local function normalize_queue_markers(draft_text, raw_markers, draft_images)
+		if
+			type(draft_text) ~= "string"
+			or type(raw_markers) ~= "table"
+			or type(draft_images) ~= "table"
+			or #raw_markers == 0
+			or #raw_markers ~= #draft_images
+		then
+			return nil
+		end
+		local out = {}
+		local cursor = 0
+		for _, m in ipairs(raw_markers) do
+			if
+				type(m) == "table"
+				and type(m.text) == "string"
+				and m.text ~= ""
+				and type(m.offset) == "number"
+				and m.offset % 1 == 0
+				and m.offset >= cursor
+				and draft_text:sub(m.offset + 1, m.offset + #m.text) == m.text
+			then
+				out[#out + 1] = { text = m.text, offset = m.offset }
+				cursor = m.offset + #m.text
+			else
+				local label = type(m) == "string" and m
+					or (type(m) == "table" and (type(m.text) == "string" and m.text or m.label))
+					or nil
+				if type(label) ~= "string" or label == "" then
+					return nil
+				end
+				local pos = string.find(draft_text, label, cursor + 1, true)
+				if not pos then
+					return nil
+				end
+				out[#out + 1] = { text = label, offset = pos - 1 }
+				cursor = pos - 1 + #label
+			end
+		end
+		return out
+	end
+
+	local function restore_slash_draft(draft_text, draft_images, draft_markers, rpc_draft_restore)
+		if type(rpc_draft_restore) == "function" then
+			pcall(rpc_draft_restore)
+			return
+		end
+		if not (mare.ui and mare.ui.set_editor) then
+			return
+		end
+		if mare.mode ~= "rpc" and not (mare.ui.connected and mare.ui.connected()) then
+			return
+		end
+		if (type(draft_text) == "string" and draft_text ~= "") or (draft_images and #draft_images > 0) then
+			mare.ui.set_editor(draft_text or "", {
+				prepend = true,
+				images = draft_images,
+				image_markers = draft_markers,
+			})
+		end
+	end
+
+	local function message_blocks_from(blocks, expanded)
+		local out = {}
+		for _, b in ipairs(blocks or {}) do
+			if type(b) == "table" and b.type == "file" and type(b.path) == "string" and b.path ~= "" then
+				out[#out + 1] = {
+					type = "mention",
+					path = b.path,
+					mime = type(b.mime) == "string" and b.mime or nil,
+					name = type(b.name) == "string" and b.name or nil,
+				}
+			elseif type(b) == "table" and type(b.type) == "string" then
+				out[#out + 1] = b
+			end
+		end
+		if #out == 0 then
+			out[1] = { type = "text", text = expanded }
+		end
+		return out
+	end
+
+	local function run_prompt(expanded, input)
+		local agent = D.svc.agent
+		if not agent then
+			return
+		end
+		local payload, blocks = prompt_with_attachments(expanded, input)
+		local draft_text = type(input) == "table" and type(input.draft_text) == "string" and input.draft_text or nil
+		local draft_images = draft_images_from(input, blocks)
+		local draft_markers =
+			normalize_queue_markers(draft_text, type(input) == "table" and input.image_markers or nil, draft_images)
+		local rpc_draft_restore = type(input) == "table" and input.rpc_draft_restore or nil
+		local rpc_draft_discard = type(input) == "table" and input.rpc_draft_discard or nil
+		if type(input) == "table" and type(input.claim_rpc_draft) == "function" then
+			input.claim_rpc_draft()
+		end
+		ctx:spawn(function()
+			local _release_draft <close> = lib.guard(function()
+				if type(rpc_draft_discard) == "function" then
+					pcall(rpc_draft_discard)
+				end
+			end)
+			local ok, res
+			if draft_text ~= nil then
+				-- Pass the user's original slash command text and image metadata alongside the
+				-- expanded `content` blocks so `turn/started` carries the original draft for
+				-- `not_sent` restoration (e.g., unconfigured model or pre-admission cancel) while
+				-- `build_user` still sends the expanded `content` blocks to the model.
+				ok, res = pcall(agent.prompt, agent, draft_text, {
+					content = message_blocks_from(blocks, expanded),
+					images = draft_images,
+					image_markers = draft_markers,
+				})
+			else
+				ok, res = pcall(agent.prompt, agent, payload)
+			end
+			if not ok then
+				ui.notify(type(res) == "table" and res.message or tostring(res), "warning")
+				restore_slash_draft(draft_text, draft_images, draft_markers, rpc_draft_restore)
+			elseif type(res) == "table" and res.error then
+				ui.notify(res.error, "warning")
+				restore_slash_draft(draft_text, draft_images, draft_markers, rpc_draft_restore)
+			elseif
+				draft_text ~= nil
+				and mare.mode == "rpc"
+				and type(res) == "table"
+				and res.status == "started"
+				and type(res.turn_id) == "string"
+			then
+				-- RPC mode does not load `ui/transcript.lua`, so wait for settlement and restore the
+				-- original slash draft + attachments into the shared RPC editor when `not_sent`.
+				local wait_ok, settled = pcall(agent.wait, agent, res.turn_id)
+				if wait_ok and type(settled) == "table" and settled.not_sent then
+					restore_slash_draft(draft_text, draft_images, draft_markers, rpc_draft_restore)
+				end
+			end
+		end)
+	end
+
 	-- /skill:name [args] — force-load a skill: its instructions go in as a user message
 	local function register_commands(commands)
 		for _, tp in ipairs(load_templates()) do
@@ -106,24 +284,12 @@ return function(D)
 			end
 			local desc = type(fm.description) == "string" and fm.description ~= "" and fm.description
 				or (body:match("^%s*([^\n]+)") or tp.name)
-			local function run_prompt(text)
-				local agent = D.svc.agent
-				if not agent then
-					return
-				end
-				ctx:spawn(function()
-					local res = agent:prompt(text)
-					if type(res) == "table" and res.error then
-						ui.notify(res.error, "warning")
-					end
-				end)
-			end
 			commands:register(tp.name, {
 				description = mare.text.trunc_width(one_line(desc), 60),
 				-- `argument-hint`: shown dim after the name in the `/` menu
 				args = type(fm["argument-hint"]) == "string" and fm["argument-hint"] or nil,
-				run = function(args)
-					run_prompt(expand_template(body, args))
+				run = function(args, input)
+					run_prompt(expand_template(body, args), input)
 				end,
 			})
 			::continue::
@@ -132,7 +298,7 @@ return function(D)
 			commands:register("skill:" .. sk.name, {
 				description = mare.text.trunc_width(one_line(sk.description), 60),
 				args = sk.argument_hint,
-				run = function(args)
+				run = function(args, input)
 					local _, body = frontmatter(mare.fs.read(sk.path) or "")
 					local dir = string.match(sk.path, "^(.*)/[^/]+$")
 					local text = require("mare_lib").data_block(
@@ -143,15 +309,7 @@ return function(D)
 					if args and args ~= "" then
 						text = text .. "\n\n" .. args
 					end
-					local agent = D.svc.agent
-					if agent then
-						ctx:spawn(function()
-							local res = agent:prompt(text)
-							if type(res) == "table" and res.error then
-								ui.notify(res.error, "warning")
-							end
-						end)
-					end
+					run_prompt(text, input)
 				end,
 			})
 		end

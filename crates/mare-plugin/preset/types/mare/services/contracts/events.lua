@@ -270,6 +270,8 @@ return {
 				data = object({
 					text = string,
 					images = { type = "array", items = open_object },
+					content = { type = "array", items = open_object },
+					image_markers = { type = "array", items = open_object },
 				}, { "text" }),
 			},
 			["transform"] = {

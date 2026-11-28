@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use mare_host::SessionRuntime;
 use mare_protocol::{self as proto, methods};
-use mlua::Value;
+use mlua::{LuaSerdeExt, Value};
 use serde_json::{Value as J, json};
 
 use super::*;
@@ -409,6 +409,30 @@ async fn editor_content_parts(
     Ok(J::Array(parts))
 }
 
+/// Convert RPC editor string markers (`["[Image #1]", ...]`) into canonical agent-queue /
+/// `input/submit` marker objects (`[{ text, offset }, ...]`) when each marker matches the
+/// submitted text in order and the count matches `image_count`. Returns empty otherwise so
+/// callers never pass non-contract string arrays into `agent:prompt` / `validate_inbox`.
+fn build_submit_image_markers(text: &str, markers: &[String], image_count: usize) -> Vec<J> {
+    if markers.is_empty() || markers.len() != image_count {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(markers.len());
+    let mut cursor = 0usize;
+    for m in markers {
+        if m.is_empty() {
+            return Vec::new();
+        }
+        let Some(rel) = text[cursor..].find(m.as_str()) else {
+            return Vec::new();
+        };
+        let offset = cursor + rel;
+        out.push(json!({ "text": m, "offset": offset }));
+        cursor = offset + m.len();
+    }
+    out
+}
+
 pub(super) async fn rpc_send_editor(
     rpc: &RpcRuntime,
     host: &Arc<Host>,
@@ -496,7 +520,83 @@ pub(super) async fn rpc_send_editor(
     let _ = ev.set("text", submitted.as_str());
     let _ = ev.set("mode", mode.as_str());
     let _ = ev.set("handled", false);
+    if let Some(ref parts) = built_parts
+        && let Ok(lua_parts) = lua.to_value(parts)
+    {
+        let _ = ev.set("content", lua_parts);
+    }
+    let image_count = built_parts
+        .as_ref()
+        .and_then(J::as_array)
+        .map(|arr| arr.iter().filter(|p| p.get("type").and_then(J::as_str) == Some("image")).count())
+        .unwrap_or(0);
+    if let Some((_, ref saved_markers, _, _)) = cleared_draft {
+        let submit_markers = build_submit_image_markers(&submitted, saved_markers, image_count);
+        if !submit_markers.is_empty()
+            && let Ok(lua_markers) = lua.to_value(&submit_markers)
+        {
+            let _ = ev.set("image_markers", lua_markers);
+        }
+    }
+    let pending_draft_id = if let Some((ref saved_text, ref saved_markers, ref saved_atts, _)) = cleared_draft
+        && (!saved_markers.is_empty() || !saved_atts.is_empty())
+    {
+        let id = host.shell.record_pending_draft(saved_text.clone(), saved_markers.clone(), saved_atts.clone());
+        let wh_discard = Arc::downgrade(host);
+        let discard_id = id.clone();
+        if let Ok(discard_fn) = lua.create_function(move |_, ()| {
+            if let Some(h) = wh_discard.upgrade() {
+                h.shell.discard_pending_draft(&discard_id);
+            }
+            Ok(())
+        }) {
+            let _ = ev.set("_rpc_draft_discard", discard_fn);
+        }
+        let wh_restore = Arc::downgrade(host);
+        let wr_restore = caller_conn.as_ref().map(|c| std::rc::Rc::downgrade(&c.rpc));
+        let restore_id = id.clone();
+        let sid_owned = session_id.to_owned();
+        if let Ok(restore_fn) = lua.create_function(move |_, ()| {
+            if let Some(h) = wh_restore.upgrade()
+                && let Some((text, markers, atts)) = h.shell.take_pending_draft(&restore_id)
+            {
+                let sid = h
+                    .kernel
+                    .event_log()
+                    .session_identity()
+                    .0
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| sid_owned.clone());
+                let (_changed, state) = h.shell.apply_set_editor(Some(&sid), &text, false, true, markers, atts);
+                if let Some(r) = wr_restore.as_ref().and_then(std::rc::Weak::upgrade) {
+                    r.broadcast_ui(
+                        &h,
+                        methods::UI_SET_EDITOR,
+                        serde_json::to_value(proto::UiSetEditorParams {
+                            session_id: Some(sid.clone()),
+                            text,
+                            keep_draft: false,
+                            prepend: true,
+                        })
+                        .unwrap_or(J::Null),
+                    );
+                    r.broadcast_editor_state(&sid, &h, &state);
+                }
+            }
+            Ok(())
+        }) {
+            let _ = ev.set("_rpc_draft_restore", restore_fn);
+        }
+        Some(id)
+    } else {
+        None
+    };
     let _ = host.kernel.emit("input/submit", mlua::MultiValue::from_vec(vec![Value::Table(ev.clone())])).await;
+    if let Some(ref draft_id) = pending_draft_id
+        && ev.get::<Option<bool>>("_rpc_draft_claimed").ok().flatten() != Some(true)
+    {
+        host.shell.discard_pending_draft(draft_id);
+    }
     let handled = ev.get::<Option<bool>>("handled").ok().flatten().unwrap_or(false);
     let result = if handled {
         None
