@@ -400,7 +400,9 @@
 |---|---|---|---|
 | `context_max_bytes` | integer | `51200` | Bytes of output the model sees (middle-truncated beyond this). |
 | `context_max_lines` | integer | `2000` | Lines of output the model sees (middle-truncated beyond this). |
-| `preview_lines` | integer | `5` | Lines of the collapsed transcript preview; Ctrl+O always shows everything. |
+| `expanded_max_bytes` | integer | `65536` | Maximum inline bytes kept per expanded shell-mode block before spilling full output to disk. |
+| `preview_lines` | integer | `5` | Lines of the collapsed transcript preview; Ctrl+O expands retained output. |
+| `retained_blocks` | integer | `20` | Recent large shell-mode blocks kept inline-expandable in memory before spilling older blocks. |
 | `timeout_ms` | integer | `600000` | Timeout of a `!cmd` command. |
 
 ### `spill`

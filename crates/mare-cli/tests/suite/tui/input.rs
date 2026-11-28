@@ -658,6 +658,52 @@ async fn shell_mode_evicts_oversized_spills_clips_wrapped_lines_and_uses_keymap_
             t.vt.run_production_loop_for(Duration::from_millis(50)).await;
             t.step().await;
         }
+
+        // 6) Short non-overflowing outputs never enter `retained` or write spill files even when
+        //    repeated well past `retained_blocks = 1`, and switching sessions (`/new`) removes the
+        //    shell spill files the previous session owned.
+        exec(
+            &t.vt.host,
+            r#"
+            function SHELL_SPILL_COUNT()
+                local ok, entries = pcall(mare.fs.list, mare.paths.state .. "/spill")
+                local n = 0
+                for _, e in ipairs(ok and entries or {}) do
+                    local name = type(e) == "table" and e.name or e
+                    if type(name) == "string" and name:match("^shell%-.*%.log$") then
+                        n = n + 1
+                    end
+                end
+                return n
+            end
+            "#,
+        )
+        .await;
+        let spills_before: i64 = eval(&t.vt.host, "return SHELL_SPILL_COUNT()").await;
+        assert!(spills_before >= 1, "the oversized commands above must have created shell spill file(s)");
+        for i in 1..=6 {
+            // the joined marker appears only in the output, never in the echoed command line
+            let marker = format!("SHORT_NO_SPILL_{i}");
+            t.vt.type_str(&format!("!printf '%s%s\\n' SHORT_NO_ SPILL_{i}"));
+            t.key(KeyCode::Enter, Modifiers::NONE);
+            t.until("short command output committed", |s| s.contains(&marker)).await;
+        }
+        let spills_after_short: i64 = eval(&t.vt.host, "return SHELL_SPILL_COUNT()").await;
+        assert_eq!(spills_after_short, spills_before, "short non-overflowing outputs must never write spill files");
+
+        t.submit("/new").await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let n: i64 = eval(&t.vt.host, "return SHELL_SPILL_COUNT()").await;
+            if n == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "session/changed must remove the session's shell spill files ({n} left)"
+            );
+            t.vt.run_production_loop_for(Duration::from_millis(50)).await;
+        }
     })
     .await
 }

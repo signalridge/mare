@@ -1,5 +1,5 @@
 -- Shell execution and transcript rendering, loaded only when a shell command is submitted.
-return function(ctx, cfg, running, mark_end, retained)
+return function(ctx, cfg, running, mark_end, retained, spills)
 	local U = mare.ui
 	local SPILL_PREFIX = "shell"
 	local PREVIEW_MAX_BYTES = 4096
@@ -49,15 +49,19 @@ return function(ctx, cfg, running, mark_end, retained)
 			return nil
 		end
 		local pid = mare.pid or 0
-		local st = mare.proc and mare.proc.start_time and mare.proc.start_time(pid) or 0
-		local path = ("%s/spill/%s-%s-%s-%s.log"):format(
+		local st = mare.proc and mare.proc.start_time and mare.proc.start_time(pid) or nil
+		local tag = st and ("s" .. tostring(st) .. "-") or ""
+		local path = ("%s/spill/%s-%s-%s%s.log"):format(
 			state_dir,
 			SPILL_PREFIX,
 			tostring(pid),
-			tostring(st),
+			tag,
 			mare.crypto.random_hex(6)
 		)
 		local ok = pcall(mare.proc.spill_write, SPILL_PREFIX, path, text, false)
+		if ok and type(spills) == "table" then
+			spills[#spills + 1] = path
+		end
 		return ok and path or nil
 	end
 
@@ -142,8 +146,9 @@ return function(ctx, cfg, running, mark_end, retained)
 		local preview, overflow, extra_lines, total_lines = preview_slice(text, max_preview_lines, PREVIEW_MAX_BYTES)
 		-- Always wrap the byte-bounded preview in visual-row `ui.Clip` so a long single-line or
 		-- multi-line wrapped output still collapses to `preview_lines` visual rows on narrow screens.
-		-- Keep an `expanded` node whenever `ui.Clip` could clip wrapped lines (e.g. a 70-char first
-		-- line plus 4 short lines under 100 bytes total on a 50-column terminal), bounded by `retained`.
+		-- Short outputs (`not overflow`) already fit completely inside the bounded preview (<= 4 KiB
+		-- and <= `preview_lines` logical lines), so keep `expanded` inline without adding them to
+		-- `retained` or spilling them to disk.
 		if not overflow then
 			local collapsed_node = build_node(head, preview, code, nil, max_preview_lines)
 			if text == "(no output)" then
@@ -151,24 +156,7 @@ return function(ctx, cfg, running, mark_end, retained)
 				return
 			end
 			local expanded_node = build_node(head, text, code, nil, nil)
-			local id = U.push("tool", { node = collapsed_node, expanded = expanded_node })
-			U.finish(id)
-			if type(retained) == "table" then
-				local max_inline = math.max(PREVIEW_MAX_BYTES, tonumber(cfg.expanded_max_bytes) or (64 * 1024))
-				local max_blocks = math.max(1, tonumber(cfg.retained_blocks) or 20)
-				retained[#retained + 1] = {
-					id = id,
-					head = head,
-					preview = preview,
-					total_lines = total_lines,
-					total_bytes = #text,
-					code = code,
-					text = text,
-					bytes = #text,
-					spill = nil,
-				}
-				evict_retained(max_blocks, math.max(max_inline, RETAINED_MAX_BYTES))
-			end
+			U.finish(U.push("tool", { node = collapsed_node, expanded = expanded_node }))
 			return
 		end
 		local hint_suffix = expand_hint_suffix()

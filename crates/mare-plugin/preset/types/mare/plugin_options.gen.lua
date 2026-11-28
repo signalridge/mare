@@ -309,7 +309,9 @@
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field context_max_bytes? integer Bytes of output the model sees (middle-truncated beyond this).
 ---@field context_max_lines? integer Lines of output the model sees (middle-truncated beyond this).
----@field preview_lines? integer Lines of the collapsed transcript preview; Ctrl+O always shows everything.
+---@field expanded_max_bytes? integer Maximum inline bytes kept per expanded shell-mode block before spilling full output to disk.
+---@field preview_lines? integer Lines of the collapsed transcript preview; Ctrl+O expands retained output.
+---@field retained_blocks? integer Recent large shell-mode blocks kept inline-expandable in memory before spilling older blocks.
 ---@field timeout_ms? integer Timeout of a `!cmd` command.
 
 --- Options for built-in plugin `spill` (`mare.plugin("spill", { ... })`).
