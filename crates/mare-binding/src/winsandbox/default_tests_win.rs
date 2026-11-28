@@ -1,7 +1,8 @@
 //! Unit tests for the Windows default sandbox tier (restricted token, NUL ACL, environment, pipe stdio).
 
 use super::acl::{
-    ACCESS_ALLOWED_ACE_TYPE, allow_null_device, grant_write, has_exact, has_standing_grant, verify_dir_inheritance,
+    ACCESS_ALLOWED_ACE_TYPE, allow_null_device, grant_write, has_exact, has_standing_grant, query_volume_acl_support,
+    verify_dir_inheritance,
 };
 use super::token::restricted_token;
 use super::*;
@@ -160,6 +161,12 @@ mod acl_revalidation_tests {
     }
 }
 
+#[test]
+fn query_volume_acl_support_reports_persistent_acls_on_local_temp_volume() {
+    let dir = tempfile::tempdir().unwrap();
+    let info = query_volume_acl_support(dir.path()).expect("local temp dir must resolve volume info");
+    assert!(info.persistent_acls, "local temp volume {:?} should support FILE_PERSISTENT_ACLS", info.fs_name);
+}
 mod enhanced_token_tests {
     use super::*;
     use windows_sys::Win32::Security::{EqualSid, GetTokenInformation, TOKEN_GROUPS, TokenRestrictedSids, WinWorldSid};
