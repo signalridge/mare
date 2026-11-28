@@ -42,8 +42,18 @@ return function(D)
 		return out
 	end
 
-	local mdev = require("llm.mdev")
-	local valid_window = mdev.valid_window
+	local mdev_mod
+	local function mdev()
+		if not mdev_mod then
+			mdev_mod = require("llm.mdev")
+		end
+		return mdev_mod
+	end
+	local MIN_CONTEXT_WINDOW = 2048
+	local function valid_window(n)
+		n = tonumber(n)
+		return (n and n >= MIN_CONTEXT_WINDOW) and n or nil
+	end
 
 	local function init_sources(ref, m, base_source, p)
 		local src = {}
@@ -130,6 +140,7 @@ return function(D)
 	local scheduled_catalog = {}
 	local hydrated_gen = {}
 	local live_catalog = {}
+	local mdev_pending = {}
 	local catalog_locks = {}
 
 	local function has_catalog(p)
@@ -528,7 +539,7 @@ return function(D)
 					pcall(mare.fs.write, mdev_path, mare.json.encode(c), { atomic = true, mode = 384 })
 				end
 			else
-				mdev_retry_ms = mdev.next_retry_ms(mdev_retry_ms)
+				mdev_retry_ms = mdev().next_retry_ms(mdev_retry_ms)
 				mdev_next_retry_at = mare.task.now() + mdev_retry_ms
 				local detail = ok and (r and (r.ok and tostring(j) or r.status) or "empty response") or tostring(r)
 				mare.log("info", "models.dev: " .. tostring(detail))
@@ -553,7 +564,7 @@ return function(D)
 			mark("name")
 		end
 		if valid_window(l.context_window) == nil then
-			local win = mdev.window_of_limit(lim)
+			local win = mdev().window_of_limit(lim)
 			if win then
 				l.context_window = win
 				mark("context_window")
@@ -581,7 +592,7 @@ return function(D)
 		if l.efforts == nil and l.reasoning ~= false then
 			local derived_efforts
 			if is_provider_entry then
-				derived_efforts = mdev.levels_for_entry(md_prov, matched_id, e, p and p.reasoning_toggle_off == true)
+				derived_efforts = mdev().levels_for_entry(md_prov, matched_id, e, p and p.reasoning_toggle_off == true)
 			elseif type(e.efforts) == "table" and #e.efforts > 0 then
 				derived_efforts = e.efforts
 			end
@@ -598,7 +609,7 @@ return function(D)
 			l.hidden == nil
 			and (not src_map or src_map.hidden == nil)
 			and is_provider_entry
-			and mdev.is_hidden_signal(e)
+			and mdev().is_hidden_signal(e)
 		then
 			l.hidden = true
 			mark("hidden")
@@ -739,10 +750,14 @@ return function(D)
 				src[k] = "server"
 			end
 		end
-		local pid = models_dev_id(p)
-		local md_entry, matched_id, md_prov, is_prov = mdev.lookup(md_table, pid, l.id)
-		if type(md_entry) == "table" then
-			enrich(p, m, md_entry, src, md_prov, matched_id, is_prov)
+		if cfg.models_dev ~= false and p and p.models_dev ~= false then
+			local pid = models_dev_id(p)
+			if pid then
+				local md_entry, matched_id, md_prov, is_prov = mdev().lookup(md_table, pid, l.id)
+				if type(md_entry) == "table" then
+					enrich(p, m, md_entry, src, md_prov, matched_id, is_prov)
+				end
+			end
 		end
 		return apply_overrides(m, src)
 	end
@@ -826,7 +841,7 @@ return function(D)
 				if cfg.models_dev ~= false and p and p.models_dev ~= false then
 					local pid = models_dev_id(p)
 					if pid then
-						local md_entry, matched_id, md_prov, is_prov = mdev.lookup(md_table, pid, entry.id)
+						local md_entry, matched_id, md_prov, is_prov = mdev().lookup(md_table, pid, entry.id)
 						if type(md_entry) == "table" then
 							enrich(p, entry, md_entry, src, md_prov, matched_id, is_prov)
 						end
@@ -907,10 +922,13 @@ return function(D)
 		return providers[name] == p and (refresh_gen[name] or 0) == (gen or 0) and cur_scope == scope
 	end
 
+	local ensure_static_enriched
+
 	local function invalidate(name)
 		if not name then
 			return
 		end
+		ensure_static_enriched(name)
 		pending_catalog[name] = nil
 		scheduled_catalog[name] = nil
 		live_catalog[name] = nil
@@ -1120,6 +1138,7 @@ return function(D)
 		if mare.mode == "child" then
 			return 0
 		end
+		ensure_static_enriched(name)
 		local p = providers[name]
 		if not has_catalog(p) then
 			return 0
@@ -1193,6 +1212,7 @@ return function(D)
 			return {}
 		end
 		opts = opts or {}
+		ensure_static_enriched(opts.name)
 		local out = {}
 		local min_age = opts.force and 0
 			or opts.min_age_ms
@@ -1239,11 +1259,13 @@ return function(D)
 	local function build_static_model(ref, raw_seed, p, md_table)
 		local m = clone_model(raw_seed)
 		local src = init_sources(ref, m, "static", p)
-		if cfg.models_dev ~= false and p and p._builtin_seeds ~= false then
+		if cfg.models_dev ~= false and p and p._builtin_seeds ~= false and p.models_dev ~= false then
 			local pid = models_dev_id(p)
-			local entry, matched_id, md_prov, is_prov = mdev.lookup(md_table, pid, m.id)
-			if type(entry) == "table" then
-				enrich(p, m, entry, src, md_prov, matched_id, is_prov)
+			if pid then
+				local entry, matched_id, md_prov, is_prov = mdev().lookup(md_table, pid, m.id)
+				if type(entry) == "table" then
+					enrich(p, m, entry, src, md_prov, matched_id, is_prov)
+				end
 			end
 		end
 		if m.name == nil then
@@ -1285,7 +1307,7 @@ return function(D)
 		end
 		local changed = false
 		for ref, raw_seed in pairs(raw_seeds) do
-			if raw_seed.provider == pname and mdev.lookup(md_disk, pid, raw_seed.id) ~= nil then
+			if raw_seed.provider == pname and mdev().lookup(md_disk, pid, raw_seed.id) ~= nil then
 				local rebuilt, src = build_static_model(ref, raw_seed, cur_p, md_disk)
 				static_models[ref] = rebuilt
 				local cur_m = models[ref]
@@ -1385,7 +1407,43 @@ return function(D)
 		return (hydrated_gen[pname] or 0) ~= before_hgen
 	end
 
+	ensure_static_enriched = function(name)
+		if not next(mdev_pending) then
+			return
+		end
+		if name ~= nil and not mdev_pending[name] then
+			return
+		end
+		local targets = {}
+		if name ~= nil then
+			targets[1] = name
+			mdev_pending[name] = nil
+		else
+			for pname in pairs(mdev_pending) do
+				targets[#targets + 1] = pname
+				mdev_pending[pname] = nil
+			end
+		end
+		local md = cfg.models_dev ~= false and (load_bundled_models_dev() or mdev_mem) or nil
+		for _, pname in ipairs(targets) do
+			local p = providers[pname]
+			if p then
+				for ref, raw_seed in pairs(raw_seeds) do
+					if raw_seed.provider == pname then
+						local built, src = build_static_model(ref, raw_seed, p, md)
+						static_models[ref] = built
+						local cur = models[ref]
+						if cur and not cur.listed then
+							models[ref] = apply_overrides(clone_model(built), src)
+						end
+					end
+				end
+			end
+		end
+	end
+
 	local function ensure_loaded(name)
+		ensure_static_enriched(name)
 		if name ~= nil then
 			return hydrate_one(name)
 		end
@@ -1419,6 +1477,7 @@ return function(D)
 	end
 
 	local function schedule_hydrate(name)
+		ensure_static_enriched(name)
 		if name ~= nil then
 			schedule_one(name)
 			return
@@ -1438,6 +1497,7 @@ return function(D)
 	--- Adapted from magpie (`internal/catalog/catalog.go:1433-1488`): keeps `/model` focused on
 	--- flagship seeds while allowing explicit refs and resumed sessions to resolve any known model.
 	local function resolve_from_models_dev(prov, id)
+		ensure_static_enriched(prov)
 		if cfg.models_dev == false or live_catalog[prov] then
 			return nil
 		end
@@ -1459,7 +1519,7 @@ return function(D)
 		local ref = prov .. "/" .. id
 		local m = { id = id, provider = prov, ref = ref }
 		local src = {}
-		enrich(p, m, entry, src)
+		enrich(p, m, entry, src, pm, id, true)
 		if m.name == nil then
 			m.name = id
 			src.name = "default"
@@ -1491,11 +1551,20 @@ return function(D)
 			scheduled_catalog[name] = nil
 		end,
 		ensure_loaded = ensure_loaded,
+		ensure_static_enriched = ensure_static_enriched,
 		schedule_hydrate = schedule_hydrate,
 		register_static = function(ref, m)
 			local p = providers[m.provider]
 			raw_seeds[ref] = clone_model(m)
-			-- During apply(), hydrate slim built-in seeds from the in-memory bundled snapshot only
+			-- During apply(), defer loading `llm.mdev` until first post-apply catalog access so
+			-- `llm` and provider plugins stay within their synchronous startup require budgets.
+			if not D.startup_done then
+				model_sources[ref] = init_sources(ref, m, "static", p)
+				static_models[ref] = clone_model(m)
+				mdev_pending[m.provider] = true
+				return
+			end
+			-- Hydrate slim built-in seeds from the in-memory bundled snapshot only
 			-- (zero disk I/O); disk models.dev.json overrides apply lazily on hydration/refresh.
 			local md_init = cfg.models_dev ~= false and (mdev_mem or load_bundled_models_dev()) or nil
 			local built, src = build_static_model(ref, m, p, md_init)
@@ -1511,6 +1580,7 @@ return function(D)
 			pending_catalog[name] = nil
 			scheduled_catalog[name] = nil
 			live_catalog[name] = nil
+			mdev_pending[name] = nil
 			refresh_gen[name] = (refresh_gen[name] or 0) + 1
 			active_scopes[name] = nil
 			for ref, m in pairs(static_models) do

@@ -1984,11 +1984,6 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
         let out_json: String = eval(
             &h,
             r#"
-            -- 1. Refresh deepseek, other-prov, relay-prov (triggers initial models.dev fetch).
-            LLM:refresh_catalog({ name = "deepseek", force = true })
-            LLM:refresh_catalog({ name = "other-prov" })
-            LLM:refresh_catalog({ name = "relay-prov" })
-
             local function info(ref)
               local m = LLM:resolve(ref)
               local s = m and LLM:model_sources(ref) or nil
@@ -2005,6 +2000,17 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
                 src_hidden = s and s.hidden or nil,
               }
             end
+
+            -- 0. Offline bundled-snapshot check (before any live /models refresh): exact IDs resolve,
+            -- while misspelled/normalised variants (`gpt-5_2`, `gpt-5-2`) must stay unresolved.
+            local offline_exact = info("openai/gpt-5.2")
+            local offline_typo_us = info("openai/gpt-5_2")
+            local offline_typo_dash = info("openai/gpt-5-2")
+
+            -- 1. Refresh deepseek, other-prov, relay-prov (triggers initial models.dev fetch).
+            LLM:refresh_catalog({ name = "deepseek", force = true })
+            LLM:refresh_catalog({ name = "other-prov" })
+            LLM:refresh_catalog({ name = "relay-prov" })
 
             -- Verify that metadata normalisation NEVER turns an unlisted alias into a resolved catalog model.
             local unlisted_alias = info("deepseek/deepseek-v4.1")
@@ -2056,6 +2062,9 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
               other_toggled = info("other-prov/other-toggled"),
               relay_consensus = info("relay-prov/org/shared-consensus-model-20260801"),
               unlisted_alias = unlisted_alias,
+              offline_exact = offline_exact,
+              offline_typo_us = offline_typo_us,
+              offline_typo_dash = offline_typo_dash,
               sonnet45 = sonnet45,
               backoff_seq = mare.json.array(seq),
               vote_ctx = vote_entry and vote_entry.limit and vote_entry.limit.context or nil,
@@ -2125,6 +2134,18 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
         assert_eq!(
             v["unlisted_alias"]["found"], false,
             "normalised metadata lookup must NEVER turn an unlisted alias into a resolved model: {v}"
+        );
+        assert_eq!(
+            v["offline_exact"]["found"], true,
+            "exact provider/id in bundled models.dev must still resolve offline: {v}"
+        );
+        assert_eq!(
+            v["offline_typo_us"]["found"], false,
+            "offline misspelled id (`gpt-5_2`) must NOT resolve via normalised metadata lookup: {v}"
+        );
+        assert_eq!(
+            v["offline_typo_dash"]["found"], false,
+            "offline misspelled id (`gpt-5-2`) must NOT resolve via normalised metadata lookup: {v}"
         );
         assert_eq!(
             v["vote_ctx"], 32_000,

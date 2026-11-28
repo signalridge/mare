@@ -417,7 +417,13 @@ end
 ---   4. Cross-provider majority consensus for the bare id (or same-model canonical bare id)
 --- Returns `entry, matched_id, provider_models_or_nil, is_provider_entry`.
 function M.lookup(md_table, pid, id)
-	if type(md_table) ~= "table" or type(md_table.providers) ~= "table" or type(id) ~= "string" or id == "" then
+	if
+		pid == false
+		or type(md_table) ~= "table"
+		or type(md_table.providers) ~= "table"
+		or type(id) ~= "string"
+		or id == ""
+	then
 		return nil, nil, nil, false
 	end
 	local idx = get_index(md_table)

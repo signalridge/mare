@@ -246,6 +246,7 @@ return function(D)
 				-- the model layer's default effort: medium, chosen by the
 				-- glm A/B — high wins on quality, but with the default prompt it multiplies
 				-- thinking and cost (~4-5x, one 19-minute runaway); `/effort high` when wanted
+				efforts = { "low", "medium", "high" },
 				params = { effort = "medium" },
 				-- opencode Go's Responses route does not require a placeholder reasoning item on
 				-- cross-route history (unlike Chat Completions interleaved reasoning_content).
