@@ -18,12 +18,16 @@
 //!
 //! Byte builders are pure (tests read them); the bytes go through the single write exit.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+const HANDOFF_OWNED: u8 = 0;
+const HANDOFF_LEAVING: u8 = 1;
+const HANDOFF_COMPLETE: u8 = 2;
 
 static KITTY_SUPPORTED: AtomicBool = AtomicBool::new(false);
 static KITTY_PUSHED: AtomicBool = AtomicBool::new(false);
 static ALT_KITTY_PUSHED: AtomicBool = AtomicBool::new(false);
-static HANDED_OFF: AtomicBool = AtomicBool::new(false);
+static HANDOFF_STATE: AtomicU8 = AtomicU8::new(HANDOFF_OWNED);
 static IN_ALT: AtomicBool = AtomicBool::new(false);
 static WAS_IN_ALT: AtomicBool = AtomicBool::new(false);
 static MOUSE: AtomicBool = AtomicBool::new(false);
@@ -76,7 +80,7 @@ pub fn leave_bytes(kitty_pushed: bool, in_alt: bool) -> Vec<u8> {
 
 /// Startup: raw mode is the caller's; turn on paste + focus reporting.
 pub fn enter() {
-    HANDED_OFF.store(false, Ordering::SeqCst);
+    HANDOFF_STATE.store(HANDOFF_OWNED, Ordering::SeqCst);
     IN_ALT.store(false, Ordering::SeqCst);
     WAS_IN_ALT.store(false, Ordering::SeqCst);
     ALT_KITTY_PUSHED.store(false, Ordering::SeqCst);
@@ -86,7 +90,7 @@ pub fn enter() {
 /// The probe found the kitty keyboard protocol: push our flags (once).
 pub fn enable_kitty() {
     KITTY_SUPPORTED.store(true, Ordering::SeqCst);
-    if !HANDED_OFF.load(Ordering::SeqCst) {
+    if HANDOFF_STATE.load(Ordering::SeqCst) == HANDOFF_OWNED {
         if !KITTY_PUSHED.swap(true, Ordering::SeqCst) {
             crate::out::write_own(crate::kitty_marker::push_bytes());
         }
@@ -103,7 +107,7 @@ pub fn kitty_active() -> bool {
 /// The alternate screen was entered / left (Ctrl+T transcript), so exit knows whether to leave it.
 /// Manages the alternate screen's own Kitty keyboard stack independently from the main screen.
 pub fn set_alt_screen(on: bool) {
-    if HANDED_OFF.load(Ordering::SeqCst) {
+    if HANDOFF_STATE.load(Ordering::SeqCst) != HANDOFF_OWNED {
         WAS_IN_ALT.store(on, Ordering::SeqCst);
         return;
     }
@@ -125,10 +129,12 @@ pub fn set_alt_screen(on: bool) {
     crate::out::write_own(b);
 }
 
-/// Hand the terminal to another program (editor, the shell on Ctrl+Z) or to the parent on exit.
-/// While handed off, calling it again writes nothing.
+/// Begin handing the terminal to another program (editor, the shell on Ctrl+Z) or to the parent on
+/// exit. Transitions to `LEAVING` (not `HANDED_OFF`) so a forced-exit signal arriving before the
+/// caller finishes `tty::leave_raw()` still restores cooked mode and emits safe mode resets; the
+/// caller must call [`mark_handed_off`] immediately after `tty::leave_raw()` completes.
 pub fn leave() {
-    if HANDED_OFF.swap(true, Ordering::SeqCst) {
+    if HANDOFF_STATE.compare_exchange(HANDOFF_OWNED, HANDOFF_LEAVING, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         return;
     }
     let main_kitty = KITTY_PUSHED.swap(false, Ordering::SeqCst);
@@ -144,10 +150,46 @@ pub fn leave() {
     crate::capture::pause();
 }
 
+/// Mark handoff complete once `leave()` and `tty::leave_raw()` have finished and an external
+/// program (or parent shell) now owns the terminal.
+pub fn mark_handed_off() {
+    let _ = HANDOFF_STATE.compare_exchange(HANDOFF_LEAVING, HANDOFF_COMPLETE, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+/// Bounded forced-exit cleanup: restore only Mare-owned terminal modes without blocking on the
+/// writer thread. Removes the Kitty ownership marker only when the reset bytes were written,
+/// preserving startup stale-entry recovery if the terminal fd was blocked. Skips only when
+/// handoff is fully complete (`mark_handed_off` after `leave_raw`), never during the `LEAVING`
+/// window before raw mode has been left.
+pub fn force_leave(timeout: std::time::Duration) {
+    let prev = HANDOFF_STATE.swap(HANDOFF_COMPLETE, Ordering::SeqCst);
+    if prev == HANDOFF_COMPLETE {
+        return;
+    }
+    if prev == HANDOFF_LEAVING {
+        // `leave()` already queued Kitty pops on the writer thread; emit idempotent non-Kitty
+        // mode resets directly so a stalled writer cannot leave paste/mouse/focus/alt active
+        // while never risk double-popping a parent Kitty stack.
+        let _ = crate::out::write_direct_bounded(
+            &leave_bytes_full(false, false, WAS_IN_ALT.load(Ordering::SeqCst)),
+            timeout,
+        );
+        return;
+    }
+    let main_kitty = KITTY_PUSHED.swap(false, Ordering::SeqCst);
+    let alt_kitty = ALT_KITTY_PUSHED.swap(false, Ordering::SeqCst);
+    let alt = IN_ALT.swap(false, Ordering::SeqCst);
+    WAS_IN_ALT.store(alt, Ordering::SeqCst);
+    let wrote = crate::out::write_direct_bounded(&leave_bytes_full(main_kitty, alt_kitty, alt), timeout);
+    if main_kitty && wrote {
+        crate::kitty_marker::popped();
+    }
+}
+
 /// Back from a handoff: every mode as before (kitty re-pushed if the terminal supports it,
 /// alternate screen and its Kitty stack restored if active before handoff).
 pub fn resume() {
-    HANDED_OFF.store(false, Ordering::SeqCst);
+    HANDOFF_STATE.store(HANDOFF_OWNED, Ordering::SeqCst);
     crate::capture::resume();
     let kitty = KITTY_SUPPORTED.load(Ordering::SeqCst);
     let push_main = kitty && !KITTY_PUSHED.swap(true, Ordering::SeqCst);
@@ -170,7 +212,7 @@ pub fn resume() {
 
 /// Turn mouse reporting on or off (select mode); kept across a handoff.
 pub fn set_mouse(on: bool) {
-    if MOUSE.swap(on, Ordering::SeqCst) != on && !HANDED_OFF.load(Ordering::SeqCst) {
+    if MOUSE.swap(on, Ordering::SeqCst) != on && HANDOFF_STATE.load(Ordering::SeqCst) == HANDOFF_OWNED {
         crate::out::write_own(if on { MOUSE_ON.to_vec() } else { MOUSE_OFF.to_vec() });
     }
 }
@@ -179,8 +221,18 @@ pub fn mouse_active() -> bool {
     MOUSE.load(Ordering::SeqCst)
 }
 
+/// True once handoff has begun (`leave()`) or completed (`mark_handed_off()`), suppressing
+/// asynchronous terminal output such as OSC 52 while the terminal is not owned by the TUI.
 pub fn handed_off() -> bool {
-    HANDED_OFF.load(Ordering::SeqCst)
+    HANDOFF_STATE.load(Ordering::SeqCst) != HANDOFF_OWNED
+}
+
+/// True only after handoff (`leave()` + `leave_raw()` + `mark_handed_off()`) has fully completed
+/// and an external program owns the terminal. False while handoff is still in progress (`LEAVING`),
+/// so forced exit still restores raw mode and idempotent non-Kitty terminal modes if interrupted
+/// mid-handoff.
+pub fn handoff_complete() -> bool {
+    HANDOFF_STATE.load(Ordering::SeqCst) == HANDOFF_COMPLETE
 }
 
 /// Reclaim mode ownership during process shutdown after an external program has already exited.
@@ -196,7 +248,7 @@ pub fn end_handoff_for_exit(leave_alt: bool) {
     ALT_KITTY_PUSHED.store(false, Ordering::SeqCst);
     IN_ALT.store(false, Ordering::SeqCst);
     WAS_IN_ALT.store(false, Ordering::SeqCst);
-    HANDED_OFF.store(false, Ordering::SeqCst);
+    HANDOFF_STATE.store(HANDOFF_OWNED, Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -333,6 +385,64 @@ mod tests {
         assert!(
             leave.contains("\x1b[?2031l"),
             "leave_bytes_full must disable DEC 2031 theme-change notifications (`?2031l`); got {leave:?}"
+        );
+    }
+
+    #[test]
+    fn force_leave_writes_owned_resets_and_skips_when_handed_off() {
+        let _g = crate::out::test_lock();
+        crate::out::capture(true);
+        enter();
+        enable_kitty();
+        let _ = crate::out::capture(true);
+        force_leave(std::time::Duration::from_millis(50));
+        let forced = String::from_utf8(crate::out::capture(true)).unwrap();
+        assert!(forced.starts_with("\x1b[0m\x1b[?25h\x1b[<1u"), "{forced:?}");
+        assert!(forced.contains("\x1b[?2004l\x1b[?1004l"), "{forced:?}");
+        // Already handed off: a second force_leave must write nothing.
+        force_leave(std::time::Duration::from_millis(50));
+        assert!(crate::out::capture(false).is_empty());
+    }
+
+    #[test]
+    fn handoff_in_progress_keeps_handed_off_false_until_mark_handed_off() {
+        let _g = crate::out::test_lock();
+        crate::out::capture(true);
+        enter();
+        enable_kitty();
+        let _ = crate::out::capture(true);
+
+        // Starting `leave()` enters LEAVING: `handed_off()` becomes true immediately to suppress
+        // async output (e.g. OSC 52), while `handoff_complete()` remains false until
+        // `tty::leave_raw()` + `mark_handed_off()`, so a forced-exit signal mid-handoff still
+        // restores raw mode and idempotent non-Kitty terminal modes.
+        leave();
+        assert!(handed_off(), "handed_off must suppress async output as soon as leave() begins");
+        assert!(!handoff_complete(), "handoff_complete must remain false until leave_raw + mark_handed_off complete");
+        let _ = crate::out::capture(true);
+        force_leave(std::time::Duration::from_millis(50));
+        let forced_during_leave = String::from_utf8(crate::out::capture(true)).unwrap();
+        assert!(
+            forced_during_leave.contains("\x1b[?2004l\x1b[?1004l\x1b[?2031l"),
+            "force_leave during LEAVING window must emit safe resets: {forced_during_leave:?}"
+        );
+        assert!(
+            !forced_during_leave.contains("\x1b[<"),
+            "force_leave during LEAVING window must not double-pop Kitty: {forced_during_leave:?}"
+        );
+        assert!(handoff_complete(), "force_leave completes handoff state");
+
+        // Normal handoff path: mark_handed_off() transitions to COMPLETE so external child is undisturbed.
+        resume();
+        let _ = crate::out::capture(true);
+        leave();
+        mark_handed_off();
+        assert!(handoff_complete(), "mark_handed_off must mark external ownership complete");
+        let _ = crate::out::capture(true);
+        force_leave(std::time::Duration::from_millis(50));
+        assert!(
+            crate::out::capture(false).is_empty(),
+            "force_leave must write nothing once external program owns terminal"
         );
     }
 }
