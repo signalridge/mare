@@ -451,10 +451,42 @@ impl Editor {
 
     /// Replace the token before the cursor with `s` (cursor ends after it).
     pub fn replace_current_token(&mut self, s: &str) {
+        self.replace_current_token_with(s, None, None);
+    }
+
+    /// Replace the token before the cursor with `s`, optionally consuming a literal `consume_trailing`
+    /// suffix immediately after the cursor and placing the cursor at `cursor_offset` (0-based UTF-8
+    /// byte offset within `s`, clamped to a character boundary; defaults to the end of `s`).
+    pub fn replace_current_token_with(
+        &mut self,
+        s: &str,
+        cursor_offset: Option<usize>,
+        consume_trailing: Option<&str>,
+    ) {
         let start = self.current_token().map(|(st, _)| st).unwrap_or(self.col);
+        let mut end = self.col;
+        if let Some(suffix) = consume_trailing
+            && !suffix.is_empty()
+            && self.lines[self.row].get(end..).is_some_and(|rest| rest.starts_with(suffix))
+        {
+            end += suffix.len();
+        }
         self.begin(LastOp::Other);
         self.selection_anchor = None;
-        self.delete_range(self.row, start..self.col);
-        self.insert_str(s);
+        self.delete_range(self.row, start..end);
+        match cursor_offset {
+            Some(raw_offset) if raw_offset < s.len() => {
+                let mut split = raw_offset;
+                while split > 0 && !s.is_char_boundary(split) {
+                    split -= 1;
+                }
+                self.insert_str(&s[..split]);
+                let (cursor_row, cursor_col) = (self.row, self.col);
+                self.insert_str(&s[split..]);
+                self.row = cursor_row;
+                self.col = cursor_col;
+            }
+            _ => self.insert_str(s),
+        }
     }
 }

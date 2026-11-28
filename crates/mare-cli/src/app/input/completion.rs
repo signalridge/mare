@@ -13,6 +13,10 @@ pub(in crate::app) struct CompletionItem {
     pub(in crate::app) style: Option<String>,
     pub(in crate::app) label: String,
     pub(in crate::app) insert: String,
+    /// Optional 0-based UTF-8 byte offset within `insert` for cursor placement after accept.
+    pub(in crate::app) cursor_offset: Option<usize>,
+    /// Optional literal suffix immediately after the cursor to consume on accept.
+    pub(in crate::app) consume_trailing: Option<String>,
     pub(in crate::app) detail: Option<String>,
     /// grey argument hint after the label (`/model [name]`)
     pub(in crate::app) hint: Option<String>,
@@ -175,6 +179,11 @@ impl App {
                         icon: s("icon"),
                         style: s("style"),
                         insert: s("insert").unwrap_or_else(|| label.clone()),
+                        cursor_offset: item
+                            .get("cursor_offset")
+                            .and_then(serde_json::Value::as_u64)
+                            .and_then(|n| usize::try_from(n).ok()),
+                        consume_trailing: s("consume_trailing"),
                         label,
                         detail: s("detail"),
                         hint: s("hint"),
@@ -186,6 +195,8 @@ impl App {
                 let s = |k: &str| t.get::<Option<String>>(k).ok().flatten();
                 let label = s("label").unwrap_or_default();
                 let insert = s("insert").unwrap_or_else(|| label.clone());
+                let cursor_offset = t.get::<Option<usize>>("cursor_offset").ok().flatten();
+                let consume_trailing = s("consume_trailing");
                 let auto_execute = t.get::<Option<bool>>("auto_execute").ok().flatten().unwrap_or(false);
                 items.push(CompletionItem {
                     source_id: Some(source_id),
@@ -193,6 +204,8 @@ impl App {
                     style: s("style"),
                     label,
                     insert,
+                    cursor_offset,
+                    consume_trailing,
                     detail: s("detail"),
                     hint: s("hint"),
                     auto_execute,
@@ -232,7 +245,7 @@ impl App {
 
     pub(super) fn accept_completion(&mut self, c: Completion) {
         if let Some(it) = c.items.get(c.selected) {
-            self.ed().replace_current_token(&it.insert);
+            self.ed().replace_current_token_with(&it.insert, it.cursor_offset, it.consume_trailing.as_deref());
         }
     }
 }
