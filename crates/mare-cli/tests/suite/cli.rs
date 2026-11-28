@@ -201,6 +201,139 @@ fn piped_stdin_without_eof_honors_timeout() {
     assert_eq!(settled2["data"]["reason"], "timeout", "{settled2}");
 }
 
+/// `--timeout` enforces one absolute deadline across host startup (`app/ready`) and preparation
+/// (`prepare_non_tui_host` / `trust/resolve`), not only `headless::run`: a slow hook exits 4
+/// (`timeout`) within the budget and still runs normal `host.shutdown()` (`app/shutdown`).
+#[test]
+fn headless_timeout_covers_host_startup_and_preparation() {
+    // 1) Slow `app/ready` during host startup: enters `app/ready`, hits `--timeout 1200ms` well
+    // before the 6s sleep finishes, runs `app/shutdown` via `host.shutdown()`, and exits 4.
+    let home1 = tempfile::tempdir().unwrap();
+    let ready_log = home1.path().join("ready.log");
+    let shutdown_log1 = home1.path().join("shutdown.log");
+    let plugins1 = home1.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins1).unwrap();
+    std::fs::write(
+        plugins1.join("slow_ready.lua"),
+        format!(
+            r#"return {{
+                name = "slow_ready",
+                inject = {{ "bus" }},
+                apply = function(ctx)
+                    ctx:on("app/ready", function()
+                        local f = assert(io.open({:?}, "w"))
+                        f:write("ready\n")
+                        f:close()
+                        mare.task.sleep(6000)
+                    end)
+                    ctx:on("app/shutdown", function()
+                        local f = assert(io.open({:?}, "w"))
+                        f:write("shutdown\n")
+                        f:close()
+                    end)
+                end,
+            }}"#,
+            ready_log.to_string_lossy(),
+            shutdown_log1.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let started1 = std::time::Instant::now();
+    let mut cmd1 = mare_cmd();
+    cmd1.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--timeout", "1200ms", "hello"])
+        .env("MARE_HOME", home1.path())
+        .current_dir(home1.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out1 = wait_output_timeout(ChildGroup::spawn(&mut cmd1).unwrap(), Duration::from_secs(10));
+    let elapsed1 = started1.elapsed();
+    let stdout1 = String::from_utf8_lossy(&out1.stdout);
+    let stderr1 = String::from_utf8_lossy(&out1.stderr);
+    assert_eq!(out1.status.code(), Some(4), "elapsed={elapsed1:?}\nstdout:\n{stdout1}\nstderr:\n{stderr1}");
+    assert!(elapsed1 < Duration::from_secs(5), "host startup exceeded --timeout budget: {elapsed1:?}");
+    assert!(ready_log.exists(), "app/ready listener must have entered before timeout");
+    assert!(shutdown_log1.exists(), "app/shutdown listener must run during startup timeout cleanup");
+    assert!(stderr1.contains("--timeout"), "{stderr1}");
+    let lines1: Vec<Value> = stdout1
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("invalid JSONL ({e}): {l}")))
+        .collect();
+    assert_eq!(lines1[0]["type"], "session", "{lines1:?}");
+    let tf1 = lines1.iter().find(|l| l["type"] == "turn.failed").expect("turn.failed line");
+    assert_eq!(tf1["data"]["error"]["code"], "timed_out", "{tf1}");
+    let settled1 = lines1.last().expect("settled line");
+    assert_eq!(settled1["type"], "settled", "{lines1:?}");
+    assert_eq!(settled1["data"]["exit_code"], 4, "{settled1}");
+    assert_eq!(settled1["data"]["reason"], "timeout", "{settled1}");
+
+    // 2) Slow `trust/resolve` during prepare_non_tui_host: `.mare/init.lua` is a protected project
+    // resource so `settle_trust` invokes `trust/resolve`; hits `--timeout 1200ms` well before the
+    // 6s sleep finishes, runs `app/shutdown` via `host.shutdown()`, and exits 4.
+    let home2 = tempfile::tempdir().unwrap();
+    let trust_log = home2.path().join("trust.log");
+    let shutdown_log2 = home2.path().join("shutdown.log");
+    let plugins2 = home2.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins2).unwrap();
+    std::fs::write(
+        plugins2.join("slow_trust.lua"),
+        format!(
+            r#"return {{
+                name = "slow_trust",
+                inject = {{ "bus" }},
+                apply = function(ctx)
+                    ctx:on("trust/resolve", function(ev, next)
+                        local f = assert(io.open({:?}, "w"))
+                        f:write("trust\n")
+                        f:close()
+                        mare.task.sleep(6000)
+                        return next(ev)
+                    end)
+                    ctx:on("app/shutdown", function()
+                        local f = assert(io.open({:?}, "w"))
+                        f:write("shutdown\n")
+                        f:close()
+                    end)
+                end,
+            }}"#,
+            trust_log.to_string_lossy(),
+            shutdown_log2.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let proj2 = home2.path().join("project");
+    std::fs::create_dir_all(proj2.join(".mare")).unwrap();
+    std::fs::write(proj2.join(".mare/init.lua"), "-- protected project resource\n").unwrap();
+    let started2 = std::time::Instant::now();
+    let mut cmd2 = mare_cmd();
+    cmd2.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--timeout", "1200ms", "hello"])
+        .env("MARE_HOME", home2.path())
+        .current_dir(&proj2)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out2 = wait_output_timeout(ChildGroup::spawn(&mut cmd2).unwrap(), Duration::from_secs(10));
+    let elapsed2 = started2.elapsed();
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    let stderr2 = String::from_utf8_lossy(&out2.stderr);
+    assert_eq!(out2.status.code(), Some(4), "elapsed={elapsed2:?}\nstdout:\n{stdout2}\nstderr:\n{stderr2}");
+    assert!(elapsed2 < Duration::from_secs(5), "prepare_non_tui_host exceeded --timeout budget: {elapsed2:?}");
+    assert!(trust_log.exists(), "trust/resolve listener must have entered before timeout");
+    assert!(shutdown_log2.exists(), "app/shutdown listener must run during preparation timeout cleanup");
+    assert!(stderr2.contains("--timeout"), "{stderr2}");
+    let lines2: Vec<Value> = stdout2
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("invalid JSONL ({e}): {l}")))
+        .collect();
+    assert_eq!(lines2[0]["type"], "session", "{lines2:?}");
+    let tf2 = lines2.iter().find(|l| l["type"] == "turn.failed").expect("turn.failed line");
+    assert_eq!(tf2["data"]["error"]["code"], "timed_out", "{tf2}");
+    let settled2 = lines2.last().expect("settled line");
+    assert_eq!(settled2["type"], "settled", "{lines2:?}");
+    assert_eq!(settled2["data"]["exit_code"], 4, "{settled2}");
+    assert_eq!(settled2["data"]["reason"], "timeout", "{settled2}");
+}
+
 /// stdout closed under a `--json` run (`| head -1`): the turn stops and mare leaves quietly —
 /// no panic, no crash report, no "failed printing" noise.
 #[cfg(unix)]

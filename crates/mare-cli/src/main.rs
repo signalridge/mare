@@ -280,9 +280,8 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
         Ok(p) => p,
         Err(code) => return Ok(code),
     };
-    let remaining_timeout = deadline.map(|dl| dl.saturating_duration_since(std::time::Instant::now()));
     let opts = build_host_options(&cli, &cwd, mode, &cfg, &trust, trusted, no_plugins, &prompt, &add_dirs, cli_flags);
-    run_mode(mode, &cli, opts, prompt, output_schema, remaining_timeout).await
+    run_mode(mode, &cli, opts, prompt, output_schema, deadline).await
 }
 
 fn resolve_mode(cli: &Cli) -> Mode {
@@ -484,13 +483,41 @@ pub(crate) fn build_host_options(
     }
 }
 
+fn remaining_deadline(deadline: Option<std::time::Instant>) -> std::result::Result<Option<std::time::Duration>, ()> {
+    match deadline {
+        None => Ok(None),
+        Some(dl) => {
+            let rem = dl.saturating_duration_since(std::time::Instant::now());
+            if rem.is_zero() { Err(()) } else { Ok(Some(rem)) }
+        }
+    }
+}
+
+async fn run_before_deadline<T>(
+    deadline: Option<std::time::Instant>,
+    fut: impl std::future::Future<Output = T>,
+) -> std::result::Result<T, ()> {
+    match remaining_deadline(deadline)? {
+        None => Ok(fut.await),
+        Some(rem) => tokio::time::timeout(rem, fut).await.map_err(|_| ()),
+    }
+}
+
+async fn shutdown_headless_startup_timeout(host: &Host, json: bool) -> i32 {
+    crate::signals::begin_forceable_shutdown(crate::headless::Outcome::Timeout.code());
+    crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);
+    host.shutdown().await;
+    crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::RuntimeDrain);
+    crate::headless::timeout_error(json, "--timeout reached during host startup")
+}
+
 async fn run_mode(
     mode: Mode,
     cli: &Cli,
     opts: HostOptions,
     prompt: String,
     output_schema: Option<serde_json::Value>,
-    timeout: Option<std::time::Duration>,
+    deadline: Option<std::time::Instant>,
 ) -> Result<i32> {
     match mode {
         Mode::Tui if cli.profile_startup => {
@@ -532,14 +559,32 @@ async fn run_mode(
                 ));
             }
             // a host that can't start (init.lua, configuration) is a usage error: exit code 2
-            let host = match Host::new(opts).await {
-                Ok(h) => h,
-                Err(e) => return Ok(crate::headless::usage_error(json, &format!("{e:#}"))),
+            let host = match run_before_deadline(deadline, Host::new_deferred(opts)).await {
+                Ok(Ok(h)) => h,
+                Ok(Err(e)) => return Ok(crate::headless::usage_error(json, &format!("{e:#}"))),
+                Err(()) => {
+                    return Ok(crate::headless::timeout_error(json, "--timeout reached during host startup"));
+                }
             };
-            if let Err(code) = prepare_non_tui_host(&host, cli.strict_config, cli.peer, Some(json)).await {
-                return Ok(code);
+            if run_before_deadline(deadline, host.emit_app_ready()).await.is_err() {
+                return Ok(shutdown_headless_startup_timeout(&host, json).await);
             }
-            crate::headless::run(host, prompt, json, cli.stream_deltas, timeout, output_schema).await
+            match run_before_deadline(deadline, prepare_non_tui_host(&host, cli.strict_config, cli.peer, Some(json)))
+                .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(code)) => return Ok(code),
+                Err(()) => {
+                    return Ok(shutdown_headless_startup_timeout(&host, json).await);
+                }
+            }
+            let remaining = match remaining_deadline(deadline) {
+                Ok(rem) => rem,
+                Err(()) => {
+                    return Ok(shutdown_headless_startup_timeout(&host, json).await);
+                }
+            };
+            crate::headless::run(host, prompt, json, cli.stream_deltas, remaining, output_schema).await
         }
         Mode::Rpc => {
             let run_stdio = cli.rpc || cli.mode.as_deref() == Some("rpc");
