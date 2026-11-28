@@ -92,6 +92,25 @@ return function(D)
 		}, {})))
 	end
 
+	-- Shlex-style join preserving argument boundaries (matching `shlex::try_join` / Codex `tool_requests.rs`).
+	local function quote_argv_token(tok)
+		if tok == "" then
+			return "''"
+		end
+		if not tok:find("[^%w_@%%+=:,./%-]") then
+			return tok
+		end
+		return "'" .. tok:gsub("'", "'\"'\"'") .. "'"
+	end
+
+	local function join_argv(argv)
+		local parts = {}
+		for i, tok in ipairs(argv) do
+			parts[i] = quote_argv_token(tostring(tok))
+		end
+		return table.concat(parts, " ")
+	end
+
 	local function resolve_command_display(call, info)
 		local args = type(call and call.arguments) == "table" and call.arguments or {}
 		local spec = type(info) == "table" and info.command or nil
@@ -100,9 +119,9 @@ return function(D)
 				local shell = spec.shell == "pwsh" and "powershell" or spec.shell
 				local raw = args[spec.arg]
 				if type(raw) == "string" and raw ~= "" then
-					return raw, shell
+					return raw, shell, nil
 				end
-				return nil, shell
+				return nil, shell, nil
 			elseif type(spec.argv) == "table" then
 				local ml = require("mare_lib")
 				local argv
@@ -112,14 +131,18 @@ return function(D)
 					argv = ml.expand_argv_template(spec.argv, spec.defaults, args)
 				end
 				if type(argv) == "table" and #argv > 0 then
-					return table.concat(argv, " "), nil
+					local clean = {}
+					for i, tok in ipairs(argv) do
+						clean[i] = tostring(tok)
+					end
+					return join_argv(clean), nil, clean
 				end
 			end
 		end
 		if type(args.command) == "string" and args.command ~= "" then
-			return args.command, nil
+			return args.command, nil, nil
 		end
-		return nil, nil
+		return nil, nil, nil
 	end
 
 	local function resolve_location_path(raw_path, cwd)
@@ -317,7 +340,7 @@ return function(D)
 	local function build_approval_detail(call, info, verdict)
 		local copy = require("mare_lib").copy_deep
 		local args = type(call and call.arguments) == "table" and call.arguments or {}
-		local cmd_text, cmd_shell = resolve_command_display(call, info)
+		local cmd_text, cmd_shell, cmd_argv = resolve_command_display(call, info)
 
 		local locations, seen_locs = {}, {}
 		local function add_location(path)
@@ -377,6 +400,7 @@ return function(D)
 
 		local detail = {
 			command = cmd_text,
+			command_argv = cmd_argv,
 			command_shell = cmd_shell,
 			preview_shows_cwd = preview_shows_cwd,
 			scope = {

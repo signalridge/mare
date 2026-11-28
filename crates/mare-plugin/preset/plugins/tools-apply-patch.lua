@@ -190,6 +190,12 @@ return {
 								if ch.kind == "delete" then
 									out[#out + 1] = ui.Line({ ui.Span("Delete " .. display_path):hl("MareMuted") })
 								else
+									if ch.move_to and ch.move_to ~= ch.path then
+										local src_display = mare.fs.relative(ch.path)
+										out[#out + 1] = ui.Line({
+											ui.Span("Move " .. src_display .. " → " .. display_path):hl("MareMuted"),
+										})
+									end
 									out[#out + 1] = ui.Diff({
 										old = project(ch.old or ""),
 										new = project(ch.new or ""),

@@ -197,11 +197,20 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, c
                     } else {
                         None
                     };
-                    let command = info
-                        .pointer("/approval_detail/command")
-                        .and_then(J::as_str)
-                        .filter(|v| !v.is_empty())
-                        .map(str::to_string)
+                    let command_argv = info
+                        .pointer("/approval_detail/command_argv")
+                        .and_then(J::as_array)
+                        .map(|arr| arr.iter().filter_map(J::as_str).map(str::to_string).collect::<Vec<_>>())
+                        .filter(|v| !v.is_empty());
+                    let command = command_argv
+                        .as_deref()
+                        .and_then(mare_binding::approval::format_argv)
+                        .or_else(|| {
+                            info.pointer("/approval_detail/command")
+                                .and_then(J::as_str)
+                                .filter(|v| !v.is_empty())
+                                .map(str::to_string)
+                        })
                         .or_else(|| s(&args, "command"));
                     let diff = resolve_approval_diff(&args, info);
                     proto::ApprovalRequestParams {
@@ -212,6 +221,7 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, c
                         tool_call_id: s(call, "id"),
                         tool: s(call, "name"),
                         command,
+                        command_argv,
                         diff,
                         requested_permissions,
                         scope,

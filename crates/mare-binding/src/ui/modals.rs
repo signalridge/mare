@@ -687,13 +687,41 @@ pub fn split_reason_parts(
     scoped: bool,
     justification: Option<&str>,
 ) -> Option<String> {
+    split_reason_parts_inner(
+        reason,
+        tool,
+        shown_path,
+        shown_cmd,
+        None,
+        has_cwd,
+        has_structured_permissions,
+        scoped,
+        justification,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn split_reason_parts_inner(
+    reason: &str,
+    tool: &str,
+    shown_path: Option<&str>,
+    shown_cmd: Option<&str>,
+    raw_argv_cmd: Option<&str>,
+    has_cwd: bool,
+    has_structured_permissions: bool,
+    scoped: bool,
+    justification: Option<&str>,
+) -> Option<String> {
     let (reason_body, via_call_tool) = match reason.strip_suffix(" (via call_tool)") {
         Some(rest) => (rest, true),
         None => (reason, false),
     };
     let mut kept: Vec<&str> = Vec::new();
     for (idx, seg) in reason_body.split(" · ").map(str::trim).filter(|s| !s.is_empty()).enumerate() {
-        if idx == 0 && is_redundant_label_segment(seg, tool, shown_path, shown_cmd) {
+        if idx == 0
+            && (is_redundant_label_segment(seg, tool, shown_path, shown_cmd)
+                || raw_argv_cmd.is_some_and(|raw| is_redundant_label_segment(seg, tool, None, Some(raw))))
+        {
             continue;
         }
         if has_cwd && !has_structured_permissions && seg.starts_with("cwd ") {
@@ -731,13 +759,19 @@ fn has_additional_permissions(snapshot: &crate::approval::Snapshot) -> bool {
         || snapshot.arguments.get("additional_permissions").is_some_and(serde_json::Value::is_object)
 }
 
-fn snapshot_command(snapshot: &crate::approval::Snapshot) -> Option<&str> {
+fn snapshot_command(snapshot: &crate::approval::Snapshot) -> Option<std::borrow::Cow<'_, str>> {
+    if let Some(argv) = snapshot.command_argv.as_deref()
+        && let Some(joined) = crate::approval::format_argv(argv)
+    {
+        return Some(std::borrow::Cow::Owned(joined));
+    }
     snapshot
         .command
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or_else(|| non_empty_str(&snapshot.arguments, "command"))
+        .map(std::borrow::Cow::Borrowed)
 }
 
 fn snapshot_requested_access(snapshot: &crate::approval::Snapshot) -> Option<&str> {
@@ -837,7 +871,7 @@ fn build_approval_presentation(
 ) -> (String, Vec<String>) {
     let mut body = Vec::new();
     let shown_cmd = snapshot_command(snapshot);
-    let title_subject = match shown_cmd {
+    let title_subject = match shown_cmd.as_deref() {
         Some(c) => format!("{}: {}", snapshot.tool, title_first_line(c, 60)),
         None => snapshot.tool.clone(),
     };
@@ -870,7 +904,7 @@ fn build_approval_presentation(
     {
         body.push(format!("Directory: {cwd}"));
     }
-    if let Some(cmd) = shown_cmd {
+    if let Some(cmd) = shown_cmd.as_deref() {
         showed_specific_args = true;
         if !has_preview {
             let mut lines = cmd.lines();
@@ -942,12 +976,14 @@ fn build_approval_presentation(
     if let Some(j) = justification {
         body.push(format!("Purpose: {j}"));
     }
+    let raw_argv_cmd = snapshot.command_argv.as_deref().filter(|a| !a.is_empty()).map(|a| a.join(" "));
     if let Some(r) = reason
-        && let Some(clean) = split_reason_parts(
+        && let Some(clean) = split_reason_parts_inner(
             r,
             &snapshot.tool,
             shown_path,
-            shown_cmd,
+            shown_cmd.as_deref(),
+            raw_argv_cmd.as_deref(),
             shown_cwd.is_some(),
             has_structured_permissions,
             snapshot.scoped,
@@ -1211,6 +1247,19 @@ mod tests {
             "Allow call & requested access for this session (a)"
         );
 
+        let argv_snap = Snapshot {
+            tool: "deploy_tool".into(),
+            call_id: Some("call_a1".into()),
+            command_argv: Some(vec!["deploy_tool".into(), "--file".into(), "/tmp/my dir/report final.txt".into()]),
+            ..Default::default()
+        };
+        let (argv_title, argv_body) = build_approval_presentation(&argv_snap, &choices, false);
+        assert_eq!(argv_title, "Allow deploy_tool: deploy_tool --file '/tmp/my dir/report final.txt'?");
+        assert!(
+            argv_body.iter().any(|l| l == "Command: deploy_tool --file '/tmp/my dir/report final.txt'"),
+            "direct argv approval must preserve space boundaries with shlex quoting: {argv_body:?}"
+        );
+
         let mcp_path_url_snap = Snapshot {
             tool: "mcp__srv__download".into(),
             call_id: Some("call_m2".into()),
@@ -1268,5 +1317,24 @@ mod tests {
         assert_eq!(dyn_title, "Allow multi_shell: Get-Process?");
         assert!(dyn_body.join("\n").contains("Command: Get-Process"), "{dyn_body:?}");
         assert_eq!(allow_session_choice_label(&dyn_cmd_snap), "Allow this exact command for this session (a)");
+
+        let argv_snap = Snapshot {
+            tool: "argv_runner".into(),
+            call_id: Some("call_argv_1".into()),
+            cwd: Some("/repo".into()),
+            command: Some("deploy_tool --file my dir/report final.txt".into()),
+            command_argv: Some(vec!["deploy_tool".into(), "--file".into(), "my dir/report final.txt".into()]),
+            reason: Some("deploy_tool --file my dir/report final.txt · write · a rule asks before this command".into()),
+            ..Default::default()
+        };
+        let (argv_title, argv_body) = build_approval_presentation(&argv_snap, &choices, false);
+        assert_eq!(argv_title, "Allow argv_runner: deploy_tool --file 'my dir/report final.txt'?");
+        let argv_joined = argv_body.join("\n");
+        assert!(argv_joined.contains("Command: deploy_tool --file 'my dir/report final.txt'"), "{argv_joined}");
+        assert!(argv_joined.contains("Reason: write · a rule asks before this command"), "{argv_joined}");
+        assert!(
+            !argv_joined.contains("deploy_tool --file my dir/report final.txt"),
+            "Reason must not leak unquoted argv duplicate: {argv_joined}"
+        );
     }
 }

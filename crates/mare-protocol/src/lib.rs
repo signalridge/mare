@@ -1425,6 +1425,9 @@ pub struct ApprovalRequestParams {
     /// shell command, when the tool runs one
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// structured direct argv vector, when the tool runs a direct argv command
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_argv: Option<Vec<String>>,
     /// proposed change (patch / edit), when the tool writes files
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,

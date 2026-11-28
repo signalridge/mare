@@ -61,7 +61,16 @@ fn build_tool_call_update(kind: &str, a: &[J], host_cwd: &Path) -> ToolCallUpdat
         let args = call.get("arguments").cloned().unwrap_or(J::Null);
         let cwd =
             non_empty_str(call, "cwd").map(str::to_owned).unwrap_or_else(|| host_cwd.to_string_lossy().into_owned());
-        let cmd = detail.and_then(|d| non_empty_str(d, "command")).or_else(|| non_empty_str(&args, "command"));
+        let command_argv = detail
+            .and_then(|d| d.get("command_argv"))
+            .and_then(J::as_array)
+            .map(|arr| arr.iter().filter_map(J::as_str).map(str::to_owned).collect::<Vec<_>>())
+            .filter(|v| !v.is_empty());
+        let formatted_argv = command_argv.as_deref().and_then(mare_binding::approval::format_argv);
+        let cmd = formatted_argv
+            .as_deref()
+            .or_else(|| detail.and_then(|d| non_empty_str(d, "command")))
+            .or_else(|| non_empty_str(&args, "command"));
         let path = non_empty_str(&args, "path").or_else(|| non_empty_str(&args, "file_path"));
         let url = non_empty_str(&args, "url");
         let title_arg = if let Some(c) = cmd {
@@ -168,6 +177,9 @@ fn build_tool_call_update(kind: &str, a: &[J], host_cwd: &Path) -> ToolCallUpdat
         }
         if let Some(shell) = detail.and_then(|d| non_empty_str(d, "command_shell")) {
             meta.insert("command_shell".into(), J::String(shell.to_string()));
+        }
+        if let Some(argv) = command_argv {
+            meta.insert("command_argv".into(), J::Array(argv.into_iter().map(J::String).collect()));
         }
 
         let mut fields = ToolCallUpdateFields::new()
@@ -515,5 +527,42 @@ mod tests {
         assert_eq!(dyn_json["title"], json!("multi_shell Get-ChildItem -Force"), "{dyn_json}");
         assert!(dyn_json["content"].to_string().contains("Get-ChildItem -Force"), "{dyn_json}");
         assert_eq!(dyn_json["_meta"]["command_shell"], json!("powershell"), "{dyn_json}");
+
+        // Direct argv command preserves structured `command_argv` in `_meta` and shlex-quotes
+        // arguments containing spaces in `title` and `content`.
+        let argv_cmd_args = [
+            json!({
+                "id": "call-6",
+                "name": "argv_runner",
+                "cwd": "/repo",
+                "arguments": { "target": "my dir/report final.txt" }
+            }),
+            json!({
+                "command_tool": true,
+                "side_effect": "external",
+                "approval_detail": {
+                    "command": "deploy_tool --file 'my dir/report final.txt'",
+                    "command_argv": ["deploy_tool", "--file", "my dir/report final.txt"],
+                    "scope": { "scoped": false, "session_allowed": true, "kind": "exact_command" }
+                }
+            }),
+            json!({ "reason": "ask" }),
+        ];
+        let argv_json =
+            serde_json::to_value(build_tool_call_update("tool", &argv_cmd_args, Path::new("/repo"))).unwrap();
+        assert_eq!(
+            argv_json["title"],
+            json!("argv_runner deploy_tool --file 'my dir/report final.txt'"),
+            "{argv_json}"
+        );
+        assert!(
+            argv_json["content"].to_string().contains("deploy_tool --file 'my dir/report final.txt'"),
+            "{argv_json}"
+        );
+        assert_eq!(
+            argv_json["_meta"]["command_argv"],
+            json!(["deploy_tool", "--file", "my dir/report final.txt"]),
+            "{argv_json}"
+        );
     }
 }

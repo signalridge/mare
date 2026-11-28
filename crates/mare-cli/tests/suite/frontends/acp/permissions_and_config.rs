@@ -1668,6 +1668,8 @@ fn acp_permission_request_projects_custom_preview_dynamic_command_and_shadowed_w
         json!({ "text": "custom-split-done" }),
         json!({ "tool_calls": [{ "name": "dyn_runner", "arguments": { "dialect": "bash", "script": "echo DYN_CMD_PREVIEW" } }] }),
         json!({ "text": "dyn-cmd-done" }),
+        json!({ "tool_calls": [{ "name": "argv_runner", "arguments": { "target": "my dir/report final.txt" } }] }),
+        json!({ "text": "argv-cmd-done" }),
     ];
     #[cfg(unix)]
     {
@@ -1748,6 +1750,20 @@ fn acp_permission_request_projects_custom_preview_dynamic_command_and_shadowed_w
                     },
                     execute = function() return { content = "ran" } end,
                 })
+                ctx.tools:register("argv_runner", {
+                    description = "direct argv tool with spaced path argument",
+                    side_effect = "external",
+                    command_tool = true,
+                    command = function(a)
+                        return { argv = { "deploy_tool", "--file", a.target } }
+                    end,
+                    parameters = {
+                        type = "object",
+                        properties = { target = { type = "string" } },
+                        required = { "target" },
+                    },
+                    execute = function() return { content = "deployed-argv" } end,
+                })
             end,
         }
         "#,
@@ -1764,6 +1780,7 @@ fn acp_permission_request_projects_custom_preview_dynamic_command_and_shadowed_w
                         { tool = "custom_note", decision = "prompt" },
                         { tool = "custom_split_preview", decision = "prompt" },
                         { argv = { "echo" }, decision = "prompt" },
+                        { argv = { "deploy_tool" }, decision = "prompt" },
                     },
                 },
             },
@@ -1835,6 +1852,24 @@ fn acp_permission_request_projects_custom_preview_dynamic_command_and_shadowed_w
     assert!(
         p_dyn["toolCall"]["content"].to_string().contains("echo DYN_CMD_PREVIEW"),
         "dynamic command resolver must forward resolved command to ACP: {p_dyn}"
+    );
+
+    // 3b. Direct argv tool with spaces in path preserves argument boundaries (shlex-quoted display
+    //     plus structured `_meta.command_argv`).
+    let p_argv = ask_turn("run argv_runner");
+    let expected_argv_cmd = "deploy_tool --file 'my dir/report final.txt'";
+    assert!(
+        p_argv["toolCall"]["title"].as_str().is_some_and(|t| t.contains(expected_argv_cmd)),
+        "direct argv title must preserve argument boundaries: {p_argv}"
+    );
+    assert!(
+        p_argv["toolCall"]["content"].to_string().contains(expected_argv_cmd),
+        "direct argv content must preserve argument boundaries: {p_argv}"
+    );
+    assert_eq!(
+        p_argv["toolCall"]["_meta"]["command_argv"],
+        json!(["deploy_tool", "--file", "my dir/report final.txt"]),
+        "direct argv ACP permission request must preserve structured command_argv: {p_argv}"
     );
 
     // 4. Raw untrimmed path `"notes "` is preserved in ACP `edit` diff and locations.
