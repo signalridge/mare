@@ -858,3 +858,216 @@ async fn subagent_shell_command_marks_parent_turn_and_persists_across_reopen() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_232_rewind_restores_prompt_text_for_queued_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("a.txt"), "ATTACHED_FILE_BODY_MUST_NOT_ENTER_EDITOR\n").unwrap();
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "queued.txt", "content": "from queued turn\n" } }] },
+            { "text": "queued turn done" }
+        ]);
+        let h = env.host().builtins(&["changes", "commands", "file-ref"]).faux(script).build_exposed().await;
+        global(&h, "CH", h.service_table("changes").unwrap());
+        global(&h, "CMD", h.service_table("commands").unwrap());
+
+        let (turn_id, label, editor_text): (String, String, Option<String>) = eval(
+            &h,
+            r#"
+            local q1 = A:prompt("check @a.txt", { queue_only = true })
+            assert(q1 and q1.status == "queued", "expected queued status, got " .. mare.json.encode(q1))
+            local q2 = A:prompt("second queued line", { queue_only = true })
+            assert(q2 and q2.status == "queued", "expected queued status, got " .. mare.json.encode(q2))
+            local started = A:continue()
+            assert(started and started.turn_id, "expected turn_id from continue")
+            A:wait(started.turn_id)
+
+            local turns = CH:turns()
+            assert(#turns == 1, "expected 1 snapshot turn, got " .. #turns)
+            local lbl = turns[1].label
+
+            local step = 0
+            mare.g.restored_editor = nil
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function() end
+            mare.ui.set_editor = function(t) mare.g.restored_editor = t end
+            mare.ui.select = function()
+                step = step + 1
+                if step == 1 then return 1 end -- pick the queued turn
+                return 2 -- "Restore files and the conversation" (both)
+            end
+            CMD:run("/rewind")
+            return started.turn_id, lbl, mare.g.restored_editor
+            "#,
+        )
+        .await;
+
+        assert!(!env.cwd.join("queued.txt").exists(), "rewind should still remove queued.txt");
+        let restored = editor_text.as_deref().unwrap_or("");
+        assert!(
+            !restored.contains("ATTACHED_FILE_BODY_MUST_NOT_ENTER_EDITOR"),
+            "restored draft must use original queued prompt text, not file-ref transformed message body: {restored:?}"
+        );
+        assert_eq!(
+            restored, "check @a.txt\nsecond queued line",
+            "expected queued turn ({turn_id}) to restore original queued prompts in submission order; label={label:?}"
+        );
+        assert!(
+            label.contains("check @a.txt"),
+            "expected rewind turn label to reflect original queued prompt; label={label:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn rewind_restores_full_queued_draft_exceeding_2000_bytes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "long.txt", "content": "from long queued turn\n" } }] },
+            { "text": "long queued turn done" }
+        ]);
+        let h = env.host().builtins(&["changes", "commands"]).faux(script).build_exposed().await;
+        global(&h, "CH", h.service_table("changes").unwrap());
+        global(&h, "CMD", h.service_table("commands").unwrap());
+
+        let first = "A".repeat(1200);
+        let second = "B".repeat(1200);
+        let expected = format!("{first}\n{second}");
+        global(&h, "FIRST_DRAFT", first);
+        global(&h, "SECOND_DRAFT", second);
+
+        let (label, editor_text): (String, Option<String>) = eval(
+            &h,
+            r#"
+            local q1 = A:prompt(FIRST_DRAFT, { queue_only = true })
+            assert(q1 and q1.status == "queued", mare.json.encode(q1))
+            local q2 = A:prompt(SECOND_DRAFT, { queue_only = true })
+            assert(q2 and q2.status == "queued", mare.json.encode(q2))
+            local started = A:continue()
+            assert(started and started.turn_id, "expected turn_id from continue")
+            A:wait(started.turn_id)
+
+            local turns = CH:turns()
+            assert(#turns == 1, "expected 1 snapshot turn, got " .. #turns)
+            local lbl = turns[1].label
+
+            local step = 0
+            mare.g.restored_editor = nil
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function() end
+            mare.ui.set_editor = function(t) mare.g.restored_editor = t end
+            mare.ui.select = function()
+                step = step + 1
+                if step == 1 then return 1 end
+                return 2 -- "Restore files and the conversation" (both)
+            end
+            CMD:run("/rewind")
+            return lbl, mare.g.restored_editor
+            "#,
+        )
+        .await;
+
+        assert!(!env.cwd.join("long.txt").exists(), "rewind should remove long.txt");
+        assert!(label.len() <= 80, "turn label should remain compact/truncated: len={}", label.len());
+        let restored = editor_text.as_deref().unwrap_or("");
+        assert_eq!(
+            restored.len(),
+            expected.len(),
+            "restored queued draft must not be truncated at 2,000 bytes (got {} vs {})",
+            restored.len(),
+            expected.len()
+        );
+        assert_eq!(restored, expected, "restored queued draft must preserve full original text");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn rewind_replaces_cached_queued_text_when_edited_to_empty_image_only() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "img-only.txt", "content": "turn 1\n" } }] },
+            { "text": "turn 1 done" },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "edited.txt", "content": "turn 2\n" } }] },
+            { "text": "turn 2 done" }
+        ]);
+        let h = env.host().builtins(&["changes", "commands"]).faux(script).build_exposed().await;
+        global(&h, "CH", h.service_table("changes").unwrap());
+        global(&h, "CMD", h.service_table("commands").unwrap());
+
+        let (lbl1, restored1, lbl2, restored2): (String, Option<String>, String, Option<String>) = eval(
+            &h,
+            r#"
+            -- 1. Queue text prompt, then edit it via update_queued to an image-only prompt (text == "").
+            local q1 = A:prompt("old prompt that must not survive edit", { queue_only = true })
+            assert(q1 and q1.status == "queued", mare.json.encode(q1))
+            local png = mare.crypto.base64_encode("PNG-IMAGE-ONLY")
+            A:update_queued(q1.input_id, {
+                input = { { type = "image", mime = "image/png", data = png } },
+            })
+            local t1 = A:continue()
+            assert(t1 and t1.turn_id, "expected turn_id for turn 1")
+            A:wait(t1.turn_id)
+
+            local turns1 = CH:turns()
+            assert(#turns1 == 1, "expected 1 snapshot turn, got " .. #turns1)
+            local l1 = turns1[1].label
+
+            local step = 0
+            mare.g.restored1 = nil
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function() end
+            mare.ui.set_editor = function(t) mare.g.restored1 = t end
+            mare.ui.select = function()
+                step = step + 1
+                if step == 1 then return 1 end
+                return 2 -- "Restore files and the conversation"
+            end
+            CMD:run("/rewind")
+
+            -- 2. Queue text prompt, edit it to replacement text, consume, and rewind: must restore new text only.
+            local q2 = A:prompt("stale queued draft", { queue_only = true })
+            assert(q2 and q2.status == "queued", mare.json.encode(q2))
+            A:update_queued(q2.input_id, { input = "updated queued draft" })
+            local t2 = A:continue()
+            assert(t2 and t2.turn_id, "expected turn_id for turn 2")
+            A:wait(t2.turn_id)
+
+            local turns2 = CH:turns()
+            assert(#turns2 >= 1, "expected snapshot turn for turn 2, got " .. #turns2)
+            local l2 = turns2[#turns2].label
+
+            step = 0
+            mare.g.restored2 = nil
+            mare.ui.set_editor = function(t) mare.g.restored2 = t end
+            CMD:run("/rewind")
+
+            return l1, mare.g.restored1, l2, mare.g.restored2
+            "#,
+        )
+        .await;
+
+        assert!(!env.cwd.join("img-only.txt").exists(), "rewind should remove img-only.txt");
+        assert!(
+            !lbl1.contains("old prompt"),
+            "turn label for image-only edited queued item must not retain deleted old text: {lbl1:?}"
+        );
+        assert_eq!(restored1, None, "rewinding an image-only edited queued turn must not restore deleted old text");
+
+        assert!(!env.cwd.join("edited.txt").exists(), "rewind should remove edited.txt");
+        assert!(lbl2.contains("updated queued draft"), "turn label should reflect edited text: {lbl2:?}");
+        assert_eq!(
+            restored2.as_deref(),
+            Some("updated queued draft"),
+            "rewinding an edited queued turn must restore updated text, not stale text"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
