@@ -1221,6 +1221,7 @@
 | | |
 |---|---|
 | `mare.schema.compile(schema)` | Compile an object-root JSON Schema into a reusable tool argument validator. |
+| `mare.schema.compile_external(schema)` | Compile an object-root external JSON Schema (for example an MCP tool inputSchema). |
 | `mare.schema.compile_output(schema)` | Compile a tool output JSON Schema (or clone an existing `OutputSchema`). |
 | `mare.schema.compile_value(schema)` | Canonical outputs may be any JSON type; does not relax argument-schema validation. |
 | `mare.schema.redact(schema, value)` | Schema-directed removal, independent from key/pattern-based mare.text.redact. Structural JSON Schema subset: properties, additionalProperties schema, items, allOf/anyOf/oneOf. Annotate a secret node with ["x-mare-secret"]=true. Every union branch is visited conservatively; duplicate paths merge set=true. Object slots include missing ones; record/array slots include only existing entries. JSON null is set=true; Lua nil is unset. Array removals leave JSON null preserving zero-based string indexes in sidecar paths. Does not mutate input. Schema depth 64/nodes 10000; unsupported constructs (including $ref/conditionals) and malformed annotations error rather than silently exposing values. |

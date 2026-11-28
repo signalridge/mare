@@ -739,3 +739,57 @@ fn shape_and_validate_reuses_cached_validator_and_tracks_reshaping() {
     let mut res_bad = json!({ "bindings": "nope" });
     assert!(wrapped_schema.shape_and_validate_wrapped_result(&mut res_bad, &result_schema, 10_000).is_err());
 }
+
+#[test]
+fn external_schema_accepts_standard_keywords_with_bounded_offline_validation() {
+    let schema = Schema::compile_external(json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "$defs": { "tag": { "type": "string", "pattern": "^[a-z]+$" } },
+        "properties": {
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 2 },
+            "filter": { "anyOf": [{ "$ref": "#/$defs/tag" }, { "type": "null" }] },
+            "email": { "type": "string", "format": "email" },
+            "mode": { "oneOf": [{ "const": "fast" }, { "const": "safe" }] },
+            "extra": { "allOf": [{ "type": "string" }, { "minLength": 2 }] }
+        },
+        "required": ["limit"]
+    }))
+    .expect("standard external JSON Schema should compile");
+
+    assert!(
+        schema
+            .validate(&json!({ "limit": 5, "filter": "ok", "email": "a@b.com", "mode": "fast", "extra": "hi" }))
+            .is_ok()
+    );
+    assert!(schema.validate(&json!({ "limit": 1, "filter": null })).is_ok());
+    assert!(schema.validate(&json!({ "limit": 0 })).is_err(), "minimum: 1 must be enforced");
+    assert!(schema.validate(&json!({ "limit": 1, "filter": "BAD" })).is_err(), "$defs/$ref pattern must be enforced");
+    assert!(schema.validate(&json!({ "limit": 1, "mode": "slow" })).is_err(), "oneOf must be enforced");
+    assert!(schema.validate(&json!({ "limit": 1, "extra": "a" })).is_err(), "allOf minLength must be enforced");
+
+    assert!(
+        Schema::compile(json!({
+            "type": "object",
+            "properties": { "limit": { "type": "integer", "minimum": 1 } }
+        }))
+        .is_err(),
+        "built-in tool schemas must keep their strict keyword subset"
+    );
+    assert!(Schema::compile_external(json!({ "type": "array", "items": { "type": "string" } })).is_err());
+    assert!(
+        Schema::compile_external(json!({
+            "type": "object",
+            "properties": { "a": { "$ref": "https://example.invalid/schema.json" } }
+        }))
+        .is_err(),
+        "remote references must be rejected by the offline validator"
+    );
+    let cyclic = Schema::compile_external(json!({
+        "type": "object",
+        "$defs": { "loop": { "$ref": "#/$defs/loop" } },
+        "properties": { "a": { "$ref": "#/$defs/loop" } }
+    }))
+    .unwrap_err();
+    assert!(cyclic.contains("resource limit exceeded"), "{cyclic}");
+}

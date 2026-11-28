@@ -203,17 +203,18 @@ return function(D)
 		end
 	end
 
-	local function compile_schema(name, params, param_order)
+	local function compile_schema(name, params, param_order, external_schema)
 		-- Validate the original value before adding the ordering hint. Copying or overwriting
 		-- first could hide an unsupported metatable or an invalid x-mare-order annotation.
-		local ok, schema = pcall(mare.schema.compile, params)
+		local compile = external_schema == true and mare.schema.compile_external or mare.schema.compile
+		local ok, schema = pcall(compile, params)
 		if not ok then
 			error(("tool %s schema: %s"):format(tostring(name), tostring(schema)))
 		end
 		if param_order ~= nil then
 			local value = schema:value()
 			value["x-mare-order"] = param_order
-			ok, schema = pcall(mare.schema.compile, value)
+			ok, schema = pcall(compile, value)
 			if not ok then
 				error(("tool %s schema: %s"):format(tostring(name), tostring(schema)))
 			end
@@ -305,8 +306,11 @@ return function(D)
 			def.freeform = table.copy(def.freeform)
 		end
 		def._removed, def._schema, def._parent, def._remove = nil, nil, parent, nil
+		local external_schema = not is_rpc and type(def.parameters) == "table" and def.external_schema == true
+		def.external_schema = nil
+		def._external_schema = external_schema
 		if type(def.parameters) ~= "function" then
-			local ok, schema_or_err = pcall(compile_schema, name, def.parameters, def.param_order)
+			local ok, schema_or_err = pcall(compile_schema, name, def.parameters, def.param_order, external_schema)
 			if not ok then
 				if is_rpc then
 					require("mare_lib").fail("invalid_arguments", tostring(schema_or_err))
@@ -408,8 +412,12 @@ return function(D)
 			return nil
 		end
 		local copy = table.copy(def)
-		copy._running, copy._schema, copy._removed, copy._parent, copy._remove = nil, nil, nil, nil, nil
+		copy._running, copy._schema, copy._removed, copy._parent, copy._remove, copy._external_schema =
+			nil, nil, nil, nil, nil, nil
 		copy._output_validator = nil
+		if def._external_schema then
+			copy.external_schema = true
+		end
 		if def._schema then
 			copy.parameters = def._schema:value()
 		end
@@ -690,7 +698,8 @@ return function(D)
 			then
 				error("unregistered, changed or duplicate tool declaration: " .. tostring(declaration.name))
 			end
-			local ok, schema = pcall(mare.schema.compile, declaration.parameters)
+			local ok, schema =
+				pcall(compile_schema, declaration.name, declaration.parameters, nil, record.definition._external_schema)
 			if not ok or schema:fingerprint() ~= record.schema:fingerprint() then
 				error("changed or invalid tool schema: " .. tostring(declaration.name))
 			end

@@ -40,10 +40,16 @@ fn names(v: &Value) -> Vec<String> {
 fn tool(cfg: &Value, n: &str, changed: bool) -> Value {
     let mut result = json!({ "name": n, "description": format!("tool {n}"),
                              "inputSchema": { "type": "object", "properties": { "text": { "type": "string" } } } });
+    if let Some(schema) = cfg.get("input_schema") {
+        result["inputSchema"] = schema.clone();
+    }
     if (truthy(cfg.get("invalid_initial")) && n == "broken")
         || (truthy(cfg.get("invalid_after_change")) && n == "echo" && changed)
     {
-        result["inputSchema"]["properties"]["text"]["format"] = json!("email");
+        result["inputSchema"]["properties"]["text"]["$ref"] = json!("https://example.invalid/schema.json");
+    }
+    if truthy(cfg.get("invalid_external_ref")) && n == "unsupported" {
+        result["inputSchema"]["properties"]["text"]["$ref"] = json!("https://example.invalid/unsupported.json");
     }
     if truthy(cfg.get("invalid_large")) && n == "huge" {
         result["inputSchema"]["properties"]["text"]["const"] = json!(u64::MAX);

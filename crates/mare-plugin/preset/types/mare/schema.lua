@@ -29,6 +29,10 @@ function OutputSchema:validate_text(text) end
 ---@param schema table object-root argument schema
 ---@return mare.ToolSchema
 function mare.schema.compile(schema) end
+--- Compile an object-root external JSON Schema (for example an MCP tool inputSchema).
+---@param schema table
+---@return mare.ToolSchema
+function mare.schema.compile_external(schema) end
 --- Compile a tool output JSON Schema (or clone an existing `OutputSchema`).
 ---@param schema table|mare.OutputSchema
 ---@return mare.OutputSchema

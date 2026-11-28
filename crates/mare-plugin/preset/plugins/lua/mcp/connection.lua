@@ -182,6 +182,7 @@ return function(D)
 		ok, remove = pcall(ctx.tools.register, ctx.tools, tname, {
 			description = ("[MCP %s] %s"):format(e.name, type(t.description) == "string" and t.description or t.name),
 			parameters = t.inputSchema,
+			external_schema = true,
 			unconfined = true,
 			exposure = exposure,
 			sort_key = e.name .. "\0" .. tostring(t.name) .. "\0" .. tname,
