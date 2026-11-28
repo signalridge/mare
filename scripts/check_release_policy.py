@@ -181,13 +181,21 @@ def check_release_workflow(root: pathlib.Path) -> list[str]:
             errors.append("release.yaml must not inline manifest templates; keep them in scripts/release_manifests.py")
         if "include-hidden-files: true" not in release_block:
             errors.append("release.yaml package-manifests upload must set include-hidden-files: true")
-        if "append_body: true" not in release_block:
-            errors.append("release.yaml softprops release step must set append_body: true")
+        if "append_body: true" in release_block:
+            errors.append(
+                "release.yaml softprops release step must not unconditionally set append_body: true (reruns would duplicate the channel-status block)"
+            )
+        if "gh release view" not in release_block or "--update-release-body" not in release_block:
+            errors.append(
+                "release.yaml release job must replace the existing channel-status block via --update-release-body on reruns"
+            )
+        if "append_body: ${{ steps.release-notes.outputs.append_body }}" not in release_block:
+            errors.append("release.yaml softprops release step must wire append_body from steps.release-notes")
         if "draft: false" not in release_block:
             errors.append("release.yaml softprops release step must publish draft release with draft: false")
-        if "--write-initial-notes" not in release_block or "body_path: manifests/release-notes-initial.md" not in release_block:
+        if "--write-initial-notes" not in release_block or "manifests/release-notes-initial.md" not in release_block:
             errors.append(
-                "release.yaml release job must generate pending-channel notes via --write-initial-notes and body_path"
+                "release.yaml release job must generate pending-channel notes via --write-initial-notes"
             )
         if "brew install signalridge/tap/mare" in release_block or "yay -S mare-bin" in release_block:
             errors.append(
@@ -1006,6 +1014,16 @@ class ReleasePolicySelfTests(unittest.TestCase):
             )
             errs = check_release_workflow(root)
             self.assertTrue(any("release_created" in e for e in errs), errs)
+
+            (wf_dir / "release.yaml").write_text(
+                rel_text.replace(
+                    "append_body: ${{ steps.release-notes.outputs.append_body }}",
+                    "append_body: true",
+                ),
+                encoding="utf-8",
+            )
+            errs = check_release_workflow(root)
+            self.assertTrue(any("append_body: true" in e for e in errs), errs)
 
     def test_flake_nix_requires_git_fallback_wrapper(self):
         flake_text = (self._repo_root() / "flake.nix").read_text(encoding="utf-8")

@@ -18,6 +18,10 @@ STABLE_SEMVER_RE = re.compile(r"^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-
 SLSA_SUFFIXES = (".tar.gz", ".zip", ".deb", ".rpm")
 CHANNEL_SECTION_START = "<!-- mare-install-channels:start -->"
 CHANNEL_SECTION_END = "<!-- mare-install-channels:end -->"
+CHANNEL_SECTION_RE = re.compile(
+    re.escape(CHANNEL_SECTION_START) + r".*?" + re.escape(CHANNEL_SECTION_END),
+    re.DOTALL,
+)
 VALID_CHANNEL_STATUSES = frozenset({"pending", "published", "skipped", "failed"})
 CHANNEL_ORDER = ("container", "homebrew", "scoop", "aur", "nur")
 
@@ -95,14 +99,19 @@ def render_release_notes_install_section(
 
 
 def upsert_release_notes_section(existing_body: str, section: str) -> str:
-    """Replace the marker-bounded channel section in-place, preserving surrounding release notes."""
+    """Replace all marker-bounded channel sections with one block, preserving surrounding notes."""
     block = section.strip()
-    start_idx = existing_body.find(CHANNEL_SECTION_START)
-    end_idx = existing_body.find(CHANNEL_SECTION_END)
-    if start_idx != -1 and end_idx != -1 and end_idx >= start_idx:
-        before = existing_body[:start_idx].rstrip()
-        after = existing_body[end_idx + len(CHANNEL_SECTION_END) :].lstrip()
-        parts = [p for p in (before, block, after) if p]
+    matches = list(CHANNEL_SECTION_RE.finditer(existing_body))
+    if matches:
+        before = existing_body[: matches[0].start()].rstrip()
+        parts = [p for p in (before, block) if p]
+        for prev, nxt in zip(matches, matches[1:]):
+            between = existing_body[prev.end() : nxt.start()]
+            if between.strip():
+                parts.append(between.lstrip("\r\n").rstrip())
+        after = existing_body[matches[-1].end() :]
+        if after.strip():
+            parts.append(after.lstrip("\r\n").rstrip())
         return "\n\n".join(parts) + "\n"
     trimmed = existing_body.strip()
     if not trimmed:
@@ -599,6 +608,71 @@ class ReleaseManifestsSelfTests(unittest.TestCase):
         self.assertNotIn("yay -S mare-bin", updated)
         # Idempotent on repeated updates.
         self.assertEqual(upsert_release_notes_section(updated, updated_section), updated)
+
+    def test_upsert_release_notes_collapses_duplicate_blocks(self) -> None:
+        initial = render_release_notes_install_section(
+            tag="v1.2.3",
+            version="1.2.3",
+            channels={c: "pending" for c in CHANNEL_ORDER},
+        )
+        updated_section = render_release_notes_install_section(
+            tag="v1.2.3",
+            version="1.2.3",
+            channels={c: "published" for c in CHANNEL_ORDER},
+        )
+        duplicated_body = (
+            "## What's Changed\n- Fix thing (#42)\n\n"
+            + initial
+            + "\n"
+            + initial
+            + "\n## Notes\n- Kept trailing note\n"
+        )
+        collapsed = upsert_release_notes_section(duplicated_body, updated_section)
+        self.assertEqual(collapsed.count(CHANNEL_SECTION_START), 1, collapsed)
+        self.assertEqual(collapsed.count(CHANNEL_SECTION_END), 1, collapsed)
+        self.assertNotIn("(pending)", collapsed)
+        self.assertIn("## What's Changed\n- Fix thing (#42)", collapsed)
+        self.assertIn("## Notes\n- Kept trailing note", collapsed)
+        self.assertIn("Container (GHCR) (available):", collapsed)
+
+    def test_upsert_release_notes_preserves_multiline_whitespace_in_trailing_content(self) -> None:
+        initial = render_release_notes_install_section(
+            tag="v1.2.3",
+            version="1.2.3",
+            channels={c: "pending" for c in CHANNEL_ORDER},
+        )
+        updated_section = render_release_notes_install_section(
+            tag="v1.2.3",
+            version="1.2.3",
+            channels={c: "published" for c in CHANNEL_ORDER},
+        )
+        fenced_after = "## Verification Log\n\n```text\nline 1\n\n\nline 2\n\n\n\nline 3\n```"
+        between_note = "## Interim Note\n\n```text\na\n\n\nb\n```"
+
+        # Single-block rerun must leave multi-blank-line fenced content after the block byte-identical.
+        single_body = "## What's Changed\n- Fix thing (#42)\n\n" + initial + "\n" + fenced_after + "\n"
+        single_updated = upsert_release_notes_section(single_body, updated_section)
+        self.assertIn(fenced_after, single_updated)
+        self.assertEqual(upsert_release_notes_section(single_updated, updated_section), single_updated)
+
+        # Duplicate-block collapse must only trim whitespace where the duplicate block was removed,
+        # preserving internal blank lines both between and after status blocks.
+        dup_body = (
+            "## What's Changed\n- Fix thing (#42)\n\n"
+            + initial
+            + "\n"
+            + between_note
+            + "\n\n"
+            + initial
+            + "\n\n"
+            + fenced_after
+            + "\n"
+        )
+        dup_updated = upsert_release_notes_section(dup_body, updated_section)
+        self.assertEqual(dup_updated.count(CHANNEL_SECTION_START), 1, dup_updated)
+        self.assertEqual(dup_updated.count(CHANNEL_SECTION_END), 1, dup_updated)
+        self.assertIn(between_note, dup_updated)
+        self.assertIn(fenced_after, dup_updated)
 
 
 def _parse_channel_statuses(items: list[str]) -> dict[str, str]:
