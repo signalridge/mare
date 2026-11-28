@@ -83,12 +83,14 @@ mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="item/d
 | `error` | 运行失败时的结构化错误对象 `{code, message, data?}`。 |
 | `exit_code` | 进程退出码。 |
 | `reason` | 运行结束的原因。 |
+| `stop_reason` | 最终模型停止原因（当模型报告时，例如 `stop`、`length`、`filtered`）。 |
+| `truncated` | 最终模型回复触及输出 token 上限时为 `true`；正常完成时省略。被截断的部分回答仍可能以 `reason: "completed"` 和 `exit_code: 0` 结束。 |
 
 `reason` 与 `exit_code` 的对应关系如下（见[退出码](../reference/exit-codes.md)）：
 
 | `reason` | `exit_code` | 含义 |
 |---|---|---|
-| `completed` | 0 | 这一轮已完成。 |
+| `completed` | 0 | 这一轮已完成（触及输出 token 上限的部分回答仍使用 `completed` 与 `0`，请检查 `truncated` / `stop_reason`）。 |
 | `error` | 1 | provider、工具或运行时错误，或进程收到 SIGTERM 或 SIGHUP。 |
 | `usage` | 2 | 参数或配置有误；运行从未开始。 |
 | `approval_unavailable` | 3 | 一次审批被回答为“拒绝并停止”（`abort`），这一轮被停止。无人回答的审批只会被拒绝，运行仍可能以 `0` 完成。 |
