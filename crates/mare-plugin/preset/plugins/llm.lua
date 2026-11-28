@@ -209,7 +209,20 @@ return {
 			EFFORTS = EFFORTS,
 			IDLE_MULT = IDLE_MULT,
 			startup_done = mare.g[STARTUP_DONE_KEY] == true,
+			shutting_down = false,
 		}
+		function D.is_shutting_down()
+			return D.shutting_down or (mare.is_shutting_down and mare.is_shutting_down() == true)
+		end
+		-- Reject new OAuth refreshes once graceful shutdown begins, and drain any already-dispatched
+		-- token rotation within the host's shutdown grace window so rotated tokens are persisted.
+		local credentials_loaded = false
+		ctx:on("app/shutdown", function()
+			D.shutting_down = true
+			if credentials_loaded then
+				D.drain_refreshes()
+			end
+		end)
 		-- optional services read on each call
 		D.follow = { session = lib.follow(ctx, "session") }
 		local ensure_errors = lib.lazy(function()
@@ -381,8 +394,10 @@ return {
 			"list_auth_keys",
 			"auth_keys",
 		}, function()
-			return require("llm.credentials")(D)
-		end, { extra_target = D, extra_fields = { "credential_scope", "how_to_login" } })
+			local api = require("llm.credentials")(D)
+			credentials_loaded = true
+			return api
+		end, { extra_target = D, extra_fields = { "credential_scope", "how_to_login", "drain_refreshes" } })
 		D.credentials = {
 			auth_keys = function(...)
 				return ensure_credentials().auth_keys(...)
