@@ -481,6 +481,34 @@ jobs:
           name: sbom
           path: dist/*.sbom.spdx.json
           retention-days: 30
+      - name: Prepare release notes body
+        id: release-notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.validate-tag.outputs.tag_name }}
+          VERSION: ${{ needs.validate-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          existing="${RUNNER_TEMP}/release-body-existing.md"
+          if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$existing" 2>/dev/null; then
+            python3 scripts/release_manifests.py \
+              --tag "$TAG_NAME" \
+              --version "$VERSION" \
+              --update-release-body "$existing" \
+              --output-body manifests/release-notes-body.md
+            {
+              echo "body_path=manifests/release-notes-body.md"
+              echo "append_body=false"
+              echo "generate_release_notes=false"
+            } >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "body_path=manifests/release-notes-initial.md"
+              echo "append_body=true"
+              echo "generate_release_notes=true"
+            } >> "$GITHUB_OUTPUT"
+          fi
       - name: Publish GitHub Release
         id: create-release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
@@ -489,9 +517,9 @@ jobs:
           draft: false
           prerelease: ${{ steps.metadata.outputs.is_prerelease == 'true' }}
           make_latest: ${{ steps.metadata.outputs.make_latest }}
-          generate_release_notes: true
-          append_body: true
-          body_path: manifests/release-notes-initial.md
+          generate_release_notes: ${{ steps.release-notes.outputs.generate_release_notes }}
+          append_body: ${{ steps.release-notes.outputs.append_body }}
+          body_path: ${{ steps.release-notes.outputs.body_path }}
           files: |
             dist/mare-*.tar.gz
             dist/mare-*.tar.gz.sha256
