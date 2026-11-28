@@ -202,10 +202,9 @@ return {
 		local rel = require("mare_lib").rel
 
 		local changes = {}
-		--- turns() -> journal turns, oldest first: { {turn, label, shell, files = {{path, before, after, missing}}} }
-		function changes.turns(_, _)
+		local function project_turns(raw_turns)
 			local out = {}
-			for _, t in ipairs(mare.snapshot.turns() or {}) do
+			for _, t in ipairs(raw_turns or {}) do
 				local m = turns_meta[t.turn] or {}
 				if #t.files > 0 then
 					out[#out + 1] = {
@@ -217,6 +216,11 @@ return {
 				end
 			end
 			return out
+		end
+
+		--- turns() -> journal turns, oldest first: { {turn, label, shell, files = {{path, before, after, missing}}} }
+		function changes.turns(_, _)
+			return project_turns(mare.snapshot.turns() or {})
 		end
 
 		--- diffs() -> turns() with each file's own change in that turn (oldest first): `old` = its
@@ -347,11 +351,11 @@ return {
 			return info.leaf_entry_id
 		end
 
-		local function journal_sig()
-			local turns = mare.snapshot.turns() or {}
+		local function journal_sig(raw_turns)
+			local turns = raw_turns or mare.snapshot.turns() or {}
 			local parts = { journal_dir(), tostring(#turns) }
 			for _, t in ipairs(turns) do
-				local fp = { tostring(t.turn), tostring(#(t.files or {})) }
+				local fp = { tostring(t.turn), tostring(t.shell == true), tostring(#(t.files or {})) }
 				for _, f in ipairs(t.files or {}) do
 					fp[#fp + 1] = tostring(f.path)
 						.. "="
@@ -368,7 +372,7 @@ return {
 
 		--- the session position and snapshot state now: /rewind refuses when anything moved while
 		--- a picker or confirmation dialog was open
-		local function session_stamp()
+		local function session_stamp(raw_turns)
 			local info = svc.session and svc.session:info() or {}
 			return table.concat({
 				tostring(info.session_id),
@@ -376,7 +380,7 @@ return {
 				tostring(current_leaf()),
 				tostring(info.leaf_entry_id),
 				tostring(info.count),
-				journal_sig(),
+				journal_sig(raw_turns),
 			}, "\0")
 		end
 
@@ -425,10 +429,26 @@ return {
 			return false
 		end
 
+		local function suffix_shell_map(raw_turns)
+			local out = {}
+			local seen_shell = false
+			for i = #(raw_turns or {}), 1, -1 do
+				local t = raw_turns[i]
+				local m = turns_meta[t.turn] or {}
+				if t.shell or m.shell then
+					seen_shell = true
+				end
+				out[t.turn] = seen_shell
+			end
+			return out
+		end
+
 		local function rewind_ui(arg)
-			local stamp = session_stamp()
+			local raw_turns = mare.snapshot.turns() or {}
+			local stamp = session_stamp(raw_turns)
 			local leaf_at_open = current_leaf()
-			local list = changes.turns(changes, ctx)
+			local suffix_shell_by_turn = suffix_shell_map(raw_turns)
+			local list = project_turns(raw_turns)
 			if #list == 0 then
 				ui.notify("Nothing to rewind: no file changes by tools in this session")
 				return
@@ -467,6 +487,7 @@ return {
 				end
 				pick = items[i].turn
 			end
+			local suffix_shell = pick.shell or suffix_shell_by_turn[pick.turn] == true
 			-- what to rewind: files only, files and the conversation,
 			-- or the conversation from here folded into a summary (files stay)
 			local meta = fresh_turn_meta(pick.turn)
@@ -587,6 +608,32 @@ return {
 				if resolve_err then
 					ui.notify("Not rewound: " .. tostring(resolve_err), "warning")
 					return
+				end
+			end
+			if suffix_shell then
+				local shell_warn = pick.shell
+						and "This turn ran shell commands: unrecorded shell modifications may remain on disk — restore tracked files anyway?"
+					or "A later turn in the rewind range ran shell commands: unrecorded shell modifications may remain on disk — restore tracked files anyway?"
+				local ok = ui.confirm(shell_warn)
+				if not ok then
+					ui.notify("Rewind cancelled: no files were changed", "info")
+					return
+				end
+				if not ensure_fresh() then
+					return
+				end
+				if mode == "both" then
+					meta = fresh_turn_meta(pick.turn)
+					if meta.before == nil then
+						ui.notify("The session changed while /rewind was open — open it again", "warning")
+						return
+					end
+					local resolve_err
+					target_item_id, resolve_err = resolve_before_item(meta)
+					if resolve_err then
+						ui.notify("Not rewound: " .. tostring(resolve_err), "warning")
+						return
+					end
 				end
 			end
 			local r = changes.rewind(changes, ctx, pick.turn, {})
