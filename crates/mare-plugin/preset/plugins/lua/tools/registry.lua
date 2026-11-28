@@ -4,6 +4,13 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local tool_allowed = mare.subagent and mare.subagent.tool_allowed
+	local function ceiling_allows(name, def)
+		if not tool_allowed then
+			return true
+		end
+		local src = def and def.exposure == "deferred" and type(def.source) == "string" and def.source or nil
+		return tool_allowed(name, src)
+	end
 
 	-- name -> stack of definitions: a later registration shadows an earlier one and, when
 	-- its owner is disposed, the previous definition comes back (Cordis-style).
@@ -309,6 +316,9 @@ return function(D)
 		local external_schema = not is_rpc and type(def.parameters) == "table" and def.external_schema == true
 		def.external_schema = nil
 		def._external_schema = external_schema
+		if is_rpc or type(def.source) ~= "string" or def.source == "" then
+			def.source = nil
+		end
 		if type(def.parameters) ~= "function" then
 			local ok, schema_or_err = pcall(compile_schema, name, def.parameters, def.param_order, external_schema)
 			if not ok then
@@ -436,10 +446,11 @@ return function(D)
 		return copy
 	end
 	function tools.get(_, _, name)
-		if tool_allowed and not tool_allowed(name) then
+		local def = registry[name]
+		if not ceiling_allows(name, def) then
 			return nil
 		end
-		return public_definition(registry[name])
+		return public_definition(def)
 	end
 	--- readonly(name) -> true when the tool declares it has no side effects (may run in parallel)
 	function tools.readonly(_, _, name)
@@ -478,8 +489,9 @@ return function(D)
 	function tools.list(_, _)
 		local out = {}
 		for _, n in ipairs(order) do
-			if not tool_allowed or tool_allowed(n) then
-				out[#out + 1] = public_definition(registry[n])
+			local def = registry[n]
+			if ceiling_allows(n, def) then
+				out[#out + 1] = public_definition(def)
 			end
 		end
 		return out
@@ -566,7 +578,7 @@ return function(D)
 				and d.exposure ~= "deferred"
 				and d.exposure ~= "nested"
 				and not excluded(n)
-				and (not tool_allowed or tool_allowed(n))
+				and ceiling_allows(n, d)
 				and (not d.enabled or d.enabled(model, mode))
 				and is_admitted(d, model, mode, opts, admit_ctx)
 			then
@@ -592,7 +604,7 @@ return function(D)
 			if
 				d.exposure == "deferred"
 				and not excluded(n)
-				and (not tool_allowed or tool_allowed(n))
+				and ceiling_allows(n, d)
 				and (not d.enabled or d.enabled(model, mode))
 				and is_admitted(d, model, mode, opts, admit_ctx)
 			then
@@ -637,7 +649,7 @@ return function(D)
 			local d = registry[n]
 			local explicitly_allowed = (names ~= nil and table.find(names, n) ~= nil)
 				or (type(enabled_tools) == "table" and table.find(enabled_tools, n) ~= nil)
-			local ok = not excluded(n) and (not tool_allowed or tool_allowed(n))
+			local ok = not excluded(n) and ceiling_allows(n, d)
 			if d.exposure == "nested" and not names then
 				ok = false
 			elseif not explicitly_allowed and d.exposure == "deferred" and not native_tool_update(model) then
@@ -782,6 +794,7 @@ return function(D)
 		native_tool_update = native_tool_update,
 		deferred_names = deferred_names,
 		excluded = excluded,
+		ceiling_allows = ceiling_allows,
 		is_admitted = is_admitted,
 		resolve_binding = function(token)
 			return bindings[token]

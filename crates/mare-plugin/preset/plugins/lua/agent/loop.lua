@@ -121,7 +121,50 @@ return function(D)
 			preflight.enqueue_initial_inputs(S, first_user, opts)
 		end
 
-		local tool_cache = { defs = nil, model = nil, gen = nil }
+		local tool_cache = { defs = nil, model = nil, gen = nil, loaded_gen = 0 }
+		local effective_tools = opts and opts.tools or nil
+		local loaded_gen = 0
+		local loaded_unsub = nil
+		if
+			type(effective_tools) == "table"
+			and mare.subagent
+			and type(mare.subagent.tool_discovered_allowed) == "function"
+		then
+			local copied, seen = {}, {}
+			for i, name in ipairs(effective_tools) do
+				copied[i] = name
+				seen[name] = true
+			end
+			effective_tools = copied
+			loaded_unsub = ctx:on("tools/loaded", function(ev)
+				local added = false
+				for _, name in ipairs(type(ev) == "table" and type(ev.tools) == "table" and ev.tools or {}) do
+					if type(name) == "string" and not seen[name] then
+						local td = ctx.tools:get(name)
+						if
+							td
+							and td.exposure == "deferred"
+							and type(td.source) == "string"
+							and mare.subagent.tool_discovered_allowed(name, td.source)
+						then
+							seen[name] = true
+							effective_tools[#effective_tools + 1] = name
+							added = true
+						end
+					end
+				end
+				if added then
+					loaded_gen = loaded_gen + 1
+				end
+			end)
+		end
+		local _loaded_guard <close> = setmetatable({}, {
+			__close = function()
+				if type(loaded_unsub) == "function" then
+					pcall(loaded_unsub)
+				end
+			end,
+		})
 		local lease_state = { used_first = false }
 		local pending_turn_end = nil
 		while not S.run_error do
@@ -240,7 +283,8 @@ return function(D)
 					end
 				end,
 			})
-			local req, decl_holder = request.build_request(S, opts, tool_cache, reservation)
+			local req, decl_holder =
+				request.build_request(S, opts, tool_cache, reservation, effective_tools, loaded_gen)
 			if not req then
 				emit_step_completed({
 					turn_id = A.turn_id,

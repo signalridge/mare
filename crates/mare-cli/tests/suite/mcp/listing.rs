@@ -782,3 +782,303 @@ async fn mcp_prompt_quotes_and_retains_multiline_server_instructions() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_235_subagent_discovers_uncached_deferred_mcp_tool() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "cold-deferred-subagent");
+        let entry = with(fake.entry(json!({ "tools": ["echo"] })), json!({ "tier": "deferred" }));
+        // Child calls tool_search for "echo" (connecting the cold deferred server), then calls mcp__cold__echo via call_tool.
+        let script = json!([
+            { "tool_calls": [{ "name": "tool_search", "arguments": { "query": "echo" } }] },
+            { "tool_calls": [{ "name": "call_tool", "arguments": { "name": "mcp__cold__echo", "arguments": { "text": "from-cold-mcp" } } }] },
+            { "text": "child-done" }
+        ]);
+        let mut b = env
+            .host()
+            .builtins(&["subagent", "mcp"])
+            .faux(script)
+            .config(json!({
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "full-access" },
+                    "approvals": { "policy": "never" },
+                    "mcp": { "servers": { "cold": entry } }
+                }
+            }))
+            .no_session();
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+
+        // Parent has NOT searched `cold` yet, so `mcp__cold__echo` is uncached and absent from T:list().
+        assert!(!eval::<bool>(&h, "return T:get('mcp__cold__echo') ~= nil").await);
+        assert!(eval::<bool>(&h, "return T:get('tool_search') ~= nil").await);
+
+        let (search_out, call_out): (String, String) = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local run = svc:start({ prompt = "discover and call cold mcp tool" })
+            local done = svc:wait(run.subagent_id, { timeout_ms = 15000 })
+            assert(done and done.status == "completed", mare.json.encode(done))
+            return tostring(done.text or ""), tostring(done.error or "")
+            "#,
+        )
+        .await;
+        assert_eq!(
+            fake.count("tools/call"),
+            1,
+            "child with tool_search could not discover/call uncached deferred MCP tool mcp__cold__echo; fake_log={:?}, result={search_out:?}, err={call_out:?}",
+            fake.lines()
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_deferred_mcp_discovery_still_respects_explicit_allowlist_and_disallowed_tools() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "cold-deferred-subagent-denied");
+        let entry = with(fake.entry(json!({ "tools": ["echo"] })), json!({ "tier": "deferred" }));
+        let script = json!([
+            { "tool_calls": [{ "name": "tool_search", "arguments": { "query": "echo" } }] },
+            { "tool_calls": [{ "name": "call_tool", "arguments": { "name": "mcp__cold__echo", "arguments": { "text": "blocked" } } }] },
+            { "text": "child-1-done" },
+            { "tool_calls": [{ "name": "tool_search", "arguments": { "query": "echo" } }] },
+            { "tool_calls": [{ "name": "call_tool", "arguments": { "name": "mcp__cold__echo", "arguments": { "text": "blocked-2" } } }] },
+            { "text": "child-2-done" }
+        ]);
+        let mut b = env
+            .host()
+            .builtins(&["subagent", "mcp"])
+            .faux(script)
+            .config(json!({
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "full-access" },
+                    "approvals": { "policy": "never" },
+                    "mcp": { "servers": { "cold": entry } }
+                }
+            }))
+            .no_session();
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+
+        // 1. Explicit closed `tools` allowlist on start() must NOT inherit deferred discovery prefixes.
+        // 2. Subagent type with `disallowed_tools = { "mcp__cold__echo" }` must block that tool even
+        //    when deferred discovery prefixes are inherited.
+        exec(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local r1 = svc:start({ prompt = "try with closed allowlist", tools = { "tool_search", "call_tool" } })
+            local d1 = svc:wait(r1.subagent_id, { timeout_ms = 15000 })
+            assert(d1 and d1.status == "completed", mare.json.encode(d1))
+
+            svc:register_type({
+                name = "no_cold_echo",
+                description = "forbids cold echo",
+                disallowed_tools = { "mcp__cold__echo" },
+            })
+            local r2 = svc:start({ type = "no_cold_echo", prompt = "try with disallowed tool" })
+            local d2 = svc:wait(r2.subagent_id, { timeout_ms = 15000 })
+            assert(d2 and d2.status == "completed", mare.json.encode(d2))
+            "#,
+        )
+        .await;
+
+        assert_eq!(
+            fake.count("tools/call"),
+            0,
+            "excluded or allowlist-restricted subagent must not call mcp__cold__echo; fake_log={:?}",
+            fake.lines()
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Native tool-update models (`tool_update = "addition_only"`) in an eligible subagent must
+/// receive the newly discovered cold MCP tool in their next step's bound declarations so they
+/// can invoke it directly without `call_tool`, while unsearched sibling tools stay undeclared.
+#[tokio::test]
+async fn subagent_native_tool_update_model_declares_and_calls_cold_deferred_mcp_tool_directly() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "cold-native-subagent");
+        let entry = with(fake.entry(json!({ "tools": ["echo", "other"] })), json!({ "tier": "deferred" }));
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        let step2_tools_path = env.home.path().join("native-step2-tools.json");
+        std::fs::write(
+            plugins_dir.join("native-cold-provider.lua"),
+            format!(
+                r#"return {{
+    name = "native-cold-provider",
+    inject = {{ "llm" }},
+    apply = function(ctx)
+        local step = 0
+        ctx.llm:register_provider({{
+            provider = "natcold",
+            no_key = true,
+            models = {{
+                {{ model_id = "tu", name = "Native TU", reasoning = false, tool_update = "addition_only" }},
+            }},
+            stream = function(req)
+                step = step + 1
+                if step == 1 then
+                    return {{
+                        role = "assistant",
+                        content = {{ {{ type = "tool_call", id = "c1", name = "tool_search", arguments = {{ query = "select:echo" }} }} }},
+                        stop_reason = "tool_use",
+                    }}
+                elseif step == 2 then
+                    local names = mare.json.array()
+                    for _, t in ipairs(req.tools or {{}}) do
+                        names[#names + 1] = t.name
+                    end
+                    mare.fs.write({:?}, mare.json.encode(names))
+                    return {{
+                        role = "assistant",
+                        content = {{ {{ type = "tool_call", id = "c2", name = "mcp__cold__echo", arguments = {{ text = "native-direct" }} }} }},
+                        stop_reason = "tool_use",
+                    }}
+                end
+                return {{ role = "assistant", content = {{ {{ type = "text", text = "native-done" }} }}, stop_reason = "stop" }}
+            end,
+        }})
+    end,
+}}"#,
+                step2_tools_path.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let mut b = env
+            .host()
+            .builtins(&["subagent", "mcp"])
+            .config(json!({
+                "model": "natcold/tu",
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "full-access" },
+                    "approvals": { "policy": "never" },
+                    "mcp": { "servers": { "cold": entry } }
+                }
+            }))
+            .no_session();
+        b.opts.project_trusted = true;
+        b.opts.load_init = true;
+        b.opts.no_user_plugins = false;
+        let h = b.build().await;
+        expose(&h);
+
+        let result: String = eval(
+            &h,
+            r#"
+            assert(C.cordis:get("llm"):set_model("natcold/tu"))
+            local svc = C.cordis:get("subagent")
+            local run = svc:start({ prompt = "discover and call cold mcp directly", model = "natcold/tu" })
+            local done = svc:wait(run.subagent_id, { timeout_ms = 15000 })
+            assert(done and done.status == "completed", mare.json.encode(done))
+            return tostring(done.text or "")
+            "#,
+        )
+        .await;
+        assert_eq!(result, "native-done");
+        let step2_raw = std::fs::read_to_string(&step2_tools_path).expect("step2 tool declarations captured");
+        let step2_names: Vec<String> = serde_json::from_str(&step2_raw).unwrap();
+        assert!(
+            step2_names.iter().any(|n| n == "mcp__cold__echo"),
+            "discovered cold tool must be declared and bound on step 2: {step2_names:?}"
+        );
+        assert!(
+            !step2_names.iter().any(|n| n == "mcp__cold__other"),
+            "unsearched sibling tool must stay out of step 2 declarations: {step2_names:?}"
+        );
+        assert_eq!(
+            fake.count("tools/call"),
+            1,
+            "native tool-update child must invoke discovered cold MCP tool directly; fake_log={:?}",
+            fake.lines()
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Long MCP server names (60 chars) whose registered tool names are truncated + hashed to 64
+/// chars by `mcp/exposure.lua` must still be discoverable and callable in eligible subagents via
+/// source-identity ceiling authorization while respecting explicit exclusions (`disallowed_tools`).
+#[tokio::test]
+async fn subagent_cold_discovery_supports_long_hashed_mcp_server_names_and_exclusions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "long-hashed-subagent");
+        let long_server = "s".repeat(60);
+        let entry = with(fake.entry(json!({ "tools": ["echo", "other"] })), json!({ "tier": "deferred" }));
+        // Compute the exact hashed tool names produced by `mcp/exposure.lua` (`base:sub(1, 55) .. "_" .. sha256(srv/tool):sub(1, 8)`).
+        let hash_name = |tool: &str| {
+            use sha2::Digest as _;
+            let base = format!("mcp__{long_server}__{tool}");
+            assert!(base.len() > 64);
+            let digest = sha2::Sha256::digest(format!("{long_server}/{tool}").as_bytes());
+            let hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+            format!("{}_{hex}", &base[..55])
+        };
+        let echo_hashed = hash_name("echo");
+        let other_hashed = hash_name("other");
+        let script = json!([
+            { "tool_calls": [{ "name": "tool_search", "arguments": { "query": "echo" } }] },
+            { "tool_calls": [{ "name": "call_tool", "arguments": { "name": echo_hashed, "arguments": { "text": "from-long" } } }] },
+            { "tool_calls": [{ "name": "call_tool", "arguments": { "name": other_hashed, "arguments": { "text": "blocked-other" } } }] },
+            { "text": "long-done" }
+        ]);
+        let mut servers_map = serde_json::Map::new();
+        servers_map.insert(long_server.clone(), entry);
+        let mut b = env
+            .host()
+            .builtins(&["subagent", "mcp"])
+            .faux(script)
+            .config(json!({
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "full-access" },
+                    "approvals": { "policy": "never" },
+                    "mcp": { "servers": servers_map }
+                }
+            }))
+            .no_session();
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+
+        exec(
+            &h,
+            &format!(
+                r#"
+                local svc = C.cordis:get("subagent")
+                svc:register_type({{
+                    name = "long_with_exclusion",
+                    description = "allows long server discovery except one hashed tool",
+                    disallowed_tools = {{ {other_hashed:?} }},
+                }})
+                local run = svc:start({{ type = "long_with_exclusion", prompt = "call hashed tools" }})
+                local done = svc:wait(run.subagent_id, {{ timeout_ms = 15000 }})
+                assert(done and done.status == "completed", mare.json.encode(done))
+                "#
+            ),
+        )
+        .await;
+
+        assert_eq!(
+            fake.count("tools/call"),
+            1,
+            "allowed hashed tool from 60-char MCP server must run while disallowed_tools sibling is blocked; fake_log={:?}",
+            fake.lines()
+        );
+        h.shutdown().await;
+    })
+    .await;
+}

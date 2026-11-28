@@ -32,10 +32,16 @@ function mare.subagent.start(opts) end
 --- Close admission for the current session and wait for its children and lifecycle events.
 ---@async
 function mare.subagent.drain_session() end
---- Whether the host's inherited tool ceiling permits this tool name.
+--- Whether the host's inherited tool ceiling permits this tool name (optionally qualified by its discovery source).
 ---@param name string
+---@param source? string
 ---@return boolean
-function mare.subagent.tool_allowed(name) end
+function mare.subagent.tool_allowed(name, source) end
+--- Whether the host's inherited tool ceiling permits dynamically declaring this newly discovered tool from `source`.
+---@param name string
+---@param source? string
+---@return boolean
+function mare.subagent.tool_discovered_allowed(name, source) end
 ---@class mare.SubagentHandle
 ---@field subagent_id fun(self: mare.SubagentHandle): string
 ---@field info fun(self: mare.SubagentHandle): mare.SubagentInfo

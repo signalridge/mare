@@ -184,6 +184,7 @@ return function(D)
 			parameters = t.inputSchema,
 			external_schema = true,
 			unconfined = true,
+			source = "mcp:" .. e.name,
 			exposure = exposure,
 			sort_key = e.name .. "\0" .. tostring(t.name) .. "\0" .. tname,
 			search = { aliases = { t.name }, text = e.name .. " " .. (e.srv.description or "") },

@@ -80,10 +80,10 @@ return function(D)
 			if target_name == "" or target_name == "call_tool" or target_name == "tool_search" then
 				return { content = "Invalid deferred tool name: " .. tostring(target_name), is_error = true }
 			end
-			if (tool_allowed and not tool_allowed(target_name)) or excluded(target_name) then
+			local def = registry[target_name]
+			if not D.registry.ceiling_allows(target_name, def) or excluded(target_name) then
 				return { content = "Unknown or unavailable deferred tool: " .. target_name, is_error = true }
 			end
-			local def = registry[target_name]
 			if not def then
 				return { content = "Unknown deferred tool: " .. target_name, is_error = true }
 			end

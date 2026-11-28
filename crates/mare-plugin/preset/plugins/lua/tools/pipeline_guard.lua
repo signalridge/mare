@@ -168,7 +168,7 @@ return function(D, projection)
 				release()
 			end
 		end
-		if tool_allowed and not tool_allowed(call.name) then
+		if not D.registry.ceiling_allows(call.name, def) then
 			return {
 				content = "Tool call blocked by the inherited subagent tool ceiling",
 				is_error = true,
