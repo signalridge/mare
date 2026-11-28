@@ -184,6 +184,8 @@ function mare.plugins.mare_news() end
 ---@async
 ---@return string dir normalized path to the ready runtime directory
 function mare.plugins.ensure_runtime() end
+---@return string json bundled trimmed models.dev catalog snapshot JSON
+function mare.plugins.bundled_models_dev() end
 --- Format version for `state/news.json`.
 ---@type integer
 mare.plugins.news_version = 1
