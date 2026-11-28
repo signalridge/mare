@@ -545,4 +545,15 @@ function M.guard(cleanup) end
 ---@return mare_lib.Mutex
 function M.mutex() end
 
+---@class mare_lib.CallIdAllocator
+---@field alloc fun(id?: string, fallback?: string): string allocate a unique call ID without colliding with reserved wire IDs
+---@field reserve fun(id?: string) mark an additional call ID as used
+
+--- Create a unique tool-call ID allocator pre-populated with all wire-level call identities
+--- present in `messages` (block `id`/`call_id`, `tool_call_id`, `remote.items`, and native wire items).
+---@param messages? table[]
+---@param opts? {max?: integer, sanitize?: (fun(id?: string): string), sanitize_raw?: boolean}
+---@return mare_lib.CallIdAllocator
+function M.new_call_id_allocator(messages, opts) end
+
 return M

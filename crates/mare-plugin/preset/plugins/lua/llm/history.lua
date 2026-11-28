@@ -5,40 +5,17 @@
 
 local lib = require("mare_lib")
 
-local function sanitize_id(id, max)
-	local s = string.gsub(tostring(id or ""), "[^%w_%-]", "_")
-	if max and #s > max then
-		s = s:sub(1, max)
-	end
-	return s
-end
-
 --- ids valid and unused keep their value; invalid or repeated raw ids across/within turns are
 --- sanitized and made unique (`_2`, `_3`, …), pairing each `tool_result` with its call.
 local function assign_call_ids(messages, policy)
-	local used, pending, last_id = {}, {}, {}
+	local pending, last_id = {}, {}
 	local call_map, result_map = {}, {}
-	local function alloc_unique(id)
-		local n = sanitize_id(id, policy.max)
-		if n ~= "" and not used[n] then
-			used[n] = true
-			return n
-		end
-		local base = n ~= "" and n or "tool_call"
-		local cand, i = base, 1
-		while used[cand] do
-			i = i + 1
-			local suffix = "_" .. i
-			cand = (policy.max and base:sub(1, policy.max - #suffix) or base) .. suffix
-		end
-		used[cand] = true
-		return cand
-	end
+	local ids = lib.new_call_id_allocator(nil, { max = policy.max, sanitize_raw = true })
 	for _, m in ipairs(messages) do
 		if m.role == "assistant" then
 			for _, b in ipairs(m.content or {}) do
 				if b.type == "tool_call" and not b.hosted then
-					local uid = alloc_unique(b.id)
+					local uid = ids.alloc(b.id, "tool_call")
 					call_map[b] = uid
 					local raw_key = b.id or ""
 					local q = pending[raw_key]
@@ -53,7 +30,9 @@ local function assign_call_ids(messages, policy)
 		elseif m.role == "tool_result" then
 			local raw_key = m.tool_call_id or ""
 			local q = pending[raw_key]
-			local uid = (q and #q > 0 and table.remove(q, 1)) or last_id[raw_key] or alloc_unique(m.tool_call_id)
+			local uid = (q and #q > 0 and table.remove(q, 1))
+				or last_id[raw_key]
+				or ids.alloc(m.tool_call_id, "tool_call")
 			result_map[m] = uid
 		end
 	end
