@@ -652,6 +652,57 @@ async fn handle_drain_record(
     }
 }
 
+fn handle_drain_tap_failure(
+    tap_failure: &tokio::sync::watch::Receiver<Option<String>>,
+    rx: &mut mare_kernel::HeadlessCursor,
+    event_failed: &mut bool,
+    res: &mut Result<Value>,
+) -> bool {
+    if tap_failure.borrow().is_some() {
+        *event_failed = true;
+        *res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
+        rx.close();
+        true
+    } else {
+        false
+    }
+}
+
+async fn drain_until<C>(
+    completion: &mut C,
+    rx: &mut mare_kernel::HeadlessCursor,
+    tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
+    state: &mut HeadlessRunState,
+    output: &crate::headless_output::Output,
+    event_failed: &mut bool,
+    res: &mut Result<Value>,
+    stop_on_output_error: bool,
+) -> Option<C::Output>
+where
+    C: std::future::Future + Unpin,
+{
+    loop {
+        if stop_on_output_error && (*event_failed || output.has_error()) {
+            rx.close();
+            return None;
+        }
+        tokio::select! {
+            result = &mut *completion => return Some(result),
+            _ = tap_failure.changed() => {
+                if handle_drain_tap_failure(tap_failure, rx, event_failed, res) {
+                    return None;
+                }
+            }
+            Some(record) = rx.recv() => {
+                if !handle_drain_record(record, state, output, event_failed, res).await {
+                    rx.close();
+                    return None;
+                }
+            }
+        }
+    }
+}
+
 async fn drain_shutdown(
     host: Arc<Host>,
     rx: &mut mare_kernel::HeadlessCursor,
@@ -662,33 +713,10 @@ async fn drain_shutdown(
     res: &mut Result<Value>,
 ) {
     let mut shutdown = tokio::task::spawn_local(async move { host.shutdown().await });
-    loop {
-        if *event_failed || output.has_error() {
-            rx.close();
-            break;
-        }
-        tokio::select! {
-            result = &mut shutdown => {
-                if let Err(error) = result {
-                    tracing::warn!("headless host shutdown task failed: {error}");
-                }
-                break;
-            }
-            _ = tap_failure.changed() => {
-                if tap_failure.borrow().is_some() {
-                    *event_failed = true;
-                    *res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
-                    rx.close();
-                    break;
-                }
-            }
-            Some(record) = rx.recv() => {
-                if !handle_drain_record(record, state, output, event_failed, res).await {
-                    rx.close();
-                    break;
-                }
-            }
-        }
+    if let Some(result) = drain_until(&mut shutdown, rx, tap_failure, state, output, event_failed, res, true).await
+        && let Err(error) = result
+    {
+        tracing::warn!("headless host shutdown task failed: {error}");
     }
     if !shutdown.is_finished() {
         let _ = shutdown.await;
@@ -706,31 +734,10 @@ async fn drain_flush_lagged(
 ) {
     let flush = tap.flush_lagged();
     tokio::pin!(flush);
-    loop {
-        tokio::select! {
-            result = &mut flush => {
-                if let Err(error) = result {
-                    *event_failed = true;
-                    *res = Err(anyhow::anyhow!("event stream incomplete: {error}"));
-                    rx.close();
-                }
-                break;
-            }
-            _ = tap_failure.changed() => {
-                if tap_failure.borrow().is_some() {
-                    *event_failed = true;
-                    *res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
-                    rx.close();
-                    break;
-                }
-            }
-            Some(record) = rx.recv() => {
-                if !handle_drain_record(record, state, output, event_failed, res).await {
-                    rx.close();
-                    break;
-                }
-            }
-        }
+    if let Some(Err(error)) = drain_until(&mut flush, rx, tap_failure, state, output, event_failed, res, false).await {
+        *event_failed = true;
+        *res = Err(anyhow::anyhow!("event stream incomplete: {error}"));
+        rx.close();
     }
 }
 
@@ -962,36 +969,13 @@ fn denial_line(payload: &serde_json::Value, requested: Option<&serde_json::Value
 
 #[cfg(test)]
 mod tests {
-    use super::{HeadlessRunState, handle_drain_record};
+    use super::{HeadlessRunState, drain_until};
+    use crate::headless_output::tests::GatedWriter;
     use std::future::Future;
-    use std::io::{self, Write};
     use std::sync::{Arc, Mutex, mpsc};
     use std::task::Poll;
 
     use tokio::sync::oneshot;
-
-    struct GatedWriter {
-        lines: Arc<Mutex<Vec<u8>>>,
-        entered: Option<oneshot::Sender<()>>,
-        release: Option<mpsc::Receiver<()>>,
-    }
-
-    impl Write for GatedWriter {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if let Some(entered) = self.entered.take() {
-                let _ = entered.send(());
-            }
-            if let Some(release) = self.release.take() {
-                let _ = release.recv();
-            }
-            self.lines.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
 
     #[test]
     fn errors_are_one_line_without_the_lua_traceback() {
@@ -1046,24 +1030,31 @@ mod tests {
         let mut event_failed = false;
         let mut res = Ok(serde_json::Value::Null);
         let (flush_tx, mut flush_rx) = oneshot::channel();
-        let flush_completion = tokio::spawn(async move {
-            tokio::task::yield_now().await;
-            let _ = flush_tx.send(());
-            release_tx.send(()).unwrap();
-        });
+        let mut drain = Box::pin(drain_until(
+            &mut flush_rx,
+            &mut rx,
+            &mut tap_failure,
+            &mut state,
+            &output,
+            &mut event_failed,
+            &mut res,
+            false,
+        ));
+        std::future::poll_fn(|cx| match drain.as_mut().poll(cx) {
+            Poll::Pending => Poll::Ready(()),
+            Poll::Ready(result) => panic!("drain completed before selecting the queued record: {result:?}"),
+        })
+        .await;
 
-        // The cursor branch wins first. The completion signal resolves while its output
-        // acknowledgement is pending; the selected branch must finish its post-selection work.
-        tokio::select! {
-            biased;
-            _ = &mut flush_rx => panic!("flush completed before the queued record was selected"),
-            _ = tap_failure.changed() => panic!("tap failed during the output race"),
-            Some(record) = rx.recv() => {
-                assert!(handle_drain_record(record, &mut state, &output, &mut event_failed, &mut res).await);
-            }
-        }
-        flush_completion.await.unwrap();
-        flush_rx.await.unwrap();
+        let _ = flush_tx.send(());
+        let flush_cancelled_the_record = std::future::poll_fn(|cx| match drain.as_mut().poll(cx) {
+            Poll::Pending => Poll::Ready(false),
+            Poll::Ready(_) => Poll::Ready(true),
+        })
+        .await;
+        release_tx.send(()).unwrap();
+        assert!(!flush_cancelled_the_record, "flush cancelled the selected record acknowledgement");
+        assert!(matches!(drain.await, Some(Ok(()))));
         assert!(!event_failed);
         first.await.unwrap();
         second.await.unwrap();
