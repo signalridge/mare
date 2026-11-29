@@ -104,6 +104,6 @@ pub(crate) fn stop_auto_on_policy_change(lua: &Lua) {
             .collect()
     };
     for pid in pids {
-        crate::proc::kill_group(Some(pid), crate::platform::Signal::Kill);
+        crate::platform::signal_tree(Some(pid), crate::platform::Signal::Kill);
     }
 }

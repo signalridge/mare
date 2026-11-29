@@ -2,24 +2,6 @@
 
 use super::*;
 
-fn oneshot_notifier(lua: &Lua, name: &str) -> oneshot::Receiver<()> {
-    let (tx, rx) = oneshot::channel::<()>();
-    let tx = Arc::new(std::sync::Mutex::new(Some(tx)));
-    lua.globals()
-        .set(
-            name,
-            lua.create_function(move |_, ()| {
-                if let Some(tx) = tx.lock().unwrap().take() {
-                    let _ = tx.send(());
-                }
-                Ok(())
-            })
-            .unwrap(),
-        )
-        .unwrap();
-    rx
-}
-
 #[tokio::test]
 async fn slow_handler_reads_large_body_intact_after_duplex_stall() {
     let local = tokio::task::LocalSet::new();
@@ -27,23 +9,7 @@ async fn slow_handler_reads_large_body_intact_after_duplex_stall() {
         .run_until(async {
             let lua = setup_lua();
             let started_rx = oneshot_notifier(&lua, "notify_started");
-            let (release_tx, release_rx) = oneshot::channel::<()>();
-            let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
-            lua.globals()
-                .set(
-                    "wait_release",
-                    lua.create_async_function(move |_, ()| {
-                        let rx = release_rx.clone();
-                        async move {
-                            if let Some(rx) = rx.lock().await.take() {
-                                let _ = rx.await;
-                            }
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let release_tx = oneshot_gate(&lua, "wait_release");
 
             let (srv, hooks) = start_serve_with_hooks(
                 &lua,
@@ -183,23 +149,7 @@ async fn half_closed_client_during_body_backpressure_gets_full_response() {
         .run_until(async {
             let lua = setup_lua();
             let started_rx = oneshot_notifier(&lua, "notify_started");
-            let (release_tx, release_rx) = oneshot::channel::<()>();
-            let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
-            lua.globals()
-                .set(
-                    "wait_release",
-                    lua.create_async_function(move |_, ()| {
-                        let rx = release_rx.clone();
-                        async move {
-                            if let Some(rx) = rx.lock().await.take() {
-                                let _ = rx.await;
-                            }
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let release_tx = oneshot_gate(&lua, "wait_release");
 
             let (srv, hooks) = start_serve_with_hooks(
                 &lua,

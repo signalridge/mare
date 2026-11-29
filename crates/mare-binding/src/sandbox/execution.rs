@@ -21,7 +21,7 @@ use tokio_util::task::AbortOnDrop;
 struct Worker(Child);
 impl Drop for Worker {
     fn drop(&mut self) {
-        crate::proc::kill_group(self.0.id(), Signal::Kill);
+        crate::platform::signal_tree(self.0.id(), Signal::Kill);
         let _ = self.0.start_kill();
     }
 }

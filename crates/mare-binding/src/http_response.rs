@@ -26,6 +26,15 @@ pub(super) struct SseStream {
 pub(super) const TRANSPORT: &str = "transport: ";
 const MALFORMED: &str = "malformed_response: ";
 
+fn read_error(e: reqwest::Error) -> mlua::Error {
+    let safe = mare_shared::redact::redact_str(&e.to_string());
+    if e.is_timeout() {
+        rt_err(format!("{TRANSPORT}request timed out: {safe}"))
+    } else {
+        rt_err(format!("{TRANSPORT}{safe}"))
+    }
+}
+
 /// SSE input must be UTF-8. The SSE decoder (crate::sse) only validates a line once it is
 /// complete, so bytes that can never become valid (a sequence the decoder rejects, or a pending
 /// remainder longer than any UTF-8 sequence) are caught here as they arrive, comments included:
@@ -167,14 +176,7 @@ async fn read_all(this: &Response) -> mlua::Result<Vec<u8>> {
     let mut out = Vec::new();
     if let Some(mut s) = g.take() {
         while let Some(c) = next_watched(this, &mut s, None, None).await? {
-            let b = c.map_err(|e| {
-                let safe = mare_shared::redact::redact_str(&e.to_string());
-                if e.is_timeout() {
-                    rt_err(format!("{TRANSPORT}request timed out: {safe}"))
-                } else {
-                    rt_err(format!("{TRANSPORT}{safe}"))
-                }
-            })?;
+            let b = c.map_err(read_error)?;
             out.extend_from_slice(&b);
         }
     }
@@ -205,12 +207,7 @@ impl UserData for Response {
                 Ok(Some(Ok(b))) => Ok(Value::String(lua.create_string(&b)?)),
                 Ok(Some(Err(e))) => {
                     g.take();
-                    let safe = mare_shared::redact::redact_str(&e.to_string());
-                    if e.is_timeout() {
-                        Err(rt_err(format!("{TRANSPORT}request timed out: {safe}")))
-                    } else {
-                        Err(rt_err(format!("{TRANSPORT}{safe}")))
-                    }
+                    Err(read_error(e))
                 }
                 Ok(None) => {
                     g.take();

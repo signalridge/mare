@@ -14,7 +14,7 @@ use tokio::process::ChildStdin;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use super::platform::{self, ProcessBackend, Signal};
-use super::proc::{build, kill_group, parse_opts, signal_num};
+use super::proc::{build, open_spill, parse_opts};
 use super::task::opt_token;
 use super::text::truncate::{split_utf8_boundary, trailing_incomplete_utf8_len};
 use mare_shared::lua::rt_err;
@@ -392,7 +392,7 @@ impl Drop for Job {
             if let Input::Pty(pty) = &self.input {
                 let _ = pty.kill();
             }
-            kill_group(self.pid, Signal::Kill);
+            platform::signal_tree(self.pid, Signal::Kill);
         }
     }
 }
@@ -545,7 +545,7 @@ impl UserData for Job {
                 if let Input::Pty(pty) = &this.input {
                     let _ = pty.write(b"\x03");
                 }
-                kill_group(this.pid, Signal::Int);
+                platform::signal_tree(this.pid, Signal::Int);
                 if wait_exit(super::proc::INTERRUPT_WAIT).await && !crate::platform::tree_alive(this.pid) {
                     let t = lua.create_table()?;
                     t.set("stopped", true)?;
@@ -553,13 +553,13 @@ impl UserData for Job {
                     return Ok(t);
                 }
             }
-            kill_group(this.pid, Signal::Term);
+            platform::signal_tree(this.pid, Signal::Term);
             let mut exited = wait_exit(grace).await;
             if !exited || crate::platform::tree_alive(this.pid) {
                 if let Input::Pty(pty) = &this.input {
                     let _ = pty.kill();
                 }
-                kill_group(this.pid, Signal::Kill);
+                platform::signal_tree(this.pid, Signal::Kill);
             }
             if !exited {
                 exited = wait_exit(super::proc::REAP_TIMEOUT).await;
@@ -584,7 +584,7 @@ impl UserData for Job {
             {
                 let _ = pty.kill();
             }
-            kill_group(this.pid, signal_num(sig.as_deref().unwrap_or("TERM")));
+            platform::signal_tree(this.pid, Signal::parse(sig.as_deref().unwrap_or("TERM")));
             Ok(())
         });
         m.add_async_method("write", |lua, this, (data, opts): (mlua::LuaString, Option<Table>)| async move {
@@ -924,24 +924,6 @@ pub(crate) fn from_lingering(
         sandbox,
         lease: None,
     }
-}
-
-/// Open (truncate) the spill file only after the command's own sandbox was prepared: a refused
-/// sandbox must leave the named file untouched, and its deny_read covers the spill too.
-fn open_spill(
-    lua: &Lua,
-    path: Option<&str>,
-    prefix: Option<&str>,
-    sandbox: Option<&super::ossandbox::Prepared>,
-) -> mlua::Result<Option<std::fs::File>> {
-    let Some(p) = path else { return Ok(None) };
-    let p = super::proc::checked_spill_path(lua, p, prefix, sandbox.map(|sb| &sb.policy))?;
-    if let Some(d) = p.parent() {
-        mare_shared::private::create_dir_all(d).map_err(rt_err)?;
-    }
-    let mut o = std::fs::OpenOptions::new();
-    o.create(true).write(true).truncate(true);
-    mare_shared::private::open(&mut o, &p).map_err(rt_err).map(Some)
 }
 
 #[allow(clippy::too_many_arguments)]

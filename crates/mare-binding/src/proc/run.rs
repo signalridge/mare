@@ -15,7 +15,7 @@ use super::super::outdecode::StreamDecoder;
 use super::super::platform::{self, Signal};
 use super::super::task::opt_token;
 use super::build::{PROTECTION_CLEANUP_GRACE, SpawnOpts, build, parse_opts, spawn_monitored};
-use super::{INTERRUPT_WAIT, STOP_GRACE, attach_monitor, checked_spill_path, kill_group, status_table};
+use super::{INTERRUPT_WAIT, STOP_GRACE, attach_monitor, open_spill, status_table};
 use mare_shared::lua::rt_err;
 
 struct RunOpts {
@@ -78,23 +78,6 @@ fn parse_run_opts(opts: &Table) -> mlua::Result<RunOpts> {
     let merge_stderr = opts.get::<Option<String>>("stderr")?.as_deref() == Some("merge");
     let spawn = SpawnOpts { stdin: input.is_some(), ..o };
     Ok(RunOpts { spawn, input, timeout, grace, on_output, max_output, spill, spill_prefix, merge_stderr, token })
-}
-
-async fn open_spill_file(
-    lua: &Lua,
-    spill: Option<&str>,
-    prefix: Option<&str>,
-    call: Option<&Prepared>,
-) -> mlua::Result<Option<tokio::fs::File>> {
-    let Some(p) = spill else { return Ok(None) };
-    let p = checked_spill_path(lua, p, prefix, call.map(|sb| &sb.policy))?;
-    if let Some(d) = p.parent() {
-        mare_shared::private::create_dir_all(d).map_err(rt_err)?;
-    }
-    let mut o = std::fs::OpenOptions::new();
-    o.create(true).write(true).truncate(true);
-    let file = mare_shared::private::open(&mut o, &p).map_err(rt_err)?;
-    Ok(Some(tokio::fs::File::from_std(file)))
 }
 
 async fn emit_stdout_chunk(
@@ -220,7 +203,7 @@ async fn stop_or_wait_child(
         // send SIGINT to the group and wait a moment for it to exit
         let mut early = None;
         if outcome.cancelled {
-            kill_group(pid, Signal::Int);
+            platform::signal_tree(pid, Signal::Int);
             early = tokio::time::timeout(INTERRUPT_WAIT, child.wait()).await.ok().and_then(|r| r.ok());
         }
         if early.is_some() && !platform::tree_alive(pid) {
@@ -332,7 +315,8 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
     let ro = parse_run_opts(&opts)?;
     let mut cmd = build(&lua, &ro.spawn, &cwd)?;
     let sandbox = ro.spawn.prepared.take();
-    let spill = open_spill_file(&lua, ro.spill.as_deref(), ro.spill_prefix.as_deref(), sandbox.as_ref()).await?;
+    let spill = open_spill(&lua, ro.spill.as_deref(), ro.spill_prefix.as_deref(), sandbox.as_ref())?
+        .map(tokio::fs::File::from_std);
     let (mut child, monitor) = spawn_monitored(&mut cmd, sandbox.as_ref(), "spawn")?;
     let pid = child.id();
     // registered until the tree is gone: a run abandoned midway (its task aborted,

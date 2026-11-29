@@ -58,25 +58,7 @@ async fn sse_client_disconnect_cancels_request_token() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let (cancelled_tx, cancelled_rx) = oneshot::channel::<()>();
-            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
-            lua.globals()
-                .set(
-                    "watch_cancel",
-                    lua.create_function(move |_, tok: mlua::AnyUserData| {
-                        let t = tok.borrow::<crate::task::Token>()?.0.clone();
-                        let tx_arc = cancelled_tx.clone();
-                        tokio::task::spawn_local(async move {
-                            t.cancelled().await;
-                            if let Some(tx) = tx_arc.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                        });
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let cancelled_rx = watch_cancel_global(&lua, "watch_cancel");
 
             let srv: mlua::AnyUserData = lua
                 .load(

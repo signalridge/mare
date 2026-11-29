@@ -8,25 +8,7 @@ async fn ws_direct_tcp_drop_releases_cancel_and_permit() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let (cancelled_tx, cancelled_rx) = oneshot::channel::<()>();
-            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
-            lua.globals()
-                .set(
-                    "watch_ws_cancel",
-                    lua.create_function(move |_, tok: mlua::AnyUserData| {
-                        let t = tok.borrow::<crate::task::Token>()?.0.clone();
-                        let tx_arc = cancelled_tx.clone();
-                        tokio::task::spawn_local(async move {
-                            t.cancelled().await;
-                            if let Some(tx) = tx_arc.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                        });
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let cancelled_rx = watch_cancel_global(&lua, "watch_ws_cancel");
 
             let srv: mlua::AnyUserData = lua
                 .load(
@@ -82,43 +64,9 @@ async fn ws_outbound_blocked_send_disconnect_releases_cancel_and_permit() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let (cancelled_tx, mut cancelled_rx) = oneshot::channel::<()>();
-            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
-            lua.globals()
-                .set(
-                    "watch_ws_cancel",
-                    lua.create_function(move |_, tok: mlua::AnyUserData| {
-                        let t = tok.borrow::<crate::task::Token>()?.0.clone();
-                        let tx_arc = cancelled_tx.clone();
-                        tokio::task::spawn_local(async move {
-                            t.cancelled().await;
-                            if let Some(tx) = tx_arc.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                        });
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let mut cancelled_rx = watch_cancel_global(&lua, "watch_ws_cancel");
 
-            let (start_tx, start_rx) = oneshot::channel::<()>();
-            let start_rx = Arc::new(AsyncMutex::new(Some(start_rx)));
-            lua.globals()
-                .set(
-                    "wait_ws_start",
-                    lua.create_async_function(move |_, ()| {
-                        let rx_arc = start_rx.clone();
-                        async move {
-                            if let Some(rx) = rx_arc.lock().await.take() {
-                                let _ = rx.await;
-                            }
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let start_tx = oneshot_gate(&lua, "wait_ws_start");
 
             let (srv, hooks) = start_serve_with_hooks(
                 &lua,
@@ -197,23 +145,7 @@ async fn ws_outbound_blocked_send_cancel_releases_permit() {
                 )
                 .unwrap();
 
-            let (start_tx, start_rx) = oneshot::channel::<()>();
-            let start_rx = Arc::new(AsyncMutex::new(Some(start_rx)));
-            lua.globals()
-                .set(
-                    "wait_ws_start",
-                    lua.create_async_function(move |_, ()| {
-                        let rx_arc = start_rx.clone();
-                        async move {
-                            if let Some(rx) = rx_arc.lock().await.take() {
-                                let _ = rx.await;
-                            }
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let start_tx = oneshot_gate(&lua, "wait_ws_start");
 
             let (srv, hooks) = start_serve_with_hooks(
                 &lua,
@@ -272,21 +204,7 @@ async fn ws_handler_ignoring_cancel_aborted_on_disconnect_releases_permits() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let (started_tx, started_rx) = oneshot::channel::<()>();
-            let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
-
-            lua.globals()
-                .set(
-                    "notify_ws_started",
-                    lua.create_function(move |_, ()| {
-                        if let Some(tx) = started_tx.lock().unwrap().take() {
-                            let _ = tx.send(());
-                        }
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let started_rx = oneshot_notifier(&lua, "notify_ws_started");
             lua.globals()
                 .set(
                     "hang_ws_forever",
@@ -525,20 +443,7 @@ async fn close_grace_ms_validation_and_timeout_aborts_stuck_ws_handler() {
             assert!(srv_bad.is_none());
             assert!(err.as_deref().unwrap_or("").contains("close_grace_ms"));
 
-            let (frame_rx_tx, frame_rx_rx) = oneshot::channel::<()>();
-            let frame_rx_tx = Arc::new(std::sync::Mutex::new(Some(frame_rx_tx)));
-            lua.globals()
-                .set(
-                    "notify_ws_frame_received",
-                    lua.create_function(move |_, ()| {
-                        if let Some(tx) = frame_rx_tx.lock().unwrap().take() {
-                            let _ = tx.send(());
-                        }
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let frame_rx_rx = oneshot_notifier(&lua, "notify_ws_frame_received");
             lua.globals()
                 .set(
                     "hang_after_frame",
@@ -627,7 +532,7 @@ async fn ws_dropping_all_handles_lets_read_and_write_tasks_finish() {
                 server_stream,
                 req_cancel.clone(),
                 super::ws::WsConn {
-                    cancel_guard: Arc::new(CancelOnDrop::new(conn_cancel.clone())),
+                    cancel_guard: Arc::new(conn_cancel.clone().drop_guard()),
                     permit: conn_permit,
                     peer_eof: Arc::new((AtomicBool::new(false), tokio::sync::Notify::new())),
                     stall_limit: Duration::from_secs(60),
@@ -697,7 +602,7 @@ async fn ws_dropping_handles_interrupts_blocked_send_and_tasks_finish() {
                 server_stream,
                 req_cancel.clone(),
                 super::ws::WsConn {
-                    cancel_guard: Arc::new(CancelOnDrop::new(conn_cancel.clone())),
+                    cancel_guard: Arc::new(conn_cancel.clone().drop_guard()),
                     permit: conn_permit,
                     peer_eof: Arc::new((AtomicBool::new(false), tokio::sync::Notify::new())),
                     stall_limit: Duration::from_secs(60),

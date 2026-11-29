@@ -326,17 +326,7 @@ async fn close_cancels_active_connections_and_handlers() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let (started_tx, started_rx) = oneshot::channel::<()>();
-            let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
-            let notify_fn = lua
-                .create_function(move |_, ()| {
-                    if let Some(tx) = started_tx.lock().unwrap().take() {
-                        let _ = tx.send(());
-                    }
-                    Ok(())
-                })
-                .unwrap();
-            lua.globals().set("notify_started", notify_fn).unwrap();
+            let started_rx = oneshot_notifier(&lua, "notify_started");
 
             let srv: mlua::AnyUserData = lua
                 .load(
@@ -383,35 +373,8 @@ async fn client_disconnect_cancels_request_token() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let (started_tx, started_rx) = oneshot::channel::<()>();
-            let (cancelled_tx, cancelled_rx) = oneshot::channel::<()>();
-            let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
-            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
-
-            lua.globals()
-                .set(
-                    "notify_started",
-                    lua.create_function(move |_, ()| {
-                        if let Some(tx) = started_tx.lock().unwrap().take() {
-                            let _ = tx.send(());
-                        }
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
-            lua.globals()
-                .set(
-                    "notify_cancelled",
-                    lua.create_function(move |_, ()| {
-                        if let Some(tx) = cancelled_tx.lock().unwrap().take() {
-                            let _ = tx.send(());
-                        }
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let started_rx = oneshot_notifier(&lua, "notify_started");
+            let cancelled_rx = oneshot_notifier(&lua, "notify_cancelled");
 
             let srv: mlua::AnyUserData = lua
                 .load(
@@ -457,25 +420,7 @@ async fn plain_http_response_cancel_reflects_subsequent_connection_close() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let (cancelled_tx, mut cancelled_rx) = oneshot::channel::<()>();
-            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
-            lua.globals()
-                .set(
-                    "watch_req_cancel",
-                    lua.create_function(move |_, tok: mlua::AnyUserData| {
-                        let t = tok.borrow::<crate::task::Token>()?.0.clone();
-                        let tx_arc = cancelled_tx.clone();
-                        tokio::task::spawn_local(async move {
-                            t.cancelled().await;
-                            if let Some(tx) = tx_arc.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                        });
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let mut cancelled_rx = watch_cancel_global(&lua, "watch_req_cancel");
 
             let srv: mlua::AnyUserData = lua
                 .load(
@@ -574,21 +519,7 @@ async fn reset_after_half_close_cancels_and_releases_permits() {
             let lua = setup_lua();
             let mut notifiers = Vec::new();
             for name in ["notify_started", "notify_cancelled"] {
-                let (tx, rx) = oneshot::channel::<()>();
-                let tx = Arc::new(std::sync::Mutex::new(Some(tx)));
-                lua.globals()
-                    .set(
-                        name,
-                        lua.create_function(move |_, ()| {
-                            if let Some(tx) = tx.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                            Ok(())
-                        })
-                        .unwrap(),
-                    )
-                    .unwrap();
-                notifiers.push(rx);
+                notifiers.push(oneshot_notifier(&lua, name));
             }
             let mut cancelled_rx = notifiers.pop().unwrap();
             let started_rx = notifiers.pop().unwrap();
@@ -685,37 +616,8 @@ async fn fin_only_half_close_keeps_request_alive_and_response_readable() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let (started_tx, started_rx) = oneshot::channel::<()>();
-            let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
-            lua.globals()
-                .set(
-                    "notify_started",
-                    lua.create_function(move |_, ()| {
-                        if let Some(tx) = started_tx.lock().unwrap().take() {
-                            let _ = tx.send(());
-                        }
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
-            let (release_tx, release_rx) = oneshot::channel::<()>();
-            let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
-            lua.globals()
-                .set(
-                    "wait_release",
-                    lua.create_async_function(move |_, ()| {
-                        let rx = release_rx.clone();
-                        async move {
-                            if let Some(rx) = rx.lock().await.take() {
-                                let _ = rx.await;
-                            }
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let started_rx = oneshot_notifier(&lua, "notify_started");
+            let release_tx = oneshot_gate(&lua, "wait_release");
 
             let (srv, hooks) = start_serve_with_hooks(
                 &lua,

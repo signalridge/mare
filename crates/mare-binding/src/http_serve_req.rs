@@ -17,8 +17,8 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ActiveTasks, CancelOnDrop, STREAM_QUEUE_CAPACITY, ServeBody, ServerWs, UPGRADE_FAILED, UPGRADE_IN_PROGRESS,
-    UPGRADE_SUCCEEDED, empty_body, full_body,
+    ActiveTasks, STREAM_QUEUE_CAPACITY, ServeBody, ServerWs, UPGRADE_FAILED, UPGRADE_IN_PROGRESS, UPGRADE_SUCCEEDED,
+    empty_body, full_body,
 };
 use crate::task::Token;
 use mare_shared::lua::{nil_err, rt_err};
@@ -245,7 +245,7 @@ impl UserData for HttpRequest {
                 ws,
                 this.cancel.clone(),
                 super::ws::WsConn {
-                    cancel_guard: Arc::new(CancelOnDrop::new(conn_cancel)),
+                    cancel_guard: Arc::new(conn_cancel.drop_guard()),
                     permit: conn_permit,
                     peer_eof,
                     stall_limit,
@@ -386,7 +386,7 @@ pub(super) fn build_lua_response(
                         }
                     });
                     tasks.push(gen_handle);
-                    super::ReceiverStreamBody { rx, _cancel_guard: CancelOnDrop::new(stream_cancel) }.boxed()
+                    super::ReceiverStreamBody { rx, _cancel_guard: Some(stream_cancel.drop_guard()) }.boxed()
                 }
                 other => {
                     return Err(rt_err(format!("response body must be string or function, got {}", other.type_name())));

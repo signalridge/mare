@@ -5,6 +5,68 @@ use futures_util::{SinkExt, StreamExt};
 use mlua::ObjectLike;
 use tokio_tungstenite::tungstenite::Message as ClientWsMsg;
 
+fn oneshot_notifier(lua: &Lua, name: &str) -> oneshot::Receiver<()> {
+    let (tx, rx) = oneshot::channel::<()>();
+    let tx = Arc::new(std::sync::Mutex::new(Some(tx)));
+    lua.globals()
+        .set(
+            name,
+            lua.create_function(move |_, ()| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                Ok(())
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    rx
+}
+
+fn watch_cancel_global(lua: &Lua, name: &str) -> oneshot::Receiver<()> {
+    let (cancelled_tx, cancelled_rx) = oneshot::channel::<()>();
+    let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
+    lua.globals()
+        .set(
+            name,
+            lua.create_function(move |_, tok: mlua::AnyUserData| {
+                let t = tok.borrow::<crate::task::Token>()?.0.clone();
+                let tx_arc = cancelled_tx.clone();
+                tokio::task::spawn_local(async move {
+                    t.cancelled().await;
+                    if let Some(tx) = tx_arc.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                });
+                Ok(())
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    cancelled_rx
+}
+
+fn oneshot_gate(lua: &Lua, name: &str) -> oneshot::Sender<()> {
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+    let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+    lua.globals()
+        .set(
+            name,
+            lua.create_async_function(move |_, ()| {
+                let rx = release_rx.clone();
+                async move {
+                    if let Some(rx) = rx.lock().await.take() {
+                        let _ = rx.await;
+                    }
+                    Ok(())
+                }
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    release_tx
+}
+
 fn setup_lua() -> Lua {
     let lua = Lua::new();
     let mare = lua.create_table().unwrap();

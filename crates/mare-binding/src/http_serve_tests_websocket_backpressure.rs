@@ -3,29 +3,6 @@
 
 use super::*;
 
-fn watch_cancel_global(lua: &Lua) -> oneshot::Receiver<()> {
-    let (cancelled_tx, cancelled_rx) = oneshot::channel::<()>();
-    let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
-    lua.globals()
-        .set(
-            "watch_ws_cancel",
-            lua.create_function(move |_, tok: mlua::AnyUserData| {
-                let t = tok.borrow::<crate::task::Token>()?.0.clone();
-                let tx_arc = cancelled_tx.clone();
-                tokio::task::spawn_local(async move {
-                    t.cancelled().await;
-                    if let Some(tx) = tx_arc.lock().unwrap().take() {
-                        let _ = tx.send(());
-                    }
-                });
-                Ok(())
-            })
-            .unwrap(),
-        )
-        .unwrap();
-    cancelled_rx
-}
-
 /// Handler that never consumes WS frames; `/ping` proves both permits are free again.
 const NON_CONSUMING_STALL_HANDLER: &str = r#"
     {
@@ -83,25 +60,7 @@ async fn ws_full_recv_queue_disconnect_cancels() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let (cancelled_tx, cancelled_rx) = oneshot::channel::<()>();
-            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
-            lua.globals()
-                .set(
-                    "watch_ws_cancel",
-                    lua.create_function(move |_, tok: mlua::AnyUserData| {
-                        let t = tok.borrow::<crate::task::Token>()?.0.clone();
-                        let tx_arc = cancelled_tx.clone();
-                        tokio::task::spawn_local(async move {
-                            t.cancelled().await;
-                            if let Some(tx) = tx_arc.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                        });
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let cancelled_rx = watch_cancel_global(&lua, "watch_ws_cancel");
 
             let (srv, hooks) = start_serve_with_hooks(
                 &lua,
@@ -149,25 +108,7 @@ async fn ws_backpressured_inbound_stays_open_then_disconnect_releases_permits() 
     local
         .run_until(async {
             let lua = setup_lua();
-            let (cancelled_tx, mut cancelled_rx) = oneshot::channel::<()>();
-            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
-            lua.globals()
-                .set(
-                    "watch_ws_cancel",
-                    lua.create_function(move |_, tok: mlua::AnyUserData| {
-                        let t = tok.borrow::<crate::task::Token>()?.0.clone();
-                        let tx_arc = cancelled_tx.clone();
-                        tokio::task::spawn_local(async move {
-                            t.cancelled().await;
-                            if let Some(tx) = tx_arc.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                        });
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let mut cancelled_rx = watch_cancel_global(&lua, "watch_ws_cancel");
 
             let (srv, hooks) = start_serve_with_hooks(
                 &lua,
@@ -231,7 +172,7 @@ async fn ws_close_behind_full_queue_reclaimed_by_stall_limit() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let cancelled_rx = watch_cancel_global(&lua);
+            let cancelled_rx = watch_cancel_global(&lua, "watch_ws_cancel");
             let (srv, hooks) = start_serve_with_hooks(&lua, NON_CONSUMING_STALL_HANDLER).await;
             let addr: String = srv.call_method("addr", ()).unwrap();
             let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
@@ -265,7 +206,7 @@ async fn ws_tcp_close_behind_full_receive_window_reclaimed_by_stall_limit() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let mut cancelled_rx = watch_cancel_global(&lua);
+            let mut cancelled_rx = watch_cancel_global(&lua, "watch_ws_cancel");
             let hooks = Arc::new(super::super::ws::ServeTestHooks::default());
             let opts: mlua::Table = lua.load(NON_CONSUMING_SLOW_STALL_HANDLER).eval().unwrap();
             opts.set("token", false).unwrap();

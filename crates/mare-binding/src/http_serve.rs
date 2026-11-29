@@ -26,6 +26,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::task::opt_token;
 use mare_shared::lua::{nil_err, rt_err};
@@ -40,10 +41,9 @@ mod support;
 pub use host::{is_loopback_host, is_valid_loopback_host_header};
 use host::{is_loopback_ip, is_valid_host_header, parse_trusted_hosts};
 use stream::{PeerGone, PumpIo, collect_headers_vec, peer_gone, wait_handler_abort};
-pub(super) use support::CancelOnDrop;
 use support::{
-    AbortOnDrop, ReceiverStreamBody, accept_next, acquire_permit, empty_body, full_body, header_contains_token,
-    parse_limit, plain_status_response, serve_with_binder,
+    ReceiverStreamBody, accept_next, acquire_permit, empty_body, full_body, header_contains_token, parse_limit,
+    plain_status_response, serve_with_binder,
 };
 
 /// Shared HTTP/WebSocket host-server building blocks reused by `mare-cli`'s host webserver.
@@ -259,7 +259,7 @@ async fn handle_http_request(
     }));
 
     let req_cancel = conn_ctx.conn_cancel.child_token();
-    let mut cancel_guard = CancelOnDrop::new(req_cancel.clone());
+    let cancel_guard = req_cancel.clone().drop_guard();
     let body_state = Arc::new(AsyncMutex::new(ReqBodyState {
         incoming: Some(incoming),
         max_body_bytes: ctx.max_body_bytes,
@@ -340,7 +340,7 @@ async fn serve_stream(
 ) {
     let shutdown = ctx.shutdown.clone();
     let conn_cancel = shutdown.child_token();
-    let mut conn_guard = CancelOnDrop::new(conn_cancel.clone());
+    let conn_guard = conn_cancel.clone().drop_guard();
     let upgrade_phase = Arc::new(AtomicU8::new(UPGRADE_NONE));
     let (mut read_half, write_half) = stream.into_split();
     let (mut duplex_tx, duplex_rx) = tokio::io::duplex(64 * 1024);
@@ -352,7 +352,7 @@ async fn serve_stream(
     let body_stall = ctx.body_stall;
     #[cfg(test)]
     let test_hooks_pump = ctx.test_hooks.clone();
-    let mut pump_guard = AbortOnDrop::new(mare_shared::txn_scope::spawn_local(async move {
+    let pump_guard = AbortOnDropHandle::new(mare_shared::txn_scope::spawn_local(async move {
         let mut buf = [0u8; 8192];
         let mut half_closed = false;
         loop {
@@ -506,9 +506,7 @@ async fn serve_stream(
     let phase = upgrade_phase.load(Ordering::Acquire);
     if phase == UPGRADE_IN_PROGRESS || phase == UPGRADE_SUCCEEDED {
         conn_guard.disarm();
-        if let Some(handle) = pump_guard.disarm() {
-            tasks_c.push(handle);
-        }
+        tasks_c.push(pump_guard.detach());
     }
 }
 

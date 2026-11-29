@@ -232,7 +232,7 @@ impl UserData for Sandbox {
             impl Drop for RunGuard<'_> {
                 fn drop(&mut self) {
                     if self.armed.get() {
-                        crate::proc::kill_group(self.pid.get(), crate::platform::Signal::Kill);
+                        crate::platform::signal_tree(self.pid.get(), crate::platform::Signal::Kill);
                         self.sandbox.poisoned.store(true, Ordering::SeqCst);
                         if let Ok(mut state) = self.sandbox.session.try_lock() {
                             *state = None;

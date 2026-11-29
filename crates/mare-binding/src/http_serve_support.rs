@@ -1,49 +1,9 @@
 // exec-ctx: not a tool entry (split from http_serve.rs; gated by exec_ctx::check at http_serve.rs:773)
 use super::*;
 
-pub(crate) struct CancelOnDrop(Option<CancellationToken>);
-
-impl CancelOnDrop {
-    pub(super) fn new(token: CancellationToken) -> Self {
-        Self(Some(token))
-    }
-
-    pub(super) fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        if let Some(tok) = self.0.take() {
-            tok.cancel();
-        }
-    }
-}
-
-pub(super) struct AbortOnDrop(Option<JoinHandle<()>>);
-
-impl AbortOnDrop {
-    pub(super) fn new(handle: JoinHandle<()>) -> Self {
-        Self(Some(handle))
-    }
-
-    pub(super) fn disarm(&mut self) -> Option<JoinHandle<()>> {
-        self.0.take()
-    }
-}
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
-        }
-    }
-}
-
 pub(super) struct ReceiverStreamBody {
     pub(super) rx: mpsc::Receiver<Result<Frame<Bytes>, std::io::Error>>,
-    pub(super) _cancel_guard: CancelOnDrop,
+    pub(super) _cancel_guard: Option<tokio_util::sync::DropGuard>,
 }
 
 impl Body for ReceiverStreamBody {
@@ -58,7 +18,9 @@ impl Body for ReceiverStreamBody {
         if let Poll::Ready(None) = res {
             // Normal end of stream: `req.cancel` must only fire when the body is dropped early
             // (client disconnect/abort), not when hyper drops a fully-sent body.
-            self._cancel_guard.disarm();
+            if let Some(guard) = self._cancel_guard.take() {
+                drop(guard.disarm());
+            }
         }
         res
     }

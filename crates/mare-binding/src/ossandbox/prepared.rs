@@ -863,7 +863,7 @@ mod snapshot_tests {
                 let result = crate::proc::attach_monitor(Some(monitor), &mut child);
                 if fault == 3 {
                     let monitor = result.expect("old-kernel /proc fallback must work").expect("monitored call");
-                    crate::proc::kill_group(child.id(), crate::platform::Signal::Kill);
+                    crate::platform::signal_tree(child.id(), crate::platform::Signal::Kill);
                     child.start_kill().unwrap();
                     child.wait().await.unwrap();
                     // `finished` fires only after the lease owner dropped the leases: an event, not

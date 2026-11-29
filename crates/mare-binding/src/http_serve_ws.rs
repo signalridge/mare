@@ -19,9 +19,9 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
-use super::{ActiveTasks, CancelOnDrop, WS_QUEUE_CAPACITY, opt_token, rt_err};
+use super::{ActiveTasks, WS_QUEUE_CAPACITY, opt_token, rt_err};
 
 #[derive(Clone)]
 enum InboundTerminal {
@@ -218,7 +218,7 @@ pub struct ServerWs {
 /// Connection-scoped resources a WebSocket inherits from its upgraded HTTP connection.
 pub(super) struct WsConn {
     /// Cancels the connection token once both WS tasks are gone.
-    pub(super) cancel_guard: Arc<CancelOnDrop>,
+    pub(super) cancel_guard: Arc<DropGuard>,
     /// Connection permit held until both WS tasks finish.
     pub(super) permit: Arc<tokio::sync::OwnedSemaphorePermit>,
     /// Set by the connection read pump on peer EOF/error.

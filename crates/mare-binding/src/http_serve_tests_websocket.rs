@@ -103,43 +103,9 @@ async fn ws_backpressure_beyond_queue_capacity_delivers_all_in_order() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let (cancelled_tx, mut cancelled_rx) = oneshot::channel::<()>();
-            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
-            lua.globals()
-                .set(
-                    "watch_ws_cancel",
-                    lua.create_function(move |_, tok: mlua::AnyUserData| {
-                        let t = tok.borrow::<crate::task::Token>()?.0.clone();
-                        let tx_arc = cancelled_tx.clone();
-                        tokio::task::spawn_local(async move {
-                            t.cancelled().await;
-                            if let Some(tx) = tx_arc.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                        });
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let mut cancelled_rx = watch_cancel_global(&lua, "watch_ws_cancel");
 
-            let (resume_tx, resume_rx) = oneshot::channel::<()>();
-            let resume_rx = Arc::new(tokio::sync::Mutex::new(Some(resume_rx)));
-            lua.globals()
-                .set(
-                    "wait_resume",
-                    lua.create_async_function(move |_, ()| {
-                        let rx_arc = resume_rx.clone();
-                        async move {
-                            if let Some(rx) = rx_arc.lock().await.take() {
-                                let _ = rx.await;
-                            }
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let resume_tx = oneshot_gate(&lua, "wait_resume");
 
             let (got_tx, got_rx) = oneshot::channel::<Vec<String>>();
             let got_tx = Arc::new(std::sync::Mutex::new(Some(got_tx)));
@@ -345,26 +311,10 @@ async fn run_last_frame_processing_not_aborted(close_grace_ms: Option<u64>, proc
     local
         .run_until(async {
             let lua = setup_lua();
-            let (trigger_send_tx, trigger_send_rx) = oneshot::channel::<()>();
-            let trigger_send_rx = Arc::new(tokio::sync::Mutex::new(Some(trigger_send_rx)));
+            let trigger_send_tx = oneshot_gate(&lua, "wait_trigger_send");
             let (done_tx, done_rx) = oneshot::channel::<(String, String)>();
             let done_tx = Arc::new(std::sync::Mutex::new(Some(done_tx)));
 
-            lua.globals()
-                .set(
-                    "wait_trigger_send",
-                    lua.create_async_function(move |_, ()| {
-                        let rx = trigger_send_rx.clone();
-                        async move {
-                            if let Some(rx) = rx.lock().await.take() {
-                                let _ = rx.await;
-                            }
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
             lua.globals()
                 .set(
                     "sleep_ms",
@@ -452,23 +402,7 @@ async fn ws_close_delivers_queued_frames_with_code_reason() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let (resume_tx, resume_rx) = oneshot::channel::<()>();
-            let resume_rx = Arc::new(tokio::sync::Mutex::new(Some(resume_rx)));
-            lua.globals()
-                .set(
-                    "wait_resume",
-                    lua.create_async_function(move |_, ()| {
-                        let rx_arc = resume_rx.clone();
-                        async move {
-                            if let Some(rx) = rx_arc.lock().await.take() {
-                                let _ = rx.await;
-                            }
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
+            let resume_tx = oneshot_gate(&lua, "wait_resume");
 
             let (got_tx, got_rx) = oneshot::channel::<(Vec<String>, String)>();
             let got_tx = Arc::new(std::sync::Mutex::new(Some(got_tx)));

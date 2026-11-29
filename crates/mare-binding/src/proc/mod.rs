@@ -27,15 +27,6 @@ pub use build::{LingeringProcess, RawProcess, spawn_confined};
 pub(crate) use build::{SpawnOpts, build, parse_opts};
 pub use manager::{MAX_PROCS_PER_OWNER, active_lingering_tree_count, active_proc_count, last_spawned_pid};
 
-pub(crate) fn signal_num(s: &str) -> Signal {
-    Signal::parse(s)
-}
-
-/// Signal the whole process tree (bash children included).
-pub(crate) fn kill_group(pid: Option<u32>, sig: Signal) {
-    platform::signal_tree(pid, sig);
-}
-
 /// Grace between the polite stop and SIGKILL / ending the job.
 pub(crate) const STOP_GRACE: Duration = Duration::from_secs(3);
 /// After an interrupt's SIGINT, how long the group gets to stop before SIGTERM.
@@ -53,11 +44,11 @@ pub(crate) async fn stop_tree(
     pid: Option<u32>,
     grace: Duration,
 ) -> (Option<std::process::ExitStatus>, bool) {
-    kill_group(pid, Signal::Term);
+    platform::signal_tree(pid, Signal::Term);
     let mut status = tokio::time::timeout(grace, child.wait()).await.ok().and_then(Result::ok);
     // the leader may exit on SIGTERM while others in its group ignore it
     if status.is_none() || platform::tree_alive(pid) {
-        kill_group(pid, Signal::Kill);
+        platform::signal_tree(pid, Signal::Kill);
     }
     if status.is_none() {
         status = tokio::time::timeout(REAP_TIMEOUT, child.wait()).await.ok().and_then(Result::ok);
@@ -78,7 +69,7 @@ pub(crate) fn attach_monitor(
     let Some(monitor) = monitor else { return Ok(None) };
     let pid = child.id();
     if let Err(e) = monitor.attach(pid) {
-        kill_group(pid, Signal::Kill);
+        platform::signal_tree(pid, Signal::Kill);
         let _ = child.start_kill();
         loop {
             match child.try_wait() {
@@ -179,7 +170,7 @@ impl UserData for Process {
             status_table(&lua, st)
         });
         m.add_method("kill", |_, this, sig: Option<String>| {
-            kill_group(this.pid, signal_num(sig.as_deref().unwrap_or("TERM")));
+            platform::signal_tree(this.pid, Signal::parse(sig.as_deref().unwrap_or("TERM")));
             Ok(())
         });
     }
@@ -234,6 +225,24 @@ pub(crate) fn checked_spill_path(
         crate::exec_ctx::check_with(lua, &a, "write", &p.to_string_lossy())?;
     }
     Ok(p)
+}
+
+/// Open (truncate) the spill file only after the command's own sandbox was prepared: a refused
+/// sandbox must leave the named file untouched, and its deny_read covers the spill too.
+pub(crate) fn open_spill(
+    lua: &Lua,
+    path: Option<&str>,
+    prefix: Option<&str>,
+    sandbox: Option<&Prepared>,
+) -> mlua::Result<Option<std::fs::File>> {
+    let Some(p) = path else { return Ok(None) };
+    let p = checked_spill_path(lua, p, prefix, sandbox.map(|sb| &sb.policy))?;
+    if let Some(d) = p.parent() {
+        mare_shared::private::create_dir_all(d).map_err(rt_err)?;
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).write(true).truncate(true);
+    mare_shared::private::open(&mut o, &p).map_err(rt_err).map(Some)
 }
 
 fn register_spill_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
