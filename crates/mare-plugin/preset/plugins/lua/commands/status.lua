@@ -8,12 +8,7 @@ local function svc(ctx, name)
 	return ok and s or nil
 end
 
-local function k(n)
-	if n >= 1e6 then
-		return ("%.1fM"):format(n / 1e6)
-	end
-	return n >= 1000 and ("%.1fk"):format(n / 1000) or tostring(n)
-end
+local k = require("mare_lib").format_token_count
 
 return function(ctx)
 	local m = ctx:get("llm") and ctx:get("llm"):current()

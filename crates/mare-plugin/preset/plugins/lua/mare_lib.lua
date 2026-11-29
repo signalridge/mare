@@ -31,6 +31,13 @@ function M.output_limit(requested, model_limit)
 	return M.positive_integer(value) and value or nil
 end
 
+function M.format_token_count(n)
+	if n >= 1e6 then
+		return ("%.1fM"):format(n / 1e6)
+	end
+	return n >= 1000 and ("%.1fk"):format(n / 1000) or tostring(n)
+end
+
 --- Generate a deterministic tool-call ID, advancing the sequence past collisions.
 function M.next_hashed_call_id(seen, seed, hex_len, seq)
 	while true do
@@ -104,10 +111,7 @@ function M.stream_materialize(record)
 	if not fields then
 		return record
 	end
-	local out = {}
-	for key, value in pairs(record) do
-		out[key] = value
-	end
+	local out = table.copy(record)
 	for key in pairs(fields) do
 		out[key] = record[key]
 	end
@@ -1480,16 +1484,6 @@ function M.validate_cache_retention(val, source)
 		kind = "invalid",
 		retryable = false,
 	}, 0)
-end
-
-local function first_non_nil(...)
-	for i = 1, select("#", ...) do
-		local v = select(i, ...)
-		if v ~= nil then
-			return v
-		end
-	end
-	return nil
 end
 
 --- Resolve a boolean/string capability flag across model -> provider -> route -> plugin -> default.

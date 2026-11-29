@@ -414,9 +414,7 @@ return function(D)
 		local owner, layer = caller_source(lib, caller)
 		local act_opts = {}
 		if type(opts) == "table" then
-			for k, v in pairs(opts) do
-				act_opts[k] = v
-			end
+			act_opts = table.copy(opts)
 		end
 		act_opts.owner = owner
 		act_opts.layer = layer

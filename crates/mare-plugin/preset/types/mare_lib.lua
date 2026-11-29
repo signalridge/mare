@@ -22,6 +22,10 @@ function M.positive_integer(value) end
 ---@return integer|nil
 function M.output_limit(requested, model_limit) end
 
+---@param n number
+---@return string
+function M.format_token_count(n) end
+
 ---@param left table[]
 ---@param right table[]
 ---@return boolean

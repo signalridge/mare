@@ -42,12 +42,10 @@ function M.create(ctx, cfg, S)
 		end
 		refreshing = true
 		ctx:spawn(function()
-			local _reset <close> = setmetatable({}, {
-				__close = function()
-					refreshing = false
-					rerun = false
-				end,
-			})
+			local _reset <close> = require("mare_lib").guard(function()
+				refreshing = false
+				rerun = false
+			end)
 			local pr_checked_branch = nil
 			repeat
 				rerun = false

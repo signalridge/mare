@@ -134,14 +134,12 @@ return function(ctx, args)
 		return false
 	end
 	local unsub
-	local _guard <close> = setmetatable({}, {
-		__close = function()
-			if unsub then
-				pcall(unsub)
-				unsub = nil
-			end
-		end,
-	})
+	local _guard <close> = require("mare_lib").guard(function()
+		if unsub then
+			pcall(unsub)
+			unsub = nil
+		end
+	end)
 	local i, _, key, _, chosen_id = ui.select({
 		title = "Select model (current: " .. (cur and cur.ref or "none") .. ")",
 		items = items,

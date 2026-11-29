@@ -14,12 +14,7 @@ return function(D)
 	local function tk(x)
 		return mare.text.tokens(x)
 	end
-	local function fmt_k(n)
-		if n >= 1e6 then
-			return ("%.1fM"):format(n / 1e6)
-		end
-		return n >= 1000 and ("%.1fk"):format(n / 1000) or tostring(n)
-	end
+	local fmt_k = require("mare_lib").format_token_count
 	local function compute_report(args)
 		local all = args == "all"
 		local K, A, L = svc("compact"), svc("agent"), svc("llm")

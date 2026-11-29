@@ -267,10 +267,7 @@ end
 
 local function blend(c, bg, flavor, ratios)
 	ratios = ratios or RATIOS
-	local out = {}
-	for k, v in pairs(c) do
-		out[k] = v
-	end
+	local out = table.copy(c)
 	local g, r = rgb(c.green), rgb(c.red)
 	out.add_bg, out.del_bg = hex(mix(bg, g, ratios.diff)), hex(mix(bg, r, ratios.diff))
 	out.add_word, out.del_word = hex(mix(bg, g, ratios.word)), hex(mix(bg, r, ratios.word))

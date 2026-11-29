@@ -69,12 +69,10 @@ function M.create(ctx, cfg, S)
 		end
 		running = true
 		ctx:spawn(function()
-			local _reset <close> = setmetatable({}, {
-				__close = function()
-					running = false
-					rerun = false
-				end,
-			})
+			local _reset <close> = require("mare_lib").guard(function()
+				running = false
+				rerun = false
+			end)
 			repeat
 				rerun = false
 				local payload = build_payload(ctx, S)

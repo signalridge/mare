@@ -169,10 +169,7 @@ function M.resolve(o)
 		end
 	end
 	if custom_glyphs then
-		local merged_glyphs = {}
-		for gk, gv in pairs(data.frames) do
-			merged_glyphs[gk] = gv
-		end
+		local merged_glyphs = table.copy(data.frames)
 		for gk, gv in pairs(custom_glyphs) do
 			merged_glyphs[gk] = gv
 		end
@@ -250,14 +247,13 @@ local function install_working_views(glyph_map)
 					end
 					return view_keys[1], views[view_keys[1]]
 				end
-				for idx, vk in ipairs(view_keys) do
-					if k == vk then
-						local nxt = view_keys[idx + 1]
-						if nxt then
-							return nxt, views[nxt]
-						end
-						return nil
+				local idx = table.find(view_keys, k)
+				if idx then
+					local nxt = view_keys[idx + 1]
+					if nxt then
+						return nxt, views[nxt]
 					end
+					return nil
 				end
 				local nk, nv = next(store, k)
 				if nk ~= nil then

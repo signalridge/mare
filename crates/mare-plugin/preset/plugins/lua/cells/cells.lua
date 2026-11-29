@@ -138,17 +138,15 @@ return function(ctx, run)
 				token:cancel()
 			end)
 		end
-		local initial_guard <close> = setmetatable({}, {
-			__close = function()
-				if watcher then
-					watcher:abort()
-				end
-				if not initial_done then
-					token:cancel()
-					cells[key] = nil
-				end
-			end,
-		})
+		local initial_guard <close> = require("mare_lib").guard(function()
+			if watcher then
+				watcher:abort()
+			end
+			if not initial_done then
+				token:cancel()
+				cells[key] = nil
+			end
+		end)
 		local cell = {
 			owner = owner,
 			key = key,

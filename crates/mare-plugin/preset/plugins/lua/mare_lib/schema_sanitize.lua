@@ -344,14 +344,6 @@ local function infer_vertex_type(s)
 		or infer_branch_common_type(s.allOf, true)
 end
 
-local function shallow_copy(t)
-	local out = {}
-	for k, v in pairs(t) do
-		out[k] = v
-	end
-	return out
-end
-
 local ANTHROPIC_NUM_CONSTRAINTS = {
 	{ "minimum", "minimum" },
 	{ "maximum", "maximum" },
@@ -395,128 +387,16 @@ local function schema_has_type(t, want)
 		return t == want
 	end
 	if type(t) == "table" then
-		for _, v in ipairs(t) do
-			if v == want then
-				return true
-			end
-		end
+		return table.find(t, want) ~= nil
 	end
 	return false
-end
-
-local function branch_type_set(b)
-	if type(b) ~= "table" then
-		return nil
-	end
-	local t = b.type
-	if t == nil then
-		if b.const ~= nil then
-			t = value_json_type(b.const)
-		elseif type(b.enum) == "table" and #b.enum > 0 then
-			t = infer_enum_type(b.enum)
-		end
-	end
-	if type(t) == "string" then
-		return { [t == "integer" and "number" or t] = true }
-	end
-	if type(t) == "table" and #t > 0 then
-		local set = {}
-		for _, v in ipairs(t) do
-			if type(v) ~= "string" then
-				return nil
-			end
-			set[v == "integer" and "number" or v] = true
-		end
-		return set
-	end
-	return nil
-end
-
-local function branch_const_values(b)
-	if type(b) ~= "table" then
-		return nil
-	end
-	if b.const ~= nil then
-		return { b.const }
-	end
-	if type(b.enum) == "table" then
-		return b.enum
-	end
-	return nil
-end
-
-local function values_disjoint(a_vals, b_vals)
-	for _, av in ipairs(a_vals) do
-		for _, bv in ipairs(b_vals) do
-			if json_eq(av, bv) then
-				return false
-			end
-		end
-	end
-	return true
 end
 
 local function has_required_key(b, key)
 	if type(b.required) ~= "table" then
 		return false
 	end
-	for _, k in ipairs(b.required) do
-		if k == key then
-			return true
-		end
-	end
-	return false
-end
-
-local function pair_provably_disjoint(a, b)
-	if type(a) ~= "table" or type(b) ~= "table" then
-		return false
-	end
-	local ta, tb = branch_type_set(a), branch_type_set(b)
-	if ta and tb then
-		local overlap = false
-		for k in pairs(ta) do
-			if tb[k] then
-				overlap = true
-				break
-			end
-		end
-		if not overlap then
-			return true
-		end
-	end
-	local va, vb = branch_const_values(a), branch_const_values(b)
-	if va and vb and values_disjoint(va, vb) then
-		return true
-	end
-	local a_is_obj = ta and ta["object"] and next(ta, next(ta)) == nil
-	local b_is_obj = tb and tb["object"] and next(tb, next(tb)) == nil
-	if a_is_obj and b_is_obj and type(a.properties) == "table" and type(b.properties) == "table" then
-		for k, pa in pairs(a.properties) do
-			local pb = b.properties[k]
-			if pb ~= nil and has_required_key(a, k) and has_required_key(b, k) then
-				local pva, pvb = branch_const_values(pa), branch_const_values(pb)
-				if pva and pvb and values_disjoint(pva, pvb) then
-					return true
-				end
-			end
-		end
-	end
-	return false
-end
-
-local function branches_provably_disjoint(branches)
-	if type(branches) ~= "table" then
-		return false
-	end
-	for i = 1, #branches do
-		for j = i + 1, #branches do
-			if not pair_provably_disjoint(branches[i], branches[j]) then
-				return false
-			end
-		end
-	end
-	return true
+	return table.find(b.required, key) ~= nil
 end
 
 local function append_constraint_notes(s, notes)
@@ -559,7 +439,7 @@ sanitize_node = function(node, d)
 	if type(node) ~= "table" then
 		return node
 	end
-	local s = shallow_copy(node)
+	local s = table.copy(node)
 
 	-- 1. Recurse into schema-valued children only (never into default/const/enum/examples).
 	if type(s.properties) == "table" then
@@ -735,7 +615,7 @@ local function adapt_anthropic_root_combinator(s, keyword)
 			)
 		end
 	end
-	local merged_props = type(s.properties) == "table" and shallow_copy(s.properties) or {}
+	local merged_props = type(s.properties) == "table" and table.copy(s.properties) or {}
 	local synthetic_anyof = {}
 	for _, b in ipairs(branches) do
 		if type(b.properties) == "table" then

@@ -123,10 +123,7 @@ function M.resolve(cfg)
 	if type(base) ~= "table" then
 		base = M.combined
 	end
-	local out = {}
-	for k, v in pairs(base) do
-		out[k] = v
-	end
+	local out = table.copy(base)
 	for k, v in pairs(type(cfg.layout_opts) == "table" and cfg.layout_opts or {}) do
 		out[k] = v
 	end

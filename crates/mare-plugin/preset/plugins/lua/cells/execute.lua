@@ -30,11 +30,9 @@ return function(ctx, cfg, args, tctx, memory, pool)
 		end
 		return result
 	end
-	local cancel_guard <close> = setmetatable({}, {
-		__close = function()
-			cancel:cancel()
-		end,
-	})
+	local cancel_guard <close> = require("mare_lib").guard(function()
+		cancel:cancel()
+	end)
 	local timeout = args.timeout_ms
 	if timeout == nil then
 		timeout = cfg.timeout_ms
@@ -69,10 +67,7 @@ return function(ctx, cfg, args, tctx, memory, pool)
 	end
 	local vm
 	local helpers = require("cells.helpers")(cfg, memory, nil, args)
-	local expose = {}
-	for name, value in pairs(helpers.expose) do
-		expose[name] = value
-	end
+	local expose = table.copy(helpers.expose)
 	local deadline = timeout == false and math.huge or (mare.task.clock() + timeout)
 	local retained, release, owner_lost = pool.acquire(args.state_owner, cancel, deadline)
 	local pool_guard <close> = setmetatable({}, { __close = release })

@@ -490,11 +490,9 @@ return function(D, service)
 			registration.active = false
 			registry_revision = registry_revision + 1
 			local stack = stacks[language]
-			for index, value in ipairs(stack) do
-				if value == registration then
-					table.remove(stack, index)
-					break
-				end
+			local index = table.find(stack, registration)
+			if index then
+				table.remove(stack, index)
 			end
 			if #stack == 0 then
 				stacks[language] = nil

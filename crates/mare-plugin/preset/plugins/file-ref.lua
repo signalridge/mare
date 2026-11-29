@@ -283,9 +283,7 @@ return {
 			if not utf8.len(data) then
 				return skip("invalid UTF-8")
 			end
-			if string.sub(data, 1, 3) == "\239\187\191" then
-				data = string.sub(data, 4)
-			end
+			data = require("mare_lib").strip_utf8_bom(data)
 			return require("mare_lib").data_block("file", { path = p }, data), #data
 		end
 
