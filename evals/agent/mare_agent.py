@@ -86,10 +86,10 @@ class MareAgent(BaseInstalledAgent):
         )
         try:
             schema = json.loads((await environment.exec(command=f"{REMOTE_BIN} rpc schema")).stdout)
-            if not isinstance(schema, dict) or schema.get("protocol_version") != "3.0":
+            if not isinstance(schema, dict) or not mare_log.supports_protocol_version(schema.get("protocol_version")):
                 raise ValueError("protocol version mismatch")
         except (AttributeError, TypeError, ValueError) as exc:
-            raise ValueError("mare binary does not expose protocol 3.0") from exc
+            raise ValueError("mare binary does not expose protocol 3.x") from exc
 
     def populate_context_post_run(self, context: AgentContext) -> None:
         """Validate this run's evidence and preserve unknown token cost as unknown."""

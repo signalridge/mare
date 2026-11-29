@@ -14,6 +14,14 @@ from pathlib import Path, PurePosixPath
 LOGS = "/logs/agent"
 
 
+def supports_protocol_version(version):
+    """Accept numeric minor/patch versions within the supported protocol major."""
+    if not isinstance(version, str):
+        return False
+    parts = version.split(".")
+    return len(parts) >= 2 and all(part.isascii() and part.isdecimal() for part in parts) and int(parts[0]) == 3
+
+
 def _unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -55,8 +63,8 @@ def events(logs=None, *, allow_incomplete=False):
     ):
         raise ValueError("incomplete session event stream")
     start = rows[0].get("data")
-    if not isinstance(start, dict) or start.get("protocol_version") != "3.0":
-        raise ValueError("session requires protocol 3.0")
+    if not isinstance(start, dict) or not supports_protocol_version(start.get("protocol_version")):
+        raise ValueError("session requires protocol 3.x")
     sid, path = start.get("session_id"), start.get("path")
     if not isinstance(sid, str) or not sid or (path is not None and (not isinstance(path, str) or not path)):
         raise ValueError("invalid session id or path")
