@@ -284,6 +284,7 @@ pub fn is_preserved_across_handoff(ev: &Event) -> bool {
 }
 
 /// What the reader thread and the stream share.
+#[derive(Default)]
 struct Shared {
     /// the task to wake when input arrives (the newest poll's waker)
     waker: Mutex<Option<Waker>>,
@@ -503,16 +504,7 @@ impl Events {
         let sigwinch = tokio::runtime::Handle::try_current()
             .ok()
             .and_then(|_| tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change()).ok());
-        let shared = Arc::new(Shared {
-            waker: Mutex::new(None),
-            waiting: AtomicBool::new(false),
-            queue: Mutex::new(std::collections::VecDeque::new()),
-            paused: AtomicBool::new(false),
-            clear_decoder: AtomicBool::new(false),
-            active_poll: Mutex::new(false),
-            poll_idle: Condvar::new(),
-            shutdown: AtomicBool::new(false),
-        });
+        let shared = Arc::new(Shared::default());
         let (wait, requests) = mpsc::sync_channel::<()>(1);
         let s = shared.clone();
         let thread = std::thread::Builder::new().name("mare-input".into()).spawn(move || {
@@ -546,6 +538,31 @@ impl Events {
                 decoder.feed_at(bytes, more, at, decoded);
                 for ev in decoded.drain(..) {
                     batch.push(Ok(TimedEvent { event: normalize_platform_event(ev), at }));
+                }
+            };
+            let handle_read_result = |result: io::Result<usize>,
+                                      buf: &[u8],
+                                      decoder: &mut crate::live_input::LiveDecoder,
+                                      decoded: &mut Vec<Event>,
+                                      batch: &mut Vec<io::Result<TimedEvent>>| {
+                match result {
+                    Ok(0) => {
+                        flush_pending_esc(decoder, decoded, batch);
+                        s.push_batch(batch);
+                        s.push(Err(io::Error::new(io::ErrorKind::UnexpectedEof, "terminal input reached end-of-file")));
+                        true
+                    }
+                    Ok(n) => {
+                        let at = std::time::Instant::now();
+                        feed_read(decoder, &buf[..n], n == buf.len(), at, decoded, batch);
+                        false
+                    }
+                    Err(e) => {
+                        flush_pending_esc(decoder, decoded, batch);
+                        s.push_batch(batch);
+                        s.push(Err(e));
+                        true
+                    }
                 }
             };
             let remaining_timeout = |deadline: Option<std::time::Instant>| {
@@ -619,36 +636,17 @@ impl Events {
                                     }
                                     continue;
                                 }
-                                match read_fd_once(tty_fd, &mut buf) {
-                                    Ok(0) => {
-                                        flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
-                                        s.push_batch(&mut batch);
-                                        s.push(Err(io::Error::new(
-                                            io::ErrorKind::UnexpectedEof,
-                                            "terminal input reached end-of-file",
-                                        )));
-                                        return;
-                                    }
-                                    Ok(n) => {
-                                        let at = std::time::Instant::now();
-                                        feed_read(
-                                            &mut decoder,
-                                            &buf[..n],
-                                            n == buf.len(),
-                                            at,
-                                            &mut decoded,
-                                            &mut batch,
-                                        );
-                                        if !batch.is_empty() && decoder.esc_deadline().is_none() {
-                                            break;
-                                        }
-                                    }
-                                    Err(e) => {
-                                        flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
-                                        s.push_batch(&mut batch);
-                                        s.push(Err(e));
-                                        return;
-                                    }
+                                if handle_read_result(
+                                    read_fd_once(tty_fd, &mut buf),
+                                    &buf,
+                                    &mut decoder,
+                                    &mut decoded,
+                                    &mut batch,
+                                ) {
+                                    return;
+                                }
+                                if !batch.is_empty() && decoder.esc_deadline().is_none() {
+                                    break;
                                 }
                             }
                             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
@@ -688,33 +686,14 @@ impl Events {
                                         }
                                         continue;
                                     }
-                                    match read_fd_once(tty_fd, &mut buf) {
-                                        Ok(0) => {
-                                            flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
-                                            s.push_batch(&mut batch);
-                                            s.push(Err(io::Error::new(
-                                                io::ErrorKind::UnexpectedEof,
-                                                "terminal input reached end-of-file",
-                                            )));
-                                            return;
-                                        }
-                                        Ok(n) => {
-                                            let at = std::time::Instant::now();
-                                            feed_read(
-                                                &mut decoder,
-                                                &buf[..n],
-                                                n == buf.len(),
-                                                at,
-                                                &mut decoded,
-                                                &mut batch,
-                                            );
-                                        }
-                                        Err(e) => {
-                                            flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
-                                            s.push_batch(&mut batch);
-                                            s.push(Err(e));
-                                            return;
-                                        }
+                                    if handle_read_result(
+                                        read_fd_once(tty_fd, &mut buf),
+                                        &buf,
+                                        &mut decoder,
+                                        &mut decoded,
+                                        &mut batch,
+                                    ) {
+                                        return;
                                     }
                                 }
                                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -740,16 +719,7 @@ impl Events {
 
     #[cfg(not(unix))]
     fn new(reader: EventReader) -> io::Result<Self> {
-        let shared = Arc::new(Shared {
-            waker: Mutex::new(None),
-            waiting: AtomicBool::new(false),
-            queue: Mutex::new(std::collections::VecDeque::new()),
-            paused: AtomicBool::new(false),
-            clear_decoder: AtomicBool::new(false),
-            active_poll: Mutex::new(false),
-            poll_idle: Condvar::new(),
-            shutdown: AtomicBool::new(false),
-        });
+        let shared = Arc::new(Shared::default());
         let (wait, requests) = mpsc::sync_channel::<()>(1);
         let wake_reader = reader.waker();
         let (r, s) = (reader, shared.clone());

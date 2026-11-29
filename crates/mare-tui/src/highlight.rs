@@ -398,11 +398,6 @@ pub fn set_cache_capacity(n: usize) {
     }
 }
 
-/// Entries currently cached (tests, `/profile`).
-pub fn cache_len() -> usize {
-    CACHE.lock().unwrap().as_ref().map_or(0, |c| c.len())
-}
-
 /// Skip syntect highlighting for inputs larger than 512 KiB.
 pub(crate) const MAX_HIGHLIGHT_BYTES: usize = 512 * 1024;
 /// Skip syntect highlighting for inputs with more than 10,000 lines.

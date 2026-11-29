@@ -100,10 +100,6 @@ pub fn enable_kitty() {
     }
 }
 
-pub fn kitty_active() -> bool {
-    KITTY_PUSHED.load(Ordering::SeqCst)
-}
-
 /// The alternate screen was entered / left (Ctrl+T transcript), so exit knows whether to leave it.
 /// Manages the alternate screen's own Kitty keyboard stack independently from the main screen.
 pub fn set_alt_screen(on: bool) {
@@ -215,10 +211,6 @@ pub fn set_mouse(on: bool) {
     if MOUSE.swap(on, Ordering::SeqCst) != on && HANDOFF_STATE.load(Ordering::SeqCst) == HANDOFF_OWNED {
         crate::out::write_own(if on { MOUSE_ON.to_vec() } else { MOUSE_OFF.to_vec() });
     }
-}
-
-pub fn mouse_active() -> bool {
-    MOUSE.load(Ordering::SeqCst)
 }
 
 /// True once handoff has begun (`leave()`) or completed (`mark_handed_off()`), suppressing

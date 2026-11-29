@@ -248,21 +248,9 @@ impl StreamCommit {
     }
 
     /// The block's stable rows (`stable` = rows of completed top-level blocks, which won't change)
-    /// grew: queue the new ones. `stable_src` is the source offset those rows cover.
-    pub fn sync(&mut self, rows: &[Line], stable: usize, stable_src: usize, now: Instant) {
-        let stable = stable.min(rows.len());
-        if stable <= self.queued_upto {
-            return;
-        }
-        for (i, line) in rows[self.queued_upto..stable].iter().enumerate() {
-            let last = self.queued_upto + i + 1 == stable;
-            self.queue.push_back(Queued { line: line.clone(), at: now, src_end: last.then_some(stable_src) });
-        }
-        self.queued_upto = stable;
-    }
-
-    /// [`StreamCommit::sync`] given only the rows from row `skip` on (`skip` ≤ the rows already
-    /// queued — the committed ones aren't rebuilt each frame).
+    /// grew: queue the new ones. `stable_src` is the source offset those rows cover. `skip` is
+    /// the number of rows before `rows_from` (`skip` ≤ the rows already queued — the committed
+    /// ones aren't rebuilt each frame); pass `0` when `rows_from` contains all rows.
     pub fn sync_from(&mut self, rows_from: &[Line], skip: usize, stable: usize, stable_src: usize, now: Instant) {
         debug_assert!(skip <= self.queued_upto, "rows before the queue were skipped");
         let stable = stable.min(skip + rows_from.len());
@@ -318,7 +306,7 @@ impl StreamCommit {
 
     /// After a width change: rows are re-rendered, so line counts from the old width mean
     /// nothing. `committed_rows` = rows of the source up to `drained_src` at the new width; the
-    /// queue (old-width rows) is dropped and refilled by the next [`StreamCommit::sync`].
+    /// queue (old-width rows) is dropped and refilled by the next [`StreamCommit::sync_from`].
     pub fn rewidth(&mut self, committed_rows: usize) {
         self.queue.clear();
         self.policy.reset();
@@ -399,7 +387,7 @@ mod tests {
             for (i, r) in committed.iter().enumerate() {
                 assert_eq!(&rows[i].plain(), r, "committed row {i} changed after step {step}");
             }
-            sc.sync(&rows, md.stable_lines(), md.stable_src(), t0);
+            sc.sync_from(&rows, 0, md.stable_lines(), md.stable_src(), t0);
             let now = t0 + Duration::from_millis(step as u64 * 16);
             let got = if smooth { sc.tick(now) } else { sc.drain_all() };
             committed.extend(got.iter().map(|l| l.plain()));
@@ -426,7 +414,7 @@ mod tests {
             b_md.push(s);
             let now = t0 + Duration::from_millis(step as u64 * 16);
             let all = a_md.render(20, &theme);
-            a.sync(&all, a_md.stable_lines(), a_md.stable_src(), now);
+            a.sync_from(&all, 0, a_md.stable_lines(), a_md.stable_src(), now);
             ca.extend(a.tick(now).iter().map(|l| l.plain()));
             let skip = b.drained;
             let tail = b_md.render_from(20, &theme, skip);
@@ -484,25 +472,25 @@ mod tests {
         // a newline is necessary, not sufficient: the next block's first line must be complete
         md.push("First paragraph.\n\nSecond");
         let rows = md.render(80, &theme);
-        sc.sync(&rows, md.stable_lines(), md.stable_src(), t0);
+        sc.sync_from(&rows, 0, md.stable_lines(), md.stable_src(), t0);
         assert!(sc.drain_all().is_empty());
         md.push(" heading\n");
         let rows = md.render(80, &theme);
-        sc.sync(&rows, md.stable_lines(), md.stable_src(), t0);
+        sc.sync_from(&rows, 0, md.stable_lines(), md.stable_src(), t0);
         assert_eq!(sc.drain_all().iter().map(|l| l.plain()).collect::<Vec<_>>(), ["First paragraph."]);
         // a setext underline changes the meaning of the line above: still live until a new block
         md.push("===\n");
         let rows = md.render(80, &theme);
-        sc.sync(&rows, md.stable_lines(), md.stable_src(), t0);
+        sc.sync_from(&rows, 0, md.stable_lines(), md.stable_src(), t0);
         assert!(sc.drain_all().is_empty(), "the last block is not committed");
         // a table is held whole until a following block starts
         md.push("\n| a | b |\n|---|---|\n| 1 | 2 |\n");
         let rows = md.render(80, &theme);
-        sc.sync(&rows, md.stable_lines(), md.stable_src(), t0);
+        sc.sync_from(&rows, 0, md.stable_lines(), md.stable_src(), t0);
         assert!(sc.drain_all().is_empty(), "heading + table stay live while the table may grow");
         md.push("\nAfter.\n");
         let rows = md.render(80, &theme);
-        sc.sync(&rows, md.stable_lines(), md.stable_src(), t0);
+        sc.sync_from(&rows, 0, md.stable_lines(), md.stable_src(), t0);
         let got: Vec<String> = sc.drain_all().iter().map(|l| l.plain()).collect();
         assert!(got.iter().any(|l| l.contains("Second heading")), "{got:?}");
         assert!(got.iter().any(|l| l.contains('1') && l.contains('2')), "the whole table commits: {got:?}");
@@ -522,7 +510,7 @@ mod tests {
         let half = DOC.find("```rust").unwrap();
         md.push(&DOC[..half]);
         let rows = md.render(80, &theme);
-        sc.sync(&rows, md.stable_lines(), md.stable_src(), t0);
+        sc.sync_from(&rows, 0, md.stable_lines(), md.stable_src(), t0);
         sc.drain_all();
         assert!(sc.drained_src > 0 && sc.drained_src <= half);
         // resize to 30 columns: committed rows are recomputed from the source position
@@ -536,7 +524,7 @@ mod tests {
         // the stream goes on at the new width: later commits continue exactly after the replay
         md.push(&DOC[half..]);
         let rows = md.render(30, &theme);
-        sc.sync(&rows, md.stable_lines(), md.stable_src(), t0);
+        sc.sync_from(&rows, 0, md.stable_lines(), md.stable_src(), t0);
         let mut got: Vec<String> = prefix30;
         got.extend(sc.drain_all().iter().map(|l| l.plain()));
         got.extend(md.render(30, &theme)[sc.drained..].iter().map(|l| l.plain()));
@@ -548,9 +536,9 @@ mod tests {
         let t0 = Instant::now();
         let rows: Vec<Line> = (0..20).map(|i| Line::raw(format!("r{i}"))).collect();
         let mut sc = StreamCommit::new();
-        sc.sync(&rows, 3, 10, t0);
+        sc.sync_from(&rows, 0, 3, 10, t0);
         assert_eq!(sc.tick(t0).len(), 1, "smooth: one row per frame");
-        sc.sync(&rows, 20, 99, t0);
+        sc.sync_from(&rows, 0, 20, 99, t0);
         assert_eq!(sc.tick(t0 + Duration::from_millis(16)).len(), 19, "a burst drains at once");
         assert_eq!(sc.drained_src, 99);
     }

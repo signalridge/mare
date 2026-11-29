@@ -337,11 +337,7 @@ impl Renderer {
         if self.caps.sync {
             s.push_str("\x1b[?2026l");
         }
-        self.prev.clear();
-        self.prev_lines.clear();
-        self.prev_has_raw = false;
-        self.cursor_row = 0;
-        self.cursor = None;
+        self.reset_live_area();
         self.top = None;
         self.position_epoch = self.position_epoch.wrapping_add(1);
         self.width = width;
@@ -378,11 +374,7 @@ impl Renderer {
         if self.caps.sync {
             s.push_str("\x1b[?2026l");
         }
-        self.prev.clear();
-        self.prev_lines.clear();
-        self.prev_has_raw = false;
-        self.cursor_row = 0;
-        self.cursor = None;
+        self.reset_live_area();
         // rows that fit on screen leave the cursor at a known row; more scroll, and the position
         // is unknown again (the next commit uses the repaint-below fallback until re-anchored)
         self.top = (rows.len() < self.height).then_some(rows.len() + 1);
@@ -391,13 +383,17 @@ impl Renderer {
         s.into_bytes()
     }
 
-    /// Forget the live area (after leaving the alternate screen, terminal handoff, or clearing the screen).
-    pub fn invalidate(&mut self) {
+    fn reset_live_area(&mut self) {
         self.prev.clear();
         self.prev_lines.clear();
         self.prev_has_raw = false;
         self.cursor_row = 0;
         self.cursor = None;
+    }
+
+    /// Forget the live area (after leaving the alternate screen, terminal handoff, or clearing the screen).
+    pub fn invalidate(&mut self) {
+        self.reset_live_area();
         // Handoffs (`modes::leave`) restore `?25h`, so treat cursor visibility as shown until hidden again.
         self.cursor_visible = true;
         self.top = None;

@@ -130,28 +130,32 @@ impl Editor {
         removed
     }
 
+    fn join_current_line_with_next(&mut self) {
+        let joined_row = self.row;
+        let next = self.lines.remove(joined_row + 1);
+        let prefix_len = self.lines[joined_row].len();
+        self.lines[joined_row].push_str(&next);
+        for e in &mut self.elements {
+            if e.row == joined_row + 1 {
+                e.row = joined_row;
+                e.range.start += prefix_len;
+                e.range.end += prefix_len;
+            } else if e.row > joined_row + 1 {
+                e.row -= 1;
+            }
+        }
+        self.bump_text_rev();
+    }
+
     pub(super) fn backspace(&mut self) -> bool {
         if self.col > 0 {
             let start = self.prev_boundary(self.row, self.col);
             self.delete_range(self.row, start..self.col);
             true
         } else if self.row > 0 {
-            let joined_row = self.row;
-            let line = self.lines.remove(joined_row);
             self.row -= 1;
-            let prefix_len = self.lines[self.row].len();
-            self.col = prefix_len;
-            self.lines[self.row].push_str(&line);
-            for e in &mut self.elements {
-                if e.row == joined_row {
-                    e.row = self.row;
-                    e.range.start += prefix_len;
-                    e.range.end += prefix_len;
-                } else if e.row > joined_row {
-                    e.row -= 1;
-                }
-            }
-            self.bump_text_rev();
+            self.col = self.lines[self.row].len();
+            self.join_current_line_with_next();
             true
         } else {
             false
@@ -164,20 +168,7 @@ impl Editor {
             self.delete_range(self.row, self.col..end);
             true
         } else if self.row + 1 < self.lines.len() {
-            let joined_row = self.row + 1;
-            let next = self.lines.remove(joined_row);
-            let prefix_len = self.lines[self.row].len();
-            self.lines[self.row].push_str(&next);
-            for e in &mut self.elements {
-                if e.row == joined_row {
-                    e.row = self.row;
-                    e.range.start += prefix_len;
-                    e.range.end += prefix_len;
-                } else if e.row > joined_row {
-                    e.row -= 1;
-                }
-            }
-            self.bump_text_rev();
+            self.join_current_line_with_next();
             true
         } else {
             false
