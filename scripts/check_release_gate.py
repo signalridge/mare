@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from check_release_policy import extract_job_block
 
 ALWAYS_REQUIRED_JOBS = ("changes",)
