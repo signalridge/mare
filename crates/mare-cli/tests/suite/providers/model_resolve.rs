@@ -1159,7 +1159,8 @@ mare.provider("beta", {{
         //     refuses with sorted candidates instead of silently committing `alpha/shared-cached`.
         let env_sess = TestEnv::new().await;
         std::fs::create_dir_all(env_sess.config_dir()).unwrap();
-        std::fs::write(env_sess.config_dir().join("init.lua"), &init_lua).unwrap();
+        let sess_init_lua = format!("{init_lua}\n\nmare.setup {{ model = 'shared-cached' }}\n");
+        std::fs::write(env_sess.config_dir().join("init.lua"), &sess_init_lua).unwrap();
         let sess_cache_dir = env_sess.home.path().join("state/models-cache");
         std::fs::create_dir_all(&sess_cache_dir).unwrap();
         std::fs::write(sess_cache_dir.join("beta.json"), cache_json).unwrap();
@@ -1169,7 +1170,6 @@ mare.provider("beta", {{
             .host()
             .user_config(false)
             .config(json!({
-                "model": "shared-cached",
                 "plugins": { "provider-faux": { "enabled": false } }
             }))
             .build()
