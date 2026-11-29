@@ -5,8 +5,8 @@ use super::runner::{failures, run_each};
 use crate::effective::health::blocked;
 use crate::effective::specs::validate_checkout_constraints;
 use crate::lock::{
-    SharedLock, acquire_file_lock, checkout_lock, lock_path, register_checkout_reference, sibling_lock_path,
-    spec_lock_path, write_json_atomic,
+    SharedLock, acquire_file_lock, checkout_lock, lock_path, register_checkout_reference, spec_lock_path,
+    write_json_atomic,
 };
 use crate::repo::checkout::{
     PreCheckout, branch_of, checkout, ensure_clone, ensure_other_scopes_allow, new_commits, remote_error, resolve,
@@ -190,7 +190,7 @@ fn remove_pending_entry(scope_lock: &Path, entry: &PendingPackageEntry) {
     if !path.is_file() {
         return;
     }
-    let Ok(_guard) = acquire_file_lock(&sibling_lock_path(&path)) else {
+    let Ok(_guard) = acquire_file_lock(&mare_shared::paths::sibling_lock_path(&path)) else {
         return;
     };
     let mut current = read_pending_updates(&path);
@@ -227,7 +227,7 @@ pub fn queue_pending_updates(cfg: &serde_json::Value, names: &[String]) -> Resul
     let mut total = 0usize;
     for (scope_lock, scope_entries) in by_scope {
         let path = pending_updates_path_for(&scope_lock);
-        let _guard = acquire_file_lock(&sibling_lock_path(&path))?;
+        let _guard = acquire_file_lock(&mare_shared::paths::sibling_lock_path(&path))?;
         let mut current = read_pending_updates(&path);
         for entry in scope_entries {
             if !current.entries.contains(&entry) {
@@ -274,7 +274,7 @@ pub fn apply_pending_updates_with_progress(cfg: &serde_json::Value, log: Log) ->
         if !path.is_file() {
             continue;
         }
-        let Ok(_guard) = acquire_file_lock(&sibling_lock_path(&path)) else {
+        let Ok(_guard) = acquire_file_lock(&mare_shared::paths::sibling_lock_path(&path)) else {
             continue;
         };
         let pending = read_pending_updates(&path);

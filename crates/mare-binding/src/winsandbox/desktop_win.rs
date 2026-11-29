@@ -38,7 +38,9 @@ use windows_sys::Win32::System::StationsAndDesktops::{
     GetUserObjectInformationW, HDESK, UOI_NAME,
 };
 
-use super::win::{last, sid_string, wide};
+use mare_shared::private::wide;
+
+use super::win::{last, sid_string};
 
 const DESKTOP_ALL_ACCESS: u32 = DESKTOP_READOBJECTS
     | DESKTOP_CREATEWINDOW

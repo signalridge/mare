@@ -459,14 +459,6 @@ pub fn gate() -> &'static Gate {
     })
 }
 
-/// The account to run as when the gate passed (`None` = default tier).
-pub fn active_account(network_open: bool) -> Option<&'static Account> {
-    match gate() {
-        Gate::Full(s) => Some(s.account(network_open)),
-        _ => None,
-    }
-}
-
 /// The active enhanced tier denies reads the user configured (not only the built-in defaults):
 /// an approved escalation must then stay in the sandbox ([`crate::deny_read::keep`]).
 pub fn user_deny_read_active() -> bool {
@@ -503,9 +495,8 @@ pub fn fallback_reason() -> Option<&'static str> {
 }
 
 pub fn sha256_file(p: &Path) -> Option<String> {
-    use sha2::{Digest, Sha256};
     let data = std::fs::read(p).ok()?;
-    Some(Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect())
+    Some(crate::update::sha256_hex(&data))
 }
 
 fn is_denied(e: &std::io::Error) -> bool {

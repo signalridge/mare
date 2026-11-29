@@ -17,6 +17,7 @@ use tokio::{
     process::{Child, ChildStdin},
     sync::mpsc,
 };
+use tokio_util::task::AbortOnDrop;
 struct Worker(Child);
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -24,21 +25,15 @@ impl Drop for Worker {
         let _ = self.0.start_kill();
     }
 }
-struct Reader(tokio::task::AbortHandle);
-impl Drop for Reader {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
 pub(super) struct Session {
     worker: Worker,
     input: ChildStdin,
     frames: mpsc::Receiver<std::io::Result<Response>>,
-    _reader: Reader,
+    _reader: AbortOnDrop,
     diagnostics: Arc<Mutex<String>>,
     diagnostic_limit: Arc<std::sync::atomic::AtomicUsize>,
     stderr_task: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
-    _stderr_reader: Reader,
+    _stderr_reader: AbortOnDrop,
 }
 impl Session {
     pub fn spawn(executable: &std::path::Path) -> mlua::Result<Self> {
@@ -94,11 +89,11 @@ impl Session {
             worker,
             input,
             frames,
-            _reader: Reader(reader.abort_handle()),
+            _reader: AbortOnDrop::new(reader.abort_handle()),
             diagnostics,
             diagnostic_limit,
             stderr_task: Some(stderr_task),
-            _stderr_reader: Reader(stderr_abort),
+            _stderr_reader: AbortOnDrop::new(stderr_abort),
         })
     }
     pub fn pid(&self) -> Option<u32> {
@@ -234,31 +229,40 @@ impl Session {
 mod tests {
     use super::*;
     use crate::sandbox::{limits::Limits, output::Ledger, wire::Capability};
+    use tokio::task::JoinHandle;
+
+    fn test_session(
+        mut child: Child,
+        capacity: usize,
+    ) -> (mpsc::Sender<std::io::Result<Response>>, JoinHandle<()>, JoinHandle<()>, Session) {
+        let input = child.stdin.take().unwrap();
+        let (tx, frames) = mpsc::channel(capacity);
+        let reader = tokio::spawn(async { std::future::pending::<()>().await });
+        let stderr_reader = tokio::spawn(async { std::future::pending::<()>().await });
+        let session = Session {
+            worker: Worker(child),
+            input,
+            frames,
+            _reader: AbortOnDrop::new(reader.abort_handle()),
+            diagnostics: Arc::new(Mutex::new(String::new())),
+            diagnostic_limit: Arc::new(std::sync::atomic::AtomicUsize::new(1024)),
+            stderr_task: None,
+            _stderr_reader: AbortOnDrop::new(stderr_reader.abort_handle()),
+        };
+        (tx, reader, stderr_reader, session)
+    }
 
     #[tokio::test]
     async fn worker_timeout_done_frame_does_not_mark_completed() {
         let lua = Lua::new();
-        let mut child = tokio::process::Command::new("cat")
+        let child = tokio::process::Command::new("cat")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let input = child.stdin.take().unwrap();
-        let (tx, frames) = mpsc::channel(1);
-        let reader = tokio::spawn(async { std::future::pending::<()>().await });
-        let stderr_reader = tokio::spawn(async { std::future::pending::<()>().await });
-        let mut session = Session {
-            worker: Worker(child),
-            input,
-            frames,
-            _reader: Reader(reader.abort_handle()),
-            diagnostics: Arc::new(Mutex::new(String::new())),
-            diagnostic_limit: Arc::new(std::sync::atomic::AtomicUsize::new(1024)),
-            stderr_task: None,
-            _stderr_reader: Reader(stderr_reader.abort_handle()),
-        };
+        let (tx, _reader, _stderr_reader, mut session) = test_session(child, 1);
         tx.send(Ok(Response::Done {
             value: None,
             error: Some("sandbox: time limit exceeded".into()),
@@ -312,21 +316,8 @@ mod tests {
     #[tokio::test]
     async fn streamed_done_without_output_respects_ledger_budget_truncation_and_cancel() {
         let lua = Lua::new();
-        let mut child = spawn_idle_child();
-        let input = child.stdin.take().unwrap();
-        let (tx, frames) = mpsc::channel(8);
-        let reader = tokio::spawn(async { std::future::pending::<()>().await });
-        let stderr_reader = tokio::spawn(async { std::future::pending::<()>().await });
-        let mut session = Session {
-            worker: Worker(child),
-            input,
-            frames,
-            _reader: Reader(reader.abort_handle()),
-            diagnostics: Arc::new(Mutex::new(String::new())),
-            diagnostic_limit: Arc::new(std::sync::atomic::AtomicUsize::new(1024)),
-            stderr_task: None,
-            _stderr_reader: Reader(stderr_reader.abort_handle()),
-        };
+        let child = spawn_idle_child();
+        let (tx, _reader, _stderr_reader, mut session) = test_session(child, 8);
         let output = Arc::new(Mutex::new(String::new()));
 
         let make_settings = |output_bytes: usize, cancelled: bool| {

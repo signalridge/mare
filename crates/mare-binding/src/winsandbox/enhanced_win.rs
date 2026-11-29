@@ -1,19 +1,18 @@
 //! Copyright 2025 OpenAI (Apache-2.0); modified for mare.
 //! Win32 side of the enhanced tier: accounts, DPAPI, ACLs, WFP, run-as-account, self-test.
 
-use std::ffi::{OsStr, c_void};
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use base64::Engine as _;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, LocalFree, SetHandleInformation,
+    CloseHandle, ERROR_ALIAS_EXISTS, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, LocalFree, SetHandleInformation,
 };
 use windows_sys::Win32::NetworkManagement::NetManagement::{
-    LOCALGROUP_INFO_1, LOCALGROUP_MEMBERS_INFO_3, NERR_Success, NetLocalGroupAdd, NetLocalGroupAddMembers,
-    NetLocalGroupDel, NetUserAdd, NetUserDel, NetUserSetInfo, UF_DONT_EXPIRE_PASSWD, UF_SCRIPT, USER_INFO_1,
-    USER_INFO_1003, USER_PRIV_USER,
+    LOCALGROUP_INFO_1, LOCALGROUP_MEMBERS_INFO_3, NERR_GroupExists as NERR_GROUP_EXISTS, NERR_Success,
+    NetLocalGroupAdd, NetLocalGroupAddMembers, NetLocalGroupDel, NetUserAdd, NetUserDel, NetUserSetInfo,
+    UF_DONT_EXPIRE_PASSWD, UF_SCRIPT, USER_INFO_1, USER_INFO_1003, USER_PRIV_USER,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS,
@@ -52,11 +51,14 @@ mod wfp;
 
 use wfp::{install_wfp, remove_wfp};
 
+use mare_shared::private::wide;
+
 use super::{
     Account, GROUP, PROXY_PORT_RANGE, SELFTEST_ARG, SETUP_VERSION, SelfTest, SelfTester, SetupState, USER_OFFLINE,
     USER_ONLINE, sandbox_dir, sha256_file,
 };
-use crate::winsandbox::{RunnerArgs, argv_to_command_line, quote_windows_arg};
+use crate::winsandbox::win::last;
+use crate::winsandbox::{RunnerArgs, argv_to_command_line};
 
 const FILE_GENERIC_READ: u32 = 0x0012_0089;
 const FILE_GENERIC_EXECUTE: u32 = 0x0012_00A0;
@@ -65,17 +67,6 @@ const DELETE: u32 = 0x0001_0000;
 const READ_MASK: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 const WRITE_ONLY_MASK: u32 = FILE_GENERIC_WRITE | DELETE;
 const MODIFY_MASK: u32 = READ_MASK | FILE_GENERIC_WRITE | DELETE;
-const ERROR_ALIAS_EXISTS: u32 = 1379;
-const NERR_GROUP_EXISTS: u32 = 2223;
-
-fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
-    s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
-}
-
-fn last(what: &str) -> String {
-    format!("{what} failed: {}", std::io::Error::from_raw_os_error(unsafe { GetLastError() } as i32))
-}
-
 // ---- DPAPI (machine scope: the elevated setup and the unelevated runner both decrypt) --------
 
 fn dpapi(data: &[u8], protect: bool) -> Result<Vec<u8>, String> {
@@ -147,7 +138,7 @@ pub fn relaunch_elevated(args: &[String]) -> Result<i32, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let verb = wide("runas");
     let file = wide(&exe);
-    let params = wide(args.iter().map(|a| quote_windows_arg(a)).collect::<Vec<_>>().join(" "));
+    let params = wide(argv_to_command_line(args));
     unsafe {
         let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
         sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;

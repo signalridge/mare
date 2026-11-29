@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// The lock file of a session: `<session>.jsonl.lock`. Separate from the session file so that
+/// replacing a session file never invalidates the lock.
+pub use mare_shared::paths::sibling_lock_path as lock_path;
+
 /// fsync the directory holding `path` (Unix; a no-op elsewhere): makes a newly created or
 /// renamed entry in it durable.
 pub fn sync_dir(path: &Path) -> std::io::Result<()> {
@@ -18,14 +22,6 @@ pub fn sync_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
-}
-
-/// The lock file of a session: `<session>.jsonl.lock`. Separate from the session file so that
-/// replacing a session file never invalidates the lock.
-pub fn lock_path(path: &Path) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(".lock");
-    PathBuf::from(s)
 }
 
 /// Private rollback intent written before an odd lock revision. It preserves the append batch's

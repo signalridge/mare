@@ -66,6 +66,13 @@ pub fn lock_file() -> PathBuf {
     config_dir().join("mare-lock.json")
 }
 
+/// Append the sibling lock-file suffix to a path without interpreting its extension.
+pub fn sibling_lock_path(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".lock");
+    PathBuf::from(os)
+}
+
 pub fn packages_dir() -> PathBuf {
     data_dir().join("packages")
 }

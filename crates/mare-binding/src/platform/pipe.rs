@@ -8,6 +8,10 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
 
+/// The lock file of the endpoint at `path` (`<path>.lock`). The endpoint file itself only names
+/// the pipe and stays readable, so clients can find it; the lock lives next to it.
+pub use mare_shared::paths::sibling_lock_path as lock_path;
+
 pub enum PipeStream {
     Client(NamedPipeClient),
     Server(NamedPipeServer),
@@ -68,14 +72,6 @@ const PREFIX: &str = r"\\.\pipe\mare-";
 /// How many random names `bind` tries before it gives up (each refused one is held by another
 /// process; a squatter can't predict the next).
 const NAME_TRIES: usize = 8;
-
-/// The lock file of the endpoint at `path` (`<path>.lock`). The endpoint file itself only names
-/// the pipe and stays readable, so clients can find it; the lock lives next to it.
-pub fn lock_path(path: &Path) -> PathBuf {
-    let mut p = path.as_os_str().to_owned();
-    p.push(".lock");
-    p.into()
-}
 
 /// A fresh pipe name: 128 random bits, so another local user can't create it first (pipe names
 /// are global; a name derived from the path could be squatted before the session starts).

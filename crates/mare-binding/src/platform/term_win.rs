@@ -16,6 +16,8 @@ use windows_sys::Win32::System::Threading::{
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
+use mare_shared::private::wide;
+
 /// The pseudoconsole's size quirk flag (no win32-input-mode).
 const PSEUDOCONSOLE_RESIZE_QUIRK: u32 = 0x2;
 
@@ -39,10 +41,6 @@ impl Drop for Imp {
 
 fn coord(cols: u16, rows: u16) -> COORD {
     COORD { X: cols.clamp(1, i16::MAX as u16) as i16, Y: rows.clamp(1, i16::MAX as u16) as i16 }
-}
-
-fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
-    s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
 }
 
 fn os_err(what: &str) -> io::Error {

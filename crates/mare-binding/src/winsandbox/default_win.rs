@@ -20,6 +20,8 @@ use windows_sys::Win32::System::Threading::{
     STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
+use mare_shared::private::wide;
+
 use super::desktop::LaunchDesktop;
 use super::{RunnerArgs, argv_to_command_line};
 
@@ -41,10 +43,6 @@ pub use token::probe;
 use acl::allow_null_device;
 use pty::run_pty;
 use token::{logon_sid, restricted_token, user_sid};
-
-pub(super) fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
-    s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
-}
 
 pub(super) fn last(what: &str) -> String {
     format!("{what} failed: {}", std::io::Error::from_raw_os_error(unsafe { GetLastError() } as i32))

@@ -870,7 +870,7 @@ async fn two_processes_refreshing_oauth_concurrently_do_not_overwrite_with_stale
 async fn refresh_guard_times_out_with_credential_store_error_when_lock_file_is_held() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = seed_store(&dir, "srv-timeout.json");
-    let lock_path = oauth_lock_path(&store.0);
+    let lock_path = mare_shared::paths::sibling_lock_path(&store.0);
     mare_shared::private::create_dir_all(lock_path.parent().unwrap()).unwrap();
     let held =
         mare_shared::private::open(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &lock_path)
@@ -927,7 +927,7 @@ async fn in_process_refresh_lock_serializes_and_times_out_for_missing_parent_dir
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&oauth_lock_path(&cred_path)), 0o600);
+        assert_eq!(mode(&mare_shared::paths::sibling_lock_path(&cred_path)), 0o600);
         assert_eq!(mode(&missing_parent), 0o700);
     }
     drop(guard1);
@@ -961,7 +961,7 @@ async fn refresh_guard_recovers_after_lock_holder_process_exits() {
     use std::io::BufRead;
     let dir = tempfile::tempdir().unwrap();
     let cred_path = dir.path().join("state").join("mcp-oauth").join("srv-exit.json");
-    let lock_path = oauth_lock_path(&cred_path);
+    let lock_path = mare_shared::paths::sibling_lock_path(&cred_path);
     let store = FileCredentialStore(cred_path);
 
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1160,7 +1160,7 @@ async fn oauth_begin_and_finish_honor_scopes_client_secret_callback_port_metadat
     cb_task.await.unwrap();
     server_task.abort();
     let _ = std::fs::remove_file(&default_cred_path);
-    let _ = std::fs::remove_file(oauth_lock_path(&default_cred_path));
+    let _ = std::fs::remove_file(mare_shared::paths::sibling_lock_path(&default_cred_path));
 
     let reqs = seen_reqs.lock().unwrap().clone();
     assert!(reqs.iter().any(|r| r.starts_with("GET /custom-meta")), "metadata URL override must be fetched: {reqs:?}");
@@ -1258,7 +1258,7 @@ async fn oauth_callback_listener_ignores_mismatched_state_error_and_completes_va
     let (r1, r2, r3) = cb_task.await.unwrap();
     server_task.abort();
     let _ = std::fs::remove_file(&default_cred_path);
-    let _ = std::fs::remove_file(oauth_lock_path(&default_cred_path));
+    let _ = std::fs::remove_file(mare_shared::paths::sibling_lock_path(&default_cred_path));
     assert!(r1.starts_with("HTTP/1.1 400") && r1.contains("invalid OAuth state"), "{r1}");
     assert!(r2.starts_with("HTTP/1.1 400") && r2.contains("invalid OAuth state"), "{r2}");
     assert!(r3.starts_with("HTTP/1.1 200"), "{r3}");

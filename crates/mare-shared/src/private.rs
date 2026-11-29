@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 #[path = "private_win.rs"]
 mod win;
 #[cfg(windows)]
-pub use win::{check, check_handle, check_owner_handle, restrict, user_sid};
+pub use win::{check, check_handle, check_owner_handle, restrict, user_sid, wide};
 
 /// Create `dir` and any missing parents; a directory created here is private (Unix: every
 /// created component 0700; Windows: the leaf, whose inheritable DACL covers its contents).

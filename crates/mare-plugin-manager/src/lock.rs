@@ -14,12 +14,6 @@ impl Drop for ProcessLockGuard {
     }
 }
 
-pub(crate) fn sibling_lock_path(path: &Path) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-    os.push(".lock");
-    PathBuf::from(os)
-}
-
 pub(crate) fn checkout_lock_path(checkout_dir: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -54,11 +48,11 @@ pub(crate) fn acquire_file_lock(path: &Path) -> Result<ProcessLockGuard> {
 }
 
 pub(crate) fn lockfile_guard(path: &Path) -> Result<ProcessLockGuard> {
-    acquire_file_lock(&sibling_lock_path(path))
+    acquire_file_lock(&mare_shared::paths::sibling_lock_path(path))
 }
 
 pub(crate) fn extras_lock_guard(path: &Path) -> Result<ProcessLockGuard> {
-    acquire_file_lock(&sibling_lock_path(path))
+    acquire_file_lock(&mare_shared::paths::sibling_lock_path(path))
 }
 
 pub(crate) fn checkout_lock(checkout_dir: &Path) -> Result<ProcessLockGuard> {

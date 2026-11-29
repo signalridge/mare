@@ -186,6 +186,7 @@ pub fn explicit_capability_line(b: Backend, caps: &[Cap]) -> (bool, String) {
 mod tests {
     use super::*;
     use crate::ossandbox::Network;
+    use crate::ossandbox::test_helpers::dirs;
     use mlua::{Lua, Value};
     use std::path::Path;
     use std::path::PathBuf;
@@ -193,15 +194,6 @@ mod tests {
     fn policy(lua: &Lua, spec: &str, cwd: &Path) -> Option<Policy> {
         let v: Value = lua.load(spec).eval().unwrap();
         Policy::from_lua(lua, &v, cwd).unwrap()
-    }
-
-    fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
-        let t = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(t.path()).unwrap();
-        let (ws, extra) = (root.join("ws"), root.join("extra"));
-        std::fs::create_dir_all(&ws).unwrap();
-        std::fs::create_dir_all(&extra).unwrap();
-        (t, ws, extra)
     }
 
     #[test]

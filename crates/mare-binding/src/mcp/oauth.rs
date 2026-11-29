@@ -86,12 +86,6 @@ const REFRESH_LOCK_POLL: Duration = Duration::from_millis(15);
 const DISCOVERY_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn oauth_lock_path(cred_path: &Path) -> PathBuf {
-    let mut os = cred_path.as_os_str().to_os_string();
-    os.push(".lock");
-    PathBuf::from(os)
-}
-
 async fn in_process_refresh_lock(cred_path: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
     let key = mare_shared::private::canonicalize_lock_key(cred_path.to_path_buf()).await;
@@ -139,7 +133,7 @@ impl FileCredentialStore {
         &self,
         timeout: Duration,
     ) -> Result<CredentialRefreshGuard, AuthError> {
-        let lock_path = oauth_lock_path(&self.0);
+        let lock_path = mare_shared::paths::sibling_lock_path(&self.0);
         let deadline = tokio::time::Instant::now() + timeout;
         let mem_lock = in_process_refresh_lock(&self.0).await;
         let in_process = tokio::time::timeout_at(deadline, mem_lock.lock_owned()).await.map_err(|_| {

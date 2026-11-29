@@ -188,21 +188,13 @@ pub fn reads_note(b: Backend) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::ossandbox::classify::hidden_read;
+    use crate::ossandbox::test_helpers::dirs;
     use mlua::{Lua, Value};
 
     fn policy(spec: &str, cwd: &Path) -> Policy {
         let lua = Lua::new();
         let v: Value = lua.load(spec).eval().unwrap();
         Policy::from_lua(&lua, &v, cwd).unwrap().unwrap()
-    }
-
-    fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
-        let t = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(t.path()).unwrap();
-        let (ws, extra) = (root.join("ws"), root.join("extra"));
-        std::fs::create_dir_all(&ws).unwrap();
-        std::fs::create_dir_all(&extra).unwrap();
-        (t, ws, extra)
     }
 
     #[test]
