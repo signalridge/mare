@@ -2,7 +2,7 @@
 -- Turns any data-tier provider entry (shipped preset, vendor-pack plugin, or `mare.provider`)
 -- into runtime hooks (`endpoint`, `stream`, `warm_url`, `login`, `catalog`, `errors`, `params`).
 -- All quirks follow explicit narrow fields -> `entry.dialect` -> host detection (never provider name).
-local host_match = require("mare_lib.host_match")
+local host_match = require("mare_lib").host_match
 local host_of, host_matches = host_match.host_of, host_match.host_matches
 
 local EFFORT_WIRE = {

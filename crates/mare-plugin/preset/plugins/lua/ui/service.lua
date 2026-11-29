@@ -804,7 +804,7 @@ return function(D)
 		-- and whether running tool rows keep their own spinner
 		apply_working_shell(o)
 		-- stacked region layout (`mare.o.ui.layout`)
-		local plain_copy = require("mare_lib.copy_plain")
+		local plain_copy = lib.copy_plain
 		local layout = type(o.ui) == "table" and plain_copy(o.ui.layout) or nil
 		local ok, err = pcall(U.set_layout, layout, { persist = false })
 		if not ok then

@@ -7,6 +7,9 @@
 ---@class mare_lib
 local M = {}
 
+---@type mare_lib.host_match
+M.host_match = {}
+
 --- Strip at most one leading UTF-8 BOM (`EF BB BF`) from file text before parsing JSON.
 ---@generic T
 ---@param text T
@@ -221,6 +224,11 @@ function M.parse_reply_left(msg) end
 ---@param t T
 ---@return T
 function M.copy_deep(t) end
+
+---@generic T
+---@param value T
+---@return T
+function M.copy_plain(value) end
 
 --- Yield to the scheduler every `stride` iterations when running in a yieldable coroutine.
 ---@param i integer

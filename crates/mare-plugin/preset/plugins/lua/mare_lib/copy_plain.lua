@@ -1,12 +1,2 @@
-local function copy(v)
-	if type(v) ~= "table" then
-		return v
-	end
-	local t = {}
-	for k, x in pairs(v) do
-		t[k] = copy(x)
-	end
-	return t
-end
-
-return copy
+local mare_lib = package.loaded["mare_lib"] or require("mare_lib")
+return mare_lib.copy_plain

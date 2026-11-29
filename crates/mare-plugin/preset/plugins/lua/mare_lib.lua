@@ -6,6 +6,40 @@
 
 local M = {}
 
+-- Built-ins can reuse these from the shared core module without another apply-time require.
+M.host_match = {}
+
+function M.host_match.host_of(url)
+	if type(url) ~= "string" then
+		return ""
+	end
+	local h = url:match("^https?://([^/:?#]+)") or ""
+	return h:lower()
+end
+
+function M.host_match.host_matches(host, domain)
+	if type(host) ~= "string" or host == "" then
+		return false
+	end
+	if host == domain then
+		return true
+	end
+	return #host > #domain and host:sub(-(#domain + 1)) == "." .. domain
+end
+
+local function copy_plain(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local t = {}
+	for k, x in pairs(value) do
+		t[k] = copy_plain(x)
+	end
+	return t
+end
+
+M.copy_plain = copy_plain
+
 local UTF8_BOM = "\239\187\191"
 
 --- Strip at most one leading UTF-8 BOM (`EF BB BF`) from file text before parsing JSON.

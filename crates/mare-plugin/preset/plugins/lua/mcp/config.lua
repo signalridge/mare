@@ -32,7 +32,7 @@ return function(D)
 		)
 	end
 
-	local copy_tree = require("mare_lib.copy_plain")
+	local copy_tree = lib.copy_plain
 
 	local function expand_tree(v, missing)
 		if type(v) == "string" then
