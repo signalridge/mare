@@ -590,7 +590,7 @@ return function(D)
 		if not (D.svc.session and D.svc.session.list_records) then
 			return
 		end
-		local sid, sepoch = current_session()
+		local sid, sepoch = session_identity(D.svc.session)
 		local open = {}
 		local recs = require("mare_lib").all_records(D.svc.session, "job")
 		for _, r in ipairs(recs or {}) do
