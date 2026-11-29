@@ -131,7 +131,7 @@ function M.convert_messages(messages, model_id, provider, opts)
 	local wire_tools_by_name = type(opts.wire_tools_by_name) == "table" and opts.wire_tools_by_name or nil
 	local client_tool_search = opts.client_tool_search == true
 	local heal_pattern = type(opts.markup_healing) == "string" and opts.markup_healing or nil
-	local healer_mod = heal_pattern and require("provider-openai.dsml_strip") or nil
+	local healer_mod = heal_pattern and require("mare_lib.dsml_strip") or nil
 	local function deferred_wire_tool(name)
 		local existing = wire_tools_by_name and wire_tools_by_name[name] or nil
 		if type(existing) == "table" then
@@ -682,7 +682,7 @@ function M.new_parser(sink, on_error, opts)
 	opts = opts or {}
 	local stream = require("mare_lib")
 	local heal_pattern = type(opts.markup_healing) == "string" and opts.markup_healing or nil
-	local healer_mod = heal_pattern and require("provider-openai.dsml_strip") or nil
+	local healer_mod = heal_pattern and require("mare_lib.dsml_strip") or nil
 	local AMBIGUOUS_INDEX = {}
 	local P = {
 		content = {},

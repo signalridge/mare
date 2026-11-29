@@ -16,6 +16,18 @@ function M.strip_utf8_bom(text)
 	return text
 end
 
+function M.trim(text)
+	return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+function M.trim_start(text)
+	return (text:gsub("^%s+", ""))
+end
+
+function M.trim_end(text)
+	return (text:gsub("%s+$", ""))
+end
+
 function M.positive_integer(value)
 	return type(value) == "number" and value == value and value ~= math.huge and value > 0 and value % 1 == 0
 end
@@ -36,6 +48,137 @@ function M.format_token_count(n)
 		return ("%.1fM"):format(n / 1e6)
 	end
 	return n >= 1000 and ("%.1fk"):format(n / 1000) or tostring(n)
+end
+
+local MIN_CONTEXT_WINDOW = 2048
+M.MIN_CONTEXT_WINDOW = MIN_CONTEXT_WINDOW
+
+function M.valid_window(n)
+	n = tonumber(n)
+	return (n and n >= MIN_CONTEXT_WINDOW) and n or nil
+end
+
+function M.window_of_limit(lim)
+	if type(lim) ~= "table" then
+		return nil
+	end
+	local lim_ctx = M.valid_window(lim.context)
+	local lim_in = M.valid_window(lim.input)
+	if lim_in and (not lim_ctx or lim_in <= lim_ctx) then
+		return lim_in
+	end
+	return lim_ctx
+end
+
+function M.provider_auth(llm, name, entry)
+	local envs = (type(entry.api_key_env) == "string" and entry.api_key_env ~= "") and { entry.api_key_env } or {}
+	local cfg_has_key = type(((mare.config.providers or {})[name] or {}).api_key) ~= "nil"
+	local raw_key = not cfg_has_key and type(entry.api_key) == "string" and entry.api_key ~= "" and entry.api_key or nil
+
+	local function live_entry()
+		local eff = llm:provider_config(name)
+		if type(eff) == "table" and next(eff) ~= nil then
+			return eff
+		end
+		return entry
+	end
+
+	local function api_key(eff, respect_no_key)
+		if respect_no_key and eff and eff.no_key then
+			return nil
+		end
+		return raw_key or llm:api_key(name, envs)
+	end
+
+	local function missing_key_error(eff)
+		return {
+			message = ("%s is not configured: run /login %s or set %s"):format(
+				name,
+				name,
+				eff.api_key_env or "an API key"
+			),
+			retryable = false,
+		}
+	end
+
+	local function is_configured()
+		return entry.no_key or raw_key ~= nil or llm:has_api_key(name, envs)
+	end
+
+	local function catalog_scope()
+		if live_entry().no_key then
+			return "no_key"
+		end
+		return raw_key ~= nil and ("api_key:" .. mare.crypto.sha256(raw_key)) or nil
+	end
+
+	local login = not entry.no_key
+			and {
+				methods = { "api_key" },
+				run = function(lio)
+					llm:login_api_key(name, nil, lio)
+				end,
+			}
+		or nil
+
+	return {
+		envs = envs,
+		raw_key = raw_key,
+		live_entry = live_entry,
+		api_key = api_key,
+		missing_key_error = missing_key_error,
+		login = login,
+		login_label = "API key",
+		is_configured = is_configured,
+		catalog_scope = catalog_scope,
+	}
+end
+
+--- Strip Markdown fenced and inline code spans before applying a text cleanup function.
+---@param text string
+---@param strip_unquoted fun(segment: string): string
+---@return string
+function M.strip_markdown_code_spans(text, strip_unquoted)
+	if type(text) ~= "string" or text == "" then
+		return text
+	end
+	local out, cursor, n = {}, 1, #text
+	while cursor <= n do
+		local f_bt = text:find("```", cursor, true)
+		local f_ti = text:find("~~~", cursor, true)
+		local f_in = text:find("`", cursor, true)
+		local q_start, q_end
+		if f_bt and (not f_ti or f_bt <= f_ti) and (not f_in or f_bt <= f_in) then
+			q_start = f_bt
+			local close = text:find("```", f_bt + 3, true)
+			q_end = close and (close + 2) or n
+		elseif f_ti and (not f_in or f_ti <= f_in) then
+			q_start = f_ti
+			local close = text:find("~~~", f_ti + 3, true)
+			q_end = close and (close + 2) or n
+		elseif f_in then
+			local nl = text:find("\n", f_in + 1, true)
+			local close = text:find("`", f_in + 1, true)
+			if close and (not nl or close < nl) then
+				q_start, q_end = f_in, close
+			else
+				out[#out + 1] = strip_unquoted(text:sub(cursor, f_in))
+				cursor = f_in + 1
+				goto continue_loop
+			end
+		end
+		if not q_start then
+			out[#out + 1] = strip_unquoted(text:sub(cursor))
+			break
+		end
+		if q_start > cursor then
+			out[#out + 1] = strip_unquoted(text:sub(cursor, q_start - 1))
+		end
+		out[#out + 1] = text:sub(q_start, q_end)
+		cursor = q_end + 1
+		::continue_loop::
+	end
+	return table.concat(out)
 end
 
 --- Generate a deterministic tool-call ID, advancing the sequence past collisions.

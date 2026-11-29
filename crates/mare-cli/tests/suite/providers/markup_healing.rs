@@ -41,10 +41,13 @@ async fn deepseek_dsml_and_template_fixtures_heal_leaked_tool_calls_and_promote_
                         "no_key": true,
                         "models": [{ "model_id": "generic-chat" }]
                     }
-                }
+                },
+                "plugins": { "provider-openai": { "enabled": false } }
             }),
         )
         .await;
+        assert!(!crate::common::plugin_active(&h.kernel, "provider-openai"));
+        assert!(crate::common::plugin_active(&h.kernel, "provider-openai-compat"));
 
         // 1. DeepSeek DSML XML split across chunks -> structured tool_call + stop_reason = "tool_use"
         let dsml = stream(&h, "deepseek/deepseek-flash").await;
@@ -137,10 +140,14 @@ async fn kimi_and_qwen_fixtures_heal_leaked_tool_calls_and_preserve_surrounding_
                         "no_key": true,
                         "models": [{ "model_id": "generic-chat" }]
                     }
-                }
+                },
+                "plugins": { "provider-openai": { "enabled": false } }
             }),
         )
         .await;
+        assert!(!crate::common::plugin_active(&h.kernel, "provider-openai"));
+        assert!(crate::common::plugin_active(&h.kernel, "provider-openai-compat"));
+        assert!(!h.kernel.is_module_loaded("core", "mare_lib.dsml_strip"));
 
         // 1. Kimi leaked tool-call section -> normalized `read` tool call
         let kimi = stream(&h, "kimi/kimi-k2-0905-preview").await;
@@ -184,6 +191,10 @@ async fn kimi_and_qwen_fixtures_heal_leaked_tool_calls_and_preserve_surrounding_
         let p_qwen = stream(&h, "plain/generic-chat").await;
         assert_eq!(p_qwen["stop_reason"], "stop", "{p_qwen}");
         assert!(p_qwen["content"].as_array().unwrap().iter().all(|b| b["type"] != "tool_call"));
+        assert!(
+            !h.kernel.is_module_loaded("core", "mare_lib.dsml_strip"),
+            "Kimi/Qwen compat healing must not load the DSML helper"
+        );
 
         h.shutdown().await;
     })

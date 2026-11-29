@@ -3,7 +3,11 @@
 -- XML & Qwen3 JSON). Loaded lazily only when a request targets an eligible model/dialect.
 
 local M = {}
-local dsml = require("provider-openai.dsml_strip")
+local mare_lib = require("mare_lib")
+local trim, trim_start, trim_end = mare_lib.trim, mare_lib.trim_start, mare_lib.trim_end
+local load_dsml = mare_lib.lazy(function()
+	return require("mare_lib.dsml_strip")
+end)
 local host_match = require("mare_lib.host_match")
 local host_of, host_matches = host_match.host_of, host_match.host_matches
 
@@ -22,44 +26,6 @@ local DSML_PARAM_OPEN_FW = "<" .. FULLWIDTH_BAR .. "DSML" .. FULLWIDTH_BAR .. "p
 local DSML_PARAM_OPEN_ASCII = "<|DSML|parameter"
 local DSML_PARAM_CLOSE_FW = "</" .. FULLWIDTH_BAR .. "DSML" .. FULLWIDTH_BAR .. "parameter>"
 local DSML_PARAM_CLOSE_ASCII = "</|DSML|parameter>"
-
-local DS_CALLS_BEGIN = "<"
-	.. FULLWIDTH_BAR
-	.. "tool"
-	.. FULLWIDTH_UNDERSCORE
-	.. "calls"
-	.. FULLWIDTH_UNDERSCORE
-	.. "begin"
-	.. FULLWIDTH_BAR
-	.. ">"
-local DS_CALLS_END = "<"
-	.. FULLWIDTH_BAR
-	.. "tool"
-	.. FULLWIDTH_UNDERSCORE
-	.. "calls"
-	.. FULLWIDTH_UNDERSCORE
-	.. "end"
-	.. FULLWIDTH_BAR
-	.. ">"
-local DS_CALL_BEGIN = "<"
-	.. FULLWIDTH_BAR
-	.. "tool"
-	.. FULLWIDTH_UNDERSCORE
-	.. "call"
-	.. FULLWIDTH_UNDERSCORE
-	.. "begin"
-	.. FULLWIDTH_BAR
-	.. ">"
-local DS_CALL_END = "<"
-	.. FULLWIDTH_BAR
-	.. "tool"
-	.. FULLWIDTH_UNDERSCORE
-	.. "call"
-	.. FULLWIDTH_UNDERSCORE
-	.. "end"
-	.. FULLWIDTH_BAR
-	.. ">"
-local DS_SEP = "<" .. FULLWIDTH_BAR .. "tool" .. FULLWIDTH_UNDERSCORE .. "sep" .. FULLWIDTH_BAR .. ">"
 
 local KIMI_SECTION_BEGIN = "<|tool_calls_section_begin|>"
 local KIMI_SECTION_END = "<|tool_calls_section_end|>"
@@ -195,8 +161,6 @@ end
 local function starts_with(s, prefix)
 	return #s >= #prefix and s:sub(1, #prefix) == prefix
 end
-
-local trim, trim_start, trim_end = dsml.trim, dsml.trim_start, dsml.trim_end
 
 local function partial_suffix_overlap(text, target)
 	local max_len = math.min(#text, #target - 1)
@@ -431,42 +395,6 @@ end
 -- DeepSeek DSML + V3 template streaming scanner
 -------------------------------------------------------------------------------
 
-local DS_OUTSIDE_LITERALS = {
-	DS_CALLS_BEGIN,
-	DS_CALLS_END,
-	DS_CALL_BEGIN,
-	DSML_OPEN_FW,
-	DSML_OPEN_ASCII,
-	DSML_CLOSE_FW,
-	DSML_CLOSE_ASCII,
-	DSML_INVOKE_CLOSE_FW,
-	DSML_INVOKE_CLOSE_ASCII,
-	DSML_PARAM_CLOSE_FW,
-	DSML_PARAM_CLOSE_ASCII,
-}
-
-local DS_OUTSIDE_TEMPLATES = {
-	[DS_CALLS_BEGIN] = true,
-	[DS_CALLS_END] = true,
-	[DS_CALL_BEGIN] = true,
-}
-
-local DS_ORPHAN_CLOSERS = {
-	[DSML_CLOSE_FW] = true,
-	[DSML_CLOSE_ASCII] = true,
-	[DSML_INVOKE_CLOSE_FW] = true,
-	[DSML_INVOKE_CLOSE_ASCII] = true,
-	[DSML_PARAM_CLOSE_FW] = true,
-	[DSML_PARAM_CLOSE_ASCII] = true,
-	[DS_CALLS_END] = true,
-}
-
-local DS_SECTION_TOKENS = { DSML_CLOSE_FW, DSML_CLOSE_ASCII, DSML_INVOKE_OPEN_FW, DSML_INVOKE_OPEN_ASCII }
-local DS_INVOKE_TOKENS = { DSML_INVOKE_CLOSE_FW, DSML_INVOKE_CLOSE_ASCII, DSML_PARAM_OPEN_FW, DSML_PARAM_OPEN_ASCII }
-local DS_PARAM_CLOSERS = { DSML_PARAM_CLOSE_FW, DSML_PARAM_CLOSE_ASCII }
-local DS_SEP_ALLOWED = { [DS_SEP] = true }
-local DS_ARG_TERMS = { [DS_CALL_END] = true, [DS_CALLS_END] = true, [DS_CALL_BEGIN] = true }
-
 local function make_tool_event(name, args)
 	return {
 		type = "tool_call",
@@ -477,6 +405,42 @@ local function make_tool_event(name, args)
 end
 
 local function new_dsml_scanner()
+	local dsml = load_dsml()
+	local template_by_key = dsml.template_by_key
+	local DS_CALLS_BEGIN = template_by_key.tool_calls_begin
+	local DS_CALLS_END = template_by_key.tool_calls_end
+	local DS_CALL_BEGIN = template_by_key.tool_call_begin
+	local DS_CALL_END = template_by_key.tool_call_end
+	local DS_SEP = template_by_key.tool_sep
+	local DS_OUTSIDE_LITERALS = {
+		DS_CALLS_BEGIN,
+		DS_CALLS_END,
+		DS_CALL_BEGIN,
+		DSML_OPEN_FW,
+		DSML_OPEN_ASCII,
+		DSML_CLOSE_FW,
+		DSML_CLOSE_ASCII,
+		DSML_INVOKE_CLOSE_FW,
+		DSML_INVOKE_CLOSE_ASCII,
+		DSML_PARAM_CLOSE_FW,
+		DSML_PARAM_CLOSE_ASCII,
+	}
+	local DS_OUTSIDE_TEMPLATES = { [DS_CALLS_BEGIN] = true, [DS_CALLS_END] = true, [DS_CALL_BEGIN] = true }
+	local DS_ORPHAN_CLOSERS = {
+		[DSML_CLOSE_FW] = true,
+		[DSML_CLOSE_ASCII] = true,
+		[DSML_INVOKE_CLOSE_FW] = true,
+		[DSML_INVOKE_CLOSE_ASCII] = true,
+		[DSML_PARAM_CLOSE_FW] = true,
+		[DSML_PARAM_CLOSE_ASCII] = true,
+		[DS_CALLS_END] = true,
+	}
+	local DS_SECTION_TOKENS = { DSML_CLOSE_FW, DSML_CLOSE_ASCII, DSML_INVOKE_OPEN_FW, DSML_INVOKE_OPEN_ASCII }
+	local DS_INVOKE_TOKENS =
+		{ DSML_INVOKE_CLOSE_FW, DSML_INVOKE_CLOSE_ASCII, DSML_PARAM_OPEN_FW, DSML_PARAM_OPEN_ASCII }
+	local DS_PARAM_CLOSERS = { DSML_PARAM_CLOSE_FW, DSML_PARAM_CLOSE_ASCII }
+	local DS_SEP_ALLOWED = { [DS_SEP] = true }
+	local DS_ARG_TERMS = { [DS_CALL_END] = true, [DS_CALLS_END] = true, [DS_CALL_BEGIN] = true }
 	local S = {
 		buf = "",
 		state = "outside",
@@ -1222,14 +1186,14 @@ end
 
 --- Cut leaked DSML tail from a string argument when the tail contains no quotes.
 function M.strip_dsml_arg_tail(value)
-	return dsml.strip_dsml_arg_tail(value)
+	return load_dsml().strip_dsml_arg_tail(value)
 end
 
 function M.clean_arguments(pattern, args)
 	if pattern ~= "dsml" or type(args) ~= "table" then
 		return args
 	end
-	return dsml.clean_arguments(pattern, args)
+	return load_dsml().clean_arguments(pattern, args)
 end
 
 local function strip_unquoted_block(seg, open_tok, close_tok)
@@ -1266,7 +1230,7 @@ function M.strip_leaked_text(pattern, text)
 		return text
 	end
 	if pattern == "dsml" then
-		return dsml.strip_leaked_text(pattern, text)
+		return load_dsml().strip_leaked_text(pattern, text)
 	elseif pattern == "kimi" then
 		if not text:find("<|tool_call", 1, true) then
 			return text
@@ -1278,45 +1242,9 @@ function M.strip_leaked_text(pattern, text)
 	else
 		return text
 	end
-	local out = {}
-	local cursor = 1
-	local n = #text
-	while cursor <= n do
-		local f_bt = text:find("```", cursor, true)
-		local f_ti = text:find("~~~", cursor, true)
-		local f_in = text:find("`", cursor, true)
-		local q_start, q_end
-		if f_bt and (not f_ti or f_bt <= f_ti) and (not f_in or f_bt <= f_in) then
-			q_start = f_bt
-			local close = text:find("```", f_bt + 3, true)
-			q_end = close and (close + 2) or n
-		elseif f_ti and (not f_in or f_ti <= f_in) then
-			q_start = f_ti
-			local close = text:find("~~~", f_ti + 3, true)
-			q_end = close and (close + 2) or n
-		elseif f_in then
-			local nl = text:find("\n", f_in + 1, true)
-			local close = text:find("`", f_in + 1, true)
-			if close and (not nl or close < nl) then
-				q_start, q_end = f_in, close
-			else
-				out[#out + 1] = strip_unquoted_for(pattern, text:sub(cursor, f_in))
-				cursor = f_in + 1
-				goto continue_loop
-			end
-		end
-		if not q_start then
-			out[#out + 1] = strip_unquoted_for(pattern, text:sub(cursor))
-			break
-		end
-		if q_start > cursor then
-			out[#out + 1] = strip_unquoted_for(pattern, text:sub(cursor, q_start - 1))
-		end
-		out[#out + 1] = text:sub(q_start, q_end)
-		cursor = q_end + 1
-		::continue_loop::
-	end
-	return table.concat(out)
+	return mare_lib.strip_markdown_code_spans(text, function(segment)
+		return strip_unquoted_for(pattern, segment)
+	end)
 end
 
 return M

@@ -242,7 +242,7 @@ local function append_detail(details, raw)
 	end
 end
 
-local model_window = require("llm.window")
+local model_window = require("mare_lib")
 
 --- One entry of GET /models, keeping what the endpoint says about the model: the
 --- context window, output limit, input modalities, reasoning, effort levels, dynamic tool

@@ -1,7 +1,9 @@
--- provider-openai.dsml_strip: lazy DSML argument-tail and Responses replay cleanup for
+-- mare_lib.dsml_strip: lazy DSML argument-tail and Responses replay cleanup for
 -- DeepSeek models routed over the OpenAI Responses wire (e.g. OpenRouter Responses).
 
 local M = {}
+local mare_lib = require("mare_lib")
+local trim, trim_start, trim_end = mare_lib.trim, mare_lib.trim_start, mare_lib.trim_end
 
 local FULLWIDTH_BAR = "\239\189\156" -- U+FF5C '｜'
 local FULLWIDTH_UNDERSCORE = "\226\150\129" -- U+2581 '▁'
@@ -48,20 +50,6 @@ local DS_TEMPLATE_BY_KEY = {
 	tool_sep = "<" .. FULLWIDTH_BAR .. "tool" .. FULLWIDTH_UNDERSCORE .. "sep" .. FULLWIDTH_BAR .. ">",
 }
 local DS_TEMPLATE_KEYS = { "tool_calls_begin", "tool_calls_end", "tool_call_begin", "tool_call_end", "tool_sep" }
-
-local function trim(s)
-	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
-end
-
-local function trim_start(s)
-	return (s:gsub("^%s+", ""))
-end
-
-local function trim_end(s)
-	return (s:gsub("%s+$", ""))
-end
-
-M.trim, M.trim_start, M.trim_end = trim, trim_start, trim_end
 
 local function skip_spaces(s, i)
 	while i <= #s do
@@ -282,43 +270,7 @@ function M.strip_leaked_text(pattern, text)
 	if not text:find("DSML", 1, true) and not text:find(FULLWIDTH_BAR, 1, true) then
 		return text
 	end
-	local out, cursor, n = {}, 1, #text
-	while cursor <= n do
-		local f_bt = text:find("```", cursor, true)
-		local f_ti = text:find("~~~", cursor, true)
-		local f_in = text:find("`", cursor, true)
-		local q_start, q_end
-		if f_bt and (not f_ti or f_bt <= f_ti) and (not f_in or f_bt <= f_in) then
-			q_start = f_bt
-			local close = text:find("```", f_bt + 3, true)
-			q_end = close and (close + 2) or n
-		elseif f_ti and (not f_in or f_ti <= f_in) then
-			q_start = f_ti
-			local close = text:find("~~~", f_ti + 3, true)
-			q_end = close and (close + 2) or n
-		elseif f_in then
-			local nl = text:find("\n", f_in + 1, true)
-			local close = text:find("`", f_in + 1, true)
-			if close and (not nl or close < nl) then
-				q_start, q_end = f_in, close
-			else
-				out[#out + 1] = strip_unquoted_dsml(text:sub(cursor, f_in))
-				cursor = f_in + 1
-				goto continue_loop
-			end
-		end
-		if not q_start then
-			out[#out + 1] = strip_unquoted_dsml(text:sub(cursor))
-			break
-		end
-		if q_start > cursor then
-			out[#out + 1] = strip_unquoted_dsml(text:sub(cursor, q_start - 1))
-		end
-		out[#out + 1] = text:sub(q_start, q_end)
-		cursor = q_end + 1
-		::continue_loop::
-	end
-	return table.concat(out)
+	return mare_lib.strip_markdown_code_spans(text, strip_unquoted_dsml)
 end
 
 local function clean_text_parts(pattern, parts)

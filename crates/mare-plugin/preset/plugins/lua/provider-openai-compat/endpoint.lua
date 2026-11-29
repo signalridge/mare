@@ -196,7 +196,7 @@ return function(D)
 
 	return function(name, entry)
 		local wire_stream = llm:wire("openai-chat")
-		local auth = require("llm.provider_auth")(llm, name, entry)
+		local auth = require("mare_lib").provider_auth(llm, name, entry)
 		local live_entry, raw_key = auth.live_entry, auth.raw_key
 
 		local function live_base_url(eff)

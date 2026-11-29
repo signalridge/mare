@@ -26,6 +26,40 @@ function M.output_limit(requested, model_limit) end
 ---@return string
 function M.format_token_count(n) end
 
+---@type integer
+M.MIN_CONTEXT_WINDOW = 2048
+
+---@param n any
+---@return number|nil
+function M.valid_window(n) end
+
+---@param limit any
+---@return number|nil
+function M.window_of_limit(limit) end
+
+---@param llm any
+---@param name string
+---@param entry table
+---@return table
+function M.provider_auth(llm, name, entry) end
+
+---@param text string
+---@return string
+function M.trim(text) end
+
+---@param text string
+---@return string
+function M.trim_start(text) end
+
+---@param text string
+---@return string
+function M.trim_end(text) end
+
+---@param text string
+---@param strip_unquoted fun(segment: string): string
+---@return string
+function M.strip_markdown_code_spans(text, strip_unquoted) end
+
 ---@param left table[]
 ---@param right table[]
 ---@return boolean

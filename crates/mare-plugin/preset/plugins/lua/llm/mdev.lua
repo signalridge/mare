@@ -6,7 +6,7 @@
 -- and opencode (https://github.com/anomalyco/opencode, MIT License):
 --   packages/core/src/models-dev/v1.ts.
 local M = {}
-local window = require("llm.window")
+local window = require("mare_lib")
 M.MIN_CONTEXT_WINDOW = window.MIN_CONTEXT_WINDOW
 M.valid_window = window.valid_window
 M.window_of_limit = window.window_of_limit

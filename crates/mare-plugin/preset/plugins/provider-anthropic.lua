@@ -184,7 +184,7 @@ return {
 		end
 
 		local function anthropic_provider_factory(name, entry)
-			local auth = require("llm.provider_auth")(llm, name, entry)
+			local auth = require("mare_lib").provider_auth(llm, name, entry)
 			local live_entry = auth.live_entry
 
 			local function live_base_url(eff)

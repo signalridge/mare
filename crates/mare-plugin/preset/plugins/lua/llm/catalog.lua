@@ -44,7 +44,7 @@ return function(D)
 	local mdev = lib.lazy(function()
 		return require("llm.mdev")
 	end)
-	local valid_window = require("llm.window").valid_window
+	local valid_window = require("mare_lib").valid_window
 
 	local function init_sources(ref, m, base_source, p)
 		local src = {}
