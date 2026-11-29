@@ -573,7 +573,7 @@ async fn prepared_session_journal_does_not_activate_before_commit() {
 }
 
 #[tokio::test]
-async fn multibyte_prompt_crossing_changes_turn_cap_persists_cleanly() {
+async fn multibyte_prompt_crossing_changes_turn_persists_cleanly() {
     local(async {
         let env = TestEnv::new().await;
         let script = json!([
@@ -594,7 +594,7 @@ async fn multibyte_prompt_crossing_changes_turn_cap_persists_cleanly() {
             .iter()
             .find(|e| e["type"] == "custom" && e["kind"] == "changes/turn")
             .expect("missing changes/turn entry");
-        assert_eq!(turn["data"]["text"], "a".repeat(1999));
+        assert_eq!(turn["data"]["text"], prompt, "changes/turn preserves the full admitted prompt");
     })
     .await
 }

@@ -27,6 +27,7 @@ const SYSTEM_MANDATORY_LABEL_NO_WRITE_UP: u32 = 0x1;
 pub(super) const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 const ACCESS_DENIED_ACE_TYPE: u8 = 1;
 const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
+const INHERITED_ACE_FLAG: u8 = 0x10;
 const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
 const DELETE: u32 = 0x0001_0000;
 const FILE_DELETE_CHILD: u32 = 0x0000_0040;
@@ -87,8 +88,9 @@ pub(super) unsafe fn has_exact(acl: *const ACL, ace_type: u8, flags: u8, mask: u
     }
 }
 
-/// Does `acl` hold an allow ACE granting at least `mask` to `sid` (with any inheritance flags)?
-unsafe fn has_allow_mask(acl: *const ACL, mask: u32, sid: *mut c_void) -> bool {
+/// Does `acl` hold an allow ACE granting at least `mask` to `sid`? For a protected DACL, only an
+/// explicit ACE is sufficient: an inherited ACE is not a local grant on which to rely.
+unsafe fn has_allow_mask(acl: *const ACL, mask: u32, sid: *mut c_void, explicit_only: bool) -> bool {
     if acl.is_null() {
         return false;
     }
@@ -113,6 +115,7 @@ unsafe fn has_allow_mask(acl: *const ACL, mask: u32, sid: *mut c_void) -> bool {
             let ace_mask = std::ptr::read_unaligned(base.add(off + 4) as *const u32);
             if *base.add(off) == ACCESS_ALLOWED_ACE_TYPE
                 && (ace_mask & mask) == mask
+                && (!explicit_only || *base.add(off + 1) & INHERITED_ACE_FLAG == 0)
                 && ace_size >= 8 + sid_len
                 && std::slice::from_raw_parts(base.add(off + 8), sid_len) == want
             {
@@ -208,16 +211,17 @@ pub(crate) fn verify_dir_inheritance(
             let mut revision: u32 = 0;
             let got_ctrl = GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0;
             let protected = got_ctrl && (control & SE_DACL_PROTECTED) != 0;
-            let has_grant = has_allow_mask(dacl, GRANT_MASK, cap.0);
+            let has_grant = has_allow_mask(dacl, GRANT_MASK, cap.0, false);
+            let has_explicit_grant = has_allow_mask(dacl, GRANT_MASK, cap.0, true);
             LocalFree(sd as HLOCAL);
-            if has_grant && cur == target {
-                return Ok(RootInheritance::Allowed);
-            }
             if protected {
-                if has_grant {
+                if has_explicit_grant {
                     return Ok(RootInheritance::Allowed);
                 }
                 return Ok(RootInheritance::Blocked(super::super::grants::format_protected_dacl_diagnostic(cur, root)));
+            }
+            if has_grant && cur == target {
+                return Ok(RootInheritance::Allowed);
             }
         }
         let Some(parent) = cur.parent() else {

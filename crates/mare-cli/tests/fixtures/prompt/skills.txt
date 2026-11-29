@@ -1,11 +1,4 @@
-@@ after: 
-+<skills>
-+The following skills provide specialized instructions for specific tasks.
-+Use the read tool to load a skill's file when the task matches its description.
-+Resolve relative paths against the skill's directory (parent of SKILL.md).
-+
-+<available_skills>
-+  <skill>
+@@ after:   <skill>
 +    <name>Bad_Name--</name>
 +    <description>The name breaks the spec&apos;s character rules; this is only a warning.</description>
 +    <location><CRATE>/tests/fixtures/skills/Bad_Name/SKILL.md</location>
@@ -42,6 +35,4 @@
 +    <description>Use when the user says &quot;ship it&quot;: run the release	checklist (café)</description>
 +    <location><CRATE>/tests/fixtures/skills/quoted/SKILL.md</location>
 +  </skill>
-+</available_skills>
-+</skills>
-+
++  <skill>

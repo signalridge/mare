@@ -53,10 +53,12 @@ impl LiveDecoder {
         self.pending_esc.map(|at| at + crate::term_input::EscJoin::ESC_TIMEOUT)
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn paste_deadline(&self) -> Option<std::time::Instant> {
         self.in_paste.then(|| self.paste_last_at.map(|at| at + Self::PASTE_IDLE_TIMEOUT)).flatten()
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn next_deadline(&self) -> Option<std::time::Instant> {
         match (self.esc_deadline(), self.paste_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),

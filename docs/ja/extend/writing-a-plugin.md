@@ -181,7 +181,7 @@ end
 
 ```sh
 printf '%s\n' \
-  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","client":{"name":"t"},"capabilities":{}}}' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.1","client":{"name":"t"},"capabilities":{}}}' \
   '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}' | mare --rpc >/dev/null
 ```
 

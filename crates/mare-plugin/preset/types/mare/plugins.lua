@@ -188,8 +188,6 @@ function mare.plugins.mare_news() end
 ---@async
 ---@return string dir normalized path to the ready runtime directory
 function mare.plugins.ensure_runtime() end
----@return string json bundled trimmed models.dev catalog snapshot JSON
-function mare.plugins.bundled_models_dev() end
 --- Read a UTF-8 read-only resource from an installed package's `resources/<path>` directory
 --- (in load order, or scoped to `opts.package`), falling back to built-in `preset/resources/<path>`.
 --- Files ending in `.gz` are transparently gunzipped. Returns `nil` when not found.

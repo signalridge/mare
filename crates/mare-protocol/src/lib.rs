@@ -3,9 +3,9 @@
 //!
 //! All wire types live here and a catalog of JSON Schemas
 //! is generated from them ([`schema`]); a snapshot test fails when the protocol changes
-//! silently. Versioning: [`PROTOCOL_VERSION`] is `major.minor`; the `3.0` wire shape is anchored
-//! to mare 1.0.0, and removals or renames after 1.0.0 require a new major version (backward-compatible
-//! additions bump the minor version). Field names are snake_case on the wire.
+//! silently. Versioning: [`PROTOCOL_VERSION`] is `major.minor`; the original `3.0` wire shape is
+//! anchored to mare 1.0.0, and removals or renames after 1.0.0 require a new major version
+//! (backward-compatible additions bump the minor version). Field names are snake_case on the wire.
 //!
 //! Directions:
 //! * host → mare requests: [`methods`] (`initialize`, `session.*`, `prompt`, …)
@@ -80,7 +80,7 @@ pub mod session_records;
 pub use outcome::{AgentTerminationReason, CancellationCause};
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "3.0";
+pub const PROTOCOL_VERSION: &str = "3.1";
 /// Longest accepted `prompt` `request_id`, in UTF-8 bytes (the schema states it as `maxLength`,
 /// which counts characters, so for non-ASCII ids the byte limit is the binding one).
 pub const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;

@@ -4,7 +4,7 @@ Built-in public protocol and contract events, with their payload schemas. See [J
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
-Protocol version: **3.0**
+Protocol version: **3.1**
 
 ## turn
 

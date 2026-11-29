@@ -491,7 +491,8 @@ jobs:
         run: |
           set -euo pipefail
           existing="${RUNNER_TEMP}/release-body-existing.md"
-          if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$existing" 2>/dev/null; then
+          if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body \
+            > "$existing" 2>/dev/null; then
             python3 scripts/release_manifests.py \
               --tag "$TAG_NAME" \
               --version "$VERSION" \

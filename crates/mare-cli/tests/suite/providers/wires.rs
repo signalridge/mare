@@ -1252,12 +1252,13 @@ async fn repro_issue_193_openai_chat_split_function_name_across_streaming_deltas
             vec![Resp::sse(format!("data: {c0}\n\ndata: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n"))],
         );
 
-        let h = wire_host(
+        let h = provider_host(
             &mut env,
             &server,
             json!({
-                "model": "deepseek/deepseek-chat",
-                "providers": { "deepseek": { "base_url": server.base } }
+                "model": "compat/chat-model",
+                "fallback_models": [],
+                "providers": { "compat": { "base_url": server.base } }
             }),
         )
         .await;
@@ -1266,7 +1267,7 @@ async fn repro_issue_193_openai_chat_split_function_name_across_streaming_deltas
             r#"
             local starts, start_counts, deltas, delta_before_start = {}, {}, {}, {}
             local msg = LLM:stream({
-                model = LLM:resolve("deepseek/deepseek-chat"),
+                model = LLM:resolve("compat/chat-model"),
                 system = "sys",
                 messages = { { role = "user", content = { { type = "text", text = "weather?" } } } },
                 tools = {
@@ -1377,12 +1378,13 @@ async fn openai_chat_split_tool_name_handles_repeated_short_fragments_and_ambigu
             json!({"id":"chatcmpl-r3-2","object":"chat.completion.chunk","created":1700000002,"model":"deepseek-chat","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
         );
         server.route("/chat/completions", vec![Resp::sse(s1), Resp::sse(s2)]);
-        let h = wire_host(
+        let h = provider_host(
             &mut env,
             &server,
             json!({
-                "model": "deepseek/deepseek-chat",
-                "providers": { "deepseek": { "base_url": server.base } }
+                "model": "compat/chat-model",
+                "fallback_models": [],
+                "providers": { "compat": { "base_url": server.base } }
             }),
         )
         .await;
@@ -1392,7 +1394,7 @@ async fn openai_chat_split_tool_name_handles_repeated_short_fragments_and_ambigu
             local function run(tools)
                 local starts, deltas, before = {}, {}, {}
                 local msg = LLM:stream({
-                    model = LLM:resolve("deepseek/deepseek-chat"),
+                    model = LLM:resolve("compat/chat-model"),
                     system = "sys",
                     messages = { { role = "user", content = { { type = "text", text = "go" } } } },
                     tools = tools,
@@ -1475,8 +1477,9 @@ async fn openai_chat_kimi_system_tools_reach_decoder_and_dsml_recovery_emits_onc
             &mut env,
             &server,
             json!({
+                "fallback_models": [],
                 "providers": {
-                    "deepseek": { "base_url": format!("{}/deepseek", server.base) },
+                    "compat": { "base_url": format!("{}/deepseek", server.base), "dialect": "deepseek" },
                     "kimi": { "base_url": format!("{}/kimi", server.base) }
                 }
             }),
@@ -1522,7 +1525,7 @@ async fn openai_chat_kimi_system_tools_reach_decoder_and_dsml_recovery_emits_onc
             -- 2. DeepSeek DSML recovery: must emit tool_call_start and tool_call_delta ONCE per id.
             local dsml_starts, dsml_deltas = {}, {}
             local dmsg = LLM:stream({
-                model = LLM:resolve("deepseek/deepseek-chat"),
+                model = LLM:resolve("compat/chat-model"),
                 system = "sys",
                 messages = { { role = "user", content = { { type = "text", text = "read" } } } },
                 tools = { { name = "read", description = "r", parameters = { type = "object" } } },
@@ -1832,13 +1835,18 @@ async fn repro_311_skip_empty_assistant_message_in_chat_completions() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         server.route("/compat", vec![Resp::sse(fixture("openai-compat.sse"))]);
-        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "fallback_models": [], "plugins": { "llm": { "retries": 0 } } }),
+        )
+        .await;
 
         let msg: Value = mare_shared::lua::lua_to_json(
             h.lua(),
             h.lua()
                 .load(
-                    r#"local m = assert(LLM:resolve("deepseek/deepseek-chat"))
+                    r#"local m = assert(LLM:resolve("compat/chat-model"))
                     return LLM:stream({
                         model = m,
                         system = "S",
@@ -1877,7 +1885,7 @@ async fn repro_311_skip_empty_assistant_message_in_chat_completions() {
             h.lua(),
             h.lua()
                 .load(
-                    r#"local m = assert(LLM:resolve("deepseek/deepseek-chat"))
+                    r#"local m = assert(LLM:resolve("compat/chat-model"))
                     return LLM:stream({
                         model = m,
                         system = "S",

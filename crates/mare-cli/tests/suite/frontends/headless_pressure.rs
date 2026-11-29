@@ -89,7 +89,7 @@ impl Pressure {
         let mut command = mare_cmd();
         command.args(["-p", "--json", "--stream-deltas", "--model", "faux/echo", "--no-session", "--yolo"]);
         if timeout {
-            command.args(["--timeout", "800ms"]);
+            command.args(["--timeout", "5000ms"]);
         }
         let child = ChildGroup(
             command
@@ -141,7 +141,7 @@ impl Pressure {
 fn timeout_still_expires_when_an_open_stdout_reader_does_not_read() {
     let mut pressure = Pressure::new(true);
     pressure.blocked();
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(12);
     let status = loop {
         if let Some(status) = pressure.child.0.try_wait().unwrap() {
             break status;

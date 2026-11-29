@@ -119,6 +119,7 @@ pub(super) async fn run_headless_turn_async(
         .arg(&prompt)
         .current_dir(&cwd)
         .env("MARE_HOME", &home)
+        .env("HOME", &home)
         .env("OPENCODE_API_KEY", &api_key)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -194,35 +194,38 @@ async fn input_too_long_model_limit_classifies_as_context_overflow() {
         let h = provider_host(
             &mut env,
             &server,
-            json!({ "providers": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+            json!({
+                "fallback_models": [],
+                "providers": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+            }),
         )
         .await;
 
-        let m1 = stream(&h, "deepseek/deepseek-chat").await;
+        let m1 = stream(&h, "compat/chat-model").await;
         assert_eq!(m1["error_kind"], "context_overflow", "model-limit wording must be context_overflow: {m1}");
 
-        let m2 = stream(&h, "deepseek/deepseek-chat").await;
+        let m2 = stream(&h, "compat/chat-model").await;
         assert_eq!(
             m2["error_kind"], "context_overflow",
             "model-limit wording under invalid_request_error must be context_overflow: {m2}"
         );
 
-        let m3 = stream(&h, "deepseek/deepseek-chat").await;
+        let m3 = stream(&h, "compat/chat-model").await;
         assert_eq!(m3["error_kind"], "invalid", "plain 400 must remain invalid: {m3}");
 
-        let m3b = stream(&h, "deepseek/deepseek-chat").await;
+        let m3b = stream(&h, "compat/chat-model").await;
         assert_eq!(
             m3b["error_kind"], "invalid",
             "field character-length 400 ('Input too long for field name (64 characters)') must remain invalid: {m3b}"
         );
 
-        let m4 = stream(&h, "deepseek/deepseek-chat").await;
+        let m4 = stream(&h, "compat/chat-model").await;
         assert_eq!(m4["error_kind"], "invalid", "generic invalid_request_error must remain invalid: {m4}");
 
-        let m5 = stream(&h, "deepseek/deepseek-chat").await;
+        let m5 = stream(&h, "compat/chat-model").await;
         assert_eq!(m5["error_kind"], "context_overflow", "explicit overflow code must be context_overflow: {m5}");
 
-        let m6 = stream(&h, "deepseek/deepseek-chat").await;
+        let m6 = stream(&h, "compat/chat-model").await;
         assert_ne!(
             m6["stop_reason"], "error",
             "429 rate-limit negative case must retry and succeed instead of context_overflow: {m6}"

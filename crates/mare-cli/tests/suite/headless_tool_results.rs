@@ -152,7 +152,8 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
     });
     assert!(!has_image_user_msg, "unexpected synthetic user message with extracted image");
 
-    // Durable session JSONL entries must also preserve empty arrays and image blocks.
+    // Durable session JSONL entries preserve empty arrays; tool-result images are content-addressed
+    // attachment references rather than duplicated inline base64.
     let session_lines: Vec<Value> =
         std::fs::read_to_string(&session_path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let persisted_tool_results: Vec<&Value> =
@@ -160,7 +161,19 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
     assert_eq!(persisted_tool_results.len(), 3, "{persisted_tool_results:?}");
     for entry in persisted_tool_results {
         let name = entry["message"]["tool_name"].as_str().unwrap();
-        assert_eq!(&entry["message"]["content"], expected_content(name), "{entry}");
+        if name == "image_only_tool" {
+            let content = entry["message"]["content"].as_array().expect("persisted image content array");
+            assert_eq!(content.len(), 1, "{entry}");
+            assert_eq!(content[0]["type"], "image", "{entry}");
+            assert_eq!(content[0]["mime"], "image/png", "{entry}");
+            assert_eq!(
+                content[0]["attachment"], "c47dd9465c00e9a0c8b85e9ea58d3034a0d23b9cf926113602f3460752a4eb96.png",
+                "{entry}"
+            );
+            assert!(content[0].get("data").is_none(), "persisted images must not duplicate base64: {entry}");
+        } else {
+            assert_eq!(&entry["message"]["content"], &expected_empty, "{entry}");
+        }
     }
 }
 

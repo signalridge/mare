@@ -12,7 +12,7 @@ POST /openai/responses
 
 # opencode-go/glm-5.3-flash default
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model default
 POST /myresp/responses
@@ -32,7 +32,7 @@ POST /google/models/gemini-4-argon:streamGenerateContent?alt=sse
 
 # google/gemini-3.5-flash-lite default
 POST /google/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":8192}},"systemInstruction":{"parts":[{"text":"S"}]}}
+{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"medium"}},"systemInstruction":{"parts":[{"text":"S"}]}}
 
 # deepseek/deepseek-flash default
 POST /compat/responses
@@ -76,7 +76,7 @@ POST /google/models/gemini-4-argon:streamGenerateContent?alt=sse
 
 # google/gemini-3.5-flash-lite request off
 POST /google/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"thinkingBudget":0}},"systemInstruction":{"parts":[{"text":"S"}]}}
+{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536},"systemInstruction":{"parts":[{"text":"S"}]}}
 
 # deepseek/deepseek-flash request off
 POST /compat/responses
@@ -160,7 +160,7 @@ POST /openai/responses
 
 # google/gemini-3.5-flash-lite request high 1000
 POST /google/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":1000,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":24576}},"systemInstruction":{"parts":[{"text":"S"}]}}
+{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":1000,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"high"}},"systemInstruction":{"parts":[{"text":"S"}]}}
 
 # deepseek/deepseek-flash request high 1000
 POST /compat/responses
