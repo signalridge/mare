@@ -652,6 +652,15 @@ async fn handle_drain_record(
     }
 }
 
+struct DrainContext<'a> {
+    rx: &'a mut mare_kernel::HeadlessCursor,
+    tap_failure: &'a mut tokio::sync::watch::Receiver<Option<String>>,
+    state: &'a mut HeadlessRunState,
+    output: &'a crate::headless_output::Output,
+    event_failed: &'a mut bool,
+    res: &'a mut Result<Value>,
+}
+
 fn handle_drain_tap_failure(
     tap_failure: &tokio::sync::watch::Receiver<Option<String>>,
     rx: &mut mare_kernel::HeadlessCursor,
@@ -670,32 +679,27 @@ fn handle_drain_tap_failure(
 
 async fn drain_until<C>(
     completion: &mut C,
-    rx: &mut mare_kernel::HeadlessCursor,
-    tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
-    state: &mut HeadlessRunState,
-    output: &crate::headless_output::Output,
-    event_failed: &mut bool,
-    res: &mut Result<Value>,
+    drain: &mut DrainContext<'_>,
     stop_on_output_error: bool,
 ) -> Option<C::Output>
 where
     C: std::future::Future + Unpin,
 {
     loop {
-        if stop_on_output_error && (*event_failed || output.has_error()) {
-            rx.close();
+        if stop_on_output_error && (*drain.event_failed || drain.output.has_error()) {
+            drain.rx.close();
             return None;
         }
         tokio::select! {
             result = &mut *completion => return Some(result),
-            _ = tap_failure.changed() => {
-                if handle_drain_tap_failure(tap_failure, rx, event_failed, res) {
+            _ = drain.tap_failure.changed() => {
+                if handle_drain_tap_failure(drain.tap_failure, drain.rx, drain.event_failed, drain.res) {
                     return None;
                 }
             }
-            Some(record) = rx.recv() => {
-                if !handle_drain_record(record, state, output, event_failed, res).await {
-                    rx.close();
+            Some(record) = drain.rx.recv() => {
+                if !handle_drain_record(record, drain.state, drain.output, drain.event_failed, drain.res).await {
+                    drain.rx.close();
                     return None;
                 }
             }
@@ -713,7 +717,8 @@ async fn drain_shutdown(
     res: &mut Result<Value>,
 ) {
     let mut shutdown = tokio::task::spawn_local(async move { host.shutdown().await });
-    if let Some(result) = drain_until(&mut shutdown, rx, tap_failure, state, output, event_failed, res, true).await
+    let mut drain = DrainContext { rx, tap_failure, state, output, event_failed, res };
+    if let Some(result) = drain_until(&mut shutdown, &mut drain, true).await
         && let Err(error) = result
     {
         tracing::warn!("headless host shutdown task failed: {error}");
@@ -734,10 +739,11 @@ async fn drain_flush_lagged(
 ) {
     let flush = tap.flush_lagged();
     tokio::pin!(flush);
-    if let Some(Err(error)) = drain_until(&mut flush, rx, tap_failure, state, output, event_failed, res, false).await {
-        *event_failed = true;
-        *res = Err(anyhow::anyhow!("event stream incomplete: {error}"));
-        rx.close();
+    let mut drain = DrainContext { rx, tap_failure, state, output, event_failed, res };
+    if let Some(Err(error)) = drain_until(&mut flush, &mut drain, false).await {
+        *drain.event_failed = true;
+        *drain.res = Err(anyhow::anyhow!("event stream incomplete: {error}"));
+        drain.rx.close();
     }
 }
 
@@ -969,7 +975,7 @@ fn denial_line(payload: &serde_json::Value, requested: Option<&serde_json::Value
 
 #[cfg(test)]
 mod tests {
-    use super::{HeadlessRunState, drain_until};
+    use super::{DrainContext, HeadlessRunState, drain_until};
     use crate::headless_output::tests::GatedWriter;
     use std::future::Future;
     use std::sync::{Arc, Mutex, mpsc};
@@ -1030,31 +1036,32 @@ mod tests {
         let mut event_failed = false;
         let mut res = Ok(serde_json::Value::Null);
         let (flush_tx, mut flush_rx) = oneshot::channel();
-        let mut drain = Box::pin(drain_until(
-            &mut flush_rx,
-            &mut rx,
-            &mut tap_failure,
-            &mut state,
-            &output,
-            &mut event_failed,
-            &mut res,
-            false,
-        ));
-        std::future::poll_fn(|cx| match drain.as_mut().poll(cx) {
-            Poll::Pending => Poll::Ready(()),
-            Poll::Ready(result) => panic!("drain completed before selecting the queued record: {result:?}"),
-        })
-        .await;
+        {
+            let mut drain_context = DrainContext {
+                rx: &mut rx,
+                tap_failure: &mut tap_failure,
+                state: &mut state,
+                output: &output,
+                event_failed: &mut event_failed,
+                res: &mut res,
+            };
+            let mut drain = Box::pin(drain_until(&mut flush_rx, &mut drain_context, false));
+            std::future::poll_fn(|cx| match drain.as_mut().poll(cx) {
+                Poll::Pending => Poll::Ready(()),
+                Poll::Ready(result) => panic!("drain completed before selecting the queued record: {result:?}"),
+            })
+            .await;
 
-        let _ = flush_tx.send(());
-        let flush_cancelled_the_record = std::future::poll_fn(|cx| match drain.as_mut().poll(cx) {
-            Poll::Pending => Poll::Ready(false),
-            Poll::Ready(_) => Poll::Ready(true),
-        })
-        .await;
-        release_tx.send(()).unwrap();
-        assert!(!flush_cancelled_the_record, "flush cancelled the selected record acknowledgement");
-        assert!(matches!(drain.await, Some(Ok(()))));
+            let _ = flush_tx.send(());
+            let flush_cancelled_the_record = std::future::poll_fn(|cx| match drain.as_mut().poll(cx) {
+                Poll::Pending => Poll::Ready(false),
+                Poll::Ready(_) => Poll::Ready(true),
+            })
+            .await;
+            release_tx.send(()).unwrap();
+            assert!(!flush_cancelled_the_record, "flush cancelled the selected record acknowledgement");
+            assert!(matches!(drain.await, Some(Ok(()))));
+        }
         assert!(!event_failed);
         first.await.unwrap();
         second.await.unwrap();
