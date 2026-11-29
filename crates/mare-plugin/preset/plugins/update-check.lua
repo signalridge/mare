@@ -142,11 +142,6 @@ return {
 						plug_rows = rows
 					end
 				end
-				-- Ensure failed or plugin-only checks still update the throttle timestamp.
-				if not res then
-					pcall(mare.state.set, "update_check_at", os.time())
-				end
-
 				local noticed = type(state.update_notices) == "table" and state.update_notices or {}
 				local prev_plugins = type(noticed.plugins) == "table" and noticed.plugins or {}
 				local next_plugins = {}
