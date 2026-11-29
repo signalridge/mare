@@ -59,7 +59,7 @@ fn configure_replay_env(cmd: &mut std::process::Command, home: &Path) {
     for key in AMBIENT_PROVIDER_ENV_VARS.iter().chain(AMBIENT_SHELL_AND_LOCALE_ENV_VARS.iter()) {
         cmd.env_remove(key);
     }
-    cmd.env("LC_ALL", "C").env("LANG", "C").env("PYTHONUTF8", "1");
+    cmd.env("LC_ALL", "C").env("LANG", "C").env("PYTHONUTF8", "1").env("HOME", home);
     #[cfg(unix)]
     {
         let bin = install_gnu_tool_shims(home);
@@ -72,8 +72,23 @@ fn configure_replay_env(cmd: &mut std::process::Command, home: &Path) {
             cmd.env("SHELL", "/bin/bash");
         }
     }
-    #[cfg(not(unix))]
-    let _ = home;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_children_pin_home_to_the_isolated_fixture_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut cmd = std::process::Command::new("mare");
+        cmd.env("HOME", "/ambient/home");
+        configure_replay_env(&mut cmd, temp.path());
+
+        let configured_home =
+            cmd.get_envs().find(|(key, _)| *key == std::ffi::OsStr::new("HOME")).and_then(|(_, value)| value);
+        assert_eq!(configured_home, Some(temp.path().as_os_str()));
+    }
 }
 
 pub(super) fn spawn_pipe_drain<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
@@ -119,7 +134,6 @@ pub(super) async fn run_headless_turn_async(
         .arg(&prompt)
         .current_dir(&cwd)
         .env("MARE_HOME", &home)
-        .env("HOME", &home)
         .env("OPENCODE_API_KEY", &api_key)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

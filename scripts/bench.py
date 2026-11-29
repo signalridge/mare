@@ -3,6 +3,9 @@
 import argparse, fcntl, json, math, os, pty, re, select, shutil, socket, statistics, struct, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
+from evals.lib.mare_log import supports_protocol_version
 BIN, RUNS = os.path.abspath("target/release/mare"), int(os.environ.get("BENCH_RUNS", "10"))
 SESSION_ID, REPLAY_TAIL, INPUT_BOX = "bench-session-100", "BENCH_REPLAY_TAIL", "╰".encode()
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
@@ -134,8 +137,8 @@ def rpc(home, pid, method, params):
                         if "error" in obj: raise RuntimeError(f"{name}: {obj['error']}")
                         return obj["result"]
                 raise RuntimeError("too many unrelated peer messages")
-            init = call(1, "initialize", {"protocol_version": "3.0", "capabilities": {}})
-            if init.get("protocol_version") != "3.0": raise RuntimeError("peer did not negotiate protocol 3.0")
+            init = call(1, "initialize", {"protocol_version": "3.1", "capabilities": {}})
+            if not supports_protocol_version(init.get("protocol_version")): raise RuntimeError("peer did not negotiate protocol 3.x")
             return call(2, method, params)
 def check_idle(home, pid):
     st = rpc(home, pid, "status.get", {})
@@ -339,7 +342,7 @@ def bench_headless(home, cwd):
                     token = time.monotonic()
                 if kind in ("turn.failed", "stream.failed", "lagged", "dropped"): raise RuntimeError(f"incomplete headless event stream: {kind}")
                 if kind == "session":
-                    if session_seen or data.get("protocol_version") != "3.0": raise RuntimeError("headless output is not protocol 3.0")
+                    if session_seen or not supports_protocol_version(data.get("protocol_version")): raise RuntimeError("headless output is not protocol 3.x")
                     session_seen = True
                 if kind == "settled":
                     if data.get("exit_code") != 0 or data.get("text") != "BENCH_REPLY":

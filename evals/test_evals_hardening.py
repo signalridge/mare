@@ -1,4 +1,4 @@
-"""Offline regressions for the Harbor runner and its 3.0 evidence reader."""
+"""Offline regressions for the Harbor runner and its protocol 3.x evidence reader."""
 
 import contextlib
 import hashlib
@@ -75,6 +75,33 @@ class EvidenceFixture:
 
 class EvidenceReaderTests(EvidenceFixture, unittest.TestCase):
     # Match real protocol records from the headless JSONL event stream.
+    def test_protocol_version_accepts_current_and_future_minor_releases(self):
+        for version in ("3.0", "3.1", "3.99", "3.1.0"):
+            with self.subTest(version=version):
+                self.assertTrue(mare_log.supports_protocol_version(version))
+        for version in ("2.9", "4.0", "3", "v3.1", "3.x", None, 3.1):
+            with self.subTest(version=version):
+                self.assertFalse(mare_log.supports_protocol_version(version))
+
+        from scripts import bench
+
+        self.assertTrue(bench.supports_protocol_version("3.1"))
+        self.assertTrue(bench.supports_protocol_version("3.99"))
+        self.assertFalse(bench.supports_protocol_version("4.0"))
+
+    def test_session_events_accept_protocol_minor_versions_and_reject_other_majors(self):
+        for version in ("3.0", "3.1", "3.8"):
+            with self.subTest(version=version):
+                start = dict(self.start, data=dict(self.start["data"], protocol_version=version))
+                self.write_valid(events=[start, self.turn_start, self.turn_end, self.finish])
+                self.assertEqual(mare_log.events()[0]["data"]["protocol_version"], version)
+        for version in ("2.3", "4.0"):
+            with self.subTest(version=version):
+                start = dict(self.start, data=dict(self.start["data"], protocol_version=version))
+                self.write_valid(events=[start, self.turn_start, self.turn_end, self.finish])
+                with self.assertRaisesRegex(ValueError, "protocol 3.x"):
+                    mare_log.events()
+
     def test_pathless_session_binds_by_id_not_newest_file(self):
         start = dict(self.start, data={"protocol_version": "3.0", "session_id": "session-123"})
         self.write_valid(events=[start, self.turn_start, self.turn_end, self.finish])
@@ -760,8 +787,17 @@ class AgentInstallTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_installed_binary_must_speak_protocol_three(self):
         _, manifest = self.make_binary("e" * 40)
-        with self.install_env(manifest), self.assertRaisesRegex(ValueError, "(?i)protocol"):
-            await self.agent.install(self.environment("2.3"))
+        for version in ("2.3", "4.0"):
+            with self.subTest(version=version), self.install_env(manifest), self.assertRaisesRegex(ValueError, "(?i)protocol"):
+                await self.agent.install(self.environment(version))
+
+    async def test_installed_binary_accepts_protocol_three_minor_updates(self):
+        _, manifest = self.make_binary("d" * 40)
+        for version in ("3.1", "3.99"):
+            with self.subTest(version=version), self.install_env(manifest):
+                environment = self.environment(version)
+                await self.agent.install(environment)
+                environment.upload_file.assert_awaited_once()
 
     async def test_changed_binary_or_manifest_is_rejected_before_upload(self):
         for mutation in ("binary", "identity"):
