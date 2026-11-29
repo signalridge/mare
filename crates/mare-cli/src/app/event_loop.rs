@@ -1071,7 +1071,7 @@ mod suspend_pty_tests {
         home: &std::path::Path,
         work: &std::path::Path,
         before_spawn: impl FnOnce(&File, &File),
-    ) -> (ChildGuard, File, File) {
+    ) -> (File, File, ChildGuard) {
         let (mut master, mut slave) = (-1, -1);
         let mut size = libc::winsize { ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: openpty initializes both descriptors and reads the initialized winsize.
@@ -1132,7 +1132,7 @@ mod suspend_pty_tests {
         }
         let child = ChildGuard(command.spawn().unwrap());
         drop(command);
-        (child, master, slave)
+        (master, slave, child)
     }
 
     fn tty_flags(slave: &File) -> libc::tcflag_t {
@@ -1205,7 +1205,7 @@ mod suspend_pty_tests {
         // Restores the terminal before SIGTSTP.
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let (mut child, mut master, slave) = spawn_mare_pty(home.path(), work.path(), |_, slave| {
+        let (mut master, slave, mut child) = spawn_mare_pty(home.path(), work.path(), |_, slave| {
             assert_eq!(tty_flags(slave), TTY_FLAGS, "PTY must start cooked");
         });
         wait_raw_frame(&mut child.0, &mut master, &slave);
@@ -1249,7 +1249,7 @@ end)
         std::fs::create_dir_all(home.path().join("config")).unwrap();
         std::fs::write(home.path().join("config").join("init.lua"), init_lua).unwrap();
 
-        let (mut child, mut master, slave) = spawn_mare_pty(home.path(), work.path(), |_, _| {});
+        let (mut master, slave, mut child) = spawn_mare_pty(home.path(), work.path(), |_, _| {});
         wait_raw_frame(&mut child.0, &mut master, &slave);
 
         // Wait until the initial printed paragraph has been emitted.

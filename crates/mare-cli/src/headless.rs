@@ -636,35 +636,19 @@ async fn drain_ready(
     }
 }
 
-async fn drain_common_event(
-    rx: &mut mare_kernel::HeadlessCursor,
-    tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
+async fn handle_drain_record(
+    record: mare_kernel::HeadlessEvent,
     state: &mut HeadlessRunState,
     output: &crate::headless_output::Output,
     event_failed: &mut bool,
     res: &mut Result<Value>,
 ) -> bool {
-    tokio::select! {
-        _ = tap_failure.changed() => {
-            if tap_failure.borrow().is_some() {
-                *event_failed = true;
-                *res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
-                rx.close();
-                false
-            } else {
-                true
-            }
-        }
-        Some(record) = rx.recv() => {
-            if let Err(error) = state.handle_record(output, record).await {
-                *event_failed = true;
-                *res = Err(error);
-                rx.close();
-                false
-            } else {
-                true
-            }
-        }
+    if let Err(error) = state.handle_record(output, record).await {
+        *event_failed = true;
+        *res = Err(error);
+        false
+    } else {
+        true
     }
 }
 
@@ -690,8 +674,17 @@ async fn drain_shutdown(
                 }
                 break;
             }
-            keep_draining = drain_common_event(rx, tap_failure, state, output, event_failed, res) => {
-                if !keep_draining {
+            _ = tap_failure.changed() => {
+                if tap_failure.borrow().is_some() {
+                    *event_failed = true;
+                    *res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
+                    rx.close();
+                    break;
+                }
+            }
+            Some(record) = rx.recv() => {
+                if !handle_drain_record(record, state, output, event_failed, res).await {
+                    rx.close();
                     break;
                 }
             }
@@ -723,8 +716,17 @@ async fn drain_flush_lagged(
                 }
                 break;
             }
-            keep_draining = drain_common_event(rx, tap_failure, state, output, event_failed, res) => {
-                if !keep_draining {
+            _ = tap_failure.changed() => {
+                if tap_failure.borrow().is_some() {
+                    *event_failed = true;
+                    *res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
+                    rx.close();
+                    break;
+                }
+            }
+            Some(record) = rx.recv() => {
+                if !handle_drain_record(record, state, output, event_failed, res).await {
+                    rx.close();
                     break;
                 }
             }
@@ -960,6 +962,37 @@ fn denial_line(payload: &serde_json::Value, requested: Option<&serde_json::Value
 
 #[cfg(test)]
 mod tests {
+    use super::{HeadlessRunState, handle_drain_record};
+    use std::future::Future;
+    use std::io::{self, Write};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::task::Poll;
+
+    use tokio::sync::oneshot;
+
+    struct GatedWriter {
+        lines: Arc<Mutex<Vec<u8>>>,
+        entered: Option<oneshot::Sender<()>>,
+        release: Option<mpsc::Receiver<()>>,
+    }
+
+    impl Write for GatedWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if let Some(entered) = self.entered.take() {
+                let _ = entered.send(());
+            }
+            if let Some(release) = self.release.take() {
+                let _ = release.recv();
+            }
+            self.lines.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn errors_are_one_line_without_the_lua_traceback() {
         let raw = "runtime error: transport: request failed: error sending request for url (https://x/v1)\n\
@@ -974,5 +1007,68 @@ mod tests {
         // per-listener hook/start / hook/end are not public on the cordis tree (cke-interface.md, A)
         assert!(!super::json_event(&log, "hook/start", false));
         assert!(!super::json_event(&log, "hook/end", false));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn flush_completion_does_not_cancel_a_selected_record_waiting_for_stdout_capacity() {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        let output = crate::headless_output::Output::from_writer(
+            GatedWriter { lines: lines.clone(), entered: Some(entered_tx), release: Some(release_rx) },
+            None,
+        )
+        .unwrap();
+
+        let mut first = Box::pin(output.line(crate::headless_output::Line::Event("blocker-1".into())));
+        let mut entered_rx = Box::pin(entered_rx);
+        tokio::select! {
+            biased;
+            result = &mut first => panic!("first write unexpectedly completed: {result:?}"),
+            _ = &mut entered_rx => {}
+        }
+        let mut second = Box::pin(output.line(crate::headless_output::Line::Event("blocker-2".into())));
+        std::future::poll_fn(|cx| match second.as_mut().poll(cx) {
+            Poll::Pending => Poll::Ready(()),
+            Poll::Ready(result) => panic!("second write unexpectedly completed: {result:?}"),
+        })
+        .await;
+
+        let log = mare_kernel::EventLog::new();
+        let (tap, mut rx) = log.open_headless_cursor(Arc::new(|_| {
+            Some(mare_kernel::HeadlessSelection { required: false, selected: true })
+        }));
+        let mut tap_failure = tap.failure.clone();
+        log.admit_json("host/notice", serde_json::json!({ "level": "info", "text": "HEADLESS_DRAIN_RECORD" }))
+            .await
+            .unwrap();
+        let mut state = HeadlessRunState::new(true);
+        let mut event_failed = false;
+        let mut res = Ok(serde_json::Value::Null);
+        let (flush_tx, mut flush_rx) = oneshot::channel();
+        let flush_completion = tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            let _ = flush_tx.send(());
+            release_tx.send(()).unwrap();
+        });
+
+        // The cursor branch wins first. The completion signal resolves while its output
+        // acknowledgement is pending; the selected branch must finish its post-selection work.
+        tokio::select! {
+            biased;
+            _ = &mut flush_rx => panic!("flush completed before the queued record was selected"),
+            _ = tap_failure.changed() => panic!("tap failed during the output race"),
+            Some(record) = rx.recv() => {
+                assert!(handle_drain_record(record, &mut state, &output, &mut event_failed, &mut res).await);
+            }
+        }
+        flush_completion.await.unwrap();
+        flush_rx.await.unwrap();
+        assert!(!event_failed);
+        first.await.unwrap();
+        second.await.unwrap();
+
+        let written = String::from_utf8(lines.lock().unwrap().clone()).unwrap();
+        assert!(written.contains("HEADLESS_DRAIN_RECORD"), "selected output record was lost: {written:?}");
     }
 }
