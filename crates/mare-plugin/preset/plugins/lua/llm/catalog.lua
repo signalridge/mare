@@ -452,9 +452,10 @@ return function(D)
 
 	local function models_dev(force, timeout_ms)
 		if cfg.models_dev == false then
-			return nil
+			return nil, false
 		end
 		local c = load_local_models_dev()
+		local fresh = false
 		local delta = c and (os.time() - (tonumber(c.fetched_at) or 0)) or nil
 		local age = (delta and delta >= 0) and (delta * 1000) or math.huge
 		local missing = has_missing_registered_provider(c)
@@ -522,6 +523,7 @@ return function(D)
 					providers = trimmed,
 					absent_providers = next(absent) ~= nil and absent or nil,
 				}
+				fresh = true
 				if mare.mode ~= "child" then
 					pcall(mare.fs.write, mdev_path, mare.json.encode(c), { atomic = true, mode = 384 })
 				end
@@ -533,7 +535,7 @@ return function(D)
 			end
 		end
 		mdev_mem = c
-		return c
+		return c, fresh
 	end
 	--- fill what a listing didn't say from a models.dev entry (never overriding the listing)
 	local function enrich(p, l, e, src_map, md_prov, matched_id, is_provider_entry)
@@ -1110,6 +1112,8 @@ return function(D)
 		return list, snapshot
 	end
 
+	local rehydrate_static_from_models_dev
+
 	-- model catalogue refresh: in the background after ui/ready (never on the startup path),
 	-- for providers whose cache is older than catalog_refresh_ms; a failure keeps what's there
 	function llm.refresh_models(_, _, name, opts)
@@ -1143,7 +1147,12 @@ return function(D)
 		if not scope or not same_refresh_state(name, p, gen, scope) then
 			return 0
 		end
-		local md = (opts and opts._models_dev) or models_dev(opts and opts.force and not deadline, remaining_ms())
+		local md, md_fresh
+		if opts and opts._models_dev ~= nil then
+			md, md_fresh = opts._models_dev, opts._models_dev_fresh == true
+		else
+			md, md_fresh = models_dev(opts and opts.force and not deadline, remaining_ms())
+		end
 		if not same_refresh_state(name, p, gen, scope) then
 			return 0
 		end
@@ -1173,8 +1182,11 @@ return function(D)
 			end
 			pending_catalog[name] = nil
 			active_scopes[name] = scope
+			local static_md_changed = type(md) == "table"
+					and rehydrate_static_from_models_dev(name, p, md, not md_fresh)
+				or false
 			local added, removed, changed = add_listed(p, list, true, md)
-			if added > 0 or removed > 0 or changed > 0 then
+			if static_md_changed or added > 0 or removed > 0 or changed > 0 then
 				hydrated_gen[name] = (hydrated_gen[name] or 0) + 1
 				ctx.bus:emit("llm/providers-changed")
 			end
@@ -1197,11 +1209,11 @@ return function(D)
 			or (opts.on_open and cfg.catalog_open_refresh_ms)
 			or cfg.catalog_refresh_ms
 			or 0
-		local forced_mdev
+		local forced_mdev, forced_mdev_fresh
 		if opts.force and not opts.timeout_ms then
-			local ok_md, md_val = pcall(models_dev, true) -- once for all providers
+			local ok_md, md_val, fresh = pcall(models_dev, true) -- once for all providers
 			if ok_md then
-				forced_mdev = md_val
+				forced_mdev, forced_mdev_fresh = md_val, fresh
 			end
 		end
 		for name, p in pairs(providers) do
@@ -1220,7 +1232,11 @@ return function(D)
 			if wanted and age >= min_age then
 				local r_opts
 				if forced_mdev or opts.timeout_ms then
-					r_opts = { _models_dev = forced_mdev, timeout_ms = opts.timeout_ms }
+					r_opts = {
+						_models_dev = forced_mdev,
+						_models_dev_fresh = forced_mdev_fresh,
+						timeout_ms = opts.timeout_ms,
+					}
 				end
 				local ok, res = pcall(llm.refresh_models, llm, caller, name, r_opts)
 				out[name] = ok and res or tostring(res)
@@ -1271,22 +1287,26 @@ return function(D)
 		return m, src
 	end
 
-	local function rehydrate_static_from_disk_models_dev(pname, cur_p)
+	rehydrate_static_from_models_dev = function(pname, cur_p, md_table, require_match)
 		if not cur_p or cur_p._builtin_seeds == false then
 			return false
 		end
-		local pid = models_dev_id(cur_p)
-		if not pid then
+		if type(md_table) ~= "table" or type(md_table.providers) ~= "table" then
 			return false
 		end
-		local md_disk = load_disk_models_dev()
-		if type(md_disk) ~= "table" or type(md_disk.providers) ~= "table" then
+		local pid = models_dev_id(cur_p, pname)
+		if require_match and not pid then
 			return false
 		end
 		local changed = false
 		for ref, raw_seed in pairs(raw_seeds) do
-			if raw_seed.provider == pname and mdev().lookup(md_disk, pid, raw_seed.id) ~= nil then
-				local rebuilt, src = build_static_model(ref, raw_seed, cur_p, md_disk)
+			if
+				raw_seed.provider == pname and (not require_match or mdev().lookup(md_table, pid, raw_seed.id) ~= nil)
+			then
+				local rebuilt, src = build_static_model(ref, raw_seed, cur_p, md_table)
+				if model_changed(static_models[ref], rebuilt) then
+					changed = true
+				end
 				static_models[ref] = rebuilt
 				local cur_m = models[ref]
 				if cur_m and not cur_m.listed then
@@ -1299,6 +1319,14 @@ return function(D)
 			end
 		end
 		return changed
+	end
+
+	local function rehydrate_static_from_disk_models_dev(pname, cur_p)
+		if not cur_p or cur_p._builtin_seeds == false or not models_dev_id(cur_p) then
+			return false
+		end
+		local md_disk = load_disk_models_dev()
+		return rehydrate_static_from_models_dev(pname, cur_p, md_disk, true)
 	end
 
 	local function hydrate_one(pname)
@@ -1406,16 +1434,7 @@ return function(D)
 		for _, pname in ipairs(targets) do
 			local p = providers[pname]
 			if p then
-				for ref, raw_seed in pairs(raw_seeds) do
-					if raw_seed.provider == pname then
-						local built, src = build_static_model(ref, raw_seed, p, md)
-						static_models[ref] = built
-						local cur = models[ref]
-						if cur and not cur.listed then
-							models[ref] = apply_overrides(clone_model(built), src)
-						end
-					end
-				end
+				rehydrate_static_from_models_dev(pname, p, md, true)
 			end
 		end
 	end

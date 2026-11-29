@@ -146,6 +146,7 @@ local function build_param_rules(name, entry, live_entry, live_base_url)
 					when = function(m)
 						return m.reasoning == true and has_efforts(m)
 					end,
+					remove = { effort = { "off" } },
 					define = {
 						effort = {
 							wire = { chat = wire_chat },
@@ -160,6 +161,7 @@ local function build_param_rules(name, entry, live_entry, live_base_url)
 					when = function(m)
 						return m.reasoning == true and not has_efforts(m)
 					end,
+					remove = { effort = { "off" } },
 					define = {
 						effort = {
 							wire = { chat = wire_chat },

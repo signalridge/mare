@@ -634,9 +634,15 @@ return function(D)
 	end
 
 	local function resolve_ref_hydrated(caller, ref)
-		if type(ref) == "string" and ref ~= "" and not models[ref] then
+		if type(ref) == "string" and ref ~= "" then
 			local prov = string.match(ref, "^([^/]+)/")
-			D.catalog.ensure_loaded(prov and providers[prov] and prov or nil)
+			if prov and providers[prov] then
+				-- An exact static seed is only a fallback until this provider's pending live catalog
+				-- has loaded; it must not make an explicit ref skip hydration.
+				D.catalog.ensure_loaded(prov)
+			elseif not models[ref] then
+				D.catalog.ensure_loaded(nil)
+			end
 		end
 		return resolve_ref(caller, ref)
 	end
@@ -950,9 +956,17 @@ return function(D)
 		end
 		state.scoped_params = {}
 		state.scoped_cleared = {}
-		state.model = state.default_model
 		local has_default = type(state.default_model) == "string" and state.default_model ~= ""
-		local m = self:current(caller)
+		state.model = state.default_model
+		-- Resolve an explicit default after hydrating its pending catalogs. `current()` is a
+		-- non-blocking lookup for UI display and may return the first static match before disk
+		-- catalogs reveal that a bare id is ambiguous.
+		local m
+		if has_default then
+			m = resolve_ref_hydrated(caller, state.default_model)
+		else
+			m = self:current(caller)
+		end
 		local p = m and providers[m.provider]
 		if
 			not m
@@ -980,8 +994,7 @@ return function(D)
 		then
 			return nil
 		end
-		local ref = state.default_model and self:resolve(caller, state.default_model) == m and state.default_model
-			or m.ref
+		local ref = has_default and state.default_model or m.ref
 		state.model = m.ref
 		if state.params[m.ref] then
 			state.params[m.ref].effort = nil

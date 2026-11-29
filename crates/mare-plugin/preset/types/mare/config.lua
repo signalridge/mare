@@ -284,7 +284,7 @@ function mare.model(def) end
 ---@field route? "responses"|"anthropic"|"chat"|"google"|string
 ---@field define? table<string, mare.ParamDef>
 ---@field remove? string[]|table<string, string[]> whole parameters, or options of one
----@field on_unsupported? "clamp"|"error"|"as_is" default clamp (nearest option, lower on a tie)
+---@field on_unsupported? "clamp"|"error"|"as_is" default clamp (nearest option; lower on ties, except effort rounds up)
 --- Model parameters and their wire mappings. Layers, low → high:
 --- built-in < provider < model < user (init.lua; provider < route < family/glob < one model;
 --- state.json's remembered values below init.lua's) < trusted project (.mare/init.lua) < agent

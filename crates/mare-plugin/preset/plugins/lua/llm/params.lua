@@ -306,7 +306,11 @@ return function(D)
 
 	local function merge_option(def, o, rule)
 		local cur = def.index[o.value]
-		def.gone[o.value] = nil
+		-- Model-derived options cannot reopen a value a provider explicitly removed; later
+		-- user/project/agent/session/request rules can still add it back.
+		if rule.layer ~= "model" then
+			def.gone[o.value] = nil
+		end
 		if not cur then
 			cur = { value = o.value, wire = {} }
 			def.index[o.value] = cur
@@ -555,7 +559,7 @@ return function(D)
 		return r[v]
 	end
 
-	--- nearest offered option (higher on a tie; non-off effort requests never clamp to off/none);
+	--- nearest offered option (effort ties round up, other enum ties down; non-off effort requests never clamp to off/none);
 	--- an explicit alias (a model's effort_map) wins first, then an exact offered option.
 	--- For effort parameters, vendor words (`light`, `extra_high`, `none`) map to canonical ranks.
 	--- An option no layer defines ranks as the middle (`medium` / 4) so clamping always lands on an
@@ -579,7 +583,8 @@ return function(D)
 			if not (skip_off and is_off_effort(e)) then
 				local re = option_rank(d, e) or mid
 				local dist = math.abs(re - w)
-				if dist < bestd or (dist == bestd and re > bestr) then
+				local tie_better = d.id == "effort" and re > bestr or d.id ~= "effort" and re < bestr
+				if dist < bestd or (dist == bestd and tie_better) then
 					best, bestd, bestr = e, dist, re
 				end
 			end

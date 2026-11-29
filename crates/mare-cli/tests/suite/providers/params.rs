@@ -581,6 +581,64 @@ async fn a_custom_model_declares_its_own_bool_parameter() {
     .await
 }
 
+/// Nearest-value ties for non-effort enum parameters retain the lower option, while effort still
+/// rounds up on a tie.
+#[tokio::test]
+async fn non_effort_enum_ties_round_down_but_effort_ties_round_up() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let models = json!({
+            "localre/qwen3": {
+                "params": {
+                    "quality": {
+                        "type": "enum",
+                        "default": "low",
+                        "options": ["low", "medium", "high"],
+                        "only": ["low", "high"],
+                        "on_unsupported": "clamp",
+                        "wire": { "chat": { "quality": "$value" } }
+                    }
+                }
+            },
+            "google/gemini-3-pro-preview": {
+                "reasoning": true,
+                "reasoning_level": true,
+                "efforts": ["low", "high"]
+            },
+        });
+        let h = params_host(&mut env, &server, json!({ "models": models })).await;
+        let quality_options: String = eval(
+            &h,
+            r#"local cap = assert(LLM:capabilities("localre/qwen3"))
+               for _, p in ipairs(cap.parameters) do
+                 if p.parameter_id == "quality" then return table.concat(p.values, ",") end
+               end
+               return "missing""#,
+        )
+        .await;
+        assert_eq!(quality_options, "low,high", "the fixture must expose only the two tie options");
+        let effort_tie: String = eval(
+            &h,
+            r#"local m = assert(LLM:resolve("google/gemini-3-pro-preview"))
+               return tostring(LLM:clamp_effort(m, "medium"))"#,
+        )
+        .await;
+        assert_eq!(effort_tie, "high", "effort ties continue rounding upward");
+
+        let quality_tie: String = eval(
+            &h,
+            r#"LLM:set_model("localre/qwen3", { save = false })
+               local used, err = LLM:set_param("quality", "medium", { save = false })
+               return tostring(used or err)"#,
+        )
+        .await;
+        assert_eq!(quality_tie, "low", "non-effort enum tie must round down");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Parameter functions cannot observe credentials through a retained headers reference.
 #[tokio::test]
 async fn parameter_mapping_retained_headers_do_not_gain_provider_credentials() {
