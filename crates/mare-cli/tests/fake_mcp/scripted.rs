@@ -113,6 +113,11 @@ pub fn run(cfg_text: &str) {
         append(&log, &meth);
         let id = &m["id"];
         let p = &m["params"];
+        if meth == "tools/call" {
+            if let Some(path) = cfg.get("tool_call_log").and_then(Value::as_str) {
+                append(path, p["name"].as_str().unwrap_or_else(|| die("tools/call name")));
+            }
+        }
         let r = match meth.as_str() {
             "initialize" => {
                 let mut caps =

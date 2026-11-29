@@ -1018,7 +1018,14 @@ async fn subagent_cold_discovery_supports_long_hashed_mcp_server_names_and_exclu
         let env = TestEnv::new().await;
         let fake = Fake::new(&env, "long-hashed-subagent");
         let long_server = "s".repeat(60);
-        let entry = with(fake.entry(json!({ "tools": ["echo", "other"] })), json!({ "tier": "deferred" }));
+        let tool_call_log = env.home.path().join("long-hashed-tool-calls.log");
+        let entry = with(
+            fake.entry(json!({
+                "tools": ["echo", "other"],
+                "tool_call_log": tool_call_log.to_string_lossy().to_string()
+            })),
+            json!({ "tier": "deferred" }),
+        );
         // Compute the exact hashed tool names produced by `mcp/exposure.lua` (`base:sub(1, 55) .. "_" .. sha256(srv/tool):sub(1, 8)`).
         let hash_name = |tool: &str| {
             use sha2::Digest as _;
@@ -1077,6 +1084,12 @@ async fn subagent_cold_discovery_supports_long_hashed_mcp_server_names_and_exclu
             1,
             "allowed hashed tool from 60-char MCP server must run while disallowed_tools sibling is blocked; fake_log={:?}",
             fake.lines()
+        );
+        let called_tools = std::fs::read_to_string(&tool_call_log).unwrap_or_default();
+        assert_eq!(
+            called_tools.lines().collect::<Vec<_>>(),
+            vec!["echo"],
+            "the allowed hashed name must invoke the expected MCP tool; calls={called_tools:?}"
         );
         h.shutdown().await;
     })
