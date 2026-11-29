@@ -112,6 +112,12 @@ local function apply_config_overlay(base, overlay)
 	return out
 end
 
+--- The `provider_fields` a registered wire declares, straight from its registry entry.
+local function wire_provider_fields(wire_obj)
+	local fields = type(wire_obj) == "table" and type(wire_obj.spec) == "table" and wire_obj.spec.provider_fields or nil
+	return type(fields) == "table" and fields or nil
+end
+
 local function new_directory(D)
 	local ctx, providers = D.ctx, D.providers
 	local stacks = {} -- provider name -> ordered array of entry records (top = active)
@@ -202,24 +208,22 @@ local function new_directory(D)
 		end
 
 		-- A config `wire`/`wire_api` moves the entry to another wire, whose `provider_fields` are a
-		-- different vocabulary: drop the fields the base entry's own wire declared and the new wire
-		-- does not (openai-chat's `max_tokens_key` on a preset moved to responses). Fields the base
-		-- wire never declared, and fields the overlay sets, keep their plugin/config attribution.
+		-- different vocabulary: drop the fields only the base entry's own wire declares in its
+		-- registry entry and the new wire does not (openai-chat's `max_tokens_key` on a preset
+		-- moved to responses). Fields the base wire never declared, and fields the overlay sets,
+		-- keep their plugin/config attribution.
 		if type(overlay) == "table" and (overlay.wire ~= nil or overlay.wire_api ~= nil) then
 			local base_wire = validate.resolve_wire(pname, rec.raw)
 			local base_obj = type(base_wire) == "string" and D.routes.get_wire(base_wire) or nil
 			if base_obj and base_wire ~= wire_name then
-				local base_ok, _, base_unknown = validate.data_entry(pname, rec.raw, base_obj.spec)
-				if base_ok then
-					local _, _, target_unknown = validate.data_entry(pname, effective, wire_obj.spec)
-					local undeclared_by_base = {}
-					for _, field in ipairs(base_unknown or {}) do
-						undeclared_by_base[field] = true
-					end
-					for _, field in ipairs(target_unknown or {}) do
-						if not undeclared_by_base[field] and rec.raw[field] ~= nil and overlay[field] == nil then
-							effective[field] = nil
-						end
+				local base_fields, target_fields = wire_provider_fields(base_obj), wire_provider_fields(wire_obj)
+				for field in pairs(base_fields or {}) do
+					if
+						(target_fields == nil or target_fields[field] == nil)
+						and rec.raw[field] ~= nil
+						and overlay[field] == nil
+					then
+						effective[field] = nil
 					end
 				end
 			end
@@ -490,6 +494,34 @@ local function new_directory(D)
 				any_changed = true
 			end
 			if sync_top(pname) then
+				any_changed = true
+			end
+		end
+		-- A config `wire`/`wire_api` moved these entries off `wire_name`; now that the base wire's
+		-- `provider_fields` are known, re-run the overlay field diff on the wire they stay on.
+		local moved = {}
+		for pname, st in pairs(stacks) do
+			local top = st[#st]
+			local overlay = config_entry_for(pname)
+			if
+				top
+				and top.kind == "data"
+				and top.materialized
+				and top.wire ~= wire_name
+				and type(overlay) == "table"
+				and (overlay.wire ~= nil or overlay.wire_api ~= nil)
+			then
+				local base_wire = validate.resolve_wire(pname, top.raw)
+				if base_wire == wire_name then
+					moved[#moved + 1] = pname
+				end
+			end
+		end
+		table.sort(moved)
+		for _, pname in ipairs(moved) do
+			local st = stacks[pname]
+			local top = st and st[#st]
+			if top and materialize_data(pname, top) then
 				any_changed = true
 			end
 		end

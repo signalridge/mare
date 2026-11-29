@@ -1499,29 +1499,11 @@ async fn wire_api_overlay_moves_the_entry_once() {
     .await
 }
 
-/// A config `wire`/`wire_api` move rewrites only the base wire's own `provider_fields`:
-/// old-wire-only fields are dropped, fields no wire ever declared stay reported on the plugin,
-/// and fields the overlay itself sets stay config (doctor) problems.
-#[tokio::test]
-async fn wire_move_drops_only_fields_the_old_wire_declared() {
-    local(async {
-        let env = TestEnv::new().await;
-        let server = MockServer::start().await;
-        let base = &server.base;
-        server.route("/swap-wire/responses", vec![Resp::sse(responses_text("swap-by-wire"))]);
-        server.route("/swap-wire-api/responses", vec![Resp::sse(responses_text("swap-by-wire-api"))]);
-
-        write_user_plugin(
-            &env,
-            "swap-fixture",
-            &r#"
-return {
-  name = "swap-fixture",
-  inject = { "llm" },
-  wires = { "swap-chat" },
-  providers = { "swap-wire", "swap-wire-api" },
-  apply = function(ctx)
-    local llm = ctx.llm
+/// A third-party data provider on a fixture chat wire: `custom_tag` is declared by the wire,
+/// `bogus_extra_field` by neither wire, and `base_url` may be left for the config overlay.
+/// `late_wire` registers the provider before its wire (the load-order-independence path).
+fn swap_fixture_plugin(plugin: &str, provider: &str, base_url: Option<&str>, late_wire: bool) -> String {
+    let wire = r#"
     llm:register_wire({
       name = "swap-chat",
       route = "chat",
@@ -1553,21 +1535,103 @@ return {
         }
       end,
     })
-    for _, name in ipairs({ "swap-wire", "swap-wire-api" }) do
-      llm:register_provider({
-        provider = name,
-        wire = "swap-chat",
-        base_url = __BASE__ .. "/" .. name,
-        no_key = true,
-        custom_tag = "tag-" .. name,
-        bogus_extra_field = 123,
-        models = { { model_id = "swap-model" } },
-      })
-    end
-  end,
-}
+"#;
+    let base_url = base_url.map(|url| format!("      base_url = \"{url}\",\n")).unwrap_or_default();
+    let provider_stmt = format!(
+        r#"
+    llm:register_provider({{
+      provider = "{provider}",
+      wire = "swap-chat",
+{base_url}      no_key = true,
+      custom_tag = "tag-{provider}",
+      bogus_extra_field = 123,
+      models = {{ {{ model_id = "swap-model" }} }},
+    }})
 "#
-            .replace("__BASE__", &format!("\"{base}\"")),
+    );
+    let apply_body = if late_wire { format!("{provider_stmt}{wire}") } else { format!("{wire}{provider_stmt}") };
+    format!(
+        r#"
+return {{
+  name = "{plugin}",
+  inject = {{ "llm" }},
+  wires = {{ "swap-chat" }},
+  providers = {{ "{provider}" }},
+  apply = function(ctx)
+    local llm = ctx.llm
+{apply_body}  end,
+}}
+"#
+    )
+}
+
+/// `wire` switch: the complete plugin problem keys prove only the old wire's `custom_tag` is
+/// removed and a field neither wire declares still reports on the plugin.
+#[tokio::test]
+async fn wire_switch_drops_old_wire_fields_and_keeps_plugin_problems() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let base = &server.base;
+        server.route("/swap-wire/responses", vec![Resp::sse(responses_text("swap-by-wire"))]);
+        write_user_plugin(
+            &env,
+            "swap-fixture",
+            &swap_fixture_plugin("swap-fixture", "swap-wire", Some(&format!("{base}/swap-wire")), false),
+        );
+
+        let h = env
+            .host()
+            .user_plugins()
+            .config(json!({ "providers": { "swap-wire": { "wire": "openai-responses" } } }))
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let (route, problem_keys): (String, Vec<String>) = eval(
+            &h,
+            r#"
+            local m = assert(LLM:resolve("swap-wire/swap-model"))
+            local keys = {}
+            for _, p in ipairs(mare.plugins.status("swap-fixture").problems or {}) do
+              keys[#keys + 1] = tostring(p.key)
+            end
+            return tostring(LLM:route_of(m)), keys
+            "#,
+        )
+        .await;
+        assert_eq!(route, "responses", "the wire switch must move the entry to Responses");
+        assert!(
+            problem_keys.iter().any(|k| k == "provider-field:swap-wire:bogus_extra_field"),
+            "a field neither wire declares must stay a plugin problem: {problem_keys:?}"
+        );
+        assert!(
+            !problem_keys.iter().any(|k| k == "provider-field:swap-wire:custom_tag"),
+            "the base wire's own custom_tag must be dropped: {problem_keys:?}"
+        );
+
+        let msg = ask(&h, "swap-wire/swap-model").await;
+        assert_eq!(text_of(&msg), "swap-by-wire");
+        assert_eq!(server.count("/swap-wire/responses"), 1);
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `wire_api` switch: the complete plugin problem keys prove old-wire-only `custom_tag` removal
+/// and plugin reporting for a never-declared field, while an overlay field stays config/doctor.
+#[tokio::test]
+async fn wire_api_switch_drops_old_wire_fields_and_attributes_overlay_typos() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let base = &server.base;
+        server.route("/swap-wire-api/responses", vec![Resp::sse(responses_text("swap-by-wire-api"))]);
+        write_user_plugin(
+            &env,
+            "swap-fixture",
+            &swap_fixture_plugin("swap-fixture", "swap-wire-api", Some(&format!("{base}/swap-wire-api")), false),
         );
 
         let h = env
@@ -1575,7 +1639,6 @@ return {
             .user_plugins()
             .config(json!({
                 "providers": {
-                    "swap-wire": { "wire": "openai-responses" },
                     "swap-wire-api": { "wire_api": "responses", "overlay_typo": true }
                 }
             }))
@@ -1583,14 +1646,13 @@ return {
             .await;
         global(&h, "LLM", h.service_table("llm").unwrap());
 
-        let (wire_route, api_route, plugin_probs, doctor_fails): (String, String, String, Vec<String>) = eval(
+        let (route, problem_keys, doctor_fails): (String, Vec<String>, Vec<String>) = eval(
             &h,
             r#"
-            local w = assert(LLM:resolve("swap-wire/swap-model"))
-            local a = assert(LLM:resolve("swap-wire-api/swap-model"))
-            local probs = {}
+            local m = assert(LLM:resolve("swap-wire-api/swap-model"))
+            local keys = {}
             for _, p in ipairs(mare.plugins.status("swap-fixture").problems or {}) do
-              probs[#probs + 1] = p.key .. "=" .. p.message
+              keys[#keys + 1] = tostring(p.key)
             end
             local checks = {}
             C.cordis:get("bus"):emit("kernel/doctor", checks)
@@ -1600,35 +1662,139 @@ return {
                 fails[#fails + 1] = c.name .. ":" .. tostring(c.detail or "")
               end
             end
-            return tostring(LLM:route_of(w)), tostring(LLM:route_of(a)), table.concat(probs, "\n"), fails
+            return tostring(LLM:route_of(m)), keys, fails
             "#,
         )
         .await;
-        assert_eq!(wire_route, "responses", "wire switch must move the entry to the Responses route");
-        assert_eq!(api_route, "responses", "wire_api switch must move the entry to the Responses route");
+        assert_eq!(route, "responses", "the wire_api switch must move the entry to Responses");
         assert!(
-            plugin_probs.contains("bogus_extra_field"),
-            "a field the base wire never declared must stay a plugin problem: {plugin_probs}"
+            problem_keys.iter().any(|k| k == "provider-field:swap-wire-api:bogus_extra_field"),
+            "a field neither wire declares must stay a plugin problem: {problem_keys:?}"
         );
         assert!(
-            !plugin_probs.contains("custom_tag"),
-            "the base wire's own custom_tag must be dropped on the move: {plugin_probs}"
+            !problem_keys.iter().any(|k| k == "provider-field:swap-wire-api:custom_tag"),
+            "the base wire's own custom_tag must be dropped: {problem_keys:?}"
         );
         assert!(
-            !plugin_probs.contains("overlay_typo"),
-            "an overlay-declared unknown field must not be blamed on the plugin: {plugin_probs}"
+            !problem_keys.iter().any(|k| k == "provider-field:swap-wire-api:overlay_typo"),
+            "an overlay-declared unknown field must not be blamed on the plugin: {problem_keys:?}"
         );
         assert!(
             doctor_fails.iter().any(|f| f.contains("swap-wire-api") && f.contains("overlay_typo")),
             "an overlay-declared unknown field must stay a config doctor problem: {doctor_fails:?}"
         );
 
-        let wire_msg = ask(&h, "swap-wire/swap-model").await;
-        assert_eq!(text_of(&wire_msg), "swap-by-wire");
-        assert_eq!(server.count("/swap-wire/responses"), 1);
-        let api_msg = ask(&h, "swap-wire-api/swap-model").await;
-        assert_eq!(text_of(&api_msg), "swap-by-wire-api");
+        let msg = ask(&h, "swap-wire-api/swap-model").await;
+        assert_eq!(text_of(&msg), "swap-by-wire-api");
         assert_eq!(server.count("/swap-wire-api/responses"), 1);
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// An overlay supplying the required `base_url` must not stop the field diff: the old wire's
+/// `custom_tag` is still removed, and a never-declared field still reports on the plugin.
+#[tokio::test]
+async fn wire_switch_with_overlay_supplied_base_url_still_drops_old_wire_fields() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let base = &server.base;
+        server.route("/url-wire/responses", vec![Resp::sse(responses_text("url-overlay-ok"))]);
+        write_user_plugin(&env, "url-fixture", &swap_fixture_plugin("url-fixture", "url-wire", None, false));
+
+        let h = env
+            .host()
+            .user_plugins()
+            .config(json!({
+                "providers": {
+                    "url-wire": { "wire_api": "responses", "base_url": format!("{base}/url-wire") }
+                }
+            }))
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let (route, problem_keys): (String, Vec<String>) = eval(
+            &h,
+            r#"
+            local m = assert(LLM:resolve("url-wire/swap-model"))
+            local keys = {}
+            for _, p in ipairs(mare.plugins.status("url-fixture").problems or {}) do
+              keys[#keys + 1] = tostring(p.key)
+            end
+            return tostring(LLM:route_of(m)), keys
+            "#,
+        )
+        .await;
+        assert_eq!(route, "responses", "the overlay must move the entry to Responses");
+        assert!(
+            problem_keys.iter().any(|k| k == "provider-field:url-wire:bogus_extra_field"),
+            "a field neither wire declares must stay a plugin problem: {problem_keys:?}"
+        );
+        assert!(
+            !problem_keys.iter().any(|k| k == "provider-field:url-wire:custom_tag"),
+            "the base wire's own custom_tag must be dropped even when the overlay supplies base_url: {problem_keys:?}"
+        );
+
+        let msg = ask(&h, "url-wire/swap-model").await;
+        assert_eq!(text_of(&msg), "url-overlay-ok");
+        assert_eq!(server.count("/url-wire/responses"), 1);
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The provider materializes before its old wire exists; registering that wire afterwards must
+/// recompute the overlay field diff through `on_wire_added`, clearing the old-wire-only problem.
+#[tokio::test]
+async fn late_old_wire_registration_recomputes_the_overlay_field_diff() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let base = &server.base;
+        server.route("/late-swap/responses", vec![Resp::sse(responses_text("late-swap-ok"))]);
+        write_user_plugin(
+            &env,
+            "late-swap-fixture",
+            &swap_fixture_plugin("late-swap-fixture", "late-swap", Some(&format!("{base}/late-swap")), true),
+        );
+
+        let h = env
+            .host()
+            .user_plugins()
+            .config(json!({ "providers": { "late-swap": { "wire_api": "responses" } } }))
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let (route, problem_keys): (String, Vec<String>) = eval(
+            &h,
+            r#"
+            local m = assert(LLM:resolve("late-swap/swap-model"))
+            local keys = {}
+            for _, p in ipairs(mare.plugins.status("late-swap-fixture").problems or {}) do
+              keys[#keys + 1] = tostring(p.key)
+            end
+            return tostring(LLM:route_of(m)), keys
+            "#,
+        )
+        .await;
+        assert_eq!(route, "responses", "the wire_api switch must move the entry to Responses");
+        assert!(
+            problem_keys.iter().any(|k| k == "provider-field:late-swap:bogus_extra_field"),
+            "a field neither wire declares must stay a plugin problem: {problem_keys:?}"
+        );
+        assert!(
+            !problem_keys.iter().any(|k| k == "provider-field:late-swap:custom_tag"),
+            "registering the old wire later must drop its own custom_tag: {problem_keys:?}"
+        );
+
+        let msg = ask(&h, "late-swap/swap-model").await;
+        assert_eq!(text_of(&msg), "late-swap-ok");
+        assert_eq!(server.count("/late-swap/responses"), 1);
 
         h.shutdown().await;
     })
