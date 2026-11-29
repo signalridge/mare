@@ -2,43 +2,6 @@
 -- deferred spawn, no virtual time. mare-side code; not part of cordis-lua.
 local M = {}
 
--- the host contract of cordis-lua docs/api-core.md §1 on mare.task
-local function host(errors)
-	return {
-		spawn = function(fn)
-			mare.task.spawn(function()
-				local ok, err = pcall(fn)
-				if not ok and errors then
-					errors[#errors + 1] = tostring(err)
-				end
-			end)
-		end,
-		latch = function()
-			local token = mare.task.token()
-			return {
-				open = function()
-					token:cancel()
-				end,
-				wait = function()
-					token:wait()
-				end,
-			}
-		end,
-		sleep = function(ms)
-			-- mare.task.sleep takes whole milliseconds; round a positive fraction up
-			if ms > 0 then
-				mare.task.sleep(math.ceil(ms))
-			else
-				mare.task.sleep(0)
-			end
-		end,
-		now = function()
-			return mare.task.clock()
-		end,
-	}
-end
-M.host = host
-
 -- how long one test may take before it counts as stalled
 M.timeout = 10000
 

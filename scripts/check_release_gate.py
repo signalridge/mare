@@ -12,6 +12,8 @@ import tempfile
 import time
 import unittest
 
+from check_release_policy import extract_job_block
+
 ALWAYS_REQUIRED_JOBS = ("changes",)
 
 BUILD_LINUX_JOB = "build tests (ubuntu-latest)"
@@ -184,25 +186,6 @@ def wait_for_runs(
         return False, msgs
 
 
-def _extract_job_block(ci_text: str, job_key: str) -> str:
-    lines = ci_text.splitlines()
-    marker = f"  {job_key}:"
-    start = None
-    for idx, line in enumerate(lines):
-        if line == marker:
-            start = idx
-            break
-    if start is None:
-        return ""
-    end = len(lines)
-    for idx in range(start + 1, len(lines)):
-        line = lines[idx]
-        if line and not line.startswith("    ") and not line.lstrip().startswith("#"):
-            end = idx
-            break
-    return "\n".join(lines[start:end])
-
-
 def gh_json(args: list[str]) -> object:
     proc = subprocess.run(
         ["gh", *args],
@@ -325,7 +308,7 @@ class ReleaseGateSelfTests(unittest.TestCase):
         ci_path = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
         if not ci_path.is_file():
             self.skipTest("ci.yml not present")
-        changes_block = _extract_job_block(ci_path.read_text(encoding="utf-8"), "changes")
+        changes_block = extract_job_block(ci_path.read_text(encoding="utf-8"), "changes")
         m = re.search(r"python3 - <<'PY'\n(.*?)\n\s+PY", changes_block, re.S)
         self.assertIsNotNone(m, "could not extract changes classifier python script from ci.yml")
         raw_lines = m.group(1).splitlines()

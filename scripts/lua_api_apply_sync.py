@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lua_api_runner import ROOT, ast_grep_matches, isolated_temp_dir
+from lua_api_runner import ROOT, _unwrap_parens, ast_grep_matches, isolated_temp_dir
 
 _BUILTIN_APPLY_YIELDING_CALLS = frozenset(
     {
@@ -59,25 +59,6 @@ _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCAL_FN_NAME_RE = re.compile(
     r"^(?:local\s+function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(|local\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*function\s*\()"
 )
-
-
-def _unwrap_parens(expr: str) -> str:
-    expr = expr.strip()
-    while expr.startswith("(") and expr.endswith(")"):
-        depth = 0
-        wrapped = True
-        for index, ch in enumerate(expr):
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0 and index < len(expr) - 1:
-                    wrapped = False
-                    break
-        if not wrapped or depth != 0:
-            break
-        expr = expr[1:-1].strip()
-    return expr
 
 
 def _call_callee(call_text: str) -> str:

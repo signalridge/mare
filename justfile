@@ -91,7 +91,7 @@ bench *args:
 # group: own | tbench | dev | swebench | featurebench | polyglot | all (default: all)
 # eval helpers: sync evals/lib/mare_log.py into every task's tests/ dir (for direct `harbor run`)
 eval-sync:
-    python3 -c 'import pathlib, shutil; src = pathlib.Path("evals/lib/mare_log.py"); [shutil.copyfile(src, t / "tests" / "mare_log.py") for t in sorted(pathlib.Path("evals/tasks").iterdir()) if (t / "task.toml").is_file()]'
+    python3 -c 'from evals.run import sync_helpers; sync_helpers()'
 
 eval group="all" *args:
     #!/usr/bin/env bash

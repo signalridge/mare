@@ -9,7 +9,7 @@ from pathlib import Path
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lua_api_runner import ROOT, ast_grep_matches, isolated_temp_dir
+from lua_api_runner import ROOT, _unwrap_parens, ast_grep_matches, isolated_temp_dir
 
 CTX_RECEIVER = re.compile(r"(?:ctx|caller|scope|owner|sub|self\.ctx|D\.ctx)")
 
@@ -23,25 +23,6 @@ BOUNDARY_IDENTS = (
     "_ENV",
     "package",
 )
-
-
-def _unwrap_parens(expr: str) -> str:
-    expr = expr.strip()
-    while expr.startswith("(") and expr.endswith(")"):
-        depth = 0
-        wrapped = True
-        for index, ch in enumerate(expr):
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0 and index < len(expr) - 1:
-                    wrapped = False
-                    break
-        if not wrapped or depth != 0:
-            break
-        expr = expr[1:-1].strip()
-    return expr
 
 
 def public_modules(types_dir: Path) -> set[str]:

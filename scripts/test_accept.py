@@ -1,6 +1,5 @@
 """Exercise acceptance temp routing and residue accounting without running Cargo."""
 
-import concurrent.futures
 import contextlib
 import os
 import shutil
@@ -13,6 +12,8 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from lua_api_runner import _is_pid_alive, _win_kernel32, run_concurrent_workers
 
 WINDOWS = os.name == "nt"
 
@@ -936,210 +937,6 @@ if "--rpc" in sys.argv:
             self.assertIn("(release): PASS", output)
             self.assertNotIn("PARTIAL", output)
 
-    @staticmethod
-    def _win_kernel32():
-        import ctypes
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
-        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-        kernel32.SetInformationJobObject.argtypes = [
-            wintypes.HANDLE,
-            ctypes.c_int,
-            ctypes.c_void_p,
-            wintypes.DWORD,
-        ]
-        kernel32.SetInformationJobObject.restype = wintypes.BOOL
-        kernel32.AssignProcessToJobObject.argtypes = [
-            wintypes.HANDLE,
-            wintypes.HANDLE,
-        ]
-        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
-        kernel32.TerminateJobObject.argtypes = [
-            wintypes.HANDLE,
-            wintypes.UINT,
-        ]
-        kernel32.TerminateJobObject.restype = wintypes.BOOL
-        kernel32.OpenProcess.argtypes = [
-            wintypes.DWORD,
-            wintypes.BOOL,
-            wintypes.DWORD,
-        ]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.WaitForSingleObject.argtypes = [
-            wintypes.HANDLE,
-            wintypes.DWORD,
-        ]
-        kernel32.WaitForSingleObject.restype = wintypes.DWORD
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-        kernel32.SwitchToThread.argtypes = []
-        kernel32.SwitchToThread.restype = wintypes.BOOL
-        return kernel32
-
-    @classmethod
-    def _assign_win_job(cls, proc: subprocess.Popen[str]) -> int | None:
-        import ctypes
-        from ctypes import wintypes
-
-        class _IoCounters(ctypes.Structure):
-            _fields_ = [
-                ("ReadOperationCount", ctypes.c_uint64),
-                ("WriteOperationCount", ctypes.c_uint64),
-                ("OtherOperationCount", ctypes.c_uint64),
-                ("ReadTransferCount", ctypes.c_uint64),
-                ("WriteTransferCount", ctypes.c_uint64),
-                ("OtherTransferCount", ctypes.c_uint64),
-            ]
-
-        class _JobBasicLimit(ctypes.Structure):
-            _fields_ = [
-                ("PerProcessUserTimeLimit", ctypes.c_int64),
-                ("PerJobUserTimeLimit", ctypes.c_int64),
-                ("LimitFlags", wintypes.DWORD),
-                ("MinimumWorkingSetSize", ctypes.c_size_t),
-                ("MaximumWorkingSetSize", ctypes.c_size_t),
-                ("ActiveProcessLimit", wintypes.DWORD),
-                ("Affinity", ctypes.c_size_t),
-                ("PriorityClass", wintypes.DWORD),
-                ("SchedulingClass", wintypes.DWORD),
-            ]
-
-        class _JobExtendedLimit(ctypes.Structure):
-            _fields_ = [
-                ("BasicLimitInformation", _JobBasicLimit),
-                ("IoInfo", _IoCounters),
-                ("ProcessMemoryLimit", ctypes.c_size_t),
-                ("JobMemoryLimit", ctypes.c_size_t),
-                ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                ("PeakJobMemoryUsed", ctypes.c_size_t),
-            ]
-
-        kernel32 = cls._win_kernel32()
-        job = kernel32.CreateJobObjectW(None, None)
-        if not job:
-            return None
-        info = _JobExtendedLimit()
-        info.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if not kernel32.SetInformationJobObject(
-            job, 9, ctypes.byref(info), ctypes.sizeof(info)
-        ):
-            kernel32.CloseHandle(job)
-            return None
-        if not kernel32.AssignProcessToJobObject(job, int(proc._handle)):
-            kernel32.CloseHandle(job)
-            return None
-        return int(job)
-
-    @classmethod
-    def _kill_proc_tree(
-        cls, proc: subprocess.Popen[str], job_handle: int | None = None
-    ) -> None:
-        if not WINDOWS:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            return
-
-        terminated = False
-        if job_handle is not None:
-            terminated = bool(cls._win_kernel32().TerminateJobObject(job_handle, 1))
-        if not terminated:
-            try:
-                subprocess.run(
-                    ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                    timeout=5,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-        if proc.poll() is None:
-            proc.kill()
-
-    @classmethod
-    def _is_pid_alive(cls, pid: int) -> bool:
-        if not WINDOWS:
-            try:
-                os.kill(pid, 0)
-                return True
-            except ProcessLookupError:
-                return False
-            except PermissionError:
-                return True
-
-        import ctypes
-
-        kernel32 = cls._win_kernel32()
-        handle = kernel32.OpenProcess(0x00101000, False, pid)
-        if not handle:
-            return ctypes.get_last_error() == 5
-        try:
-            return kernel32.WaitForSingleObject(handle, 0) == 0x00000102
-        finally:
-            kernel32.CloseHandle(handle)
-
-    def _run_concurrent_workers(
-        self,
-        cmds: list[list[str]],
-        cwd: Path,
-        envs: list[dict[str, str]],
-        timeout: float = 60.0,
-    ) -> list[tuple[int, str, str]]:
-        procs: list[subprocess.Popen[str]] = []
-        jobs: list[int | None] = []
-        had_error = True
-        popen_kwargs: dict[str, object] = {}
-        if WINDOWS:
-            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-        else:
-            popen_kwargs["start_new_session"] = True
-        try:
-            for cmd, env in zip(cmds, envs):
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=cwd,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True, encoding="utf-8", errors="replace",
-                    **popen_kwargs,
-                )
-                procs.append(proc)
-                jobs.append(self._assign_win_job(proc) if WINDOWS else None)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(procs)) as pool:
-                futures = [
-                    pool.submit(proc.communicate, timeout=timeout) for proc in procs
-                ]
-                outputs = [future.result() for future in futures]
-            had_error = False
-            return [
-                (proc.returncode, stdout, stderr)
-                for proc, (stdout, stderr) in zip(procs, outputs)
-            ]
-        finally:
-            for proc, job_handle in zip(procs, jobs):
-                try:
-                    if had_error or proc.poll() is None:
-                        self._kill_proc_tree(proc, job_handle)
-                        try:
-                            proc.communicate(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            self._kill_proc_tree(proc, job_handle)
-                            for stream in (proc.stdout, proc.stderr):
-                                if stream is not None:
-                                    stream.close()
-                            try:
-                                proc.wait(timeout=5)
-                            except subprocess.TimeoutExpired:
-                                pass
-                finally:
-                    if job_handle is not None:
-                        self._win_kernel32().CloseHandle(job_handle)
-
     def test_concurrent_runs_do_not_interfere_and_leave_no_tmp_residue(self):
         repo_root = Path(__file__).resolve().parents[1]
         system_tmp = native_path("/tmp")
@@ -1178,8 +975,13 @@ if "--rpc" in sys.argv:
                     worker_envs.append(worker_env)
                     reg_files.append(reg_file)
 
-                results = self._run_concurrent_workers(
-                    [cmd, cmd], repo_root, worker_envs, timeout=(300.0 if WINDOWS else 60.0)
+                results = run_concurrent_workers(
+                    [cmd, cmd],
+                    repo_root,
+                    worker_envs,
+                    timeout=(300.0 if WINDOWS else 60.0),
+                    encoding="utf-8",
+                    errors="replace",
                 )
                 non_tmpfs = (
                     sys.platform.startswith("linux") and mode in ("slash_tmp", "unset")
@@ -1236,14 +1038,16 @@ if "--rpc" in sys.argv:
             "import sys, time; sys.stdout.write('x' * 200000); sys.stdout.flush(); time.sleep(30)",
         ]
         with self.assertRaises(subprocess.TimeoutExpired):
-            self._run_concurrent_workers(
+            run_concurrent_workers(
                 [noisy_hang, noisy_hang],
                 repo_root,
                 [dict(os.environ), dict(os.environ)],
                 timeout=0.5,
+                encoding="utf-8",
+                errors="replace",
             )
         with self.assertRaises(OSError):
-            self._run_concurrent_workers(
+            run_concurrent_workers(
                 [
                     [sys.executable, "-c", "import time; time.sleep(30)"],
                     ["/nonexistent-mare-binary-for-cleanup-test"],
@@ -1251,6 +1055,8 @@ if "--rpc" in sys.argv:
                 repo_root,
                 [dict(os.environ), dict(os.environ)],
                 timeout=5.0,
+                encoding="utf-8",
+                errors="replace",
             )
 
     def test_concurrent_helper_kills_descendants_holding_pipes_in_bounded_time(self):
@@ -1270,11 +1076,13 @@ if "--rpc" in sys.argv:
             desc_env = dict(os.environ, MARE_DESC_PID_FILE=str(pid_file))
             start = time.monotonic()
             with self.assertRaises(subprocess.TimeoutExpired):
-                self._run_concurrent_workers(
+                run_concurrent_workers(
                     [[sys.executable, "-c", parent_script]],
                     repo_root,
                     [desc_env],
                     timeout=0.8,
+                    encoding="utf-8",
+                    errors="replace",
                 )
             elapsed = time.monotonic() - start
             self.assertLess(
@@ -1287,11 +1095,11 @@ if "--rpc" in sys.argv:
             reap_deadline = time.monotonic() + 2.0
             alive = True
             while time.monotonic() < reap_deadline:
-                if not self._is_pid_alive(descendant_pid):
+                if not _is_pid_alive(descendant_pid):
                     alive = False
                     break
                 if WINDOWS:
-                    self._win_kernel32().SwitchToThread()
+                    _win_kernel32().SwitchToThread()
                 else:
                     os.sched_yield()
             self.assertFalse(

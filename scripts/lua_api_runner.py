@@ -108,6 +108,25 @@ def ast_grep_matches(returncode: int, stdout: str, stderr: str, what: str) -> li
     return matches
 
 
+def _unwrap_parens(expr: str) -> str:
+    expr = expr.strip()
+    while expr.startswith("(") and expr.endswith(")"):
+        depth = 0
+        wrapped = True
+        for index, ch in enumerate(expr):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and index < len(expr) - 1:
+                    wrapped = False
+                    break
+        if not wrapped or depth != 0:
+            break
+        expr = expr[1:-1].strip()
+    return expr
+
+
 def default_temp_root(base_dir: Path | None = None) -> Path:
     if base_dir is not None:
         return base_dir
@@ -286,6 +305,9 @@ def run_concurrent_workers(
     cwd: Path,
     envs: list[dict[str, str]],
     timeout: float = 60.0,
+    *,
+    encoding: str | None = None,
+    errors: str | None = None,
 ) -> list[tuple[int, str, str]]:
     """Run worker subprocesses concurrently in isolated process groups with bounded cleanup."""
     procs: list[subprocess.Popen[str]] = []
@@ -305,6 +327,8 @@ def run_concurrent_workers(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding=encoding,
+                errors=errors,
                 **popen_kwargs,
             )
             procs.append(proc)
