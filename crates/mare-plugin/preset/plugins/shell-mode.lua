@@ -55,29 +55,12 @@ return {
 		-- the process group, then SIGTERM, then SIGKILL; a second Ctrl+C forces the kill
 		local running = {}
 		local retained = {}
-		local spills = {}
-		local function cleanup_spills()
-			for i = #spills, 1, -1 do
-				local path = spills[i]
-				spills[i] = nil
-				if type(path) == "string" and path ~= "" then
-					pcall(mare.proc.spill_remove, "shell", path)
-				end
-			end
-		end
-		ctx:effect(function()
-			return function()
-				U.editor_config({ shell = false })
-				cleanup_spills()
-			end
-		end, "shell-mode editor")
-		-- Remove dead-PID shell spill files in the background (matching `tools.lua`'s bash spill sweep).
-		ctx:spawn(function()
+		local release_retained
+		local function each_shell_spill(fn)
 			local state_dir = mare.paths and mare.paths.state
 			if type(state_dir) ~= "string" or state_dir == "" then
 				return
 			end
-			local own_start = mare.proc and mare.proc.start_time and mare.proc.start_time()
 			local dir = state_dir .. "/spill"
 			local ok, entries = pcall(mare.fs.list, dir)
 			if not ok or type(entries) ~= "table" then
@@ -88,13 +71,38 @@ return {
 				if type(name) == "string" and name:sub(-4) == ".log" then
 					local pid_s, start_s = string.match(name, "^shell%-(%d+)%-s(%d+)%-")
 					local pid = tonumber(pid_s) or tonumber(string.match(name, "^shell%-(%d+)%-"))
-					local start = tonumber(start_s)
-					local is_self = pid == mare.pid and (not start or not own_start or start == own_start)
-					if pid and not is_self and not mare.proc.alive(pid, start) then
-						pcall(mare.proc.spill_remove, "shell", dir .. "/" .. name)
+					if pid then
+						fn(dir .. "/" .. name, pid, tonumber(start_s))
 					end
 				end
 			end
+		end
+		local function cleanup_spills()
+			local own_pid = tonumber(mare.pid)
+			local own_start = mare.proc and mare.proc.start_time and mare.proc.start_time()
+			each_shell_spill(function(path, pid, start)
+				if pid == own_pid and (not start or not own_start or start == own_start) then
+					pcall(mare.proc.spill_remove, "shell", path)
+				end
+			end)
+		end
+		ctx:effect(function()
+			return function()
+				if release_retained then
+					pcall(release_retained)
+				end
+				U.editor_config({ shell = false })
+			end
+		end, "shell-mode editor")
+		-- Remove dead-PID shell spill files in the background (matching `tools.lua`'s bash spill sweep).
+		ctx:spawn(function()
+			local own_start = mare.proc and mare.proc.start_time and mare.proc.start_time()
+			each_shell_spill(function(path, pid, start)
+				local is_self = pid == mare.pid and (not start or not own_start or start == own_start)
+				if not is_self and not mare.proc.alive(pid, start) then
+					pcall(mare.proc.spill_remove, "shell", path)
+				end
+			end)
 		end)
 		ctx:on("session/changed", function()
 			for tok in pairs(running) do
@@ -140,9 +148,10 @@ return {
 			local start_sid, start_epoch = session_identity(svc.session)
 			running[tok] = true
 			ctx:spawn(function()
-				local run, show = require("shell-mode.execute")(ctx, cfg, running, function()
+				local run, show, release = require("shell-mode.execute")(ctx, cfg, running, function()
 					last_end = mare.task.clock()
-				end, retained, spills)
+				end, retained)
+				release_retained = release
 				local agent = svc.agent
 				if U.connected() and not (agent and agent:activity().busy) then
 					U.working("Running " .. mare.text.trunc_width(cmd, 40))

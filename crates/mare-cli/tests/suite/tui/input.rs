@@ -528,6 +528,121 @@ async fn shell_mode_spills_older_large_outputs_and_keeps_recent_expandable() {
     .await
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_mode_reload_keeps_live_session_spills_and_retention() {
+    local(async {
+        let mut t = Term::with(
+            json!([]),
+            json!({
+                "plugins": {
+                    "shell-mode": {
+                        "expanded_max_bytes": 4096,
+                        "retained_blocks": 1,
+                        "preview_lines": 3
+                    }
+                }
+            }),
+            100,
+            30,
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            RELOAD_353_BLOCKS = {}
+            RELOAD_353_FIRST_UPDATED = false
+            local orig_push = mare.ui.push
+            mare.ui.push = function(kind, opts)
+                local id = orig_push(kind, opts)
+                if kind == "tool" and type(opts) == "table" and opts.expanded then
+                    RELOAD_353_BLOCKS[#RELOAD_353_BLOCKS + 1] = {
+                        id = id,
+                        expanded = mare.json.encode(opts.expanded),
+                    }
+                end
+                return id
+            end
+            local orig_update = mare.ui.update
+            mare.ui.update = function(id, opts)
+                if RELOAD_353_BLOCKS[1] and id == RELOAD_353_BLOCKS[1].id then
+                    RELOAD_353_FIRST_UPDATED = true
+                end
+                return orig_update(id, opts)
+            end
+            function RELOAD_353_SPILLS()
+                local dir = mare.paths.state .. "/spill"
+                local entries = mare.fs.list(dir) or {}
+                local paths = {}
+                for _, e in ipairs(entries) do
+                    local name = type(e) == "table" and e.name or e
+                    if type(name) == "string" and name:match("^shell%-.*%.log$") then
+                        paths[#paths + 1] = dir .. "/" .. name
+                    end
+                end
+                table.sort(paths)
+                return paths
+            end
+            "#,
+        )
+        .await;
+
+        t.vt.type_str("!!awk 'BEGIN{for(i=1;i<=120;i++) printf \"shell-reload-1-%03d %080d\\n\", i, i}'");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("private shell output and spill reference", |s| s.contains("shell-reload-1-001")).await;
+        let (path, expanded): (String, String) = eval(
+            &t.vt.host,
+            r#"
+            local paths = RELOAD_353_SPILLS()
+            return paths[1] or "", RELOAD_353_BLOCKS[1] and RELOAD_353_BLOCKS[1].expanded or ""
+            "#,
+        )
+        .await;
+        assert!(!path.is_empty(), "large private shell output must create a spill file");
+        assert!(expanded.contains(&path), "the transcript block must reference its spill path");
+        let first_output = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            first_output.contains("shell-reload-1-001") && first_output.contains("shell-reload-1-120"),
+            "spill file must preserve the complete shell output"
+        );
+
+        t.submit("/reload shell-mode").await;
+        t.until("targeted shell-mode reload", |s| s.contains("Reloaded 1 plugin(s)")).await;
+        assert!(
+            t.screen().contains("shell-reload-1-001"),
+            "the current transcript must retain the private shell result after reload: {}",
+            t.screen()
+        );
+        let paths_after_reload: Vec<String> = eval(&t.vt.host, "return RELOAD_353_SPILLS()").await;
+        assert_eq!(paths_after_reload, [path.clone()], "reload must keep the transcript's spill file");
+        assert!(
+            std::fs::read_to_string(&path).is_ok(),
+            "targeted plugin reload deleted a spill still referenced by the live transcript"
+        );
+
+        let first_was_evicted: bool = eval(&t.vt.host, "return RELOAD_353_FIRST_UPDATED").await;
+        assert!(first_was_evicted, "reload must compact the old retained block before dropping its queue");
+
+        t.vt.type_str("!!awk 'BEGIN{for(i=1;i<=120;i++) printf \"shell-reload-2-%03d %080d\\n\", i, i}'");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("second private shell output", |s| s.contains("shell-reload-2-001")).await;
+
+        t.submit("/new").await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let spills: i64 = eval(&t.vt.host, "return #RELOAD_353_SPILLS()").await;
+            if spills == 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "session change left {spills} shell spill file(s)");
+            t.vt.run_production_loop_for(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
 /// Oversized (> expanded_max_bytes) spilled shell outputs must still participate in retention
 /// eviction so their 64 KiB expanded preview prefixes cannot leak across repeated commands;
 /// single-line outputs without newlines must still clip by visual rows on narrow screens; and

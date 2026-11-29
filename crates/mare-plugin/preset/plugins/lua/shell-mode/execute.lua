@@ -1,5 +1,5 @@
 -- Shell execution and transcript rendering, loaded only when a shell command is submitted.
-return function(ctx, cfg, running, mark_end, retained, spills)
+return function(ctx, cfg, running, mark_end, retained)
 	local U = mare.ui
 	local SPILL_PREFIX = "shell"
 	local PREVIEW_MAX_BYTES = 4096
@@ -59,9 +59,6 @@ return function(ctx, cfg, running, mark_end, retained, spills)
 			mare.crypto.random_hex(6)
 		)
 		local ok = pcall(mare.proc.spill_write, SPILL_PREFIX, path, text, false)
-		if ok and type(spills) == "table" then
-			spills[#spills + 1] = path
-		end
 		return ok and path or nil
 	end
 
@@ -122,6 +119,10 @@ return function(ctx, cfg, running, mark_end, retained, spills)
 				)
 			pcall(U.update, old.id, { expanded = build_node(old.head, old.preview, old.code, footer, nil) })
 		end
+	end
+
+	local function release_retained()
+		evict_retained(0, 0)
 	end
 
 	local function show(cmd, out, code, private)
@@ -242,5 +243,5 @@ return function(ctx, cfg, running, mark_end, retained, spills)
 		return out, r.code or -1
 	end
 
-	return run, show
+	return run, show, release_retained
 end
