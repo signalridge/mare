@@ -194,7 +194,7 @@ impl RpcRuntime {
         shutdown_on_drop: bool,
     ) -> Rc<Self> {
         let (event_wake, _) = tokio::sync::watch::channel(0);
-        let anchor_cwd = dunce::canonicalize(&anchor_host.cwd).unwrap_or_else(|_| anchor_host.cwd.clone());
+        let anchor_cwd = mare_host::session_orchestrator::canonical_dir(&anchor_host.cwd);
         let anchor_startup_trusted = anchor_host.startup_project_trusted();
         let anchor_cli_trust = anchor_host.startup_cli_trust();
         anchor_host.set_orchestrator(manager.orchestrator().clone());
@@ -266,7 +266,7 @@ impl RpcRuntime {
         if ephemeral {
             args["no_session"] = J::Bool(true);
         }
-        let anchor_cwd = dunce::canonicalize(&host.cwd).unwrap_or_else(|_| host.cwd.clone());
+        let anchor_cwd = mare_host::session_orchestrator::canonical_dir(&host.cwd);
         let anchor_startup_trusted = host.startup_project_trusted();
         let anchor_cli_trust = host.startup_cli_trust();
         let anchor_load_init = host.load_init();
@@ -2173,7 +2173,7 @@ fn resolve_workspace_host(conn: &Conn, cwd: &str) -> Result<Rc<SessionRuntime>, 
         sessions.swap(0, pos);
     }
     for rt in sessions {
-        let host_cwd = dunce::canonicalize(&rt.host.cwd).unwrap_or_else(|_| rt.host.cwd.clone());
+        let host_cwd = mare_host::session_orchestrator::canonical_dir(&rt.host.cwd);
         let host_root = rt.host.workspace_root();
         if req == host_cwd || req == host_root {
             enforce_peer_project_scope(conn, "workspace.target", &rt)?;
