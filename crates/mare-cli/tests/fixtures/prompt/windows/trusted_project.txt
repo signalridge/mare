@@ -68,6 +68,20 @@
 -- mare compacts older messages into a summary when the context fills up; compaction does not end the task, so do not wrap up prematurely. Continue from the summary without redoing completed work, treat newer user messages as authoritative over older summary statements, and re-check live file or command state instead of guessing.
 -</output>
 -
+-<skills>
+-The following skills provide specialized instructions for specific tasks.
+-Use the read tool to load a skill's file when the task matches its description.
+-Resolve relative paths against the skill's directory (parent of SKILL.md).
+-
+-<available_skills>
+-  <skill>
+-    <name>plugin-authoring</name>
+-    <description>Write a local Lua plugin tool for mare, register it in an approved local dev package, call it on the next model request, iterate with /reload, and verify failed-reload rollback. Use when asked to write, create, edit, load, or reload a local mare plugin or agent tool.</description>
+-    <location><HOME>\data\runtime/skills/plugin-authoring/SKILL.md</location>
+-  </skill>
+-</available_skills>
+-</skills>
+-
 -<cwd>
 -<CWD>
 -</cwd>

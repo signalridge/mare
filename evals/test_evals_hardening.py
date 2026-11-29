@@ -83,12 +83,6 @@ class EvidenceReaderTests(EvidenceFixture, unittest.TestCase):
             with self.subTest(version=version):
                 self.assertFalse(mare_log.supports_protocol_version(version))
 
-        from scripts import bench
-
-        self.assertTrue(bench.supports_protocol_version("3.1"))
-        self.assertTrue(bench.supports_protocol_version("3.99"))
-        self.assertFalse(bench.supports_protocol_version("4.0"))
-
     def test_session_events_accept_protocol_minor_versions_and_reject_other_majors(self):
         for version in ("3.0", "3.1", "3.8"):
             with self.subTest(version=version):

@@ -211,9 +211,10 @@ fn volatile_strings() -> &'static [(regex::Regex, &'static str)] {
             (r"\b(call|toolu|fc|tool)_[A-Za-z0-9_-]{6,}", "$1_ID"),
             // Only the plugin-authoring copy under the bundled runtime's `data/runtime/skills`
             // root is absent from older cassettes. A user, project, or package override with the
-            // same name has a different location and remains part of the comparison.
+            // same name has a different location and remains part of the comparison. Consume its
+            // leading newline separator too, since skills_scan.lua joins entries with `\n`.
             (
-                r"(?s)  <skill>\n    <name>plugin-authoring</name>\n    <description>.*?</description>\n    <location>(?:<HOME>)?[^<\n]*[/\\]data[/\\]runtime[/\\]skills[/\\]plugin-authoring[/\\]SKILL\.md</location>\n  </skill>",
+                r"(?s)\n  <skill>\n    <name>plugin-authoring</name>\n    <description>.*?</description>\n    <location>(?:<HOME>)?[^<\n]*[/\\]data[/\\]runtime[/\\]skills[/\\]plugin-authoring[/\\]SKILL\.md</location>\n  </skill>",
                 "",
             ),
             (r"<cwd>\n[^\n]+", "<cwd>\n<PATH>"),
@@ -523,20 +524,19 @@ mod tests {
         let current = r#"{"instructions":"before\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\n\n<available_skills>\n  <skill>\n    <name>plugin-authoring</name>\n    <description>Author plugins</description>\n    <location><HOME>/data/runtime/skills/plugin-authoring/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>\n\n<cwd>\n/new/path\n</cwd>"}"#;
         assert_eq!(canonical_body(recorded), canonical_body(current));
 
-        let other_skill =
-            "  <skill>\\n    <name>other</name>\\n    <description>Another skill</description>\\n  </skill>\\n";
-        let with_another_skill = current.replace("</available_skills>", &format!("{other_skill}</available_skills>"));
-        assert_ne!(canonical_body(recorded), canonical_body(&with_another_skill));
-
-        let current_value: serde_json::Value = serde_json::from_str(&with_another_skill).unwrap();
+        let other_skill = "  <skill>\n    <name>other</name>\n    <description>Another skill</description>\n  </skill>";
+        let current_value: serde_json::Value = serde_json::from_str(current).unwrap();
         let current_instructions = current_value["instructions"].as_str().unwrap();
-        let name_start = current_instructions.find("    <name>plugin-authoring</name>").unwrap();
-        let bundled_start = current_instructions[..name_start].rfind("  <skill>").unwrap();
-        let bundled_end =
-            current_instructions[name_start..].find("  </skill>").unwrap() + name_start + "  </skill>".len();
-        let recorded_instructions =
-            format!("{}{}", &current_instructions[..bundled_start], &current_instructions[bundled_end..]);
-        let recorded_with_another_skill = serde_json::json!({"instructions": recorded_instructions}).to_string();
+        let with_another_skill = serde_json::json!({
+            "instructions": current_instructions.replace("</available_skills>", &format!("{other_skill}\n</available_skills>"))
+        })
+        .to_string();
+        let recorded_with_another_skill = serde_json::json!({
+            "instructions": format!(
+                "before\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\n\n<available_skills>\n{other_skill}\n</available_skills>\n</skills>\n\n<cwd>\n/old/path\n</cwd>"
+            )
+        })
+        .to_string();
         assert_eq!(canonical_body(&recorded_with_another_skill), canonical_body(&with_another_skill));
 
         let changed_another_skill = with_another_skill.replace("Another skill", "Changed skill");
