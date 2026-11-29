@@ -156,10 +156,6 @@ async fn invoke_export_on_with_id(
     slot.borrow_mut().take().unwrap_or_else(|| Err(mare_kernel::ServiceCallError::Cancelled))
 }
 
-pub(super) fn canonical_dir(path: &std::path::Path) -> std::path::PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
 async fn rollback_installed(installed: &[(String, Arc<Host>, u64)], id: &str) {
     for (_, prev_host, prev_ctx) in installed {
         let _ = prev_host.kernel.release_registration(*prev_ctx, id).await;
@@ -1573,17 +1569,7 @@ mod tests {
             .run_until(async {
                 let _host_guard = crate::HOST_TEST_LOCK.lock().await;
                 let home = tempfile::tempdir().unwrap();
-                struct EnvRestore(Option<std::ffi::OsString>);
-                impl Drop for EnvRestore {
-                    fn drop(&mut self) {
-                        match &self.0 {
-                            Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
-                            None => unsafe { std::env::remove_var("MARE_HOME") },
-                        }
-                    }
-                }
-                let _home_guard = EnvRestore(std::env::var_os("MARE_HOME"));
-                unsafe { std::env::set_var("MARE_HOME", home.path()) };
+                let _home_guard = crate::rpc::rpc_harness::EnvGuard::set("MARE_HOME", home.path());
                 let plugins = home.path().join("config/plugins");
                 std::fs::create_dir_all(&plugins).unwrap();
                 let dir = tempfile::tempdir().unwrap();

@@ -3,6 +3,7 @@
 use mlua::LuaSerdeExt;
 use std::cell::Cell;
 
+use mare_binding::ui::{cancel_or_pending, parse_cancel};
 use mare_binding::ui_wire::encode_node_or_string_json;
 
 use super::*;
@@ -23,25 +24,11 @@ impl Drop for SelectGuard<'_> {
     }
 }
 
-fn parse_cancel(t: &Table) -> mlua::Result<Option<tokio_util::sync::CancellationToken>> {
-    let Some(ud) = t.get::<Option<mlua::AnyUserData>>("cancel")? else {
-        return Ok(None);
-    };
-    Ok(Some(ud.borrow::<mare_binding::task::Token>()?.0.clone()))
-}
-
 fn ui_unavailable(conn: &Conn, host: &Host) -> bool {
     conn.closed.get()
         || (!conn.caps.borrow().ui && !host.shell.is_responder(conn.id))
         || !host.answerer.has_saved_ui(conn.id)
         || !access::authorize(conn, host, access::Op::Answerer).is_allowed()
-}
-
-async fn cancel_or_pending(cancel: Option<&tokio_util::sync::CancellationToken>) {
-    match cancel {
-        Some(c) => c.cancelled().await,
-        None => std::future::pending::<()>().await,
-    }
 }
 
 fn map_call_result(res: Result<Option<J>, ()>) -> Result<J, &'static str> {

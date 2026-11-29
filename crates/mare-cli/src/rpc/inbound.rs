@@ -2,6 +2,8 @@
 //! boundary, delivered as a turn.
 
 use super::*;
+#[cfg(test)]
+use crate::rpc::rpc_harness::test_host;
 
 /// A self-reported string from a peer, safe to show: no control characters, bounded length.
 fn display_str(s: Option<&str>, max: usize) -> Option<String> {
@@ -251,34 +253,13 @@ mod tests {
 
     #[tokio::test]
     async fn inbound_held_is_per_host_not_process_global() {
-        use super::super::serve::tests::{HOST_LOCK, rpc_read, rpc_send};
+        use super::super::serve::tests::{HOST_LOCK, read_reply, rpc_send};
         use super::*;
-        async fn read_reply(cr: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>, id: u64) -> J {
-            loop {
-                let m = rpc_read(cr).await;
-                if m.get("id").and_then(J::as_u64) == Some(id) {
-                    return m;
-                }
-            }
-        }
         tokio::task::LocalSet::new()
             .run_until(async {
                 let _host_guard = HOST_LOCK.lock().await;
                 let make_host = |dir: std::path::PathBuf| async move {
-                    Host::new(mare_host::HostOptions {
-                        cwd: dir,
-                        mode: mare_plugin::Mode::Print,
-                        config: json!({
-                            "model": "faux/echo",
-                            "plugins": { "permissions": { "enabled": false } }
-                        }),
-                        load_init: false,
-                        project_trusted: false,
-                        args: json!({ "no_session": true }),
-                        no_user_plugins: true,
-                    })
-                    .await
-                    .unwrap()
+                    test_host(&dir).await
                 };
                 let d1 = tempfile::tempdir().unwrap();
                 let d2 = tempfile::tempdir().unwrap();

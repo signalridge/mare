@@ -1,4 +1,4 @@
-use super::tests::{HOST_LOCK, rpc_read, rpc_send};
+use super::tests::{HOST_LOCK, rpc_read, rpc_send, test_host};
 use super::*;
 use mare_binding::fs::{MAX_WATCHES_PER_CONN, active_watch_count};
 use mare_binding::proc::{MAX_PROCS_PER_OWNER, active_proc_count};
@@ -26,17 +26,7 @@ async fn proc_service_spawn_enforces_per_owner_limit_and_cleans_up_on_exit_and_d
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let ws = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
 
             host.lua().globals().set("RPC", host.kernel.service("rpc").unwrap()).unwrap();
             host.lua().globals().set("MAX_PROCS", MAX_PROCS_PER_OWNER).unwrap();
@@ -93,17 +83,7 @@ async fn rpc_fs_watch_enforces_per_conn_limit_and_cleans_up_on_unwatch_and_disco
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let ws = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);

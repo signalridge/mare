@@ -17,7 +17,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::serve::serve_manager;
-use super::tests::{HOST_LOCK, rpc_read, rpc_send};
+use super::tests::{HOST_LOCK, read_reply, rpc_read, rpc_send};
 use super::*;
 use crate::web::start_host_webserver;
 
@@ -110,34 +110,12 @@ async fn setup_web_rpc(
     (dir, guard, rpc, BufReader::new(cr), cw, task, sid)
 }
 
-async fn read_reply(cr: &mut (impl AsyncBufReadExt + Unpin), id: i64) -> J {
-    loop {
-        let msg = rpc_read(cr).await;
-        if msg["id"] == id {
-            return msg;
-        }
-    }
-}
-
 async fn raw_http(addr: SocketAddr, req: &str) -> String {
     let mut s = TcpStream::connect(addr).await.unwrap();
     s.write_all(req.as_bytes()).await.unwrap();
     let mut buf = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut buf)).await;
     String::from_utf8_lossy(&buf).to_string()
-}
-
-async fn ws_next_text<S>(ws: &mut tokio_tungstenite::WebSocketStream<S>) -> String
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    loop {
-        match ws.next().await.unwrap().unwrap() {
-            Message::Text(t) => return t.to_string(),
-            Message::Ping(p) => ws.send(Message::Pong(p)).await.unwrap(),
-            other => panic!("unexpected ws frame: {other:?}"),
-        }
-    }
 }
 
 async fn ws_next_text_matching<S>(ws: &mut tokio_tungstenite::WebSocketStream<S>, needle: &str) -> String
@@ -516,7 +494,7 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
             ))
             .await
             .unwrap();
-            let init_txt = ws_next_text(&mut wss).await;
+            let init_txt = ws_next_text_matching(&mut wss, "").await;
             let init_v: J = serde_json::from_str(&init_txt).unwrap();
             let advertised = init_v["result"]["capabilities"]["methods"].as_array().unwrap();
             assert!(!advertised.iter().any(|m| m == "workspace.set_trust"), "must hide admin methods");
@@ -531,7 +509,7 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
             ))
             .await
             .unwrap();
-            let denied_msg = ws_next_text(&mut wss).await;
+            let denied_msg = ws_next_text_matching(&mut wss, "").await;
             let dv: J = serde_json::from_str(&denied_msg).unwrap();
             assert_eq!(dv["error"]["data"]["code"], "denied", "{dv}");
 
@@ -539,7 +517,7 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
             wss.send(Message::Text(json!({ "jsonrpc": "2.0", "id": 3, "method": "webserver.get", "params": {} }).to_string().into()))
                 .await
                 .unwrap();
-            let get_msg = ws_next_text(&mut wss).await;
+            let get_msg = ws_next_text_matching(&mut wss, "").await;
             let gv: J = serde_json::from_str(&get_msg).unwrap();
             assert_eq!(gv["result"]["running"], true);
             assert_eq!(gv["result"]["tls"], true);
@@ -548,7 +526,7 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
             wss.send(Message::Text(json!({ "jsonrpc": "2.0", "id": 4, "method": "services.list", "params": {} }).to_string().into()))
                 .await
                 .unwrap();
-            let svc_list_txt = ws_next_text(&mut wss).await;
+            let svc_list_txt = ws_next_text_matching(&mut wss, "").await;
             let svc_list: J = serde_json::from_str(&svc_list_txt).unwrap();
             let svcs = svc_list["result"]["data"].as_array().unwrap();
             let has_op = |svc: &str, m: &str| {
@@ -591,7 +569,7 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
                 ))
                 .await
                 .unwrap();
-                let resp_txt = ws_next_text(&mut wss).await;
+                let resp_txt = ws_next_text_matching(&mut wss, "").await;
                 let resp: J = serde_json::from_str(&resp_txt).unwrap();
                 assert_eq!(resp["error"]["data"]["code"], "denied", "{method} must return denied: {resp}");
             }
@@ -696,29 +674,6 @@ async fn web_static_assets_fallback_traversal_symlink_and_pkg_manifest() {
     assert!(reg.unregister_asset(&asset_id));
 }
 
-struct WebHomeEnvGuard(Option<std::ffi::OsString>);
-
-impl WebHomeEnvGuard {
-    fn set(val: &std::path::Path) -> Self {
-        let prev = std::env::var_os("MARE_HOME");
-        // SAFETY: callers hold `HOST_LOCK`.
-        unsafe { std::env::set_var("MARE_HOME", val) };
-        Self(prev)
-    }
-}
-
-impl Drop for WebHomeEnvGuard {
-    fn drop(&mut self) {
-        // SAFETY: paired with `WebHomeEnvGuard::set` under `HOST_LOCK`.
-        unsafe {
-            match &self.0 {
-                Some(v) => std::env::set_var("MARE_HOME", v),
-                None => std::env::remove_var("MARE_HOME"),
-            }
-        }
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum WsCloseOutcome {
     Closed(Option<u16>),
@@ -758,7 +713,7 @@ async fn ws_close_4001_on_token_rotation_and_1013_on_overload() {
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
             let home = tempfile::tempdir().unwrap();
-            let _home_guard = WebHomeEnvGuard::set(home.path());
+            let _home_guard = crate::rpc::rpc_harness::EnvGuard::set("MARE_HOME", home.path());
             let tok_path = mare_shared::paths::host_token_file();
             let initial_tok = rotate_host_token_at(&tok_path).unwrap();
 
@@ -802,7 +757,7 @@ async fn ws_close_4001_on_token_rotation_and_1013_on_overload() {
             ))
             .await
             .unwrap();
-            let _ = ws_next_text(&mut ws1).await;
+            let _ = ws_next_text_matching(&mut ws1, "").await;
             let rotated_tok = rotate_host_token_at(&tok_path).unwrap();
             assert_ne!(rotated_tok, initial_tok);
             let close_code_4001 = tokio::time::timeout(Duration::from_secs(3), read_ws_close(&mut ws1, true))
@@ -820,7 +775,7 @@ async fn ws_close_4001_on_token_rotation_and_1013_on_overload() {
             ))
             .await
             .unwrap();
-            let _ = ws_next_text(&mut ws2).await;
+            let _ = ws_next_text_matching(&mut ws2, "").await;
             ws2.send(Message::Text(
                 json!({ "jsonrpc": "2.0", "id": 2, "method": "events.subscribe", "params": { "scope": "all", "include": ["custom/flood"] } })
                     .to_string()
@@ -883,7 +838,7 @@ async fn token_rotation_rejects_inbound_rpc_immediately_under_default_ping_inter
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
             let home = tempfile::tempdir().unwrap();
-            let _home_guard = WebHomeEnvGuard::set(home.path());
+            let _home_guard = crate::rpc::rpc_harness::EnvGuard::set("MARE_HOME", home.path());
             let tok_path = mare_shared::paths::host_token_file();
             let initial_tok = rotate_host_token_at(&tok_path).unwrap();
             let dir = tempfile::tempdir().unwrap();
@@ -922,7 +877,7 @@ async fn token_rotation_rejects_inbound_rpc_immediately_under_default_ping_inter
             ))
             .await
             .unwrap();
-            let _ = ws_next_text(&mut ws).await;
+            let _ = ws_next_text_matching(&mut ws, "").await;
 
             // Rotate token under default 15s ping interval, then immediately send inbound RPC.
             let _rotated = rotate_host_token_at(&tok_path).unwrap();
@@ -1177,7 +1132,7 @@ async fn ws_slow_send_shutdown_and_max_connections_and_oversized_1009() {
             ))
             .await
             .unwrap();
-            let _ = ws_next_text(&mut ws1).await;
+            let _ = ws_next_text_matching(&mut ws1, "").await;
 
             // 2nd HTTP /readyz must stall while ws1 holds the permit.
             let addr_probe = addr;
@@ -1219,7 +1174,7 @@ async fn ws_slow_send_shutdown_and_max_connections_and_oversized_1009() {
             ))
             .await
             .unwrap();
-            let _ = ws_next_text(&mut ws_stall).await;
+            let _ = ws_next_text_matching(&mut ws_stall, "").await;
             ws_stall.send(Message::Text(
                 json!({ "jsonrpc": "2.0", "id": 2, "method": "events.subscribe", "params": { "scope": "all", "include": ["custom/flood"] } })
                     .to_string()
@@ -1390,7 +1345,7 @@ async fn plaintext_listener_behind_https_reverse_proxy_allows_same_authority_ori
             ))
             .await
             .unwrap();
-            let init_txt = ws_next_text(&mut ws).await;
+            let init_txt = ws_next_text_matching(&mut ws, "").await;
             assert!(init_txt.contains("\"id\":1"), "{init_txt}");
             drop(ws);
 
@@ -1747,7 +1702,7 @@ async fn ws_frame_limit_defaults_to_message_limit() {
             ))
             .await
             .unwrap();
-            let init_txt = ws_next_text(&mut ws).await;
+            let init_txt = ws_next_text_matching(&mut ws, "").await;
             let init_val: J = serde_json::from_str(&init_txt).unwrap();
             assert!(init_val["error"].is_null(), "{init_val}");
 
@@ -2153,7 +2108,7 @@ async fn static_token_webserver_keeps_protected_host_dir_absent_and_isolates_con
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
             let home = tempfile::tempdir().unwrap();
-            let _home_guard = WebHomeEnvGuard::set(home.path());
+            let _home_guard = crate::rpc::rpc_harness::EnvGuard::set("MARE_HOME", home.path());
             let dir = tempfile::tempdir().unwrap();
             let token = "static-secret-token-0123456789abcdef";
 
@@ -2284,7 +2239,7 @@ async fn idle_ws_connection_closes_immediately_on_token_rotation() {
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
             let home = tempfile::tempdir().unwrap();
-            let _home = WebHomeEnvGuard::set(home.path());
+            let _home = crate::rpc::rpc_harness::EnvGuard::set("MARE_HOME", home.path());
             let tok_path = mare_shared::paths::host_token_file();
             let initial_tok = rotate_host_token_at(&tok_path).unwrap();
             let dir = tempfile::tempdir().unwrap();
@@ -2324,7 +2279,7 @@ async fn idle_ws_connection_closes_immediately_on_token_rotation() {
             ))
             .await
             .unwrap();
-            let _ = ws_next_text(&mut ws).await;
+            let _ = ws_next_text_matching(&mut ws, "").await;
 
             // Rotate token while connection is completely idle under 15s ping interval.
             let _rotated = rotate_host_token_at(&tok_path).unwrap();

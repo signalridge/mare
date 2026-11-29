@@ -1,4 +1,6 @@
 use super::*;
+use crate::rpc::rpc_harness::EnvGuard;
+pub(in crate::rpc) use crate::rpc::rpc_harness::test_host;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -15,17 +17,25 @@ pub(in crate::rpc) async fn rpc_read(reader: &mut (impl AsyncBufReadExt + Unpin)
     serde_json::from_str(&line).unwrap()
 }
 
+pub(in crate::rpc) async fn read_reply<T>(reader: &mut (impl AsyncBufReadExt + Unpin), id: T) -> J
+where
+    J: PartialEq<T>,
+{
+    loop {
+        let msg = rpc_read(reader).await;
+        if msg["id"] == id {
+            return msg;
+        }
+    }
+}
+
 /// Exercise network authorization -> host approver -> policy -> hook.call over the real RPC server.
 #[tokio::test]
 async fn rpc_network_approval_requires_an_explicit_affirmative_answer() {
     tokio::task::LocalSet::new().run_until(async {
         let _host_guard = HOST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(mare_host::HostOptions {
-            cwd: dir.path().to_owned(), mode: mare_plugin::Mode::Print,
-            config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-            load_init: false, project_trusted: false, args: json!({"no_session":true}), no_user_plugins: true,
-        }).await.unwrap();
+        let host = test_host(dir.path()).await;
         let (client, server) = tokio::io::duplex(65536);
         let (sr, sw) = tokio::io::split(server);
         let h = host.clone();
@@ -102,17 +112,7 @@ async fn rpc_policy_hooks_require_the_callbacks_capability_and_fail_closed_if_wi
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
             let h = host.clone();
@@ -303,17 +303,7 @@ async fn uninitialized_requests_and_failed_initialize_are_rejected_until_valid_h
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
             let h = host.clone();
@@ -326,15 +316,6 @@ async fn uninitialized_requests_and_failed_initialize_are_rejected_until_valid_h
                 next_id += 1;
                 (id, json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
             };
-            async fn read_reply(cr: &mut (impl AsyncBufReadExt + Unpin), id: u64) -> J {
-                loop {
-                    let msg = rpc_read(cr).await;
-                    if msg["id"] == id {
-                        return msg;
-                    }
-                }
-            }
-
             for (method, params) in [
                 ("agent.prompt", json!({"session_id":"x","input":"hi"})),
                 ("options.get", json!({})),
@@ -595,20 +576,7 @@ async fn rpc_shutdown_delivers_prior_events_and_response_before_closing() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({
-                    "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } }
-                }),
-                load_init: false,
-                project_trusted: false,
-                args: json!({ "no_session": true }),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
@@ -826,20 +794,7 @@ async fn prompt_receipts_are_isolated_per_host_instance() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let make_host = |dir: std::path::PathBuf| async move {
-                Host::new(mare_host::HostOptions {
-                    cwd: dir,
-                    mode: mare_plugin::Mode::Print,
-                    config: json!({
-                        "model": "faux/echo",
-                        "plugins": { "permissions": { "enabled": false } }
-                    }),
-                    load_init: false,
-                    project_trusted: false,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: true,
-                })
-                .await
-                .unwrap()
+                test_host(&dir).await
             };
             let d1 = tempfile::tempdir().unwrap();
             let d2 = tempfile::tempdir().unwrap();
@@ -910,20 +865,7 @@ async fn prompt_receipts_scope_and_idempotency_across_session_new_in_single_host
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({
-                    "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } }
-                }),
-                load_init: false,
-                project_trusted: false,
-                args: json!({ "no_session": true }),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
 
             let (c, s) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(s);
@@ -1868,20 +1810,7 @@ async fn rpc_session_deleted_event_clears_prompt_request_cache_for_deleted_sessi
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let tmp = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: tmp.path().to_path_buf(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({
-                    "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } }
-                }),
-                load_init: false,
-                project_trusted: false,
-                args: json!({ "no_session": true }),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(tmp.path()).await;
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
@@ -2019,17 +1948,7 @@ async fn contract_events_drive_hooks_subscribe_and_policy_points() {
 }"#,
             )
             .unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
             let def = host
                 .kernel
                 .load_def(&mare_kernel::PluginSource {
@@ -2121,17 +2040,7 @@ async fn rpc_session_epoch_parameter_addressing_scope_and_workspace_trust() {
 
             let mare_home = root.path().join("mare-home");
             std::fs::create_dir_all(&mare_home).unwrap();
-            struct EnvRestore(Option<std::ffi::OsString>);
-            impl Drop for EnvRestore {
-                fn drop(&mut self) {
-                    match &self.0 {
-                        Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
-                        None => unsafe { std::env::remove_var("MARE_HOME") },
-                    }
-                }
-            }
-            let _env_restore = EnvRestore(std::env::var_os("MARE_HOME"));
-            unsafe { std::env::set_var("MARE_HOME", &mare_home) };
+            let _env_restore = EnvGuard::set("MARE_HOME", &mare_home);
 
             let host = Host::new(mare_host::HostOptions {
                 cwd: ws_real.clone(),
@@ -2575,17 +2484,7 @@ async fn hooks_subscribe_rejects_deprecated_priority_and_uses_prepend() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
-                load_init: false,
-                project_trusted: false,
-                args: json!({ "no_session": true }),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
@@ -3069,20 +2968,10 @@ async fn from_host_and_peer_sibling_do_not_inherit_session_only_trust_or_project
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
-            struct EnvRestore(Option<std::ffi::OsString>);
-            impl Drop for EnvRestore {
-                fn drop(&mut self) {
-                    match self.0.take() {
-                        Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
-                        None => unsafe { std::env::remove_var("MARE_HOME") },
-                    }
-                }
-            }
             let dir = tempfile::tempdir().unwrap();
             let mare_home = dir.path().join("mare-home");
             std::fs::create_dir_all(&mare_home).unwrap();
-            let _env_restore = EnvRestore(std::env::var_os("MARE_HOME"));
-            unsafe { std::env::set_var("MARE_HOME", &mare_home) };
+            let _env_restore = EnvGuard::set("MARE_HOME", &mare_home);
             let mare_dir = dir.path().join(".mare");
             std::fs::create_dir_all(mare_dir.join("plugins")).unwrap();
             std::fs::write(mare_dir.join("init.lua"), "mare.config.peer_leak_marker = 'leaked-from-session-only'\n")
@@ -3359,17 +3248,7 @@ async fn json_rpc_envelope_handles_invalid_utf8_explicit_null_id_and_hybrid_fram
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
-                load_init: false,
-                project_trusted: false,
-                args: json!({ "no_session": true }),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
@@ -3742,17 +3621,7 @@ async fn attached_peer_disconnect_cleans_up_orchestrator_ext_and_rekey_hooks() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
-                load_init: false,
-                project_trusted: false,
-                args: json!({ "no_session": true }),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
 
             let orch = host.orchestrator().expect("Host::new attaches Single orchestrator");
             assert!(!orch.is_multi());

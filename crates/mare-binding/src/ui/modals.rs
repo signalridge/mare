@@ -424,7 +424,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     Ok(())
 }
 
-pub(crate) fn parse_cancel(t: &Table) -> mlua::Result<Option<tokio_util::sync::CancellationToken>> {
+pub fn parse_cancel(t: &Table) -> mlua::Result<Option<tokio_util::sync::CancellationToken>> {
     let Some(ud) = t.get::<Option<mlua::AnyUserData>>("cancel")? else {
         return Ok(None);
     };
@@ -449,7 +449,7 @@ impl Drop for ModalCancelGuard {
     }
 }
 
-async fn cancel_or_pending(cancel: Option<&tokio_util::sync::CancellationToken>) {
+pub async fn cancel_or_pending(cancel: Option<&tokio_util::sync::CancellationToken>) {
     match cancel {
         Some(c) => c.cancelled().await,
         None => std::future::pending::<()>().await,

@@ -1,7 +1,7 @@
 //! Lossless numeric round-trip on the real RPC hook return path: a `hook.call` answer goes through
 //! `restore_event_result` (`json_to_lua_lossless_bounded`). Exact numbers arrive exactly; numbers
 //! Lua cannot hold are refused, never rounded or surfaced as serde_json's private number map.
-use super::tests::{HOST_LOCK, rpc_read, rpc_send};
+use super::tests::{HOST_LOCK, rpc_read, rpc_send, test_host};
 use super::*;
 
 #[tokio::test]
@@ -10,17 +10,7 @@ async fn rpc_hook_return_numbers_are_exact_or_refused() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
             let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));

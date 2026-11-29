@@ -49,7 +49,7 @@ mod ui_bridge;
 #[cfg(test)]
 mod wait_probe;
 
-pub use serve::{run, run_manager, serve, serve_manager, serve_peer, serve_peer_manager};
+pub use serve::{run_manager, serve, serve_manager, serve_peer, serve_peer_manager};
 
 /// `mare rpc schema`: the protocol layer (Rust types) plus every remote method derived from the
 /// built-in service contracts. No provider runs; the contracts are data.
@@ -372,12 +372,7 @@ impl RpcRuntime {
         }
     }
 
-    pub(super) async fn ensure_live_anchor_host(&self) -> Result<Arc<Host>, proto::RpcError> {
-        if let Some(h) = self.anchor_host()
-            && h.kernel.has_service_exports()
-        {
-            return Ok(h);
-        }
+    async fn create_fallback_host(&self) -> Result<Arc<Host>, proto::RpcError> {
         let opts = self.clone_clean_session_opts(None, Some(true))?;
         let host =
             Host::new_with_web_and_orchestrator(opts, self.manager.web().clone(), self.manager.orchestrator().clone())
@@ -386,6 +381,15 @@ impl RpcRuntime {
         let prev = self.fallback_host.borrow_mut().replace(host.clone());
         self.shutdown_detached_host(prev).await;
         Ok(host)
+    }
+
+    pub(super) async fn ensure_live_anchor_host(&self) -> Result<Arc<Host>, proto::RpcError> {
+        if let Some(h) = self.anchor_host()
+            && h.kernel.has_service_exports()
+        {
+            return Ok(h);
+        }
+        self.create_fallback_host().await
     }
 
     fn conn_by_id(&self, id: mare_host::ConnId) -> Option<Rc<Conn>> {
@@ -400,9 +404,10 @@ impl RpcRuntime {
         if self.attached_host.is_some() {
             return self.ensure_live_anchor_host().await;
         }
-        let project_cwd = services::canonical_dir(&self.base_opts.borrow().cwd);
-        let in_project =
-            |h: &Arc<Host>| h.kernel.has_service_exports() && services::canonical_dir(&h.cwd) == project_cwd;
+        let project_cwd = mare_host::session_orchestrator::canonical_dir(&self.base_opts.borrow().cwd);
+        let in_project = |h: &Arc<Host>| {
+            h.kernel.has_service_exports() && mare_host::session_orchestrator::canonical_dir(&h.cwd) == project_cwd
+        };
         if let Ok(rt) = self.anchor_session()
             && in_project(&rt.host)
         {
@@ -416,14 +421,7 @@ impl RpcRuntime {
         {
             return Ok(h);
         }
-        let opts = self.clone_clean_session_opts(None, Some(true))?;
-        let host =
-            Host::new_with_web_and_orchestrator(opts, self.manager.web().clone(), self.manager.orchestrator().clone())
-                .await
-                .map_err(failure)?;
-        let prev = self.fallback_host.borrow_mut().replace(host.clone());
-        self.shutdown_detached_host(prev).await;
-        Ok(host)
+        self.create_fallback_host().await
     }
 
     /// Anchor host visible to `conn`: owners (and attached single-host servers) see the global
@@ -432,9 +430,10 @@ impl RpcRuntime {
         if conn.is_owner() || self.attached_host.is_some() {
             return self.anchor_host();
         }
-        let project_cwd = services::canonical_dir(&self.base_opts.borrow().cwd);
-        let in_project =
-            |h: &Arc<Host>| h.kernel.has_service_exports() && services::canonical_dir(&h.cwd) == project_cwd;
+        let project_cwd = mare_host::session_orchestrator::canonical_dir(&self.base_opts.borrow().cwd);
+        let in_project = |h: &Arc<Host>| {
+            h.kernel.has_service_exports() && mare_host::session_orchestrator::canonical_dir(&h.cwd) == project_cwd
+        };
         if let Ok(rt) = self.anchor_session()
             && in_project(&rt.host)
         {
@@ -463,13 +462,13 @@ impl RpcRuntime {
         if conn.is_owner() || self.attached_host.is_some() {
             return Ok(rt);
         }
-        let project_cwd = services::canonical_dir(&self.base_opts.borrow().cwd);
-        if services::canonical_dir(&rt.host.cwd) == project_cwd {
+        let project_cwd = mare_host::session_orchestrator::canonical_dir(&self.base_opts.borrow().cwd);
+        if mare_host::session_orchestrator::canonical_dir(&rt.host.cwd) == project_cwd {
             return Ok(rt);
         }
         self.active_sessions()
             .into_iter()
-            .find(|cand| services::canonical_dir(&cand.host.cwd) == project_cwd)
+            .find(|cand| mare_host::session_orchestrator::canonical_dir(&cand.host.cwd) == project_cwd)
             .ok_or_else(|| proto::RpcError::coded("unknown_session", "no active session in this project"))
     }
 

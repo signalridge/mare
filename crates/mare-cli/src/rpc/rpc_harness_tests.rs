@@ -1,6 +1,7 @@
 //! Shared in-process JSON-RPC test harness for `crates/mare-cli/src/rpc/*`.
 #![allow(dead_code)]
 
+use std::ffi::OsString;
 use std::future::pending;
 
 use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf};
@@ -26,11 +27,27 @@ pub(in crate::rpc) async fn rpc_read(reader: &mut (impl AsyncBufReadExt + Unpin)
     serde_json::from_str(&line).unwrap()
 }
 
-/// Read the next JSON-RPC frame line or return `None` on EOF (20s timeout).
-pub(in crate::rpc) async fn read_until_eof(reader: &mut (impl AsyncBufReadExt + Unpin)) -> Option<J> {
-    let mut line = String::new();
-    let n = tokio::time::timeout(Duration::from_secs(20), reader.read_line(&mut line)).await.unwrap().unwrap();
-    (n > 0).then(|| serde_json::from_str(&line).unwrap())
+pub(in crate::rpc) struct EnvGuard(&'static str, Option<OsString>);
+
+impl EnvGuard {
+    pub(in crate::rpc) fn set(key: &'static str, val: impl AsRef<std::ffi::OsStr>) -> Self {
+        let prev = std::env::var_os(key);
+        // SAFETY: callers hold `HOST_LOCK` across environment-mutating RPC tests and run in isolated nextest processes.
+        unsafe { std::env::set_var(key, val) };
+        Self(key, prev)
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        // SAFETY: paired with `EnvGuard::set` under `HOST_LOCK`.
+        unsafe {
+            match &self.1 {
+                Some(v) => std::env::set_var(self.0, v),
+                None => std::env::remove_var(self.0),
+            }
+        }
+    }
 }
 
 /// Build an in-process test [`Host`] with default faux provider and disabled permissions plugin.
@@ -54,7 +71,6 @@ pub(in crate::rpc) struct TestRpc {
     pub(in crate::rpc) cr: RpcReader,
     pub(in crate::rpc) cw: RpcWriter,
     pub(in crate::rpc) server: JoinHandle<()>,
-    pub(in crate::rpc) buf: Vec<J>,
     next_id: u64,
 }
 
@@ -70,7 +86,7 @@ impl TestRpc {
         let (sr, sw) = tokio::io::split(server);
         let server = tokio::task::spawn_local(serve(host.clone(), sr, sw, primary, pending()));
         let (cr, cw) = tokio::io::split(client);
-        Self { host, cr: BufReader::new(cr), cw, server, buf: Vec::new(), next_id: 0 }
+        Self { host, cr: BufReader::new(cr), cw, server, next_id: 0 }
     }
 
     /// Connect via `serve_peer(...)`.
@@ -79,7 +95,7 @@ impl TestRpc {
         let (sr, sw) = tokio::io::split(server);
         let server = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, peer_pid));
         let (cr, cw) = tokio::io::split(client);
-        Self { host, cr: BufReader::new(cr), cw, server, buf: Vec::new(), next_id: 0 }
+        Self { host, cr: BufReader::new(cr), cw, server, next_id: 0 }
     }
 
     /// Connect with an explicit shutdown trigger channel for graceful-shutdown tests.
@@ -91,7 +107,7 @@ impl TestRpc {
             let _ = rx.await;
         }));
         let (cr, cw) = tokio::io::split(client);
-        (Self { host, cr: BufReader::new(cr), cw, server, buf: Vec::new(), next_id: 0 }, tx)
+        (Self { host, cr: BufReader::new(cr), cw, server, next_id: 0 }, tx)
     }
 
     pub(in crate::rpc) async fn send(&mut self, value: J) {
@@ -118,50 +134,6 @@ impl TestRpc {
         self.next_id += 1;
         let id = self.next_id;
         self.call_id(id, method, params).await
-    }
-
-    /// Send request with explicit `id` and buffer any intervening frames into `self.buf`.
-    pub(in crate::rpc) async fn call_buffered_id(&mut self, id: u64, method: &str, params: J) -> J {
-        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await;
-        loop {
-            let msg = self.read().await;
-            if msg.get("id").and_then(J::as_u64) == Some(id) {
-                return msg;
-            }
-            self.buf.push(msg);
-        }
-    }
-
-    /// Send request with explicit string `id` and read until its reply (failing on EOF).
-    pub(in crate::rpc) async fn request_str(&mut self, id: &str, method: &str, params: J) -> J {
-        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await;
-        loop {
-            let msg = read_until_eof(&mut self.cr).await.expect("EOF before the reply");
-            if msg["id"] == id {
-                return msg;
-            }
-        }
-    }
-
-    /// Pop earliest buffered message or read next frame from the stream.
-    pub(in crate::rpc) async fn next_msg(&mut self) -> J {
-        if !self.buf.is_empty() {
-            return self.buf.remove(0);
-        }
-        self.read().await
-    }
-
-    /// Consume buffered or subsequent frames until notification `method` arrives; return its `params`.
-    pub(in crate::rpc) async fn next_notification(&mut self, method: &str) -> J {
-        if let Some(idx) = self.buf.iter().position(|m| m.get("method").and_then(J::as_str) == Some(method)) {
-            return self.buf.remove(idx)["params"].clone();
-        }
-        loop {
-            let msg = self.read().await;
-            if msg.get("method").and_then(J::as_str) == Some(method) {
-                return msg["params"].clone();
-            }
-        }
     }
 
     /// Drop client halves to trigger server disconnect cleanup, returning the server handle.

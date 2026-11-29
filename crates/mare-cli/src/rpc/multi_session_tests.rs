@@ -1,32 +1,9 @@
 use std::collections::HashSet;
-use std::ffi::OsString;
 
 use super::serve::serve_manager;
 use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
-
-struct EnvGuard(&'static str, Option<OsString>);
-
-impl EnvGuard {
-    fn set(key: &'static str, val: impl AsRef<std::ffi::OsStr>) -> Self {
-        let prev = std::env::var_os(key);
-        // SAFETY: callers hold `HOST_LOCK` across env-mutating RPC tests and run in isolated nextest processes.
-        unsafe { std::env::set_var(key, val) };
-        Self(key, prev)
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        // SAFETY: paired with `EnvGuard::set` under `HOST_LOCK`.
-        unsafe {
-            match &self.1 {
-                Some(v) => std::env::set_var(self.0, v),
-                None => std::env::remove_var(self.0),
-            }
-        }
-    }
-}
+use crate::rpc::rpc_harness::EnvGuard;
 
 async fn read_reply(cr: &mut (impl AsyncBufReadExt + Unpin), id: i64) -> J {
     loop {

@@ -7,17 +7,7 @@ async fn proc_service_spawn_non_pty_exits_and_frees_slot_when_descendant_inherit
             let _host_guard = HOST_LOCK.lock().await;
             let ws = tempfile::tempdir().unwrap();
             let marker = ws.path().join("child.pid");
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
 
             let cmd = format!("sleep 30 & echo $! > '{}'; echo complete", marker.display());
             host.lua().globals().set("REAP_CMD", cmd).unwrap();
@@ -90,17 +80,7 @@ async fn proc_service_spawn_non_pty_single_open_pipe_times_out_within_single_dea
             let _host_guard = HOST_LOCK.lock().await;
             let ws = tempfile::tempdir().unwrap();
             let marker = ws.path().join("single_pipe.pid");
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
 
             let cmd = format!("sleep 0.16 & sleep 30 >/dev/null & echo $! > '{}'; echo complete", marker.display());
             host.lua().globals().set("PIPE_CMD", cmd).unwrap();
@@ -159,17 +139,7 @@ async fn proc_service_disconnect_during_pipe_drain_terminates_lingering_descenda
             let _host_guard = HOST_LOCK.lock().await;
             let ws = tempfile::tempdir().unwrap();
             let marker = ws.path().join("in_flight_drain.pid");
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
 
             let cmd = format!("sleep 30 & echo $! > '{}'; echo complete", marker.display());
             host.lua().globals().set("DRAIN_CMD", cmd).unwrap();
@@ -217,17 +187,7 @@ async fn proc_service_lingering_tree_reaped_naturally_without_further_calls() {
             let _host_guard = HOST_LOCK.lock().await;
             let ws = tempfile::tempdir().unwrap();
             let marker = ws.path().join("natural_exit.pid");
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
 
             let cmd = format!("sleep 0.8 >/dev/null 2>&1 & echo $! > '{}'; echo complete", marker.display());
             host.lua().globals().set("NAT_CMD", cmd).unwrap();

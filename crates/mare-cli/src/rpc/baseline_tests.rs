@@ -7,8 +7,9 @@ use std::time::Duration;
 use tokio::io::{BufReader, ReadHalf, WriteHalf};
 use tokio::sync::Notify;
 
-use super::tests::{HOST_LOCK, rpc_read, rpc_read_reply_with_pre as read_reply_and_pre, rpc_send};
+use super::tests::{HOST_LOCK, rpc_read, rpc_read_reply_with_pre as read_reply_and_pre, rpc_send, test_host};
 use super::*;
+use crate::rpc::rpc_harness::EnvGuard;
 
 async fn open_test_conn(
     host: &Arc<Host>,
@@ -229,20 +230,7 @@ async fn baseline_is_stale_after_idle_expiry_with_injected_clock() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({
-                    "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } }
-                }),
-                load_init: false,
-                project_trusted: false,
-                args: json!({ "no_session": true }),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
 
             let (mut cr, mut cw, server_task, session_id) = open_test_conn(&host, true, 1 << 20).await;
 
@@ -714,17 +702,7 @@ async fn oversized_final_baseline_page_does_not_consume_the_handle() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
-                load_init: false,
-                project_trusted: false,
-                args: json!({ "no_session": true }),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
             let setup: mlua::Function = host
                 .kernel
                 .lua()
@@ -809,17 +787,7 @@ async fn baseline_single_oversized_item_is_recoverable() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
-                load_init: false,
-                project_trusted: false,
-                args: json!({ "no_session": true }),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
             let add: mlua::Function = host.kernel.lua().load(
                 r#"local session = ...
                    local medium = mare.json.array({})
@@ -946,17 +914,7 @@ async fn dual_runtime_lagged_old_session_cursor_does_not_receive_other_runtime_s
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            struct EnvRestore(Option<std::ffi::OsString>);
-            impl Drop for EnvRestore {
-                fn drop(&mut self) {
-                    match &self.0 {
-                        Some(value) => unsafe { std::env::set_var("MARE_HOME", value) },
-                        None => unsafe { std::env::remove_var("MARE_HOME") },
-                    }
-                }
-            }
-            let _env_restore = EnvRestore(std::env::var_os("MARE_HOME"));
-            unsafe { std::env::set_var("MARE_HOME", dir.path().join("mare-home")) };
+            let _env_restore = EnvGuard::set("MARE_HOME", dir.path().join("mare-home"));
 
             let opts = mare_host::HostOptions {
                 cwd: dir.path().to_owned(),
@@ -1099,17 +1057,7 @@ async fn same_host_session_switch_preserves_tail_and_continues_into_new_epoch() 
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            struct EnvRestore(Option<std::ffi::OsString>);
-            impl Drop for EnvRestore {
-                fn drop(&mut self) {
-                    match &self.0 {
-                        Some(value) => unsafe { std::env::set_var("MARE_HOME", value) },
-                        None => unsafe { std::env::remove_var("MARE_HOME") },
-                    }
-                }
-            }
-            let _env_restore = EnvRestore(std::env::var_os("MARE_HOME"));
-            unsafe { std::env::set_var("MARE_HOME", dir.path().join("mare-home")) };
+            let _env_restore = EnvGuard::set("MARE_HOME", dir.path().join("mare-home"));
             let host = Host::new(mare_host::HostOptions {
                 cwd: dir.path().to_owned(),
                 mode: mare_plugin::Mode::Print,
@@ -1503,20 +1451,7 @@ async fn baseline_read_protocol_method_limit_and_stale_error() {
             assert!(method["result"]["properties"].get("status").is_none(), "{method}");
 
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({
-                    "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } }
-                }),
-                load_init: false,
-                project_trusted: false,
-                args: json!({ "no_session": true }),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
             assert!(
                 host.kernel.service_method("baseline", "read").is_none(),
                 "baseline contract must be deleted once baseline.read is a protocol method"

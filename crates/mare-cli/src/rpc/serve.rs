@@ -4,11 +4,6 @@
 use super::dispatch::handle_with_activations;
 use super::*;
 
-pub async fn run(host: Arc<Host>) -> Result<i32> {
-    let rpc = RpcRuntime::from_host(&host).await;
-    run_manager(rpc).await
-}
-
 pub async fn run_manager(rpc: Rc<RpcRuntime>) -> Result<i32> {
     // with --peer the stdio session is also reachable over its socket
     // SIGTERM / SIGHUP and SIGINT (Ctrl+C in the host's terminal) all stop the running turn and

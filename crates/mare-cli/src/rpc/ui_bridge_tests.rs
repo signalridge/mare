@@ -1,15 +1,6 @@
 use super::serve::serve_manager;
-use super::tests::{HOST_LOCK, rpc_read, rpc_send};
+use super::tests::{HOST_LOCK, read_reply, rpc_read, rpc_send};
 use super::*;
-
-async fn read_reply(cr: &mut (impl AsyncBufReadExt + Unpin), id: i64) -> J {
-    loop {
-        let msg = rpc_read(cr).await;
-        if msg["id"] == id {
-            return msg;
-        }
-    }
-}
 
 async fn setup_rpc(
     ui_cap: bool,

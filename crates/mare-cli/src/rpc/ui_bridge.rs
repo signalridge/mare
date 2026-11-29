@@ -278,28 +278,6 @@ fn contract_atts_to_proto(raw: Option<J>) -> Result<Option<Vec<proto::UiEditorAt
     ))
 }
 
-fn contract_atts_from_proto(atts: &[proto::UiEditorAttachment]) -> Vec<J> {
-    atts.iter()
-        .map(|a| {
-            let mut obj = serde_json::Map::new();
-            obj.insert("attachment_id".into(), J::String(a.attachment_id.clone()));
-            if let Some(ref l) = a.label {
-                obj.insert("label".into(), J::String(l.clone()));
-            }
-            if let Some(ref m) = a.mime_type {
-                obj.insert("mime_type".into(), J::String(m.clone()));
-            }
-            if let Some(w) = a.width {
-                obj.insert("width".into(), json!(w));
-            }
-            if let Some(h) = a.height {
-                obj.insert("height".into(), json!(h));
-            }
-            J::Object(obj)
-        })
-        .collect()
-}
-
 pub(super) fn rpc_update_editor(rpc: &RpcRuntime, host: &Host, session_id: &str, text: String, opts: J) -> J {
     let obj = opts.as_object();
     let offset = obj.and_then(|o| o.get("offset")).and_then(J::as_u64).map(|n| n as usize);
@@ -325,11 +303,25 @@ pub(super) fn rpc_update_editor(rpc: &RpcRuntime, host: &Host, session_id: &str,
             "offset": next.cursor,
             "shell_mode": next.shell_mode,
             "image_markers": next.image_markers,
-            "attachments": contract_atts_from_proto(&next.attachments),
+            "attachments": next.attachments,
             "external_editor_running": next.external_editor_running,
             "revision": next.revision,
         }
     })
+}
+
+fn restore_cleared_draft_if_unchanged(
+    rpc: &RpcRuntime,
+    host: &Host,
+    session_id: &str,
+    cleared_draft: Option<(String, Vec<String>, Vec<proto::UiEditorAttachment>, u64)>,
+) {
+    if let Some((saved_text, saved_markers, saved_atts, cleared_rev)) = cleared_draft
+        && let Some(restored) =
+            host.shell.restore_editor_if_revision(Some(session_id), cleared_rev, saved_text, saved_markers, saved_atts)
+    {
+        rpc.broadcast_editor_state(session_id, host, &restored);
+    }
 }
 
 async fn editor_content_parts(
@@ -504,17 +496,7 @@ pub(super) async fn rpc_send_editor(
 
     let lua = host.lua();
     let Ok(ev) = lua.create_table() else {
-        if let Some((saved_text, saved_markers, saved_atts, cleared_rev)) = cleared_draft
-            && let Some(restored) = host.shell.restore_editor_if_revision(
-                Some(session_id),
-                cleared_rev,
-                saved_text,
-                saved_markers,
-                saved_atts,
-            )
-        {
-            rpc.broadcast_editor_state(session_id, host, &restored);
-        }
+        restore_cleared_draft_if_unchanged(rpc, host, session_id, cleared_draft);
         return coded_result("internal", "lua error");
     };
     let _ = ev.set("text", submitted.as_str());
@@ -622,17 +604,7 @@ pub(super) async fn rpc_send_editor(
         match submit_res {
             Ok(res) => Some(res),
             Err(err) => {
-                if let Some((saved_text, saved_markers, saved_atts, cleared_rev)) = cleared_draft
-                    && let Some(restored) = host.shell.restore_editor_if_revision(
-                        Some(session_id),
-                        cleared_rev,
-                        saved_text,
-                        saved_markers,
-                        saved_atts,
-                    )
-                {
-                    rpc.broadcast_editor_state(session_id, host, &restored);
-                }
+                restore_cleared_draft_if_unchanged(rpc, host, session_id, cleared_draft);
                 let code = err.error_code().unwrap_or("invalid_arguments");
                 return coded_result(code, err.message());
             }

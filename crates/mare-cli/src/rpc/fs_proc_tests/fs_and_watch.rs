@@ -60,17 +60,7 @@ async fn rpc_fs_write_preserves_snapshot_journal() {
             std::fs::write(&target, "before-v1").unwrap();
             std::fs::write(&tool_target, "tool-before").unwrap();
 
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
             set_lua_sandbox(
                 &host,
                 r#"{ level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true }"#,
@@ -157,17 +147,7 @@ async fn rpc_fs_watch_emits_filtered_changes_and_unwatch_stops_them() {
             std::fs::write(ws.path().join("visible.txt"), "init").unwrap();
             std::fs::write(ws.path().join("secret.txt"), "hidden").unwrap();
 
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
             set_lua_sandbox(
                 &host,
                 r#"{ level = "workspace-write", deny_read = { "secret.txt" }, accept_partial = { "fs_deny_read" } }"#,
@@ -228,17 +208,7 @@ async fn rpc_fs_watch_tracks_git_and_dynamic_policy_changes() {
             std::fs::write(ws.path().join("guarded.txt"), "initial").unwrap();
             std::fs::write(ws.path().join("trigger.txt"), "initial").unwrap();
 
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
             set_lua_sandbox(&host, r#"{ level = "workspace-write", deny_read = { ".git/secret", "guarded.txt" }, accept_partial = { "fs_deny_read" } }"#);
 
             let (client, server) = tokio::io::duplex(65536);
@@ -316,17 +286,7 @@ async fn rpc_fs_watch_signals_truncation_over_max_entries() {
                 std::fs::write(growing.join(format!("g_{i:04}.txt")), "").unwrap();
             }
 
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
@@ -378,17 +338,7 @@ async fn rpc_fs_watch_cleans_up_on_disconnect() {
             let ws = tempfile::tempdir().unwrap();
             std::fs::write(ws.path().join("a.txt"), "1").unwrap();
 
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
@@ -435,17 +385,7 @@ async fn rpc_fs_watch_reports_unreadable_dir_and_does_not_claim_untruncated() {
             std::fs::create_dir_all(&sub).unwrap();
             std::fs::write(sub.join("ok.txt"), "ok").unwrap();
 
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);

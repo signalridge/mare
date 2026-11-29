@@ -35,17 +35,7 @@ async fn proc_service_piped_pty_sandbox_and_cleanup() {
             let outside = tempfile::tempdir().unwrap();
             let outside_target = outside.path().join("escape.txt");
 
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
             set_lua_sandbox(
                 &host,
                 if cfg!(windows) {
@@ -243,17 +233,7 @@ async fn proc_service_write_pty_close_stdin_writes_zero_bytes_on_error() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let ws = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
 
             let pty_out: String = proc_eval(
                 &host,
@@ -386,17 +366,7 @@ async fn proc_service_rpc_isolation_exec_ctx_and_validation_errors() {
             let ws = tempfile::tempdir().unwrap();
             let outside = tempfile::tempdir().unwrap();
             let outside_file = outside.path().join("exec_ctx_escape.txt");
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(ws.path()).await;
 
             // 1. Active tool execution context (`mare.exec.run`) confines `proc.spawn`.
             // 2. Error paths report `proc.unknown_process`.

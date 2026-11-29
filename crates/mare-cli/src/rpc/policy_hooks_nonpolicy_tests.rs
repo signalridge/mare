@@ -437,17 +437,7 @@ async fn remote_tool_result_hook_projects_run_cancel_token_on_defer_tool_call() 
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
 
             let lua = host.lua();
             let tools = host.service_table("tools").unwrap();
@@ -715,17 +705,7 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let host = test_host(dir.path()).await;
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
             let h = host.clone();
