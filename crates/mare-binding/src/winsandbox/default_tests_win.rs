@@ -79,7 +79,8 @@ mod acl_revalidation_tests {
         let sid = crate::winsandbox::workspace_write_sid(root).unwrap();
         grant_write(root, &sid).unwrap();
 
-        // Protect `sub`'s DACL (disable inheritance) and revoke the inherited capability ACE.
+        // Protect the child's DACL first, then remove the capability ACE so this fixture has no
+        // local grant on which verification could rely.
         let cap = LocalSid::parse(&sid).unwrap();
         let wsub = wide(&sub);
         unsafe {
@@ -97,15 +98,45 @@ mod acl_revalidation_tests {
                 ),
                 0
             );
-            let revoke = [super::super::acl::explicit(cap.0, REVOKE_ACCESS, 0, 0)];
-            let mut stripped: *mut ACL = std::ptr::null_mut();
-            assert_eq!(SetEntriesInAclW(1, revoke.as_ptr(), dacl, &mut stripped), 0);
-            LocalFree(sd as HLOCAL);
             assert_eq!(
                 SetNamedSecurityInfoW(
                     wsub.as_ptr(),
                     SE_FILE_OBJECT,
                     DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    dacl,
+                    std::ptr::null_mut(),
+                ),
+                0
+            );
+
+            let (mut protected_dacl, mut protected_sd): (*mut ACL, *mut c_void) =
+                (std::ptr::null_mut(), std::ptr::null_mut());
+            assert_eq!(
+                GetNamedSecurityInfoW(
+                    wsub.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut protected_dacl,
+                    std::ptr::null_mut(),
+                    &mut protected_sd,
+                ),
+                0
+            );
+            LocalFree(sd as HLOCAL);
+
+            let revoke = [super::super::acl::explicit(cap.0, REVOKE_ACCESS, 0, 0)];
+            let mut stripped: *mut ACL = std::ptr::null_mut();
+            assert_eq!(SetEntriesInAclW(1, revoke.as_ptr(), protected_dacl, &mut stripped), 0);
+            LocalFree(protected_sd as HLOCAL);
+            assert_eq!(
+                SetNamedSecurityInfoW(
+                    wsub.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     stripped,

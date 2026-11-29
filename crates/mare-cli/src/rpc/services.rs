@@ -1382,6 +1382,7 @@ mod tests {
             ("forward_ui.rs", "status", r#"broadcast_component(&sid, &host, Some(methods::UI_STATUS), "status""#),
             ("forward_ui.rs", "context", r#"o.get::<Option<String>>("context")"#),
             ("forward_ui.rs", "options", r#"qt.get::<Option<Table>>("options")"#),
+            ("forward_ui.rs", "images", r#"o.get::<Option<Table>>("images")"#),
             ("mcp.rs", "message", r#"s("message")"#),
             ("mod.rs", "message", r#"value.get::<String>("message")"#),
             ("mod.rs", "webserver", r#"host.kernel.config().get("webserver")"#),

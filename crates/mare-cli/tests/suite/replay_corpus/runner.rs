@@ -74,23 +74,22 @@ fn configure_replay_env(cmd: &mut std::process::Command, home: &Path) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn replay_children_pin_home_to_the_isolated_fixture_directory() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut cmd = std::process::Command::new("mare");
-        cmd.env("HOME", "/ambient/home");
-        configure_replay_env(&mut cmd, temp.path());
-
-        let configured_home =
-            cmd.get_envs().find(|(key, _)| *key == std::ffi::OsStr::new("HOME")).and_then(|(_, value)| value);
-        assert_eq!(configured_home, Some(temp.path().as_os_str()));
+/// The body cut at byte offsets (possibly inside a UTF-8 character), as recorded chunks.
+pub(super) fn split_chunks(bytes: Vec<u8>, at: &[usize]) -> Vec<Chunk> {
+    use base64::Engine as _;
+    let mut out = Vec::new();
+    let mut from = 0;
+    for &to in at.iter().chain(std::iter::once(&bytes.len())) {
+        let to = to.clamp(from, bytes.len());
+        out.push(Chunk {
+            t_ms: 0,
+            text: None,
+            b64: Some(base64::engine::general_purpose::STANDARD.encode(&bytes[from..to])),
+        });
+        from = to;
     }
+    out
 }
-
 pub(super) fn spawn_pipe_drain<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
     mut pipe: R,
     max_bytes: Option<usize>,
@@ -483,19 +482,19 @@ pub(super) async fn run_replay_case_from_path(
     replay.assert_done();
 }
 
-/// The body cut at byte offsets (possibly inside a UTF-8 character), as recorded chunks.
-pub(super) fn split_chunks(bytes: Vec<u8>, at: &[usize]) -> Vec<Chunk> {
-    use base64::Engine as _;
-    let mut out = Vec::new();
-    let mut from = 0;
-    for &to in at.iter().chain(std::iter::once(&bytes.len())) {
-        let to = to.clamp(from, bytes.len());
-        out.push(Chunk {
-            t_ms: 0,
-            text: None,
-            b64: Some(base64::engine::general_purpose::STANDARD.encode(&bytes[from..to])),
-        });
-        from = to;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_children_pin_home_to_the_isolated_fixture_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut cmd = std::process::Command::new("mare");
+        cmd.env("HOME", "/ambient/home");
+        configure_replay_env(&mut cmd, temp.path());
+
+        let configured_home =
+            cmd.get_envs().find(|(key, _)| *key == std::ffi::OsStr::new("HOME")).and_then(|(_, value)| value);
+        assert_eq!(configured_home, Some(temp.path().as_os_str()));
     }
-    out
 }
