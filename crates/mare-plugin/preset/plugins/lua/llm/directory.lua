@@ -202,16 +202,24 @@ local function new_directory(D)
 		end
 
 		-- A config `wire`/`wire_api` moves the entry to another wire, whose `provider_fields` are a
-		-- different vocabulary: drop the seed fields the base entry's own wire declared and the new
-		-- wire does not (openai-chat's `max_tokens_key` on a preset moved to responses), instead of
-		-- reporting them as the plugin's undeclared fields.
+		-- different vocabulary: drop the fields the base entry's own wire declared and the new wire
+		-- does not (openai-chat's `max_tokens_key` on a preset moved to responses). Fields the base
+		-- wire never declared, and fields the overlay sets, keep their plugin/config attribution.
 		if type(overlay) == "table" and (overlay.wire ~= nil or overlay.wire_api ~= nil) then
 			local base_wire = validate.resolve_wire(pname, rec.raw)
-			if base_wire ~= wire_name then
-				local _, _, moved_unknown = validate.data_entry(pname, effective, wire_obj.spec)
-				for _, field in ipairs(moved_unknown or {}) do
-					if rec.raw[field] ~= nil and overlay[field] == nil then
-						effective[field] = nil
+			local base_obj = type(base_wire) == "string" and D.routes.get_wire(base_wire) or nil
+			if base_obj and base_wire ~= wire_name then
+				local base_ok, _, base_unknown = validate.data_entry(pname, rec.raw, base_obj.spec)
+				if base_ok then
+					local _, _, target_unknown = validate.data_entry(pname, effective, wire_obj.spec)
+					local undeclared_by_base = {}
+					for _, field in ipairs(base_unknown or {}) do
+						undeclared_by_base[field] = true
+					end
+					for _, field in ipairs(target_unknown or {}) do
+						if not undeclared_by_base[field] and rec.raw[field] ~= nil and overlay[field] == nil then
+							effective[field] = nil
+						end
 					end
 				end
 			end

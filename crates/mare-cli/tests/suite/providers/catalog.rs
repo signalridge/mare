@@ -1499,6 +1499,142 @@ async fn wire_api_overlay_moves_the_entry_once() {
     .await
 }
 
+/// A config `wire`/`wire_api` move rewrites only the base wire's own `provider_fields`:
+/// old-wire-only fields are dropped, fields no wire ever declared stay reported on the plugin,
+/// and fields the overlay itself sets stay config (doctor) problems.
+#[tokio::test]
+async fn wire_move_drops_only_fields_the_old_wire_declared() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let base = &server.base;
+        server.route("/swap-wire/responses", vec![Resp::sse(responses_text("swap-by-wire"))]);
+        server.route("/swap-wire-api/responses", vec![Resp::sse(responses_text("swap-by-wire-api"))]);
+
+        write_user_plugin(
+            &env,
+            "swap-fixture",
+            &r#"
+return {
+  name = "swap-fixture",
+  inject = { "llm" },
+  wires = { "swap-chat" },
+  providers = { "swap-wire", "swap-wire-api" },
+  apply = function(ctx)
+    local llm = ctx.llm
+    llm:register_wire({
+      name = "swap-chat",
+      route = "chat",
+      path = "/chat/completions",
+      auth = { "bearer" },
+      provider_fields = { custom_tag = "string" },
+      encode = function(req, ep)
+        return { method = "POST", url = ep.url, headers = {}, body = { model = req.model.id }, model = req.model.id }
+      end,
+      decoder = function()
+        return {
+          event = function() end,
+          finish = function()
+            return { role = "assistant", content = {}, stop_reason = "stop", usage = {} }
+          end,
+        }
+      end,
+      provider = function()
+        return {
+          route = "chat",
+          wire = "swap-chat",
+          no_key = true,
+          is_configured = function()
+            return true
+          end,
+          stream = function()
+            return { role = "assistant", content = {}, stop_reason = "stop", usage = {} }
+          end,
+        }
+      end,
+    })
+    for _, name in ipairs({ "swap-wire", "swap-wire-api" }) do
+      llm:register_provider({
+        provider = name,
+        wire = "swap-chat",
+        base_url = __BASE__ .. "/" .. name,
+        no_key = true,
+        custom_tag = "tag-" .. name,
+        bogus_extra_field = 123,
+        models = { { model_id = "swap-model" } },
+      })
+    end
+  end,
+}
+"#
+            .replace("__BASE__", &format!("\"{base}\"")),
+        );
+
+        let h = env
+            .host()
+            .user_plugins()
+            .config(json!({
+                "providers": {
+                    "swap-wire": { "wire": "openai-responses" },
+                    "swap-wire-api": { "wire_api": "responses", "overlay_typo": true }
+                }
+            }))
+            .build_exposed()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let (wire_route, api_route, plugin_probs, doctor_fails): (String, String, String, Vec<String>) = eval(
+            &h,
+            r#"
+            local w = assert(LLM:resolve("swap-wire/swap-model"))
+            local a = assert(LLM:resolve("swap-wire-api/swap-model"))
+            local probs = {}
+            for _, p in ipairs(mare.plugins.status("swap-fixture").problems or {}) do
+              probs[#probs + 1] = p.key .. "=" .. p.message
+            end
+            local checks = {}
+            C.cordis:get("bus"):emit("kernel/doctor", checks)
+            local fails = {}
+            for _, c in ipairs(checks) do
+              if c.ok == false and type(c.name) == "string" and c.name:find("^provider directory") then
+                fails[#fails + 1] = c.name .. ":" .. tostring(c.detail or "")
+              end
+            end
+            return tostring(LLM:route_of(w)), tostring(LLM:route_of(a)), table.concat(probs, "\n"), fails
+            "#,
+        )
+        .await;
+        assert_eq!(wire_route, "responses", "wire switch must move the entry to the Responses route");
+        assert_eq!(api_route, "responses", "wire_api switch must move the entry to the Responses route");
+        assert!(
+            plugin_probs.contains("bogus_extra_field"),
+            "a field the base wire never declared must stay a plugin problem: {plugin_probs}"
+        );
+        assert!(
+            !plugin_probs.contains("custom_tag"),
+            "the base wire's own custom_tag must be dropped on the move: {plugin_probs}"
+        );
+        assert!(
+            !plugin_probs.contains("overlay_typo"),
+            "an overlay-declared unknown field must not be blamed on the plugin: {plugin_probs}"
+        );
+        assert!(
+            doctor_fails.iter().any(|f| f.contains("swap-wire-api") && f.contains("overlay_typo")),
+            "an overlay-declared unknown field must stay a config doctor problem: {doctor_fails:?}"
+        );
+
+        let wire_msg = ask(&h, "swap-wire/swap-model").await;
+        assert_eq!(text_of(&wire_msg), "swap-by-wire");
+        assert_eq!(server.count("/swap-wire/responses"), 1);
+        let api_msg = ask(&h, "swap-wire-api/swap-model").await;
+        assert_eq!(text_of(&api_msg), "swap-by-wire-api");
+        assert_eq!(server.count("/swap-wire-api/responses"), 1);
+
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// `/reload config` changing provider config restarts `llm` via `Fiber:update` without emitting
 /// `kernel/reloaded`; persisting the post-startup ready flag in `mare.g` keeps `current()`'s
 /// configured-provider fallback and background disk hydration working after config reload.
