@@ -7,6 +7,7 @@ return {
 	provide = { "conversations" },
 	apply = function(ctx)
 		local lib = require("mare_lib")
+		local project_value = require("conversations.project_value")
 		local follow_session = lib.follow(ctx, "session")
 		local follow_context = lib.follow(ctx, "context")
 		local loop = require("conversations.side_loop")
@@ -28,13 +29,6 @@ return {
 		local side_turns = {}
 		local side_turns_live = {}
 		local side_turn_order = {}
-
-		local function project_value(v)
-			if mare.projection and type(mare.projection.project) == "function" then
-				return mare.projection.project(v, { preserve_invalid = true })
-			end
-			return v
-		end
 
 		local function session_id()
 			local sess = follow_session()

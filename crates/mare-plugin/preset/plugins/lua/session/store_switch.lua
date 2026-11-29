@@ -369,7 +369,7 @@ local function retire_deferred_old(st, lease, deferred_old)
 	end
 end
 
-local function verify_revision(st, lease, rev)
+local function verify_active_revision(st, lease, rev)
 	if st.disposed or st.switch_lease ~= lease or (st.is_retired and st.is_retired()) then
 		error("Cannot switch sessions: session service was disposed", 0)
 	end
@@ -390,6 +390,11 @@ local function verify_revision(st, lease, rev)
 	if not rawequal(agent, rev.agent_provider) then
 		error("Cannot switch sessions: agent provider changed", 0)
 	end
+	return agent
+end
+
+local function verify_revision(st, lease, rev)
+	local agent = verify_active_revision(st, lease, rev)
 	verify_agent_revision(st, agent, rev)
 	return agent
 end
@@ -398,26 +403,7 @@ end
 -- the journal and the shared session table are handed over in the same Lua turn.
 local function publish(st, lease, snapshot, rev, messages)
 	return call_sync(function()
-		if st.disposed or st.switch_lease ~= lease or (st.is_retired and st.is_retired()) then
-			error("Cannot switch sessions: session service was disposed", 0)
-		end
-		require_idle(st)
-		if
-			st.S.id ~= rev.id
-			or st.S.leaf ~= rev.leaf
-			or #st.S.list ~= rev.count
-			or st.S.file ~= rev.file
-			or not table_revision().unchanged(rev.state)
-		then
-			require("mare_lib").fail(
-				"stale_session",
-				"Cannot switch sessions: the active session changed; agent context may also have changed"
-			)
-		end
-		local agent = st.ctx.agent
-		if not rawequal(agent, rev.agent_provider) then
-			error("Cannot switch sessions: agent provider changed", 0)
-		end
+		local agent = verify_active_revision(st, lease, rev)
 		local target = snapshot.file
 		if not target_matches(lease, snapshot, target) or not source_matches(lease) then
 			error("Cannot switch sessions: the file changed while it was being prepared", 0)

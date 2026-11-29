@@ -58,7 +58,7 @@ return function(ctx, cfg, types, lib)
 						if not text then
 							warn(path, err or "cannot read file")
 						else
-							local normalized = text:gsub("^\239\187\191", ""):gsub("\r\n", "\n")
+							local normalized = require("mare_lib").strip_utf8_bom(text):gsub("\r\n", "\n")
 							local closed = normalized:find("\n---\n", 4, true) or normalized:match("\n%-%-%-$")
 							if not normalized:match("^%-%-%-\n") or not closed then
 								warn(path, "missing YAML frontmatter")

@@ -492,14 +492,7 @@ return function(D)
 		end)
 	end
 
-	local function prepare_fork_source()
-		if not S.id or not S.path then
-			return nil
-		end
-		local drained, drain_err = D.store.drain_side(nil, S.id)
-		if not drained then
-			error(drain_err or "failed to drain side requests", 0)
-		end
+	local function flush_current_writer()
 		if S.file and S.file:matches_path(S.path) then
 			local async_flush = S.file.flush_async
 			if type(S.file) == "userdata" and type(async_flush) == "function" and coroutine.isyieldable() then
@@ -508,6 +501,17 @@ return function(D)
 				S.file:flush()
 			end
 		end
+	end
+
+	local function prepare_fork_source()
+		if not S.id or not S.path then
+			return nil
+		end
+		local drained, drain_err = D.store.drain_side(nil, S.id)
+		if not drained then
+			error(drain_err or "failed to drain side requests", 0)
+		end
+		flush_current_writer()
 		local images = {}
 		if not S.readonly then
 			each_message_image_block(S.entries, function(_, _, _, cached)
@@ -559,14 +563,7 @@ return function(D)
 		end
 		-- Draining side-requests can append usage after the last semantic sync.
 		-- Make those records durable before validating the prefix that the fork copies.
-		if S.file and S.file:matches_path(S.path) then
-			local async_flush = S.file.flush_async
-			if type(S.file) == "userdata" and type(async_flush) == "function" and coroutine.isyieldable() then
-				async_flush(S.file)
-			else
-				S.file:flush()
-			end
-		end
+		flush_current_writer()
 		local pre_revision = D.store.revision()
 		local source = S
 		if target then

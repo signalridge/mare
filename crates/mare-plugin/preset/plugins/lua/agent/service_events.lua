@@ -1,25 +1,7 @@
 -- agent.service_events: dispose hook, service publication, and orphan recovery.
 return function(S)
 	local ctx, A, orphans, agent = S.ctx, S.A, S.orphans, S.agent
-
-	-- Before reloading `agent` (or a provider whose reload restarts `agent`), cancel any active
-	-- turn cooperatively and give in-flight tool execution a bounded grace window to unwind and
-	-- emit closing item/step/turn completion events before fiber disposal aborts spawned tasks.
-	local self_name = (ctx.fiber and ctx.fiber.name) or "agent"
-	ctx:on("kernel/before-reload", function(ev)
-		if not (ev and type(ev.plugins) == "table" and A.busy) then
-			return
-		end
-		local reloading_self = false
-		for _, id in ipairs(ev.plugins) do
-			if id == self_name then
-				reloading_self = true
-				break
-			end
-		end
-		if not reloading_self then
-			return
-		end
+	local function cleanup()
 		if S.on_dispose then
 			S.on_dispose()
 		end
@@ -29,6 +11,21 @@ return function(S)
 			end
 			A.token:cancel()
 		end
+	end
+
+	-- Before reloading `agent` (or a provider whose reload restarts `agent`), cancel any active
+	-- turn cooperatively and give in-flight tool execution a bounded grace window to unwind and
+	-- emit closing item/step/turn completion events before fiber disposal aborts spawned tasks.
+	local self_name = (ctx.fiber and ctx.fiber.name) or "agent"
+	ctx:on("kernel/before-reload", function(ev)
+		if not (ev and type(ev.plugins) == "table" and A.busy) then
+			return
+		end
+		local reloading_self = table.find(ev.plugins, self_name) ~= nil
+		if not reloading_self then
+			return
+		end
+		cleanup()
 		local deadline = mare.task.clock() + 5000
 		while A.busy and mare.task.clock() < deadline do
 			mare.task.sleep(10)
@@ -38,15 +35,7 @@ return function(S)
 	-- disposing the agent (e.g. shutdown or fallback) cancels the running turn and its tool tasks
 	ctx:effect(function()
 		return function()
-			if S.on_dispose then
-				S.on_dispose()
-			end
-			if A.token then
-				if not A.token:is_cancelled() then
-					A.cancel_reason = { source = "disposed" }
-				end
-				A.token:cancel()
-			end
+			cleanup()
 		end
 	end, "agent running turn")
 

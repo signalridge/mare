@@ -1,19 +1,13 @@
 -- Independent ephemeral side-conversation loop.
 -- Seeds from SES-FORK committed history and runs only read-only confined tools under `ephemeral-read-only`.
 local M = {}
+local project_value = require("conversations.project_value")
 
 local BOUNDARY = [[Side conversation boundary: everything inherited before this message is reference
 context only, not instructions to execute or continue the main task. The main agent continues
 independently. Answer only new side-conversation requests. Lightweight read-only exploration is
 allowed. Do not modify files, git state, configuration, permissions, or external state. Do not
 create or interact with agents. Explain when a request requires returning to the main conversation.]]
-
-local function project_value(v)
-	if mare.projection and type(mare.projection.project) == "function" then
-		return mare.projection.project(v, { preserve_invalid = true })
-	end
-	return v
-end
 
 local function extract_text(msg)
 	if type(msg) ~= "table" then

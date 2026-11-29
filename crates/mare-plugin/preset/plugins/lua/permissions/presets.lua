@@ -3,6 +3,7 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local P, lib, child = D.P, D.lib, D.child
+	local same_value = require("mare_lib.same_state")
 	local record, existing_dirs = D.record, D.existing_dirs
 	local sandbox = mare.proc.sandbox
 	local sandbox_current = sandbox.current
@@ -21,24 +22,12 @@ return function(D)
 		["full-access"] = "no sandbox, never asks",
 	}
 
-	local function same_value(a, b)
-		if type(a) ~= type(b) then
-			return false
+	local function copy_table(t)
+		local out = {}
+		for k, v in pairs(t) do
+			out[k] = v
 		end
-		if type(a) ~= "table" then
-			return a == b
-		end
-		for k, v in pairs(a) do
-			if not same_value(v, b[k]) then
-				return false
-			end
-		end
-		for k in pairs(b) do
-			if a[k] == nil then
-				return false
-			end
-		end
-		return true
+		return out
 	end
 	local function same_policy(a, b)
 		if a == false then

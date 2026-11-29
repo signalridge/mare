@@ -479,6 +479,18 @@ return function(D)
 		description = "Delete this session, or delete a session file by path",
 		args = "[path]",
 		run = function(args)
+			local function rollback_delete(path, err)
+				local msg = tostring(type(err) == "table" and err.message or err)
+				local rok, rerr = pcall(D.lifecycle.load_file, path, nil, { skip_policy = true })
+				if not rok then
+					ui.notify(
+						"Session not deleted: " .. msg .. " (rollback failed: " .. tostring(rerr) .. ")",
+						"warning"
+					)
+				else
+					ui.notify("Session not fully deleted: " .. msg, "warning")
+				end
+			end
 			ctx:spawn(function()
 				local requested = (args or ""):match("^%s*(.-)%s*$")
 				if requested ~= "" then
@@ -563,16 +575,7 @@ return function(D)
 						end
 					else
 						D.store.cancel_delete()
-						local msg = tostring(type(err) == "table" and err.message or err)
-						local rok, rerr = pcall(D.lifecycle.load_file, p, nil, { skip_policy = true })
-						if not rok then
-							ui.notify(
-								"Session not deleted: " .. msg .. " (rollback failed: " .. tostring(rerr) .. ")",
-								"warning"
-							)
-						else
-							ui.notify("Session not fully deleted: " .. msg, "warning")
-						end
+						rollback_delete(p, err)
 					end
 					return
 				end
@@ -591,18 +594,9 @@ return function(D)
 				if ok then
 					ui.notify("Deleted session")
 				else
-					local msg = tostring(type(err) == "table" and err.message or err)
 					-- Rollback bypasses `session/before-switch` policy (`skip_policy` is internal to
 					-- the built-in session provider and intentionally not exposed on `session.load`).
-					local rok, rerr = pcall(D.lifecycle.load_file, p, nil, { skip_policy = true })
-					if not rok then
-						ui.notify(
-							"Session not deleted: " .. msg .. " (rollback failed: " .. tostring(rerr) .. ")",
-							"warning"
-						)
-					else
-						ui.notify("Session not fully deleted: " .. msg, "warning")
-					end
+					rollback_delete(p, err)
 				end
 			end)
 		end,

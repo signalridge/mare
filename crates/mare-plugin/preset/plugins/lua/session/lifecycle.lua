@@ -3,6 +3,7 @@
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply.
 return function(D)
 	local ctx, cfg, S, disabled, session = D.ctx, D.cfg, D.S, D.disabled, D.session
+	local same_state = require("mare_lib.same_state")
 	local close_file, reset, changed, add = D.store.close_file, D.store.reset, D.store.changed, D.store.add
 	-- Capture the host binding before plugins can replace the public Lua table field. The opaque
 	-- PolicyUd snapshot bypasses Lua-table parsing when restoring the session baseline.
@@ -17,25 +18,6 @@ return function(D)
 			error(tostring(result[2] or "restoration refused"), 0)
 		end
 		return table.unpack(result, 1, result.n)
-	end
-	local function same_state(a, b)
-		if type(a) ~= type(b) then
-			return false
-		end
-		if type(a) ~= "table" then
-			return a == b
-		end
-		for k, v in pairs(a) do
-			if not same_state(v, b[k]) then
-				return false
-			end
-		end
-		for k in pairs(b) do
-			if a[k] == nil then
-				return false
-			end
-		end
-		return true
 	end
 	-- A setter error is recoverable only when the setter left its own observable state unchanged.
 	-- Its checked events happen after mutation, so a listener error must retain the poison barrier.
@@ -502,7 +484,6 @@ return function(D)
 		local reuse = S.file ~= nil and S.file:matches_path(path)
 		local opened, f
 		if reuse then
-			lease.reuse_path = path
 			opened, f = true, S.file
 		else
 			-- `existing`: a missing path never creates a new headerless session.
@@ -537,40 +518,56 @@ return function(D)
 			fork_it, readonly, lenient = load_helpers.resolve_unopened_mode(D, path, known, f)
 		end
 		local tail, skipped, stable = load_helpers.read_session_tail(D, path, known, opened, f, lease, fork_it, lenient)
-		local active = S
-		local snap = D.store.new_snapshot()
-		local history = require("session.history")({ ctx = ctx, S = snap, disabled = disabled, store = D.store })
-		snap.path = path
-		snap.lenient = lenient or nil
-		snap.partial = tail.partial
-		if tail.header and tail.header.session_id then
-			snap.id = tail.header.session_id
-			snap.parent_session_id = tail.header.parent_session_id
-			snap.created_at_ms = tail.header.created_at_ms
+		local function new_snapshot(snapshot_path, snapshot_tail)
+			local snapshot = D.store.new_snapshot()
+			local history =
+				require("session.history")({ ctx = ctx, S = snapshot, disabled = disabled, store = D.store })
+			snapshot.path = snapshot_path
+			snapshot.lenient = lenient or nil
+			snapshot.partial = snapshot_tail.partial
+			if snapshot_tail.header and snapshot_tail.header.session_id then
+				snapshot.id = snapshot_tail.header.session_id
+				snapshot.parent_session_id = snapshot_tail.header.parent_session_id
+				snapshot.created_at_ms = snapshot_tail.header.created_at_ms
+			end
+			return snapshot, history
 		end
+		local active = S
+		local snap, history = new_snapshot(path, tail)
 		local readonly_opened, preparation_warnings
 		readonly, readonly_opened, preparation_warnings =
 			load_helpers.resolve_resume_cwd(cfg, tail, path, opened, f, reuse, lease, snap, readonly)
 		local source_path = path
 		local msgs, made_fork, precomputed_settings, usage_stale
-		snap, msgs, f, path, opened, readonly, made_fork, precomputed_settings, usage_stale =
-			load_helpers.hydrate_snapshot(
+		local function hydrate_snapshot(
+			snapshot,
+			snapshot_history,
+			snapshot_tail,
+			snapshot_path,
+			snapshot_opened,
+			snapshot_file,
+			snapshot_readonly
+		)
+			return load_helpers.hydrate_snapshot(
 				D,
 				ctx,
 				disabled,
-				snap,
-				history,
-				tail,
-				path,
+				snapshot,
+				snapshot_history,
+				snapshot_tail,
+				snapshot_path,
 				known,
-				opened,
-				f,
+				snapshot_opened,
+				snapshot_file,
 				lease,
 				fork_it,
-				readonly,
+				snapshot_readonly,
 				readonly_opened,
 				stable
 			)
+		end
+		snap, msgs, f, path, opened, readonly, made_fork, precomputed_settings, usage_stale =
+			hydrate_snapshot(snap, history, tail, path, opened, f, readonly)
 		-- Verify nothing mutated the outgoing session during target preparation before
 		-- cancelling background subagents, then drain and capture the post-drain revision.
 		D.store.verify_revision(lease, revision)
@@ -591,35 +588,10 @@ return function(D)
 			if lease.source_file and rawequal(lease.source_file, f) then
 				lease.source_revision = tail.revision
 			end
-			snap = D.store.new_snapshot()
-			history = require("session.history")({ ctx = ctx, S = snap, disabled = disabled, store = D.store })
-			snap.path = path
-			snap.lenient = lenient or nil
-			snap.partial = tail.partial
-			if tail.header and tail.header.session_id then
-				snap.id = tail.header.session_id
-				snap.parent_session_id = tail.header.parent_session_id
-				snap.created_at_ms = tail.header.created_at_ms
-			end
+			snap, history = new_snapshot(path, tail)
 			snap.resume_cwd, snap.restore_cwd, snap.shell_cwd = saved_resume_cwd, saved_restore_cwd, saved_shell_cwd
 			snap, msgs, f, path, opened, readonly, made_fork, precomputed_settings, usage_stale =
-				load_helpers.hydrate_snapshot(
-					D,
-					ctx,
-					disabled,
-					snap,
-					history,
-					tail,
-					path,
-					known,
-					opened,
-					f,
-					lease,
-					fork_it,
-					readonly,
-					readonly_opened,
-					stable
-				)
+				hydrate_snapshot(snap, history, tail, path, opened, f, readonly)
 		end
 		revision = D.store.revision()
 		-- Pre-check persistent PTY fence BEFORE `publish` so `PTY_POLICY_BUSY` fails cleanly

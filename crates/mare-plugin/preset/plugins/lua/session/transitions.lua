@@ -49,20 +49,6 @@ return function(D)
 		return decoded
 	end
 
-	local function is_dense_array(t)
-		if type(t) ~= "table" then
-			return false
-		end
-		local count = 0
-		for k in pairs(t) do
-			if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then
-				return false
-			end
-			count = count + 1
-		end
-		return count == #t
-	end
-
 	local function validate_spec(raw, mode_override)
 		return pcall(function()
 			assert(type(raw) == "table", "transition spec must be a table")
@@ -105,7 +91,7 @@ return function(D)
 			end
 
 			if spec.records ~= nil then
-				assert(is_dense_array(spec.records), "transition records must be a dense array")
+				assert(require("mare_lib").is_dense_list(spec.records), "transition records must be a dense array")
 				for _, rec in ipairs(spec.records) do
 					assert(type(rec) == "table", "transition record must be a table")
 					for k in pairs(rec) do
@@ -134,7 +120,7 @@ return function(D)
 			end
 
 			if spec.messages ~= nil then
-				assert(is_dense_array(spec.messages), "transition messages must be a dense array")
+				assert(require("mare_lib").is_dense_list(spec.messages), "transition messages must be a dense array")
 				for _, msg in ipairs(spec.messages) do
 					assert(type(msg) == "table" and type(msg.role) == "string", "transition message requires role")
 					check_no_internal_attachments(msg.content)
@@ -154,7 +140,7 @@ return function(D)
 					local content = spec.initial.content
 					if type(content) == "string" then
 						assert(#content > 0, "initial input content cannot be empty")
-					elseif is_dense_array(content) then
+					elseif require("mare_lib").is_dense_list(content) then
 						assert(#content > 0, "initial input content array cannot be empty")
 						check_no_internal_attachments(content)
 					else
