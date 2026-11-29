@@ -19,6 +19,11 @@ function Response:json() end
 ---@async
 ---@return {event: string, data: string, id?: string}|nil
 function Response:next_event() end
+--- Mark semantic progress for an SSE request opened with `manual_progress = true`. The first call
+--- clears its `first_event_timeout_ms` deadline; each call restarts the `progress_idle_cap_ms`
+--- window. Call after `next_event()` returns real progress, not a keepalive/ping or an empty delta.
+--- In automatic mode, each dispatched SSE data event counts as progress without calling this method.
+function Response:mark_progress() end
 ---@async
 function Response:close() end
 
@@ -117,8 +122,14 @@ mare.http = {}
 --- Failures read `transport: …` (retryable), `malformed_response: …` (an unparseable stream,
 --- including invalid UTF-8) or `aborted` (cancelled). `idle_timeout_ms`: no bytes at all for this
 --- long fails the read (heartbeat comments count as activity); `header_timeout_ms`: wait for the
---- response headers; `first_event_timeout_ms`: wait for the first dispatched SSE data event
---- (heartbeat comments do not extend it); `fresh`: a new connection instead of a pooled one. Proxies come from
+--- response headers; `first_event_timeout_ms`: wait for the first progress (normally, the first
+--- dispatched SSE data event; heartbeat comments do not extend it); `manual_progress`: only
+--- `Response:mark_progress()` counts as progress, so the first-event deadline stays armed until the
+--- first call instead of clearing on any data event (protocol pings do not satisfy it);
+--- `progress_idle_cap_ms` (with `manual_progress`): once progress has started, fail with
+--- `transport: stream idle …` when this long passes without another `mark_progress()` call, even
+--- while bytes or pings keep the `idle_timeout_ms` watchdog alive; `fresh`: a new connection instead
+--- of a pooled one. Proxies come from
 --- HTTP(S)_PROXY / ALL_PROXY / NO_PROXY (SOCKS and PAC are a clear error); custom CAs from
 --- MARE_CA_CERTIFICATE, else SSL_CERT_FILE plus SSL_CERT_DIR (a directory of PEM / .crt files). `proxy`: this request's own HTTP(S) proxy (NO_PROXY
 --- still applies); `connect_timeout_ms`: its connect timeout (default 30 s). `sse_max_line_bytes`

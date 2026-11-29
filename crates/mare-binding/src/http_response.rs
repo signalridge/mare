@@ -593,4 +593,36 @@ mod tests {
             "ping-only SSE stream with manual_progress must trip first-event timeout: {err}"
         );
     }
+
+    #[test]
+    fn manual_progress_contract_is_present_in_the_public_stub_and_http_docs() {
+        let types = include_str!("../../mare-plugin/preset/types/mare/net.lua");
+        assert!(
+            types.contains("function Response:mark_progress() end"),
+            "LuaLS must declare the public Response:mark_progress() method"
+        );
+
+        let docs = [
+            ("en", include_str!("../../../docs/en/extend/lua-api.md")),
+            ("ja", include_str!("../../../docs/ja/extend/lua-api.md")),
+            ("zh", include_str!("../../../docs/zh/extend/lua-api.md")),
+        ];
+        for (locale, page) in docs {
+            let request = page
+                .lines()
+                .find(|line| line.starts_with("| `mare.http.request(opts)` |"))
+                .unwrap_or_else(|| panic!("{locale} Lua API docs are missing mare.http.request"));
+            for contract in [
+                "first dispatched SSE data event",
+                "`manual_progress`",
+                "`Response:mark_progress()`",
+                "`progress_idle_cap_ms`",
+                "once progress has started",
+                "without another `mark_progress()` call",
+                "even while bytes or pings keep the `idle_timeout_ms` watchdog alive",
+            ] {
+                assert!(request.contains(contract), "{locale} HTTP docs are missing {contract}");
+            }
+        }
+    }
 }
