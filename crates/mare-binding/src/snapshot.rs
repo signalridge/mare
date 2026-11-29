@@ -18,7 +18,6 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, Table, Value};
 use serde_json::{Value as J, json};
-use sha2::{Digest, Sha256};
 
 use mare_shared::lua::rt_err;
 
@@ -179,7 +178,7 @@ impl SnapshotJournal {
     }
 
     fn write_after(dir: &Path, turn: &str, path: &Path) {
-        let after = std::fs::read(path).ok().map(|b| J::String(sha(&b))).unwrap_or(J::Null);
+        let after = std::fs::read(path).ok().map(|b| J::String(crate::hash::sha256_hex(&b))).unwrap_or(J::Null);
         if let Err(e) = append(dir, &json!({ "turn": turn, "path": path, "after": after })) {
             tracing::warn!("snapshot journal: record for {} not written: {e}", path.display());
         }
@@ -201,34 +200,11 @@ impl SnapshotCapture {
     }
 }
 
-fn sha(bytes: &[u8]) -> String {
-    let d = Sha256::digest(bytes);
-    d.iter().fold(String::with_capacity(64), |mut s, b| {
-        use std::fmt::Write as _;
-        let _ = write!(s, "{b:02x}");
-        s
-    })
-}
-
-/// 0700 / 0600 on Unix, private DACLs on Windows (`mare_shared::private`)
-fn private_dir(p: &Path) -> std::io::Result<()> {
-    mare_shared::private::create_dir_all(p)
-}
-
-fn open_private(p: &Path, append: bool) -> std::io::Result<std::fs::File> {
-    let mut o = std::fs::OpenOptions::new();
-    o.create(true);
-    if append {
-        o.append(true);
-    } else {
-        o.write(true).truncate(true);
-    }
-    mare_shared::private::open(&mut o, p)
-}
-
 fn append(dir: &Path, rec: &J) -> std::io::Result<()> {
-    private_dir(dir)?;
-    let mut f = open_private(&dir.join("index.jsonl"), true)?;
+    mare_shared::private::create_dir_all(dir)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    let mut f = mare_shared::private::open(&mut options, &dir.join("index.jsonl"))?;
     f.write_all((rec.to_string() + "\n").as_bytes())?;
     f.sync_data()
 }
@@ -236,9 +212,9 @@ fn append(dir: &Path, rec: &J) -> std::io::Result<()> {
 /// Store `bytes` as a blob (atomic: temp → fsync → rename). Returns its hash and whether it
 /// was new (counted into the journal's size).
 fn put_blob(dir: &Path, bytes: &[u8]) -> std::io::Result<(String, bool)> {
-    let h = sha(bytes);
+    let h = crate::hash::sha256_hex(bytes);
     let blobs = dir.join("blobs");
-    private_dir(&blobs)?;
+    mare_shared::private::create_dir_all(&blobs)?;
     let target = blobs.join(&h);
     if target.exists() {
         return Ok((h, false));
@@ -476,7 +452,7 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
             out.refused.push(p);
             continue;
         }
-        let current = std::fs::read(&path).ok().map(|b| J::String(sha(&b))).unwrap_or(J::Null);
+        let current = std::fs::read(&path).ok().map(|b| J::String(crate::hash::sha256_hex(&b))).unwrap_or(J::Null);
         if !force && last_after.as_ref().is_some_and(|a| *a != current) {
             out.conflicts.push(p);
             continue;
@@ -495,7 +471,9 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
             },
             J::String(h) => match std::fs::read(dir.join("blobs").join(h)) {
                 // a damaged backup is reported, never written back
-                Ok(bytes) if sha(&bytes) == *h => restore_file_atomic(&path, &bytes, mode).map_err(|e| e.to_string()),
+                Ok(bytes) if crate::hash::sha256_hex(&bytes) == *h => {
+                    restore_file_atomic(&path, &bytes, mode).map_err(|e| e.to_string())
+                }
                 _ => {
                     out.missing.push(p);
                     continue;
@@ -992,11 +970,11 @@ mod tests {
         assert_eq!(recorded[0].turn, "t1");
         assert_eq!(recorded[0].files.len(), 2);
         assert_eq!(recorded[0].files[0].0, f.to_string_lossy());
-        assert_eq!(recorded[0].files[0].1["before"], J::String(sha(b"f-v1")));
-        assert_eq!(recorded[0].files[0].1["after"], J::String(sha(b"f-v3")));
+        assert_eq!(recorded[0].files[0].1["before"], J::String(crate::hash::sha256_hex(b"f-v1")));
+        assert_eq!(recorded[0].files[0].1["after"], J::String(crate::hash::sha256_hex(b"f-v3")));
         assert_eq!(recorded[0].files[1].0, g.to_string_lossy());
-        assert_eq!(recorded[0].files[1].1["before"], J::String(sha(b"g-v1")));
-        assert_eq!(recorded[0].files[1].1["after"], J::String(sha(b"g-v2")));
+        assert_eq!(recorded[0].files[1].1["before"], J::String(crate::hash::sha256_hex(b"g-v1")));
+        assert_eq!(recorded[0].files[1].1["after"], J::String(crate::hash::sha256_hex(b"g-v2")));
         assert_eq!(recorded[1].turn, "t2");
         assert!(recorded[1].files.is_empty(), "t2 must not receive t1's after records: {:?}", recorded[1].files);
 

@@ -15,6 +15,13 @@ pub enum Stop {
     TimedOut,
 }
 
+pub async fn cancel_or_pending(cancel: Option<&CancellationToken>) {
+    match cancel {
+        Some(token) => token.cancelled().await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
 impl Stop {
     pub const fn as_str(self) -> &'static str {
         match self {

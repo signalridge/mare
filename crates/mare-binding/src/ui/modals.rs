@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use mlua::{Lua, LuaSerdeExt, Table, Value};
 use tokio::sync::oneshot;
 
+use mare_shared::cancel::cancel_or_pending;
 use mare_shared::style::Span;
 use mare_shared::ui::Dismissed;
 
@@ -102,7 +103,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 let highlight = on_highlight.is_some().then_some(htx);
                 // on_open(sel): the handle whose :update(items) replaces the items in place
                 let on_open = t.get::<Option<mlua::Function>>("on_open")?;
-                let cancel = parse_cancel(&t)?;
+                let cancel = crate::task::checked_token(&t)?;
                 if !s.can_respond() {
                     return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None, None));
                 }
@@ -340,7 +341,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 }
                 // Ctrl+C is reserved by the core and interrupts the modal before key dispatch.
                 keys.push(('\u{3}', "interrupt".to_string()));
-                let cancel = parse_cancel(&t)?;
+                let cancel = crate::task::checked_token(&t)?;
                 if !s.can_respond() || cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
                     return Ok((None::<String>, None::<String>));
                 }
@@ -424,13 +425,6 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     Ok(())
 }
 
-pub fn parse_cancel(t: &Table) -> mlua::Result<Option<tokio_util::sync::CancellationToken>> {
-    let Some(ud) = t.get::<Option<mlua::AnyUserData>>("cancel")? else {
-        return Ok(None);
-    };
-    Ok(Some(ud.borrow::<crate::task::Token>()?.0.clone()))
-}
-
 struct ModalCancelGuard {
     ui: Arc<UiShared>,
     modal_id: u64,
@@ -446,13 +440,6 @@ impl Drop for ModalCancelGuard {
         if self.armed && self.modal_id != 0 {
             self.ui.send(UiCmd::CancelModal { modal_id: self.modal_id });
         }
-    }
-}
-
-pub async fn cancel_or_pending(cancel: Option<&tokio_util::sync::CancellationToken>) {
-    match cancel {
-        Some(c) => c.cancelled().await,
-        None => std::future::pending::<()>().await,
     }
 }
 
@@ -548,7 +535,7 @@ async fn run_input_modal(
     t: Table,
     is_editor: bool,
 ) -> mlua::Result<(Option<String>, Option<String>)> {
-    let cancel = parse_cancel(&t)?;
+    let cancel = crate::task::checked_token(&t)?;
     if !s.can_respond() {
         return Ok((None, Some("unavailable".to_string())));
     }

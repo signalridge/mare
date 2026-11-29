@@ -16,6 +16,7 @@ pub mod exec_lifetime;
 pub mod fileindex;
 pub mod filelock;
 pub mod fs;
+mod hash;
 pub mod headtail;
 pub mod http;
 mod http_record;

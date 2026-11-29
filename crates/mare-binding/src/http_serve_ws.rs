@@ -505,7 +505,7 @@ impl UserData for ServerWs {
                     biased;
                     _ = notified => {}
                     _ = this.cancel.cancelled() => {}
-                    _ = async { match &tok { Some(t) => t.cancelled().await, None => std::future::pending().await } } => {
+                    _ = mare_shared::cancel::cancel_or_pending(tok.as_ref()) => {
                         return Err(rt_err("aborted"));
                     }
                     _ = async { match idle { Some(d) => tokio::time::sleep(d).await, None => std::future::pending().await } } => {

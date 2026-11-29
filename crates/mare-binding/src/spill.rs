@@ -4,7 +4,6 @@ pub(crate) mod local;
 use mare_shared::lua::rt_err;
 mod bytes;
 use mlua::{Lua, Table};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufRead, BufReader, Seek, SeekFrom, Write},
@@ -12,7 +11,7 @@ use std::{
 };
 
 fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    crate::hash::sha256_hex(bytes)
 }
 fn owner_key(owner: &str) -> String {
     digest(owner.as_bytes())

@@ -24,24 +24,14 @@ pub fn read(path: &Path) -> Result<Option<serde_json::Map<String, serde_json::Va
     mare_config::state::read(path)
 }
 
-/// 0700 / 0600 on Unix, private DACLs on Windows (`mare_shared::private`)
-fn private_dir(dir: &Path) -> std::io::Result<()> {
-    mare_shared::private::create_dir_all(dir)
-}
-
-fn open_private(path: &Path, create_new: bool) -> std::io::Result<std::fs::File> {
-    if create_new {
-        return mare_shared::private::create_new(path);
-    }
-    mare_shared::private::open(std::fs::OpenOptions::new().write(true).create(true).truncate(false), path)
-}
-
 fn lock(path: &Path) -> Result<std::fs::File, String> {
     let lp = path.with_file_name("state.json.lock");
     if let Some(d) = lp.parent() {
-        private_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        mare_shared::private::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
-    let f = open_private(&lp, false).map_err(|e| format!("{}: {e}", lp.display()))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    let f = mare_shared::private::open(&mut options, &lp).map_err(|e| format!("{}: {e}", lp.display()))?;
     let start = Instant::now();
     loop {
         match f.try_lock() {

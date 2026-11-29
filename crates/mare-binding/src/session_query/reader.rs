@@ -6,16 +6,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::corpus::corpus_with_live;
 use super::{
-    CancelOnDrop, Corpus, INLINE_EVENT_LIMIT, Position, Read, ReadItem, clip, decode, digest, encode, parse_live,
+    Corpus, INLINE_EVENT_LIMIT, Position, Read, ReadItem, clip, decode, digest, encode, parse_live, run_blocking,
     scope, text,
 };
-
-async fn run_blocking<F>(f: F) -> mlua::Result<Value>
-where
-    F: FnOnce() -> mlua::Result<Value> + Send + 'static,
-{
-    tokio::task::spawn_blocking(f).await.map_err(rt_err)?
-}
 
 fn chunk_bounds(encoded: &str, offset: Option<usize>, max_bytes: Option<usize>) -> mlua::Result<(usize, usize)> {
     let off = offset.unwrap_or(0);
@@ -26,10 +19,7 @@ fn chunk_bounds(encoded: &str, offset: Option<usize>, max_bytes: Option<usize>) 
         return Err(super::query_err("QUERY_INVALID_CURSOR: chunk offset must align on UTF-8 boundary"));
     }
     let max_bytes = max_bytes.unwrap_or(INLINE_EVENT_LIMIT).clamp(16, INLINE_EVENT_LIMIT);
-    let mut end = off.saturating_add(max_bytes).min(encoded.len());
-    while end > off && !encoded.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = encoded.floor_char_boundary(off.saturating_add(max_bytes).min(encoded.len()));
     Ok((off, end))
 }
 
@@ -208,7 +198,7 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
         "read_event",
         lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
             let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
-            let guard = CancelOnDrop(cancel.clone());
+            let guard = cancel.clone().drop_guard();
             let prepared: mlua::Result<_> = (|| {
                 let live = parse_live(&lua, &opts)?;
                 let args: Read = super::parse_args(&lua, mlua::Value::Table(args))?;
@@ -233,7 +223,7 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
         "read_item",
         lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
             let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
-            let guard = CancelOnDrop(cancel.clone());
+            let guard = cancel.clone().drop_guard();
             let prepared: mlua::Result<_> = (|| {
                 let live = parse_live(&lua, &opts)?;
                 let args: ReadItem = super::parse_args(&lua, mlua::Value::Table(args))?;

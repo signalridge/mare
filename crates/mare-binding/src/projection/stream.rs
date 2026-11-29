@@ -33,10 +33,7 @@ impl ByteStream {
             if !valid.is_empty() {
                 let valid_end = pos + valid.len();
                 if valid_end > raw_limit {
-                    let mut local_cut = raw_limit - pos;
-                    while !valid.is_char_boundary(local_cut) {
-                        local_cut -= 1;
-                    }
+                    let local_cut = valid.floor_char_boundary(raw_limit - pos);
                     let (projected, used) = snapshot.project_prefix(valid, local_cut);
                     out.extend_from_slice(projected.as_bytes());
                     consumed = pos + used;
@@ -95,11 +92,11 @@ impl Stream {
             self.finished = true;
             return Err(error("PROJECTION_CHANGED: registrations changed during streaming"));
         }
-        let mut cut =
-            if finish { self.pending.len() } else { self.pending.len().saturating_sub(self.longest.saturating_sub(1)) };
-        while !self.pending.is_char_boundary(cut) {
-            cut -= 1;
-        }
+        let cut = self.pending.floor_char_boundary(if finish {
+            self.pending.len()
+        } else {
+            self.pending.len().saturating_sub(self.longest.saturating_sub(1))
+        });
         let (out, consumed) = self.snapshot.project_prefix(&self.pending, cut);
         self.pending.drain(..consumed);
         Ok(out)

@@ -105,7 +105,7 @@ async fn stream_output_loop(
     st: &mut StreamState,
     on_output: Option<&Function>,
     deadline: Option<tokio::time::Instant>,
-    cancel: &CancellationTokenOpt,
+    cancel: Option<&CancellationToken>,
 ) -> mlua::Result<RunOutcome> {
     let mut timed_out = false;
     let mut cancelled = false;
@@ -137,7 +137,7 @@ async fn stream_output_loop(
         };
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => {
+            _ = mare_shared::cancel::cancel_or_pending(cancel) => {
                 cancelled = true;
                 break;
             }
@@ -181,7 +181,7 @@ async fn stream_output_loop(
     if !(timed_out || cancelled) && exited.is_none() {
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => cancelled = true,
+            _ = mare_shared::cancel::cancel_or_pending(cancel) => cancelled = true,
             s = child.wait() => exited = s.ok(),
             _ = sleep_until(deadline) => timed_out = true,
         }
@@ -347,9 +347,10 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
         merge: ro.merge_stderr,
     };
     let deadline = ro.timeout.map(|d| tokio::time::Instant::now() + d);
-    let cancel = CancellationTokenOpt(ro.token);
+    let cancel = ro.token;
     let outcome =
-        stream_output_loop(&lua, &ectx, &mut child, &mut streams, ro.on_output.as_ref(), deadline, &cancel).await?;
+        stream_output_loop(&lua, &ectx, &mut child, &mut streams, ro.on_output.as_ref(), deadline, cancel.as_ref())
+            .await?;
     // hard stop: SIGTERM → grace → SIGKILL → bounded reap
     let (st, stop_unconfirmed) = stop_or_wait_child(&mut child, pid, ro.grace, &outcome).await?;
     if outcome.timed_out || outcome.cancelled {
@@ -411,16 +412,6 @@ async fn sleep_until(deadline: Option<tokio::time::Instant>) {
     }
 }
 
-struct CancellationTokenOpt(Option<CancellationToken>);
-impl CancellationTokenOpt {
-    async fn cancelled(&self) {
-        match &self.0 {
-            Some(t) => t.cancelled().await,
-            None => std::future::pending().await,
-        }
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::fd::{AsRawFd, RawFd};
@@ -460,9 +451,8 @@ mod tests {
         let past = Some(tokio::time::Instant::now() - Duration::from_secs(1));
         let tok = CancellationToken::new();
         tok.cancel();
-        let cancel = CancellationTokenOpt(Some(tok));
         for i in 0..30 {
-            let outcome = stream_output_loop(&lua, &None, &mut child, &mut st, None, past, &cancel).await.unwrap();
+            let outcome = stream_output_loop(&lua, &None, &mut child, &mut st, None, past, Some(&tok)).await.unwrap();
             assert!(
                 outcome.cancelled && !outcome.timed_out,
                 "iteration {i}: expected cancelled=true, timed_out=false; got cancelled={}, timed_out={}",
@@ -477,7 +467,6 @@ mod tests {
     #[tokio::test]
     async fn stream_output_loop_honours_deadline_and_stderr_under_sustained_stdout() {
         let lua = Lua::new();
-        let cancel = CancellationTokenOpt(None);
 
         // Part 1: an already-elapsed deadline must take priority over a ready stdout pipe.
         let mut cmd0 = tokio::process::Command::new("sh");
@@ -503,7 +492,7 @@ mod tests {
         };
         wait_pipe_readable(st0.out.as_raw_fd());
         let past = Some(tokio::time::Instant::now() - Duration::from_secs(1));
-        let outcome0 = stream_output_loop(&lua, &None, &mut child0, &mut st0, None, past, &cancel).await.unwrap();
+        let outcome0 = stream_output_loop(&lua, &None, &mut child0, &mut st0, None, past, None).await.unwrap();
         let _ = child0.kill().await;
         let _ = child0.wait().await;
         assert!(
@@ -541,7 +530,7 @@ mod tests {
         let deadline2 = Some(tokio::time::Instant::now() + Duration::from_millis(120));
         let outcome2 = tokio::time::timeout(
             Duration::from_secs(2),
-            stream_output_loop(&lua, &None, &mut child2, &mut st2, None, deadline2, &cancel),
+            stream_output_loop(&lua, &None, &mut child2, &mut st2, None, deadline2, None),
         )
         .await
         .expect("deadline was starved by sustained dual-pipe flood")

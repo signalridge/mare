@@ -90,44 +90,14 @@ fn cancelled_nested_call_closes_scopes_with_and_without_coverage() {
 }
 
 fn nested_pending(lua: &mlua::Lua) -> mlua::Function {
-    let globals = lua.globals();
-    globals.set("STARTED", false).unwrap();
-    globals.set("CLOSED", false).unwrap();
-    globals
-        .set("pending", lua.create_async_function(|_, ()| std::future::pending::<mlua::Result<()>>()).unwrap())
+    let close = lua
+        .create_function(|lua, ()| {
+            let ctx = crate::exec_ctx::current(lua);
+            lua.globals().set("CLOSED_TOOL", ctx.and_then(|ctx| ctx.get::<String>("tool").ok()))?;
+            lua.globals().set("CLOSED", true)
+        })
         .unwrap();
-    globals
-        .set(
-            "closed",
-            lua.create_function(|lua, ()| {
-                let ctx = crate::exec_ctx::current(lua);
-                lua.globals().set("CLOSED_TOOL", ctx.and_then(|ctx| ctx.get::<String>("tool").ok()))?;
-                lua.globals().set("CLOSED", true)
-            })
-            .unwrap(),
-        )
-        .unwrap();
-    let inner: mlua::Function = lua
-        .load(
-            r#"return function()
-                local c <close> = setmetatable({}, {__close = function() closed() end})
-                STARTED = true
-                pending()
-            end"#,
-        )
-        .eval()
-        .unwrap();
-    globals
-        .set(
-            "nested",
-            lua.create_async_function(move |lua, ()| {
-                let inner = inner.clone();
-                async move { super::call_async::<()>(&lua, &inner, ()).await }
-            })
-            .unwrap(),
-        )
-        .unwrap();
-    lua.load("return function() nested() end").eval().unwrap()
+    crate::lua::test_support::nested_pending(lua, close)
 }
 
 fn context(lua: &mlua::Lua) -> mlua::Table {

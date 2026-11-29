@@ -96,11 +96,6 @@ impl NetApprover {
         Self { tx, frozen_origin: None }
     }
 
-    pub fn with_origin(mut self, origin: NetAskOrigin) -> Self {
-        self.frozen_origin = Some(origin);
-        self
-    }
-
     pub fn origin(&self) -> Option<&NetAskOrigin> {
         self.frozen_origin.as_ref()
     }

@@ -15,6 +15,7 @@
 
 #[cfg(target_os = "macos")]
 mod imp {
+    use crate::peers::start_time;
     use std::collections::BTreeMap;
     use std::fmt::Write as _;
     use std::path::{Path, PathBuf};
@@ -33,22 +34,6 @@ mod imp {
             return d;
         }
         mare_shared::paths::state_dir().join("pgroups")
-    }
-
-    /// Start time (µs since the epoch) of a live process, None when there is none.
-    pub fn start_time(pid: u32) -> Option<u64> {
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-        let n = unsafe {
-            libc::proc_pidinfo(
-                pid as libc::c_int,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                &mut info as *mut _ as *mut libc::c_void,
-                size,
-            )
-        };
-        (n == size).then(|| info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
     }
 
     fn group_exists(pgid: u32) -> bool {
@@ -174,6 +159,7 @@ pub fn sweep_stale() -> Vec<u32> {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::imp::*;
+    use crate::peers::start_time;
     use std::os::unix::process::CommandExt;
     use std::time::{Duration, Instant};
 

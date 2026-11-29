@@ -55,6 +55,7 @@ rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier.workspace = true
 libc.workspace = true
 sha2.workspace = true
+hex = "0.4.3"
 subtle.workspace = true
 base64.workspace = true
 flate2.workspace = true

@@ -138,7 +138,7 @@ impl UserData for Ws {
                 let next = s.next();
                 let msg = tokio::select! {
                     m = next => m,
-                    _ = async { match &tok { Some(t) => t.cancelled().await, None => std::future::pending().await } } => {
+                    _ = mare_shared::cancel::cancel_or_pending(tok.as_ref()) => {
                         return Err(rt_err("aborted"));
                     }
                     _ = async { match idle { Some(d) => tokio::time::sleep(d).await, None => std::future::pending().await } } => {

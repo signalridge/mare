@@ -91,12 +91,7 @@ async fn start_pinned_proxy_shim(
                     Err(_) => break,
                 },
                 _ = stop_child.cancelled() => break,
-                _ = async {
-                    match &cancel {
-                        Some(t) => t.cancelled().await,
-                        None => std::future::pending::<()>().await,
-                    }
-                } => {
+                _ = mare_shared::cancel::cancel_or_pending(cancel.as_ref()) => {
                     stop_child.cancel();
                     break;
                 }

@@ -276,7 +276,6 @@ fn parse_attachment_sha256(name: &str) -> std::io::Result<&str> {
 }
 
 pub(super) fn read_verified_attachment(journal: &Path, name: &str, max_bytes: u64) -> std::io::Result<Vec<u8>> {
-    use sha2::{Digest, Sha256};
     let expected_hex = parse_attachment_sha256(name)?;
     let att_dir = attachment_dir(journal);
     let parent = att_dir
@@ -348,7 +347,7 @@ pub(super) fn read_verified_attachment(journal: &Path, name: &str, max_bytes: u6
         return Err(std::io::Error::other("attachment is not a regular file"));
     }
     let bytes = crate::fs::read_file_capped(file, Some(max_bytes), name)?;
-    let actual_hex: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let actual_hex = crate::hash::sha256_hex(&bytes);
     if !actual_hex.eq_ignore_ascii_case(expected_hex) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "attachment content hash mismatch"));
     }

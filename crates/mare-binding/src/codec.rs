@@ -164,24 +164,8 @@ impl UserData for ToolSchema {
             this.schema.validate(&value).map_err(rt_err)
         });
         m.add_method("fingerprint", |_, this, ()| {
-            fn sort(v: &mut serde_json::Value) {
-                match v {
-                    serde_json::Value::Object(m) => {
-                        m.sort_keys();
-                        for value in m.values_mut() {
-                            sort(value);
-                        }
-                    }
-                    serde_json::Value::Array(a) => {
-                        for value in a {
-                            sort(value);
-                        }
-                    }
-                    _ => {}
-                }
-            }
             let mut value = this.wire.clone();
-            sort(&mut value);
+            value.sort_all_objects();
             serde_json::to_string(&value).map_err(rt_err)
         });
     }
@@ -302,13 +286,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     mare.set("schema", schemas)?;
 
     let c = lua.create_table()?;
-    c.set(
-        "sha256",
-        lua.create_function(|_, s: mlua::LuaString| {
-            let d = Sha256::digest(&*s.as_bytes());
-            Ok(d.iter().map(|b| format!("{b:02x}")).collect::<String>())
-        })?,
-    )?;
+    c.set("sha256", lua.create_function(|_, s: mlua::LuaString| Ok(crate::hash::sha256_hex(&s.as_bytes())))?)?;
     c.set(
         "random_bytes",
         lua.create_function(|lua, n: usize| {

@@ -166,10 +166,7 @@ impl View {
         let mut text = lines[start..end].join("\n");
         let mut truncated = self.parser.callbacks().dropped;
         if text.len() > max_bytes {
-            let mut cut = text.len() - max_bytes;
-            while !text.is_char_boundary(cut) {
-                cut += 1;
-            }
+            let cut = text.ceil_char_boundary(text.len() - max_bytes);
             text.drain(..cut);
             truncated = true;
         }
@@ -194,10 +191,7 @@ impl View {
             let mut screen = self.parser.screen().contents();
             let truncated = screen.len() > max_bytes;
             if truncated {
-                let mut cut = screen.len() - max_bytes;
-                while !screen.is_char_boundary(cut) {
-                    cut += 1;
-                }
+                let cut = screen.ceil_char_boundary(screen.len() - max_bytes);
                 screen.drain(..cut);
             }
             out.set("screen", screen)?;
@@ -205,10 +199,7 @@ impl View {
         }
         let screen = self.parser.screen().contents();
         let tail = screen.lines().last().unwrap_or("");
-        let mut start = tail.len().saturating_sub(128);
-        while !tail.is_char_boundary(start) {
-            start += 1;
-        }
+        let start = tail.ceil_char_boundary(tail.len().saturating_sub(128));
         out.set("tail", &tail[start..])?;
         out.set("alternate_screen", self.parser.screen().alternate_screen())?;
         out.set("prompt_generation", self.parser.callbacks().generation)?;

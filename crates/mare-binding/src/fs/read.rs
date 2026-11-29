@@ -256,5 +256,5 @@ pub(super) fn read_window(
             lines.push(text.to_string());
         }
     }
-    Ok((lines, total, size, hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()))
+    Ok((lines, total, size, hex::encode(hasher.finalize())))
 }

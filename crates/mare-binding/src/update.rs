@@ -13,6 +13,8 @@ use mare_shared::version::{is_newer_release, normalize_tag};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use crate::hash::sha256_hex;
+
 /// Environment variable guarding against recursive re-exec after swapping a staged binary.
 pub const REEXEC_ENV: &str = "MARE_UPDATE_REEXEC";
 
@@ -133,18 +135,6 @@ async fn download_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> 
     Ok(bytes.to_vec())
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
-}
-
 pub fn sha256_file(path: &Path) -> Result<String> {
     let mut file = File::open(path).with_context(|| format!("opening {} for checksum", path.display()))?;
     let mut hasher = Sha256::new();
@@ -156,13 +146,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{b:02x}");
-    }
-    Ok(out)
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// Parse standard `sha256sum` / `shasum -a 256` format (`<64-hex>  <filename>`) for `filename`.
@@ -805,34 +789,7 @@ where
 mod tests {
     use super::*;
     use flate2::Compression;
-    use flate2::write::{DeflateEncoder, GzEncoder};
-
-    fn make_tar_gz(entry_name: &str, content: &[u8]) -> Vec<u8> {
-        let mut tar_buf = Vec::new();
-        let mut header = [0u8; 512];
-        let name_bytes = entry_name.as_bytes();
-        header[..name_bytes.len()].copy_from_slice(name_bytes);
-        header[100..108].copy_from_slice(b"0000755\0");
-        header[108..116].copy_from_slice(b"0000000\0");
-        header[116..124].copy_from_slice(b"0000000\0");
-        let size_oct = format!("{:011o}\0", content.len());
-        header[124..136].copy_from_slice(size_oct.as_bytes());
-        header[136..148].copy_from_slice(b"00000000000\0");
-        header[148..156].copy_from_slice(b"        ");
-        header[156] = b'0';
-        let sum: u32 = header.iter().map(|&b| b as u32).sum();
-        let cksum = format!("{sum:06o}\0 ");
-        header[148..156].copy_from_slice(cksum.as_bytes());
-        tar_buf.extend_from_slice(&header);
-        tar_buf.extend_from_slice(content);
-        let pad = (512 - (content.len() % 512)) % 512;
-        tar_buf.resize(tar_buf.len() + pad, 0);
-        tar_buf.resize(tar_buf.len() + 1024, 0);
-
-        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
-        gz.write_all(&tar_buf).unwrap();
-        gz.finish().unwrap()
-    }
+    use flate2::write::DeflateEncoder;
 
     fn make_zip(entry_name: &str, content: &[u8]) -> Vec<u8> {
         let mut def = DeflateEncoder::new(Vec::new(), Compression::default());
@@ -892,13 +849,13 @@ mod tests {
     #[test]
     fn extracts_binary_from_tar_gz_and_zip_and_rejects_traversal() {
         let payload = b"#!/bin/sh\necho app 1.0.2\n";
-        let tgz = make_tar_gz("app-v1.0.2-x86_64-unknown-linux-gnu/app", payload);
+        let tgz = mare_shared::lua::test_support::tar_gz("app-v1.0.2-x86_64-unknown-linux-gnu/app", payload);
         assert_eq!(extract_binary_from_tar_gz(&tgz, "app").unwrap(), payload);
 
         let zip_bytes = make_zip("app-v1.0.2-x86_64-pc-windows-msvc/app.exe", payload);
         assert_eq!(extract_binary_from_zip(&zip_bytes, "app.exe").unwrap(), payload);
 
-        let bad_tgz = make_tar_gz("../evil/app", payload);
+        let bad_tgz = mare_shared::lua::test_support::tar_gz("../evil/app", payload);
         assert!(extract_binary_from_tar_gz(&bad_tgz, "app").is_err());
     }
 

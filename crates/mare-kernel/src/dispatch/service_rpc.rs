@@ -1436,18 +1436,12 @@ impl Kernel {
                     } else {
                         (None, AbortOnDrop(None))
                     };
-                    async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
-                        match cancel {
-                            Some(token) => token.cancelled().await,
-                            None => std::future::pending().await,
-                        }
-                    }
                     let reply = tokio::select! {
                         biased;
                         _ = lifetime.cancelled() => {
                             return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
                         }
-                        _ = cancelled_or_pending(call_cancel.as_ref()) => {
+                        _ = mare_shared::cancel::cancel_or_pending(call_cancel.as_ref()) => {
                             return raise(ServiceCallError::Cancelled);
                         }
                         reply = channel.call(id, name, call_id, params, update_tx) => reply,
@@ -1459,7 +1453,7 @@ impl Kernel {
                                 handle.abort();
                                 return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
                             }
-                            _ = cancelled_or_pending(call_cancel.as_ref()) => {
+                            _ = mare_shared::cancel::cancel_or_pending(call_cancel.as_ref()) => {
                                 handle.abort();
                                 return raise(ServiceCallError::Cancelled);
                             }

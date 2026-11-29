@@ -1,20 +1,13 @@
 //! Session lineage and event surface tracing over authorized history.
-use mare_shared::lua::{json_to_lua, rt_err};
+use mare_shared::lua::json_to_lua;
 use mlua::{Lua, Table};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::corpus::{catalog, corpus_with_live, ensure_stamps_unchanged, overlay_headers, validate_live};
 use super::{
-    CancelOnDrop, Corpus, Position, ReadItem, TraceEventArgs, clip, decode, digest, encode, parse_live, scope, text,
+    Corpus, Position, ReadItem, TraceEventArgs, clip, decode, digest, encode, parse_live, run_blocking, scope, text,
 };
-
-async fn run_blocking<F>(f: F) -> mlua::Result<Value>
-where
-    F: FnOnce() -> mlua::Result<Value> + Send + 'static,
-{
-    tokio::task::spawn_blocking(f).await.map_err(rt_err)?
-}
 
 #[cfg(test)]
 pub(super) fn trace_event_in_corpus(
@@ -98,7 +91,7 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
         "trace_session",
         lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
             let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
-            let guard = CancelOnDrop(cancel.clone());
+            let guard = cancel.clone().drop_guard();
             let prepared: mlua::Result<_> = (|| {
                 let live = parse_live(&lua, &opts)?;
                 let target: String = args.get("session_id")?;
@@ -132,7 +125,7 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
         "trace_event",
         lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
             let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
-            let guard = CancelOnDrop(cancel.clone());
+            let guard = cancel.clone().drop_guard();
             let prepared: mlua::Result<_> = (|| {
                 let live = parse_live(&lua, &opts)?;
                 let args: TraceEventArgs = super::parse_args(&lua, mlua::Value::Table(args))?;
@@ -180,7 +173,7 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
         "trace_item",
         lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
             let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
-            let guard = CancelOnDrop(cancel.clone());
+            let guard = cancel.clone().drop_guard();
             let prepared: mlua::Result<_> = (|| {
                 let live = parse_live(&lua, &opts)?;
                 let args: ReadItem = super::parse_args(&lua, mlua::Value::Table(args))?;

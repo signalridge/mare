@@ -13,7 +13,7 @@ publish                = false
 workspace = true
 
 [features]
-test-support = []
+test-support = ["dep:flate2"]
 
 [dependencies]
 dunce.workspace = true
@@ -31,6 +31,7 @@ url.workspace = true
 dirs.workspace = true
 tracing.workspace = true
 regex.workspace = true
+flate2 = { workspace = true, optional = true }
 pulldown-cmark.workspace = true
 jsonschema.workspace = true
 semver.workspace = true

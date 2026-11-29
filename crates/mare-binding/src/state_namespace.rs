@@ -12,7 +12,6 @@ use mare_shared::lua::{json_to_lua_lossless, strict_lua_to_json};
 use mlua::{Lua, Table, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 pub const ENVELOPE_VERSION: u32 = 1;
@@ -45,7 +44,7 @@ fn path(namespace: &str) -> Result<PathBuf, StateFailure> {
     }
     // Fixed-length lowercase names avoid device names, case-folding aliases and long
     // filename components on Windows. The envelope still verifies the exact identifier.
-    let key = Sha256::digest(namespace.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let key = crate::hash::sha256_hex(namespace.as_bytes());
     Ok(mare_shared::paths::state_dir().join("domains").join(format!("ns-{key}.json")))
 }
 
@@ -193,19 +192,12 @@ pub async fn snapshot(lua: &Lua, request: Json) -> StateSnapshotResult {
     }
 }
 
-struct CancelOnDrop(CancellationToken);
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
-
 async fn execute(
     path: PathBuf,
     request: StateCompareExchangeRequest,
     token: CancellationToken,
 ) -> StateCompareExchangeResult {
-    let scope = CancelOnDrop(token.clone());
+    let scope = token.clone().drop_guard();
     let result = tokio::task::spawn_blocking(move || exchange_at(&path, request, token)).await;
     drop(scope);
     result.unwrap_or_else(|error| StateCompareExchangeResult::Rejected {

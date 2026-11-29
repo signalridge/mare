@@ -63,36 +63,42 @@ impl UserData for Sender {
     }
 }
 
-impl UserData for Receiver {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_async_method("recv", |_, this, ()| async move {
-            let mut rx = this.rx.lock().await;
-            if this.closed.is_cancelled() {
-                rx.close();
-                return Ok(rx.try_recv().ok());
+macro_rules! impl_receiver_methods {
+    ($ty:ty) => {
+        impl UserData for $ty {
+            fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+                m.add_async_method("recv", |_, this, ()| async move {
+                    let mut rx = this.rx.lock().await;
+                    if this.closed.is_cancelled() {
+                        rx.close();
+                        return Ok(rx.try_recv().ok());
+                    }
+                    tokio::select! {
+                        biased;
+                        msg = rx.recv() => Ok(msg),
+                        _ = this.closed.cancelled() => {
+                            rx.close();
+                            Ok(rx.try_recv().ok())
+                        }
+                    }
+                });
+                m.add_method("try_recv", |_, this, ()| match this.rx.try_lock() {
+                    Ok(mut rx) => Ok(rx.try_recv().ok()),
+                    Err(_) => Ok(None),
+                });
+                m.add_method("close", |_, this, ()| {
+                    this.closed.cancel();
+                    if let Ok(mut rx) = this.rx.try_lock() {
+                        rx.close();
+                    }
+                    Ok(())
+                });
             }
-            tokio::select! {
-                biased;
-                msg = rx.recv() => Ok(msg),
-                _ = this.closed.cancelled() => {
-                    rx.close();
-                    Ok(rx.try_recv().ok())
-                }
-            }
-        });
-        m.add_method("try_recv", |_, this, ()| match this.rx.try_lock() {
-            Ok(mut rx) => Ok(rx.try_recv().ok()),
-            Err(_) => Ok(None),
-        });
-        m.add_method("close", |_, this, ()| {
-            this.closed.cancel();
-            if let Ok(mut rx) = this.rx.try_lock() {
-                rx.close();
-            }
-            Ok(())
-        });
-    }
+        }
+    };
 }
+
+impl_receiver_methods!(Receiver);
 
 impl UserData for BoundedSender {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
@@ -120,36 +126,7 @@ impl UserData for BoundedSender {
     }
 }
 
-impl UserData for BoundedReceiver {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_async_method("recv", |_, this, ()| async move {
-            let mut rx = this.rx.lock().await;
-            if this.closed.is_cancelled() {
-                rx.close();
-                return Ok(rx.try_recv().ok());
-            }
-            tokio::select! {
-                biased;
-                msg = rx.recv() => Ok(msg),
-                _ = this.closed.cancelled() => {
-                    rx.close();
-                    Ok(rx.try_recv().ok())
-                }
-            }
-        });
-        m.add_method("try_recv", |_, this, ()| match this.rx.try_lock() {
-            Ok(mut rx) => Ok(rx.try_recv().ok()),
-            Err(_) => Ok(None),
-        });
-        m.add_method("close", |_, this, ()| {
-            this.closed.cancel();
-            if let Ok(mut rx) = this.rx.try_lock() {
-                rx.close();
-            }
-            Ok(())
-        });
-    }
-}
+impl_receiver_methods!(BoundedReceiver);
 
 pub fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0)

@@ -15,6 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
 
 use crate::session_filters::{EventFilters, SessionFilters as Filters};
@@ -24,12 +25,11 @@ pub(super) const TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 pub(super) const INLINE_EVENT_LIMIT: usize = 65_536;
 pub(super) const PAGE: usize = 20;
 
-pub(super) struct CancelOnDrop(pub CancellationToken);
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
+pub(super) async fn run_blocking<F>(f: F) -> mlua::Result<Value>
+where
+    F: FnOnce() -> mlua::Result<Value> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f).await.map_err(mare_shared::lua::rt_err)?
 }
 
 #[derive(Default, Deserialize)]

@@ -150,14 +150,6 @@ fn utf8_decided(bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes).map_or_else(|err| err.error_len().is_some(), |_| true)
 }
 
-/// Decode a whole buffer at once (e.g. a probe's captured stdout).
-pub fn decode_output(bytes: &[u8]) -> String {
-    let mut decoder = StreamDecoder::new();
-    let mut out = decoder.push(bytes);
-    out.push_str(&decoder.finish());
-    out
-}
-
 fn decode_legacy(decoder: &mut Decoder, bytes: &[u8], last: bool, out: &mut String) {
     let room = decoder.max_utf8_buffer_length(bytes.len()).unwrap_or(bytes.len() * 3 + 16);
     out.reserve(room);

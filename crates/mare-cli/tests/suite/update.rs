@@ -8,37 +8,6 @@ use serde_json::json;
 
 use crate::common::*;
 
-#[cfg(all(unix, target_os = "linux"))]
-fn fake_tar_gz(entry_name: &str, content: &[u8]) -> Vec<u8> {
-    use flate2::Compression;
-    use flate2::write::GzEncoder;
-
-    let mut tar_buf = Vec::new();
-    let mut header = [0u8; 512];
-    let nb = entry_name.as_bytes();
-    header[..nb.len()].copy_from_slice(nb);
-    header[100..108].copy_from_slice(b"0000755\0");
-    header[108..116].copy_from_slice(b"0000000\0");
-    header[116..124].copy_from_slice(b"0000000\0");
-    let size_oct = format!("{:011o}\0", content.len());
-    header[124..136].copy_from_slice(size_oct.as_bytes());
-    header[136..148].copy_from_slice(b"00000000000\0");
-    header[148..156].copy_from_slice(b"        ");
-    header[156] = b'0';
-    let sum: u32 = header.iter().map(|&b| b as u32).sum();
-    let cksum = format!("{sum:06o}\0 ");
-    header[148..156].copy_from_slice(cksum.as_bytes());
-    tar_buf.extend_from_slice(&header);
-    tar_buf.extend_from_slice(content);
-    let pad = (512 - (content.len() % 512)) % 512;
-    tar_buf.resize(tar_buf.len() + pad, 0);
-    tar_buf.resize(tar_buf.len() + 1024, 0);
-
-    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
-    gz.write_all(&tar_buf).unwrap();
-    gz.finish().unwrap()
-}
-
 fn init_git_repo(dir: &std::path::Path, plugin_name: &str, tag: &str) {
     let pdir = dir.join("plugins").join(plugin_name);
     std::fs::create_dir_all(&pdir).unwrap();
@@ -147,8 +116,14 @@ async fn mare_update_standalone_picks_musl_archive_from_independent_manifest_and
         // Do NOT construct expected archive names from `release_target_for(...)`.
         let x86_archive_name = "mare-v99.0.0-x86_64-unknown-linux-musl.tar.gz";
         let arm_archive_name = "mare-v99.0.0-aarch64-unknown-linux-musl.tar.gz";
-        let x86_archive = fake_tar_gz("mare-v99.0.0-x86_64-unknown-linux-musl/mare", fake_bin_bytes);
-        let arm_archive = fake_tar_gz("mare-v99.0.0-aarch64-unknown-linux-musl/mare", fake_bin_bytes);
+        let x86_archive = mare_shared::lua::test_support::tar_gz(
+            "mare-v99.0.0-x86_64-unknown-linux-musl/mare",
+            fake_bin_bytes,
+        );
+        let arm_archive = mare_shared::lua::test_support::tar_gz(
+            "mare-v99.0.0-aarch64-unknown-linux-musl/mare",
+            fake_bin_bytes,
+        );
         let x86_sha = mare_binding::update::sha256_hex(&x86_archive);
         let arm_sha = mare_binding::update::sha256_hex(&arm_archive);
         let checksums = format!(

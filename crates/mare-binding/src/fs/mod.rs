@@ -32,8 +32,7 @@ pub fn resolve_path(cwd: &Path, p: &str) -> PathBuf {
 }
 
 pub(super) fn resolve(cwd: &Path, p: &str) -> PathBuf {
-    let p = mare_shared::paths::expand(p);
-    if p.is_absolute() { p } else { cwd.join(p) }
+    crate::realpath::expand(p, cwd)
 }
 
 pub(super) fn mtime(meta: &std::fs::Metadata) -> f64 {

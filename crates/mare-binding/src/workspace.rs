@@ -191,10 +191,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     lua.set_app_data(WorkspaceState(dirs.clone()));
     let resolve = {
         let cwd = cwd.clone();
-        move |p: &str| -> PathBuf {
-            let p = mare_shared::paths::expand(p);
-            if p.is_absolute() { p } else { cwd.join(p) }
-        }
+        move |p: &str| -> PathBuf { crate::realpath::expand(p, &cwd) }
     };
     let t = lua.create_table()?;
     t.set(

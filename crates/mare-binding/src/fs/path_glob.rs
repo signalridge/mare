@@ -23,8 +23,7 @@ impl PathGlob {
         if pattern.is_empty() || pattern.contains('\0') || pattern.len() > mare_store::bounded::MAX_BYTES as usize {
             return Err("invalid path pattern".into());
         }
-        let expanded = mare_shared::paths::expand(pattern);
-        let absolute = if expanded.is_absolute() { expanded } else { base.join(expanded) };
+        let absolute = crate::realpath::expand(pattern, base);
         if !absolute.is_absolute() {
             return Err("path pattern base must be absolute".into());
         }

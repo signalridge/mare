@@ -649,45 +649,15 @@ mod tests {
     use mlua::{Function, Lua, MultiValue};
 
     fn nested_pending(lua: &Lua) -> Function {
-        let globals = lua.globals();
-        globals.set("STARTED", false).unwrap();
-        globals.set("CLOSED", false).unwrap();
-        globals
-            .set("pending", lua.create_async_function(|_, ()| std::future::pending::<mlua::Result<()>>()).unwrap())
+        let close = lua
+            .create_function(|lua, ()| {
+                let ctx = mare_shared::exec_ctx::current(lua);
+                lua.globals().set("CLOSED_CONTEXT", ctx.is_some())?;
+                lua.globals().set("CLOSED_LIFETIME", ctx.and_then(|ctx| ctx.get::<String>("lifetime").ok()))?;
+                lua.globals().set("CLOSED", true)
+            })
             .unwrap();
-        globals
-            .set(
-                "closed",
-                lua.create_function(|lua, ()| {
-                    let ctx = mare_shared::exec_ctx::current(lua);
-                    lua.globals().set("CLOSED_CONTEXT", ctx.is_some())?;
-                    lua.globals().set("CLOSED_LIFETIME", ctx.and_then(|ctx| ctx.get::<String>("lifetime").ok()))?;
-                    lua.globals().set("CLOSED", true)
-                })
-                .unwrap(),
-            )
-            .unwrap();
-        let inner: Function = lua
-            .load(
-                r#"return function()
-                    local c <close> = setmetatable({}, {__close = function() closed() end})
-                    STARTED = true
-                    pending()
-                end"#,
-            )
-            .eval()
-            .unwrap();
-        globals
-            .set(
-                "nested",
-                lua.create_async_function(move |lua, ()| {
-                    let inner = inner.clone();
-                    async move { mare_shared::lua::call_async::<()>(&lua, &inner, ()).await }
-                })
-                .unwrap(),
-            )
-            .unwrap();
-        lua.load("return function() nested() end").eval().unwrap()
+        mare_shared::lua::test_support::nested_pending(lua, close)
     }
 
     fn assert_closed(lua: &Lua, lifetime: Option<&str>) {

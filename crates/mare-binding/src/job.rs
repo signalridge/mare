@@ -503,12 +503,7 @@ impl UserData for Job {
             tokio::select! {
                 biased;
                 _ = done => {}
-                _ = async {
-                    match &token {
-                        Some(t) => t.cancelled().await,
-                        None => std::future::pending().await,
-                    }
-                } => cancelled = true,
+                _ = mare_shared::cancel::cancel_or_pending(token.as_ref()) => cancelled = true,
                 _ = async {
                     match timeout {
                         Some(d) => tokio::time::sleep(d).await,

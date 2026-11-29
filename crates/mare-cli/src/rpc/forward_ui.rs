@@ -3,8 +3,8 @@
 use mlua::LuaSerdeExt;
 use std::cell::Cell;
 
-use mare_binding::ui::{cancel_or_pending, parse_cancel};
 use mare_binding::ui_wire::encode_node_or_string_json;
+use mare_shared::cancel::cancel_or_pending;
 
 use super::*;
 
@@ -760,7 +760,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     vim: t.get("vim")?,
                     has_highlight: on_highlight.as_ref().map(|_| true),
                 };
-                let cancel = parse_cancel(&t)?;
+                let cancel = mare_binding::task::checked_token(&t)?;
                 if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
                     return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None, None));
                 }
@@ -837,7 +837,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
             let wh = wh.clone();
             let sid_cap = sid_cap.clone();
             async move {
-                let cancel = parse_cancel(&t)?;
+                let cancel = mare_binding::task::checked_token(&t)?;
                 let live_sid =
                     wh.upgrade().map(|h| current_session_id(&h, &sid_cap)).unwrap_or_else(|| sid_cap.clone());
                 let params = proto::UiInputParams {
@@ -870,7 +870,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
             let wh = wh.clone();
             let sid_cap = sid_cap.clone();
             async move {
-                let cancel = parse_cancel(&t)?;
+                let cancel = mare_binding::task::checked_token(&t)?;
                 let live_sid =
                     wh.upgrade().map(|h| current_session_id(&h, &sid_cap)).unwrap_or_else(|| sid_cap.clone());
                 let params = proto::UiEditorParams {
@@ -974,7 +974,7 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                         });
                     }
                 }
-                let cancel = parse_cancel(&t)?;
+                let cancel = mare_binding::task::checked_token(&t)?;
                 let live_sid = current_session_id(&host, &sid_cap);
                 let params =
                     proto::UiQuestionsParams { session_id: Some(live_sid.clone()), title: t.get("title")?, questions };
@@ -1026,11 +1026,11 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                             .or(t.get::<Option<String>>("title")?)
                             .unwrap_or_default();
                         let d = t.get::<Option<bool>>("default")?;
-                        let c = parse_cancel(&t)?;
+                        let c = mare_binding::task::checked_token(&t)?;
                         (p, d, c)
                     }
                     Value::String(s) => {
-                        let c = opts.as_ref().map(parse_cancel).transpose()?.flatten();
+                        let c = opts.as_ref().map(mare_binding::task::checked_token).transpose()?.flatten();
                         (s.to_str()?.to_string(), default, c)
                     }
                     _ => return Ok((Value::Boolean(false), None)),

@@ -9,7 +9,6 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use mlua::{Lua, Table, UserData, UserDataMethods};
-use sha2::{Digest, Sha256};
 
 use mare_shared::lua::rt_err;
 use mare_shared::private::{LockError, LockGuard, create_dir_all, lock_file_async, lock_opened_file_async};
@@ -229,12 +228,7 @@ fn key_lock_paths(key: &str) -> mlua::Result<(PathBuf, PathBuf)> {
         return Err(rt_err("lock key must not be empty"));
     }
     let root = key_lock_root();
-    let digest = Sha256::digest(key.as_bytes());
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{b:02x}");
-    }
+    let hex = crate::hash::sha256_hex(key.as_bytes());
     let path = root.join(format!("{hex}.lock"));
     Ok((root, path))
 }

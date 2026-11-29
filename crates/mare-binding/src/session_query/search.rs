@@ -12,8 +12,8 @@ use super::corpus::{
     validate_source_identity,
 };
 use super::{
-    CancelOnDrop, Cursor, LiveSessionInput, PAGE, Position, Search, SourceScope, TOTAL_BYTES, decode, digest, encode,
-    parse_live, scope, session_timestamps, text, title,
+    Cursor, LiveSessionInput, PAGE, Position, Search, SourceScope, TOTAL_BYTES, decode, digest, encode, parse_live,
+    scope, session_timestamps, text, title,
 };
 use crate::session_filters::SessionFilters as Filters;
 
@@ -773,7 +773,7 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
             name,
             lua.create_async_function(move |lua, (args, opts): (Table, Option<Table>)| {
                 let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
-                let guard = CancelOnDrop(cancel.clone());
+                let guard = cancel.clone().drop_guard();
                 let prepared: mlua::Result<_> = (|| {
                     let live = parse_live(&lua, &opts)?;
                     let args: Search = super::parse_args(&lua, mlua::Value::Table(args))?;

@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use mare_shared::ui::{Dismissed, SelectItem, SelectReply, UiCmd, UiShared};
 
-use crate::ui::{parse_cancel, render_node_text, wait_input, wait_select};
+use crate::ui::{render_node_text, wait_input, wait_select};
 
 struct QuestionOpt {
     label: String,
@@ -54,7 +54,7 @@ pub(crate) async fn run_questions(lua: &Lua, s: &Arc<UiShared>, t: Table) -> mlu
     if !s.can_respond() {
         return Ok((Value::Nil, Some("unavailable".to_string())));
     }
-    let cancel = parse_cancel(&t)?;
+    let cancel = crate::task::checked_token(&t)?;
     if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
         return Ok((Value::Nil, Some("cancelled".to_string())));
     }
