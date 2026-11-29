@@ -524,12 +524,7 @@ return function(D)
 	end
 
 	local function offers(d, v)
-		for _, x in ipairs(d.list) do
-			if x == v then
-				return true
-			end
-		end
-		return false
+		return table.find(d.list, v) ~= nil
 	end
 	P.offers = offers
 

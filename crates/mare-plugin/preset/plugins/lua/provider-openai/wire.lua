@@ -4,14 +4,7 @@
 -- part of the `provider-openai` plugin (plugins/provider-openai.lua), loaded at the start of its apply.
 local M = {}
 local WIRE = "openai-responses"
-
-local function native_of(obj)
-	return type(obj) == "table"
-			and type(obj.native) == "table"
-			and type(obj.native[WIRE]) == "table"
-			and obj.native[WIRE]
-		or nil
-end
+local native_of = require("mare_lib.native_of")
 
 --- Convert provider usage to mare's uncached input and separate cache counts.
 function M.usage(u)
@@ -247,7 +240,7 @@ function M.convert_messages(messages, model_id, provider, opts)
 				and (model_id == nil or m.model_id == nil or m.model_id == model_id)
 			local turn_items, has_reasoning, has_call = {}, false, false
 			for _, b in ipairs(m.content) do
-				local nr = same_provider and native_of(b) or nil
+				local nr = same_provider and native_of(b, WIRE) or nil
 				if b.type == "reasoning" then
 					if nr and type(nr.item) == "table" then
 						has_reasoning = true

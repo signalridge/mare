@@ -459,12 +459,7 @@ function M.is_declared_provider(caller_plugin, pname)
 	if not (mare.plugins and mare.plugins.declaring) then
 		return true
 	end
-	for _, owner in ipairs(mare.plugins.declaring("providers", pname) or {}) do
-		if owner == caller_plugin then
-			return true
-		end
-	end
-	return false
+	return table.find(mare.plugins.declaring("providers", pname) or {}, caller_plugin) ~= nil
 end
 
 local ESTIMATE_HINT_FIELDS = {

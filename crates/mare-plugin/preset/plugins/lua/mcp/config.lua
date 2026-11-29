@@ -32,16 +32,7 @@ return function(D)
 		)
 	end
 
-	local function copy_tree(v)
-		if type(v) == "table" then
-			local out = {}
-			for k, x in pairs(v) do
-				out[k] = copy_tree(x)
-			end
-			return out
-		end
-		return v
-	end
+	local copy_tree = require("mare_lib.copy_plain")
 
 	local function expand_tree(v, missing)
 		if type(v) == "string" then

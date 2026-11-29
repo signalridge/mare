@@ -3,6 +3,8 @@
 -- and Vercel AI SDK schema sanitizers; returns a fresh copy when modified without mutating inputs.
 
 local M = {}
+local host_match = require("mare_lib.host_match")
+local host_of, host_matches = host_match.host_of, host_match.host_matches
 
 local function is_null(v)
 	return v == nil or (mare and mare.json and v == mare.json.null)
@@ -13,24 +15,6 @@ local function contains_ci(haystack, needle)
 		return false
 	end
 	return haystack:lower():find(needle, 1, true) ~= nil
-end
-
-local function host_of(url)
-	if type(url) ~= "string" then
-		return ""
-	end
-	local h = url:match("^https?://([^/:?#]+)") or ""
-	return h:lower()
-end
-
-local function host_matches(host, domain)
-	if type(host) ~= "string" or host == "" then
-		return false
-	end
-	if host == domain then
-		return true
-	end
-	return #host > #domain and host:sub(-(#domain + 1)) == "." .. domain
 end
 
 local function id_matches(s, name)

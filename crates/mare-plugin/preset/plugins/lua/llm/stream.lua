@@ -31,11 +31,9 @@ return function(D)
 		copy.cancel = req.cancel and req.cancel:child() or mare.task.token()
 		local entry = { owner = copy._usage_owner, token = copy.cancel }
 		side_calls[entry] = true
-		local side_guard <close> = setmetatable({}, {
-			__close = function()
-				side_calls[entry] = nil
-			end,
-		})
+		local side_guard <close> = lib.guard(function()
+			side_calls[entry] = nil
+		end)
 		local result = table.pack(pcall(run, copy))
 		if not result[1] then
 			error(result[2], 0)

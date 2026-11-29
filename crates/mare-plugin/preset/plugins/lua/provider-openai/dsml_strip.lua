@@ -8,13 +8,46 @@ local FULLWIDTH_UNDERSCORE = "\226\150\129" -- U+2581 '▁'
 
 local DSML_TAG_NAMES = { tool_calls = true, invoke = true, parameter = true, calls = true }
 local DS_TEMPLATE_CLOSE = { tool_call_end = true, tool_calls_end = true }
-local DS_TEMPLATE_KEYS = {
-	tool_calls_begin = true,
-	tool_calls_end = true,
-	tool_call_begin = true,
-	tool_call_end = true,
-	tool_sep = true,
+local DS_TEMPLATE_BY_KEY = {
+	tool_calls_begin = "<"
+		.. FULLWIDTH_BAR
+		.. "tool"
+		.. FULLWIDTH_UNDERSCORE
+		.. "calls"
+		.. FULLWIDTH_UNDERSCORE
+		.. "begin"
+		.. FULLWIDTH_BAR
+		.. ">",
+	tool_calls_end = "<"
+		.. FULLWIDTH_BAR
+		.. "tool"
+		.. FULLWIDTH_UNDERSCORE
+		.. "calls"
+		.. FULLWIDTH_UNDERSCORE
+		.. "end"
+		.. FULLWIDTH_BAR
+		.. ">",
+	tool_call_begin = "<"
+		.. FULLWIDTH_BAR
+		.. "tool"
+		.. FULLWIDTH_UNDERSCORE
+		.. "call"
+		.. FULLWIDTH_UNDERSCORE
+		.. "begin"
+		.. FULLWIDTH_BAR
+		.. ">",
+	tool_call_end = "<"
+		.. FULLWIDTH_BAR
+		.. "tool"
+		.. FULLWIDTH_UNDERSCORE
+		.. "call"
+		.. FULLWIDTH_UNDERSCORE
+		.. "end"
+		.. FULLWIDTH_BAR
+		.. ">",
+	tool_sep = "<" .. FULLWIDTH_BAR .. "tool" .. FULLWIDTH_UNDERSCORE .. "sep" .. FULLWIDTH_BAR .. ">",
 }
+local DS_TEMPLATE_KEYS = { "tool_calls_begin", "tool_calls_end", "tool_call_begin", "tool_call_end", "tool_sep" }
 
 local function trim(s)
 	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
@@ -27,6 +60,8 @@ end
 local function trim_end(s)
 	return (s:gsub("%s+$", ""))
 end
+
+M.trim, M.trim_start, M.trim_end = trim, trim_start, trim_end
 
 local function skip_spaces(s, i)
 	while i <= #s do
@@ -122,11 +157,16 @@ local function match_ds_template_at(text, pos)
 		return nil
 	end
 	local key = table.concat(key_parts)
-	if not DS_TEMPLATE_KEYS[key] then
+	local token = DS_TEMPLATE_BY_KEY[key]
+	if not token then
 		return nil
 	end
-	return { key = key, end_idx = i }
+	return { key = key, token = token, raw = text:sub(pos, i), index = pos, end_idx = i }
 end
+
+M.match_ds_template_at = match_ds_template_at
+M.template_by_key = DS_TEMPLATE_BY_KEY
+M.template_keys = DS_TEMPLATE_KEYS
 
 function M.strip_dsml_arg_tail(value)
 	if type(value) ~= "string" or not value:find("DSML", 1, true) then
