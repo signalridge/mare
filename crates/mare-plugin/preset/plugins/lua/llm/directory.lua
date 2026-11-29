@@ -201,6 +201,22 @@ local function new_directory(D)
 			return false
 		end
 
+		-- A config `wire`/`wire_api` moves the entry to another wire, whose `provider_fields` are a
+		-- different vocabulary: drop the seed fields the base entry's own wire declared and the new
+		-- wire does not (openai-chat's `max_tokens_key` on a preset moved to responses), instead of
+		-- reporting them as the plugin's undeclared fields.
+		if type(overlay) == "table" and (overlay.wire ~= nil or overlay.wire_api ~= nil) then
+			local base_wire = validate.resolve_wire(pname, rec.raw)
+			if base_wire ~= wire_name then
+				local _, _, moved_unknown = validate.data_entry(pname, effective, wire_obj.spec)
+				for _, field in ipairs(moved_unknown or {}) do
+					if rec.raw[field] ~= nil and overlay[field] == nil then
+						effective[field] = nil
+					end
+				end
+			end
+		end
+
 		local ok_data, data_err, unknown, bad_field = validate.data_entry(pname, effective, wire_obj.spec)
 		if not ok_data then
 			rec.error = data_err
