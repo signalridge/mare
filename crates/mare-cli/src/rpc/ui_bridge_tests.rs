@@ -3077,6 +3077,74 @@ async fn rpc_send_editor_busy_slash_with_image_markers_queues_cleanly() {
 }
 
 #[tokio::test]
+async fn ui_set_editor_restored_attachment_ids_are_unique_per_submission() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _host_guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
+            let rt = rpc.manager.session(&sid).unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 70,
+                    "method": "ui.attach",
+                    "params": { "session_id": sid, "responder": true }
+                }),
+            )
+            .await;
+            let attach_rep = read_reply(&mut cr, 70).await;
+            assert!(attach_rep.get("error").is_none(), "ui.attach failed: {attach_rep}");
+
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    mare.ui.set_editor("first [Image #1]", {
+                        image_markers = { "[Image #1]" },
+                        images = { { mime = "image/png" } }
+                    })
+                    "#,
+                )
+                .exec()
+                .unwrap();
+            let (first_text, first_attachments) = rt.host.shell.peek_editor();
+            assert_eq!(first_text, "first [Image #1]");
+            assert_eq!(first_attachments.len(), 1);
+            let first_id = first_attachments[0].attachment_id.clone();
+
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    mare.ui.set_editor("second [Image #1]", {
+                        prepend = true,
+                        image_markers = { "[Image #1]" },
+                        images = { { mime = "image/jpeg" } }
+                    })
+                    "#,
+                )
+                .exec()
+                .unwrap();
+            let (restored_text, restored_attachments) = rt.host.shell.peek_editor();
+            assert!(restored_text.contains("second [Image #1]"), "{restored_text}");
+            assert!(restored_text.contains("first [Image #1]"), "{restored_text}");
+            assert_eq!(restored_attachments.len(), 2);
+            assert_ne!(
+                restored_attachments[0].attachment_id, first_id,
+                "restoring another submission must allocate a new synthetic attachment ID"
+            );
+            assert_eq!(restored_attachments[0].mime_type.as_deref(), Some("image/jpeg"));
+            assert_eq!(restored_attachments[1].mime_type.as_deref(), Some("image/png"));
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_attachment_id() {
     tokio::task::LocalSet::new()
         .run_until(async {

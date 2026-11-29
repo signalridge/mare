@@ -357,10 +357,11 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
                     }
                 }
                 if attachments.is_empty() && !image_mimes.is_empty() {
+                    let submission_id = uuid::Uuid::new_v4().simple();
                     for (idx, mime_type) in image_mimes.into_iter().enumerate() {
                         let label = markers.get(idx).cloned().unwrap_or_else(|| format!("[Image #{}]", idx + 1));
                         attachments.push(proto::UiEditorAttachment {
-                            attachment_id: format!("restored-image-{}", idx + 1),
+                            attachment_id: format!("restored-image-{submission_id}-{}", idx + 1),
                             label: Some(label),
                             mime_type,
                             width: None,
