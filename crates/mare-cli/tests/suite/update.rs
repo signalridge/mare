@@ -144,7 +144,7 @@ async fn mare_update_standalone_picks_musl_archive_from_independent_manifest_and
         let fake_bin_bytes = b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"mare 99.0.0\"; exit 0; fi\n";
 
         // Independent release manifest fixture mirroring `.github/workflows/release.yaml` (musl on Linux).
-        // Do NOT construct expected archive names from `release_target_for(...)`.
+        // Do NOT derive expected archive names from production release-target logic.
         let x86_archive_name = "mare-v99.0.0-x86_64-unknown-linux-musl.tar.gz";
         let arm_archive_name = "mare-v99.0.0-aarch64-unknown-linux-musl.tar.gz";
         let x86_archive = fake_tar_gz("mare-v99.0.0-x86_64-unknown-linux-musl/mare", fake_bin_bytes);

@@ -143,13 +143,7 @@ pub fn restore_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Re
                 HashCheck::Mismatch(msg) => Err(anyhow::anyhow!("{msg}")),
             }
         })();
-        if let Err(err) = res {
-            if let Err(rb_err) = pre.rollback(&o, s.submodules, log) {
-                return Err(anyhow::anyhow!("{err:#}; rollback failed: {rb_err:#}"));
-            }
-            return Err(err);
-        }
-        Ok(())
+        pre.handle_result(res, &o, s.submodules, log)
     });
     failures(results)
 }

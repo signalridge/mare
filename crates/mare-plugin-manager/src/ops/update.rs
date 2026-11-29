@@ -123,13 +123,7 @@ fn update_one(o: &PkgOptions, s: &PackageSpec, lock: &SharedLock, stash: bool, l
         }
         Ok(())
     })();
-    if let Err(err) = res {
-        if let Err(rb_err) = pre.rollback(o, s.submodules, log) {
-            return Err(anyhow::anyhow!("{err:#}; rollback failed: {rb_err:#}"));
-        }
-        return Err(err);
-    }
-    Ok(())
+    pre.handle_result(res, o, s.submodules, log)
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -159,22 +153,10 @@ struct PendingPluginUpdates {
     entries: Vec<PendingPackageEntry>,
 }
 
-fn canonicalize_lockfile_key(lockfile: &Path) -> PathBuf {
-    if let Ok(canon) = dunce::canonicalize(lockfile) {
-        return canon;
-    }
-    if let (Some(parent), Some(name)) = (lockfile.parent(), lockfile.file_name())
-        && let Ok(canon_parent) = dunce::canonicalize(parent)
-    {
-        return canon_parent.join(name);
-    }
-    lockfile.to_path_buf()
-}
-
 fn pending_updates_path_for(lockfile: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
-    let key = canonicalize_lockfile_key(lockfile);
-    let hex: String = Sha256::digest(key.to_string_lossy().as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let key = mare_shared::private::canonical_lock_path(lockfile);
+    let hex = hex::encode(Sha256::digest(key.to_string_lossy().as_bytes()));
     mare_shared::paths::state_dir().join("pending-plugin-updates").join(format!("{hex}.json"))
 }
 
@@ -217,7 +199,7 @@ pub fn queue_pending_updates(cfg: &serde_json::Value, names: &[String]) -> Resul
         let Some(spec) = all.iter().find(|s| s.name == *name && s.dir.is_none()) else {
             continue;
         };
-        let target_lock = canonicalize_lockfile_key(&spec_lock_path(cfg, spec));
+        let target_lock = mare_shared::private::canonical_lock_path(&spec_lock_path(cfg, spec));
         let entry = PendingPackageEntry::from_spec(spec);
         let list = by_scope.entry(target_lock).or_default();
         if !list.contains(&entry) {
@@ -262,8 +244,8 @@ pub fn apply_pending_updates_with_progress(cfg: &serde_json::Value, log: Log) ->
         Err(err) => return vec![format!("auto-update skipped: {err:#}")],
     };
 
-    let mut scopes = vec![canonicalize_lockfile_key(&mare_shared::paths::lock_file())];
-    let project_scope = canonicalize_lockfile_key(&lock_path(cfg));
+    let mut scopes = vec![mare_shared::private::canonical_lock_path(&mare_shared::paths::lock_file())];
+    let project_scope = mare_shared::private::canonical_lock_path(&lock_path(cfg));
     if !scopes.contains(&project_scope) {
         scopes.push(project_scope);
     }
@@ -286,7 +268,7 @@ pub fn apply_pending_updates_with_progress(cfg: &serde_json::Value, log: Log) ->
             if let Some(spec) = all.iter().find(|s| {
                 s.auto_update
                     && entry.matches_spec(s)
-                    && canonicalize_lockfile_key(&spec_lock_path(cfg, s)) == scope_lock
+                    && mare_shared::private::canonical_lock_path(&spec_lock_path(cfg, s)) == scope_lock
             }) && !candidates.iter().any(|(sl, e, _)| sl == &scope_lock && e == &entry)
             {
                 candidates.push((scope_lock.clone(), entry, spec.clone()));

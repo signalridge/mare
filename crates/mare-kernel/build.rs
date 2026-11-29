@@ -10,12 +10,13 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+mod build_support;
+
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lua");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", root.display());
-    let mut mods = vec![];
-    collect(&root, &root, &mut mods);
+    let mut mods = build_support::collect_modules(&root, &root);
     mods.sort();
     let out_dir = Path::new(&std::env::var("OUT_DIR").unwrap()).join("kernel_lua");
     std::fs::create_dir_all(&out_dir).unwrap();
@@ -36,21 +37,4 @@ fn main() {
     }
     list.push(']');
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("kernel_lua.rs"), list).unwrap();
-}
-
-/// `(module name, path relative to lua/)` for every `.lua` below `dir` (`a/b.lua` → `a.b`,
-/// `a/init.lua` → `a`).
-fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            println!("cargo:rerun-if-changed={}", p.display());
-            collect(root, &p, out);
-        } else if p.extension().and_then(|s| s.to_str()) == Some("lua") {
-            let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-            let module = rel.trim_end_matches(".lua").trim_end_matches("/init").replace('/', ".");
-            out.push((module, rel));
-        }
-    }
 }

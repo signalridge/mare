@@ -39,11 +39,6 @@ pub fn release_targets_for(os: &str, arch: &str) -> Result<Vec<ReleaseTarget>> {
     }
 }
 
-/// Primary platform release target matching current Mare releases.
-pub fn release_target_for(os: &str, arch: &str) -> Result<ReleaseTarget> {
-    release_targets_for(os, arch).map(|v| v[0])
-}
-
 /// Mare's release source configuration for a resolved API URL.
 pub fn mare_release_source(api_url: &str) -> ReleaseSource<'_> {
     ReleaseSource {

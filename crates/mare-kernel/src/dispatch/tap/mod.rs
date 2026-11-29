@@ -23,7 +23,6 @@ mod tests;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mare_protocol::EventParams;
 use mlua::MultiValue;
 use serde_json::Value;
 use tokio::sync::Notify;
@@ -80,23 +79,8 @@ pub struct TapEvent {
     pub seq: u64,
     pub turn_id: Option<String>,
     pub ignorable: bool,
-    /// Serialized [`EventParams`] JSON encoded once at admission.
+    /// Serialized [`mare_protocol::EventParams`] JSON encoded once at admission.
     pub wire_json: Arc<str>,
-}
-
-impl TapEvent {
-    /// Build the wire `EventParams` envelope for RPC notifications and headless JSON lines.
-    pub fn to_wire(&self) -> EventParams {
-        EventParams {
-            kind: self.name.clone(),
-            session_id: self.session_id.clone(),
-            session_epoch: Some(self.session_epoch.clone()),
-            seq: self.seq,
-            turn_id: self.turn_id.clone(),
-            ignorable: self.ignorable.then_some(true),
-            data: self.payload.clone(),
-        }
-    }
 }
 
 /// Runtime envelope passed as the 2nd argument (`ev`) to bus/policy listeners (`fn(data, ev)`).

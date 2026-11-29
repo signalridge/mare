@@ -1325,11 +1325,6 @@ pub fn parse_contracts_json_owned(value: Json) -> mlua::Result<BTreeMap<String, 
     Ok(out)
 }
 
-/// Canonical service contract parser operating on a borrowed JSON manifest.
-pub fn parse_contracts_json(value: &Json) -> mlua::Result<BTreeMap<String, ServiceContract>> {
-    parse_contracts_json_owned(value.clone())
-}
-
 /// Read service contracts from a Lua table without inferring them from any provider implementation.
 pub fn parse_contracts(lua: &Lua, value: Value) -> mlua::Result<BTreeMap<String, ServiceContract>> {
     let Value::Table(contracts) = value else {
@@ -1356,19 +1351,6 @@ pub fn parse_contracts(lua: &Lua, value: Value) -> mlua::Result<BTreeMap<String,
         map.insert(name, json_val);
     }
     parse_contracts_json_owned(Json::Object(map))
-}
-
-/// Policy decision point names declared across a Lua `contracts` manifest (`mode = "policy"`).
-pub fn policy_points_from_lua(lua: &Lua, value: Value) -> mlua::Result<Vec<String>> {
-    let mut points = Vec::new();
-    for contract in parse_contracts(lua, value)?.into_values() {
-        for spec in contract.events.into_values() {
-            if spec.mode == mare_protocol::EventMode::Policy {
-                points.push(spec.name);
-            }
-        }
-    }
-    Ok(points)
 }
 
 /// RPC catalog entries derived from already-parsed contracts: `service.method` → `{description, params, result}`.

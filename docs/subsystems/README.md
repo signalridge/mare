@@ -16,7 +16,7 @@ The table maps each subsystem to its responsibilities and implementation.
 | Plugin runtime & built-in Lua preset | Rust runtime assembly (`install()` creating the global `mare` table, installing bindings, freezing stdlibs, and loading presets) plus all built-in Lua plugins (`agent`, `llm`, `tools`, `session`, `compact`, `context`, `permissions`, `approvals`, `mcp`, `subagent`, `web`, `webserver`, `ui`, `statusline`, providers), UI components, and `types/` LuaLS contracts | [`crates/mare-plugin/src/lib.rs`](../../crates/mare-plugin/src/lib.rs) · [`crates/mare-plugin/preset`](../../crates/mare-plugin/preset) |
 | CLI & frontends | Binary entrypoint (`bin/mare.rs`) calling the `mare_cli` library (`src/main.rs`), clap parser, interactive TUI loop, plain `TERM=dumb` mode, `-p` / `--json` headless runner, `--rpc` stdio server, `mare acp` server, `doctor`, `login`, `peer`, `sandbox`, and `test` runner | [`crates/mare-cli/src/bin/mare.rs`](../../crates/mare-cli/src/bin/mare.rs) · [`crates/mare-cli/src/main.rs`](../../crates/mare-cli/src/main.rs) |
 | Shared primitives | Cross-crate paths, artifact registry, error vocabulary (`CoreErrorCode`), redaction, wire projection, UI node trees, style specs, and execution-context boundaries | [`crates/mare-shared`](../../crates/mare-shared/src/lib.rs) |
-| Preset embed macros | Compile-time embedding (`include_str!` / bytecode) for release builds and live disk reads for debug builds | [`crates/mare-macro`](../../crates/mare-macro/src/lib.rs) |
+| Preset build macros | Built-in plugin names, preset-directory lookup and build-generated Lua bytecode; debug builds load Lua sources from disk | [`crates/mare-macro`](../../crates/mare-macro/src/lib.rs) |
 
 ## Cross-cutting technical notes
 

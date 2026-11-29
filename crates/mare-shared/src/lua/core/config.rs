@@ -273,7 +273,7 @@ pub fn is_plugin_option_whole(lua: &Lua, plugin: &str, option: &str) -> bool {
     matches!(ty.as_str(), "union" | "list")
 }
 
-fn merge_json_plain(base: &mut serde_json::Value, other: serde_json::Value) {
+pub fn merge_json_plain(base: &mut serde_json::Value, other: serde_json::Value) {
     match (base, other) {
         (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
             for (k, v) in b {

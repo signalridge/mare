@@ -137,17 +137,10 @@ impl Drop for Guard {
     }
 }
 
-fn is_private_owned_dir(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path).is_ok_and(|m| {
-        !m.file_type().is_symlink() && m.is_dir() && m.uid() == unsafe { libc::geteuid() } && (m.mode() & 0o077) == 0
-    })
-}
-
 fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(path)?;
-    if !is_private_owned_dir(path) {
+    if !mare_shared::private::is_private_owned_dir(path) {
         let _ = std::fs::remove_dir_all(path);
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -160,13 +153,13 @@ fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
 fn private_runtime_dir() -> std::io::Result<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
         let p = PathBuf::from(xdg);
-        if p.is_absolute() && is_private_owned_dir(&p) {
+        if p.is_absolute() && mare_shared::private::is_private_owned_dir(&p) {
             return Ok(p);
         }
     }
     let state_run = mare_shared::paths::state_dir().join("run");
     mare_shared::private::create_dir_all(&state_run)?;
-    if !is_private_owned_dir(&state_run) {
+    if !mare_shared::private::is_private_owned_dir(&state_run) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!("runtime directory {} is not private", state_run.display()),

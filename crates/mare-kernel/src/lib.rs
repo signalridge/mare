@@ -22,6 +22,8 @@ mod plugins;
 mod problems;
 mod resources;
 mod source;
+#[cfg(test)]
+mod test_support;
 
 pub use bytecode::{load_cached_chunk, loader_prune, loader_prune_if_due, loader_prune_if_due_at, loader_reset};
 pub use dispatch::baseline::{BASELINE_IDLE_TIMEOUT, BASELINE_PAGE_MAX_BYTES, BaselineAccess};

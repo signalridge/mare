@@ -1,16 +1,7 @@
 use super::*;
+use crate::test_support::NoopByteStream;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
-
-struct NoopByteStream;
-impl mare_shared::wire_projection::ByteStreamProjector for NoopByteStream {
-    fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
-        chunk.to_vec()
-    }
-    fn finish(&mut self) -> Vec<u8> {
-        Vec::new()
-    }
-}
 
 #[tokio::test]
 async fn headless_filter_can_select_a_later_event() {

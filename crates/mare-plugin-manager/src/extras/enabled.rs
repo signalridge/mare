@@ -260,7 +260,7 @@ pub fn set_extra(name: &str, on: bool, source: Option<&str>, cfg: &serde_json::V
 
 fn change_extras(cfg: &serde_json::Value, changes: &[(&str, bool, Option<&str>)]) -> Result<()> {
     let path = extras_path(cfg);
-    let _guard = crate::lock::extras_lock_guard(&path)?;
+    let _guard = crate::lock::lockfile_guard(&path)?;
     let mut f = read_extras_at(&path, cfg)?;
     let user_path = extras_path(&serde_json::json!({}));
     let user = if path != user_path { Some(read_extras_at(&user_path, cfg)?) } else { None };

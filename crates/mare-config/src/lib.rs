@@ -208,21 +208,7 @@ pub fn parse_override(s: &str) -> Result<(String, Value), String> {
     Ok((k.to_string(), parse_value(v)?))
 }
 
-pub fn merge_json(base: &mut Value, other: Value) {
-    match (base, other) {
-        (Value::Object(b), Value::Object(o)) => {
-            for (k, v) in o {
-                match b.get_mut(&k) {
-                    Some(bv) if bv.is_object() && v.is_object() => merge_json(bv, v),
-                    _ => {
-                        b.insert(k, v);
-                    }
-                }
-            }
-        }
-        (b, o) => *b = o,
-    }
-}
+pub use mare_shared::lua::core::config::merge_json_plain as merge_json;
 
 #[cfg(test)]
 mod tests {

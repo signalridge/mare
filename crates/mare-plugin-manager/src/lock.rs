@@ -16,9 +16,7 @@ impl Drop for ProcessLockGuard {
 
 pub(crate) fn checkout_lock_path(checkout_dir: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(checkout_dir.to_string_lossy().as_bytes());
-    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let hex = hex::encode(Sha256::digest(checkout_dir.to_string_lossy().as_bytes()));
     mare_shared::paths::packages_dir().join(".locks").join(format!("{hex}.lock"))
 }
 
@@ -51,10 +49,6 @@ pub(crate) fn lockfile_guard(path: &Path) -> Result<ProcessLockGuard> {
     acquire_file_lock(&mare_shared::paths::sibling_lock_path(path))
 }
 
-pub(crate) fn extras_lock_guard(path: &Path) -> Result<ProcessLockGuard> {
-    acquire_file_lock(&mare_shared::paths::sibling_lock_path(path))
-}
-
 pub(crate) fn checkout_lock(checkout_dir: &Path) -> Result<ProcessLockGuard> {
     acquire_file_lock(&checkout_lock_path(checkout_dir))
 }
@@ -72,7 +66,7 @@ pub(crate) fn is_valid_commit_sha(s: &str) -> bool {
 fn checkout_reference_file(checkout_dir: &Path, lockfile: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(lockfile.to_string_lossy().as_bytes());
-    let name: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let name = hex::encode(hash);
     checkout_reference_dir(checkout_dir).join(name)
 }
 

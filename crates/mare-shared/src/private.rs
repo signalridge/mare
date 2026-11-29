@@ -65,6 +65,52 @@ pub fn create_new(path: &Path) -> io::Result<File> {
     }
 }
 
+pub fn is_private_owned_dir(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid has no pointer arguments or preconditions.
+        let uid = unsafe { libc::geteuid() };
+        if meta.uid() != uid || (meta.permissions().mode() & 0o077) != 0 {
+            return false;
+        }
+    }
+    #[cfg(windows)]
+    if check(path).is_err() {
+        return false;
+    }
+    true
+}
+
+pub fn is_private_owned_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid has no pointer arguments or preconditions.
+        let uid = unsafe { libc::geteuid() };
+        if meta.uid() != uid || (meta.permissions().mode() & 0o077) != 0 {
+            return false;
+        }
+    }
+    #[cfg(windows)]
+    if check(path).is_err() {
+        return false;
+    }
+    true
+}
+
 /// Open `path` with `o` (which must allow creating it); a file created by this call is private.
 pub fn open(o: &mut OpenOptions, path: &Path) -> io::Result<File> {
     #[cfg(unix)]

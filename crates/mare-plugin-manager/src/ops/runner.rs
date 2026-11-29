@@ -51,13 +51,7 @@ pub(super) fn install_one(o: &PkgOptions, s: &PackageSpec, lock: &SharedLock, lo
         log(format!("  ⎿ {}", short(&commit)));
         Ok(())
     })();
-    if let Err(err) = res {
-        if let Err(rb_err) = pre.rollback(o, s.submodules, log) {
-            return Err(anyhow::anyhow!("{err:#}; rollback failed: {rb_err:#}"));
-        }
-        return Err(err);
-    }
-    Ok(())
+    pre.handle_result(res, o, s.submodules, log)
 }
 
 /// Run `f` for each package on up to `concurrency` threads (lazy.nvim runs tasks in parallel;

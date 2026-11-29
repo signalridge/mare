@@ -51,7 +51,7 @@ pub fn content_hash(dir: &Path) -> Result<String> {
         }
         h.update(b"\0");
     }
-    Ok(format!("sha256:{}", h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    Ok(format!("sha256:{}", hex::encode(h.finalize())))
 }
 
 /// Nothing in the checkout differs from its HEAD per git: no edits, no untracked or ignored

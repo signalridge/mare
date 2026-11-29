@@ -7,11 +7,16 @@
 
 use mlua::LuaSerdeExt as _;
 use std::fmt::Write as _;
+use std::hash::Hasher;
 use std::io::Write as _;
 use std::path::Path;
 
 include!("src/contract_files.rs");
 include!("../mare-shared/src/config_env.rs");
+#[path = "../mare-kernel/build_support.rs"]
+mod build_support;
+#[path = "src/service_contracts_lua.rs"]
+mod service_contracts_lua;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -149,8 +154,7 @@ fn main() {
     // (`(module name, bytecode)`, embedded by loader.rs); sources live in runtime_sources.deflate.
     let lua_dir = dir.join("lua");
     println!("cargo:rerun-if-changed={}", lua_dir.display());
-    let mut mods = vec![];
-    collect(&lua_dir, &lua_dir, &mut mods);
+    let mut mods = build_support::collect_modules(&lua_dir, &lua_dir);
     mods.sort();
     let mut list = String::from("&[\n");
     for (module, rel) in mods {
@@ -189,20 +193,16 @@ fn compile_service_contracts(lua: &mlua::Lua, preset_dir: &Path, out_dir: &Path,
     let schema_path = contracts_dir.join("schema.lua");
     println!("cargo:rerun-if-changed={}", schema_path.display());
     let schema = std::fs::read_to_string(&schema_path).unwrap();
-    let mut components = String::new();
-    write_json_as_lua(&mare_protocol::protocol_components(), &mut components);
-    let mut chunk =
-        format!("local S = (function(...)\n{schema}\nend)()\nlocal C = {components}\nlocal contracts = {{}}\n");
-    for file in CONTRACT_FILES {
-        let p = contracts_dir.join(file);
-        println!("cargo:rerun-if-changed={}", p.display());
-        let part = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("reading {}: {e}", p.display()));
-        let _ = writeln!(
-            chunk,
-            "for name, contract in pairs((function(...)\n{part}\nend)(S, C)) do\n  assert(contracts[name] == nil, 'contract ' .. name .. ' is declared twice')\n  contracts[name] = contract\nend"
-        );
-    }
-    chunk.push_str("return contracts\n");
+    let components = mare_kernel::contracts::protocol_components_lua();
+    let parts: Vec<String> = CONTRACT_FILES
+        .iter()
+        .map(|file| {
+            let p = contracts_dir.join(file);
+            println!("cargo:rerun-if-changed={}", p.display());
+            std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("reading {}: {e}", p.display()))
+        })
+        .collect();
+    let chunk = service_contracts_lua::assemble(&schema, &components, &parts);
     let f = lua
         .load(&chunk)
         .set_name("@builtin/service-contracts")
@@ -613,100 +613,6 @@ fn strict_lua_to_json_build(lua: &mlua::Lua, value: mlua::Value) -> Result<serde
     walk(lua, value, 0, &mut Vec::new())
 }
 
-fn write_json_as_lua(val: &serde_json::Value, out: &mut String) {
-    match val {
-        serde_json::Value::Null => out.push_str("nil"),
-        serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        serde_json::Value::Number(n) => {
-            let _ = write!(out, "{n}");
-        }
-        serde_json::Value::String(s) => {
-            out.push('"');
-            for ch in s.chars() {
-                match ch {
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    c => out.push(c),
-                }
-            }
-            out.push('"');
-        }
-        serde_json::Value::Array(items) => {
-            out.push('{');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                write_json_as_lua(item, out);
-            }
-            out.push('}');
-        }
-        serde_json::Value::Object(map) => {
-            out.push('{');
-            for (i, (k, v)) in map.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                out.push('[');
-                write_json_as_lua(&serde_json::Value::String(k.clone()), out);
-                out.push_str("] = ");
-                write_json_as_lua(v, out);
-            }
-            out.push('}');
-        }
-    }
-}
-
-/// `(module name, path relative to lua/)` for every `.lua` below `dir` (`a/b.lua` → `a.b`,
-/// `a/init.lua` → `a`).
-fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            println!("cargo:rerun-if-changed={}", p.display());
-            collect(root, &p, out);
-        } else if p.extension().and_then(|s| s.to_str()) == Some("lua") {
-            let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-            let module = rel.trim_end_matches(".lua").trim_end_matches("/init").replace('/', ".");
-            out.push((module, rel));
-        }
-    }
-}
-
-/// Relative paths of every `.lua` file below `dir`.
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            println!("cargo:rerun-if-changed={}", p.display());
-            collect_files(root, &p, out);
-        } else if p.extension().and_then(|s| s.to_str()) == Some("lua") {
-            let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-            out.push(rel);
-        }
-    }
-}
-
-/// Relative paths of every regular file below `dir` (used for generic `preset/resources/` assets).
-fn collect_all_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            println!("cargo:rerun-if-changed={}", p.display());
-            collect_all_files(root, &p, out);
-        } else if p.is_file() {
-            let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-            out.push(rel);
-        }
-    }
-}
-
 /// Extract a declared public module name from a `---@meta <name>` line (matching
 /// `^---@meta[ \t]+([\w.-]+)` in `scripts/lua_api_rules.py`, excluding `_`).
 fn parse_meta_module(line: &str) -> Option<&str> {
@@ -721,6 +627,26 @@ fn parse_meta_module(line: &str) -> Option<&str> {
     }
     let name = &trimmed[..len];
     (name != "_").then_some(name)
+}
+
+fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let mut paths = Vec::new();
+    build_support::walk(dir, &mut paths);
+    for path in paths {
+        if path.extension().and_then(|s| s.to_str()) == Some("lua") {
+            out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+        }
+    }
+}
+
+fn collect_all_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let mut paths = Vec::new();
+    build_support::walk(dir, &mut paths);
+    for path in paths {
+        if path.is_file() {
+            out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+        }
+    }
 }
 
 fn generate_public_modules(preset_dir: &Path, out_dir: &Path) {
@@ -825,14 +751,6 @@ fn write_builtin_config_meta(out_dir: &Path, entries: &[String]) {
     std::fs::write(out_dir.join("builtin_config_meta.rs"), out).unwrap();
 }
 
-fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01B3);
-    }
-    h
-}
-
 fn compute_runtime_fingerprint(preset_dir: &Path) -> String {
     let mut entries: Vec<(String, std::path::PathBuf)> = Vec::new();
     let plugins_dir = preset_dir.join("plugins");
@@ -848,8 +766,7 @@ fn compute_runtime_fingerprint(preset_dir: &Path) -> String {
     }
     let lua_dir = plugins_dir.join("lua");
     println!("cargo:rerun-if-changed={}", lua_dir.display());
-    let mut mods = Vec::new();
-    collect(&lua_dir, &lua_dir, &mut mods);
+    let mods = build_support::collect_modules(&lua_dir, &lua_dir);
     for (_, rel) in mods {
         let p = lua_dir.join(&rel);
         println!("cargo:rerun-if-changed={}", p.display());
@@ -878,14 +795,15 @@ fn compute_runtime_fingerprint(preset_dir: &Path) -> String {
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut h2: u64 = 0xaf63_dc4c_8601_ec8c;
+    let mut h1 = fnv::FnvHasher::default();
+    let mut h2 = fnv::FnvHasher::with_key(0xaf63_dc4c_8601_ec8c);
     for (key, path) in entries {
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
         for part in [key.as_bytes(), b"\0", &bytes, b"\xff"] {
-            h1 = fnv1a_update(h1, part);
-            h2 = fnv1a_update(h2.rotate_left(7), part);
+            h1.write(part);
+            h2 = fnv::FnvHasher::with_key(h2.finish().rotate_left(7));
+            h2.write(part);
         }
     }
-    format!("{h1:016x}{h2:016x}")
+    format!("{:016x}{:016x}", h1.finish(), h2.finish())
 }

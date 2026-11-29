@@ -48,6 +48,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 tempfile.workspace = true
 
 [build-dependencies]
+fnv = "1.0.7"
 flate2.workspace = true
 mare-kernel.workspace = true
 mare-protocol.workspace = true

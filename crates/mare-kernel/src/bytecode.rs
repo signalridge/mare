@@ -1,6 +1,7 @@
 //! The Lua bytecode cache (Neovim `vim.loader` style) behind third-party and user Lua loading,
 //! and its maintenance (`mare.loader.reset` / `prune`).
 
+use std::hash::Hasher;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -32,52 +33,6 @@ fn is_racy_mtime(meta: &std::fs::Metadata) -> bool {
     }
 }
 
-fn is_private_owned_dir(dir: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(dir) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        // SAFETY: geteuid has no pointer arguments or preconditions.
-        let uid = unsafe { libc::geteuid() };
-        if meta.uid() != uid || (meta.permissions().mode() & 0o077) != 0 {
-            return false;
-        }
-    }
-    #[cfg(windows)]
-    if mare_shared::private::check(dir).is_err() {
-        return false;
-    }
-    true
-}
-
-fn is_private_owned_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        // SAFETY: geteuid has no pointer arguments or preconditions.
-        let uid = unsafe { libc::geteuid() };
-        if meta.uid() != uid || (meta.permissions().mode() & 0o077) != 0 {
-            return false;
-        }
-    }
-    #[cfg(windows)]
-    if mare_shared::private::check(path).is_err() {
-        return false;
-    }
-    true
-}
-
 fn has_non_dir_ancestor(path: &Path) -> bool {
     path.ancestors().skip(1).any(|ancestor| match std::fs::symlink_metadata(ancestor) {
         Ok(meta) if meta.file_type().is_symlink() => std::fs::metadata(ancestor).is_ok_and(|m| !m.is_dir()),
@@ -90,7 +45,7 @@ fn read_cache_if_trusted(directory: &Path, cache: &Path) -> (Option<Vec<u8>>, bo
     match std::fs::symlink_metadata(directory) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !has_non_dir_ancestor(directory) => return (None, true),
         Ok(_) => {
-            if !is_private_owned_dir(directory) {
+            if !mare_shared::private::is_private_owned_dir(directory) {
                 tracing::warn!(
                     path = %directory.display(),
                     "Lua bytecode cache directory is not private and user-owned; compiling source"
@@ -110,7 +65,7 @@ fn read_cache_if_trusted(directory: &Path, cache: &Path) -> (Option<Vec<u8>>, bo
     match std::fs::symlink_metadata(cache) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (None, true),
         Ok(_) => {
-            if !is_private_owned_file(cache) {
+            if !mare_shared::private::is_private_owned_file(cache) {
                 tracing::warn!(
                     path = %cache.display(),
                     "Lua bytecode cache entry is not private and user-owned; compiling source"
@@ -174,7 +129,7 @@ fn load_binary_fn(lua: &Lua, code: &[u8], chunk_name: &str, env: Option<Table>) 
 fn write_cache_entry(cache: &Path, owner: &str, source: &str, mtime: u128, source_size: u64, code: &[u8]) {
     if let Some(d) = cache.parent()
         && mare_shared::private::create_dir_all(d).is_ok()
-        && is_private_owned_dir(d)
+        && mare_shared::private::is_private_owned_dir(d)
     {
         let mut out = format!(
             "{CACHE_MAGIC} {} {} {mtime} {source_size} {} {} {} {:016x}\n",
@@ -301,16 +256,17 @@ fn cache_path(directory: &Path, source: &str) -> PathBuf {
 }
 
 fn cache_path_for(directory: &Path, owner: &str, source: &str) -> PathBuf {
-    let mut h = fnv_update(0xcbf2_9ce4_8422_2325, env!("CARGO_PKG_VERSION").as_bytes());
-    h = fnv_update(h, &[0]);
-    h = fnv_update(h, &lua_version().to_le_bytes());
-    h = fnv_update(h, &[0]);
+    let mut h = fnv::FnvHasher::default();
+    h.write(env!("CARGO_PKG_VERSION").as_bytes());
+    h.write(&[0]);
+    h.write(&lua_version().to_le_bytes());
+    h.write(&[0]);
     if !owner.is_empty() {
-        h = fnv_update(h, owner.as_bytes());
-        h = fnv_update(h, &[0]);
+        h.write(owner.as_bytes());
+        h.write(&[0]);
     }
-    h = fnv_update(h, source.as_bytes());
-    directory.join(format!("{h:016x}.luac"))
+    h.write(source.as_bytes());
+    directory.join(format!("{:016x}.luac", h.finish()))
 }
 
 fn normalize_cache_path(path: &Path) -> String {
@@ -479,16 +435,10 @@ pub fn loader_prune_if_due_at(directory: &Path) -> usize {
     n
 }
 
-fn fnv_update(mut h: u64, b: &[u8]) -> u64 {
-    for x in b {
-        h ^= *x as u64;
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
-}
-
 fn fnv(b: &[u8]) -> u64 {
-    fnv_update(0xcbf2_9ce4_8422_2325, b)
+    let mut h = fnv::FnvHasher::default();
+    h.write(b);
+    h.finish()
 }
 
 #[cfg(test)]
@@ -1022,28 +972,14 @@ mod tests {
         let lua = Lua::new();
 
         // Missing paths are rejected by privacy checks; normalizing relative/./.. paths resolves cleanly.
-        assert!(!is_private_owned_dir(&dir.path().join("missing_dir")));
-        assert!(!is_private_owned_file(&dir.path().join("missing_file")));
-        assert!(!is_private_owned_file(dir.path()));
+        assert!(!mare_shared::private::is_private_owned_dir(&dir.path().join("missing_dir")));
+        assert!(!mare_shared::private::is_private_owned_file(&dir.path().join("missing_file")));
+        assert!(!mare_shared::private::is_private_owned_file(dir.path()));
         let norm = normalize_cache_path(Path::new("./a/../b/file.lua"));
         assert!(Path::new(&norm).ends_with(Path::new("b").join("file.lua")), "unexpected normalized path: {norm:?}");
 
         // Parent path that is a regular file fails symlink_metadata with ENOTDIR.
-        struct AcceptAll;
-        impl tracing::Subscriber for AcceptAll {
-            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-                true
-            }
-            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-                tracing::span::Id::from_u64(1)
-            }
-            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-            fn event(&self, _: &tracing::Event<'_>) {}
-            fn enter(&self, _: &tracing::span::Id) {}
-            fn exit(&self, _: &tracing::span::Id) {}
-        }
-        tracing::subscriber::with_default(AcceptAll, || {
+        tracing::subscriber::with_default(crate::test_support::AcceptAll, || {
             let file_as_dir = dir.path().join("not_a_dir");
             std::fs::write(&file_as_dir, "x").unwrap();
             let (read_err, trusted_err) =

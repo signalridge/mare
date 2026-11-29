@@ -14,6 +14,7 @@ pub mod pkg_binding;
 pub mod runtime;
 #[cfg(not(debug_assertions))]
 pub(crate) mod runtime_archive;
+mod service_contracts_lua;
 mod test_host;
 pub mod update;
 
@@ -701,7 +702,6 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
 }
 
 fn build_service_contracts_lua() -> String {
-    use std::fmt::Write as _;
     // one manifest from the per-service files: schema.lua's helpers and expanded protocol
     // components are passed to each contract file as `(S, C)`
     let components = mare_kernel::contracts::protocol_components_lua();
@@ -733,16 +733,7 @@ fn build_service_contracts_lua() -> String {
             .collect();
         (schema, parts)
     };
-    let mut chunk =
-        format!("local S = (function(...)\n{schema}\nend)()\nlocal C = {components}\nlocal contracts = {{}}\n");
-    for part in parts {
-        let _ = writeln!(
-            chunk,
-            "for name, contract in pairs((function(...)\n{part}\nend)(S, C)) do\n  assert(contracts[name] == nil, 'contract ' .. name .. ' is declared twice')\n  contracts[name] = contract\nend"
-        );
-    }
-    chunk.push_str("return contracts\n");
-    chunk
+    service_contracts_lua::assemble(&schema, &components, &parts)
 }
 
 pub struct Env {

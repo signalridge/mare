@@ -1607,16 +1607,6 @@ mod tests {
     async fn call_service_export_validates_and_returns_raw_result_for_transport_projection() {
         use std::sync::{Arc, atomic::AtomicBool};
 
-        struct NoopByteStream;
-        impl mare_shared::wire_projection::ByteStreamProjector for NoopByteStream {
-            fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
-                chunk.to_vec()
-            }
-            fn finish(&mut self) -> Vec<u8> {
-                Vec::new()
-            }
-        }
-
         let local = tokio::task::LocalSet::new();
         local
             .run_until(async {
@@ -1634,7 +1624,7 @@ mod tests {
                         }),
                         Arc::new(move |s| s.replace("S4", marker)),
                         Arc::new(|b| b.to_vec()),
-                        Arc::new(|| Box::new(NoopByteStream)),
+                        Arc::new(|| Box::new(crate::test_support::NoopByteStream)),
                     ),
                 );
                 let caller = k.open_owner("caller", "user").unwrap();

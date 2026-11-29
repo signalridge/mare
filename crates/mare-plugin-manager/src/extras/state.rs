@@ -139,7 +139,7 @@ pub fn migrate_extras_for(cfg: &serde_json::Value) -> Vec<String> {
         paths.push(scoped_path);
     }
     for path in paths {
-        let Ok(_guard) = crate::lock::extras_lock_guard(&path) else { continue };
+        let Ok(_guard) = crate::lock::lockfile_guard(&path) else { continue };
         // an unreadable plugins.json is reported by `problems`
         let Ok(mut f) = read_extras_at(&path, cfg) else { continue };
         let mut out: Vec<PluginSelection> = vec![];

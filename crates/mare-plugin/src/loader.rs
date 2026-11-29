@@ -10,9 +10,8 @@ use std::path::{Path, PathBuf};
 
 use mare_kernel::{Origin, PluginSource};
 
-/// The built-in plugins, listed once. Release builds embed their sources and precompiled
-/// bytecode (Yazi `plugin_preset!` style); debug builds read `preset/plugins/*.lua` live, so
-/// editing one never recompiles anything — `/reload` picks it up.
+/// The built-in plugins, listed once. Release builds use bytecode compiled by `build.rs`; debug
+/// builds read `preset/plugins/*.lua` live, so editing one never recompiles anything — `/reload` picks it up.
 macro_rules! builtins {
     ($($m:ident)::+) => {
         $($m)::+![

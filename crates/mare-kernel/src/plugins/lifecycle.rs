@@ -298,26 +298,10 @@ pub fn effective_option(
 ) -> Option<serde_json::Value> {
     match (default, committed) {
         (Some(mut d), Some(c)) => {
-            merge_json(&mut d, c);
+            mare_shared::lua::core::config::merge_json_plain(&mut d, c);
             Some(d)
         }
         (d, c) => c.or(d),
-    }
-}
-
-fn merge_json(base: &mut serde_json::Value, other: serde_json::Value) {
-    match (base, other) {
-        (serde_json::Value::Object(b), serde_json::Value::Object(o)) => {
-            for (k, v) in o {
-                match b.get_mut(&k) {
-                    Some(bv) if bv.is_object() && v.is_object() => merge_json(bv, v),
-                    _ => {
-                        b.insert(k, v);
-                    }
-                }
-            }
-        }
-        (b, o) => *b = o,
     }
 }
 

@@ -135,6 +135,16 @@ impl PreCheckout {
         Self { dir, dir_existed, has_git, head, origin }
     }
 
+    pub(crate) fn handle_result(&self, result: Result<()>, o: &PkgOptions, submodules: bool, log: Log) -> Result<()> {
+        if let Err(err) = result {
+            if let Err(rb_err) = self.rollback(o, submodules, log) {
+                return Err(anyhow::anyhow!("{err:#}; rollback failed: {rb_err:#}"));
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
     pub(crate) fn rollback(&self, o: &PkgOptions, submodules: bool, log: Log) -> Result<()> {
         let fresh = tokio_util::sync::CancellationToken::new();
         with_cancel(&fresh, || {
