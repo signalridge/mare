@@ -10,15 +10,8 @@ pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub fn is_gzip(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".jsonl.gz"))
 }
-#[cfg(test)]
-thread_local! {
-    static BEFORE_VERIFY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
 
-/// Read only a bounded complete header from one unchanged descriptor. Unknown format fails.
-/// The caller authorizes the path; O_NOFOLLOW keeps the leaf from changing into a link.
-pub fn header(path: &Path, cancelled: impl Fn() -> bool) -> Result<Value> {
-    use std::io::BufRead;
+fn open_cancelled(path: &Path, cancelled: &impl Fn() -> bool) -> Result<File> {
     if cancelled() {
         bail!("QUERY_CANCELLED: query cancelled");
     }
@@ -29,7 +22,19 @@ pub fn header(path: &Path, cancelled: impl Fn() -> bool) -> Result<Value> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options.open(path)?;
+    Ok(options.open(path)?)
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_VERIFY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Read only a bounded complete header from one unchanged descriptor. Unknown format fails.
+/// The caller authorizes the path; O_NOFOLLOW keeps the leaf from changing into a link.
+pub fn header(path: &Path, cancelled: impl Fn() -> bool) -> Result<Value> {
+    use std::io::BufRead;
+    let file = open_cancelled(path, &cancelled)?;
     if !file.metadata()?.is_file() {
         bail!("session source is not a regular file");
     }
@@ -60,17 +65,7 @@ pub fn read(path: &Path, max_bytes: u64) -> Result<Vec<Value>> {
 
 /// Like read, but checks cooperative cancellation between bounded chunks and parsed records.
 pub fn read_with_cancel(path: &Path, max_bytes: u64, cancelled: impl Fn() -> bool) -> Result<Vec<Value>> {
-    if cancelled() {
-        bail!("QUERY_CANCELLED: query cancelled");
-    }
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
+    let file = open_cancelled(path, &cancelled)?;
     let before = crate::stable::fork_stamp_file(&file)?;
     if !file.metadata()?.is_file() || before.len > max_bytes.min(MAX_BYTES) {
         bail!("session snapshot exceeds byte limit");
