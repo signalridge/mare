@@ -2,7 +2,7 @@
 //! model/reasoning config options, and session listing/resolution.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use agent_client_protocol::v1::schema::{
     ContentBlock, EmbeddedResourceResource, ListSessionsResponse, McpServer, SessionConfigOption,
@@ -352,22 +352,6 @@ fn acp_tool_kind_for(info: Option<&J>, arguments: &J, replay_details: Option<&J>
     }
 }
 
-fn normalize_lexical_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(part) => out.push(part),
-        }
-    }
-    out
-}
-
 /// Resolve a tool file path to an absolute path against `cwd`, skipping empty or `~`-relative paths.
 fn resolve_tool_path(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     if raw.is_empty() || raw.starts_with('~') {
@@ -380,7 +364,7 @@ fn resolve_tool_path(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
         let base = cwd.filter(|c| c.is_absolute())?;
         base.join(candidate)
     };
-    Some(normalize_lexical_path(&abs))
+    Some(mare_shared::paths::lexical(&abs))
 }
 
 fn location_json(path: &Path, line: Option<u32>) -> J {

@@ -1,24 +1,10 @@
 //! Physical path resolution as the kernel sees it (symlinks per component, `..` after them).
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub fn expand(p: &str, cwd: &Path) -> PathBuf {
     let pb = mare_shared::paths::expand(p);
     if pb.is_absolute() { pb } else { cwd.join(pb) }
-}
-
-pub(crate) fn lexical(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// The physical path the kernel would open for `p`: symlinks are resolved component by

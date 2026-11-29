@@ -15,7 +15,6 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::{Context, Poll};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
@@ -32,6 +31,7 @@ use agent_client_protocol::{Agent, ByteStreams, Client, JsonRpcResponse};
 use anyhow::Result;
 use serde_json::{Map, Value as J, json};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use tokio_util::sync::CancellationToken;
 
 use mare_host::{
@@ -287,33 +287,6 @@ where
     Ok(())
 }
 
-struct TokioCompat<T>(T);
-
-impl<T: tokio::io::AsyncRead + Unpin> futures_util::io::AsyncRead for TokioCompat<T> {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<std::io::Result<usize>> {
-        let mut rb = tokio::io::ReadBuf::new(buf);
-        match tokio::io::AsyncRead::poll_read(Pin::new(&mut self.0), cx, &mut rb) {
-            Poll::Ready(Ok(())) => Poll::Ready(Ok(rb.filled().len())),
-            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
-            Poll::Pending => Poll::Pending,
-        }
-    }
-}
-
-impl<T: tokio::io::AsyncWrite + Unpin> futures_util::io::AsyncWrite for TokioCompat<T> {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
-        tokio::io::AsyncWrite::poll_write(Pin::new(&mut self.0), cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        tokio::io::AsyncWrite::poll_flush(Pin::new(&mut self.0), cx)
-    }
-
-    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        tokio::io::AsyncWrite::poll_shutdown(Pin::new(&mut self.0), cx)
-    }
-}
-
 /// Protocol side (separate thread, Send world).
 async fn serve(
     tx: mpsc::Sender<Req>,
@@ -540,8 +513,8 @@ async fn serve(
             agent_client_protocol::on_receive_notification!(),
         )
         .connect_to(ByteStreams::new(
-            TokioCompat(tokio::fs::File::from_std(proto_stdout)),
-            TokioCompat(tokio::io::stdin()),
+            tokio::fs::File::from_std(proto_stdout).compat_write(),
+            tokio::io::stdin().compat(),
         ))
         .await
 }

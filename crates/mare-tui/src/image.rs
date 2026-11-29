@@ -104,6 +104,11 @@ pub fn cell_px() -> (u32, u32) {
     *CELL_PX.read().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Convert terminal pixel dimensions to cell pixel dimensions. Callers handle zero rows or columns.
+pub fn cell_size_from_terminal_pixels(pixel_width: u16, pixel_height: u16, cols: u16, rows: u16) -> (u32, u32) {
+    (pixel_width as u32 / cols as u32, pixel_height as u32 / rows as u32)
+}
+
 /// What the environment says. `Some(None)`: known to
 /// have no usable protocol (multiplexers, terminals without one); `None`: unknown — the probe
 /// decides.

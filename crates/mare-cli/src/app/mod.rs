@@ -129,8 +129,6 @@ struct App {
     notices: Notices,
     editor: SharedEditor,
     last_editor_revision: u64,
-    #[allow(dead_code)]
-    last_editor_text: String,
     /// the startup gate (ready / blocked / recovered, the command-line prompt)
     startup: StartupGate,
     hint: Option<String>,
@@ -457,7 +455,7 @@ impl App {
                 && w > 0
                 && h > 0
             {
-                let (cw, ch) = (pw as u32 / w as u32, ph as u32 / h as u32);
+                let (cw, ch) = mare_tui::image::cell_size_from_terminal_pixels(pw, ph, w, h);
                 self.update_cell_px(cw, ch, now);
             }
         }

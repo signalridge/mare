@@ -444,13 +444,7 @@ impl App {
                 };
                 if prepend {
                     crate::not_sent::restore(&mut self.ed(), &text);
-                    for (range, marker, image) in restored_elements {
-                        let registered = self.ed().register_element_in_text(&text, range, &marker);
-                        if let Some(id) = registered {
-                            self.attachments.push((id, marker, image));
-                        }
-                    }
-                    self.sync_editor_state();
+                    self.register_restored_editor_attachments(&text, restored_elements);
                 } else if keep_draft && !empty {
                     // the draft wins; say where the message text would have gone
                     if !text.is_empty() {
@@ -471,13 +465,7 @@ impl App {
                     self.ed().set_text(&text);
                     let live = self.ed().referenced_element_ids();
                     self.attachments.retain(|(id, _, _)| live.contains(id));
-                    for (range, marker, image) in restored_elements {
-                        let registered = self.ed().register_element_in_text(&text, range, &marker);
-                        if let Some(id) = registered {
-                            self.attachments.push((id, marker, image));
-                        }
-                    }
-                    self.sync_editor_state();
+                    self.register_restored_editor_attachments(&text, restored_elements);
                 }
             }
             UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border, shell } => {
@@ -535,6 +523,20 @@ impl App {
             }
             _ => unreachable!("non-editor UiCmd routed to handle_editor_cmd"),
         }
+    }
+
+    fn register_restored_editor_attachments(
+        &mut self,
+        text: &str,
+        restored_elements: Vec<(std::ops::Range<usize>, String, serde_json::Value)>,
+    ) {
+        for (range, marker, image) in restored_elements {
+            let registered = self.ed().register_element_in_text(text, range, &marker);
+            if let Some(id) = registered {
+                self.attachments.push((id, marker, image));
+            }
+        }
+        self.sync_editor_state();
     }
 }
 

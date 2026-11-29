@@ -1020,6 +1020,26 @@ mod tests {
         if ok { SinkOutcome::Sent } else { SinkOutcome::Disconnected }
     }
 
+    async fn faux_host(cwd: PathBuf, mode: mare_plugin::Mode, project_trusted: bool, script: J) -> Arc<Host> {
+        Host::new(mare_host::HostOptions {
+            cwd,
+            mode,
+            config: json!({
+                "model": "faux/echo",
+                "plugins": {
+                    "permissions": { "enabled": false },
+                    "provider-faux": { "script_json": script.to_string() }
+                }
+            }),
+            load_init: false,
+            project_trusted,
+            args: json!({ "no_session": true }),
+            no_user_plugins: true,
+        })
+        .await
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn session_forwarder_drains_all_updates_when_update_queue_is_full() {
         let log = mare_kernel::EventLog::new();
@@ -1350,23 +1370,7 @@ mod tests {
             .run_until(async {
                 let dir = tempfile::tempdir().unwrap();
                 let script = json!([{ "text": "x".repeat(400), "delay_ms": 30 }, { "text": "queued-should-not-run" }]);
-                let host = Host::new(mare_host::HostOptions {
-                    cwd: dir.path().to_owned(),
-                    mode: mare_plugin::Mode::Print,
-                    config: json!({
-                        "model": "faux/echo",
-                        "plugins": {
-                            "permissions": { "enabled": false },
-                            "provider-faux": { "script_json": script.to_string() }
-                        }
-                    }),
-                    load_init: false,
-                    project_trusted: false,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: true,
-                })
-                .await
-                .unwrap();
+                let host = faux_host(dir.path().to_owned(), mare_plugin::Mode::Print, false, script).await;
                 // Start a slow turn so the next prompt is queued.
                 let first = tokio::time::timeout(
                     Duration::from_secs(5),
@@ -1522,23 +1526,7 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let script =
                     json!([{ "text": "x".repeat(400), "delay_ms": 500 }, { "text": "queued-should-stay-parked" }]);
-                let host = Host::new(mare_host::HostOptions {
-                    cwd: dir.path().to_owned(),
-                    mode: mare_plugin::Mode::Print,
-                    config: json!({
-                        "model": "faux/echo",
-                        "plugins": {
-                            "permissions": { "enabled": false },
-                            "provider-faux": { "script_json": script.to_string() }
-                        }
-                    }),
-                    load_init: false,
-                    project_trusted: false,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: true,
-                })
-                .await
-                .unwrap();
+                let host = faux_host(dir.path().to_owned(), mare_plugin::Mode::Print, false, script).await;
 
                 let mut cursor = host.kernel.open_cursor(Arc::new(|name| {
                     matches!(name, "item/completed" | "queue/changed" | "turn/completed").then_some(true)
@@ -1621,23 +1609,7 @@ mod tests {
                     { "text": "x".repeat(400), "delay_ms": 500 },
                     { "text": "later" }
                 ]);
-                let host = Host::new(mare_host::HostOptions {
-                    cwd: dir.path().to_owned(),
-                    mode: mare_plugin::Mode::Print,
-                    config: json!({
-                        "model": "faux/echo",
-                        "plugins": {
-                            "permissions": { "enabled": false },
-                            "provider-faux": { "script_json": script.to_string() }
-                        }
-                    }),
-                    load_init: false,
-                    project_trusted: false,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: true,
-                })
-                .await
-                .unwrap();
+                let host = faux_host(dir.path().to_owned(), mare_plugin::Mode::Print, false, script).await;
 
                 let mut cursor = host.kernel.open_cursor(Arc::new(|name| {
                     matches!(name, "item/completed" | "queue/changed" | "turn/completed").then_some(true)
@@ -1720,23 +1692,7 @@ mod tests {
                     { "text": "x".repeat(400), "delay_ms": 2000 },
                     { "text": "second-turn-body", "delay_ms": 2000 }
                 ]);
-                let host = Host::new(mare_host::HostOptions {
-                    cwd: dir.path().to_owned(),
-                    mode: mare_plugin::Mode::Print,
-                    config: json!({
-                        "model": "faux/echo",
-                        "plugins": {
-                            "permissions": { "enabled": false },
-                            "provider-faux": { "script_json": script.to_string() }
-                        }
-                    }),
-                    load_init: false,
-                    project_trusted: false,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: true,
-                })
-                .await
-                .unwrap();
+                let host = faux_host(dir.path().to_owned(), mare_plugin::Mode::Print, false, script).await;
 
                 let first =
                     call_service(&host, "agent", "prompt", vec![json!("running"), json!({ "when_busy": "queue" })])
@@ -1889,25 +1845,13 @@ mod tests {
             .run_until(async {
                 let dir = tempfile::tempdir().unwrap();
                 let slow_body = "x".repeat(400);
-                let host = Host::new(mare_host::HostOptions {
-                    cwd: dir.path().to_owned(),
-                    mode: mare_plugin::Mode::Acp,
-                    config: json!({
-                        "model": "faux/echo",
-                        "plugins": {
-                            "permissions": { "enabled": false },
-                            "provider-faux": {
-                                "script_json": json!([{ "text": slow_body, "delay_ms": 20 }]).to_string()
-                            }
-                        }
-                    }),
-                    load_init: false,
-                    project_trusted: true,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: true,
-                })
-                .await
-                .unwrap();
+                let host = faux_host(
+                    dir.path().to_owned(),
+                    mare_plugin::Mode::Acp,
+                    true,
+                    json!([{ "text": slow_body, "delay_ms": 20 }]),
+                )
+                .await;
 
                 // Enqueue a real queued prompt and start a consuming turn via `agent.continue`,
                 // then wait until the prompt has been admitted into message history (`input_id`
@@ -1959,28 +1903,13 @@ mod tests {
             .run_until(async {
                 let dir = tempfile::tempdir().unwrap();
                 let slow_body = "z".repeat(400);
-                let host = Host::new(mare_host::HostOptions {
-                    cwd: dir.path().to_owned(),
-                    mode: mare_plugin::Mode::Acp,
-                    config: json!({
-                        "model": "faux/echo",
-                        "plugins": {
-                            "permissions": { "enabled": false },
-                            "provider-faux": {
-                                "script_json": json!([
-                                    { "text": "finished-turn-a" },
-                                    { "text": slow_body, "delay_ms": 20 }
-                                ]).to_string()
-                            }
-                        }
-                    }),
-                    load_init: false,
-                    project_trusted: true,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: true,
-                })
-                .await
-                .unwrap();
+                let host = faux_host(
+                    dir.path().to_owned(),
+                    mare_plugin::Mode::Acp,
+                    true,
+                    json!([{ "text": "finished-turn-a" }, { "text": slow_body, "delay_ms": 20 }]),
+                )
+                .await;
 
                 // Turn A consumes a real queued `input_a_id` and finishes cleanly.
                 let queued_a = host.prompt("turn A", json!({ "source": "acp", "queue_only": true })).await.unwrap();
@@ -2044,29 +1973,7 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let slow_body = "q".repeat(400);
                 let host = std::rc::Rc::new(
-                    Host::new(mare_host::HostOptions {
-                        cwd: dir.path().to_owned(),
-                        mode: mare_plugin::Mode::Acp,
-                        config: json!({
-                            "model": "faux/echo",
-                            "plugins": {
-                                "permissions": { "enabled": false },
-                                "provider-faux": {
-                                    "script_json": json!([
-                                        { "text": slow_body, "delay_ms": 20 },
-                                        { "text": "b-reply" }
-                                    ])
-                                    .to_string()
-                                }
-                            }
-                        }),
-                        load_init: false,
-                        project_trusted: true,
-                        args: json!({ "no_session": true }),
-                        no_user_plugins: true,
-                    })
-                    .await
-                    .unwrap(),
+                    faux_host(dir.path().to_owned(), mare_plugin::Mode::Acp, true, json!([{ "text": slow_body, "delay_ms": 20 }, { "text": "b-reply" }])).await,
                 );
 
                 // Enqueue A on the host and establish `seen_in_queue = true` deterministically by
@@ -2196,25 +2103,13 @@ mod tests {
             .run_until(async {
                 let dir = tempfile::tempdir().unwrap();
                 let slow_body = "c".repeat(400);
-                let host = Host::new(mare_host::HostOptions {
-                    cwd: dir.path().to_owned(),
-                    mode: mare_plugin::Mode::Acp,
-                    config: json!({
-                        "model": "faux/echo",
-                        "plugins": {
-                            "permissions": { "enabled": false },
-                            "provider-faux": {
-                                "script_json": json!([{ "text": slow_body, "delay_ms": 20 }]).to_string()
-                            }
-                        }
-                    }),
-                    load_init: false,
-                    project_trusted: true,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: true,
-                })
-                .await
-                .unwrap();
+                let host = faux_host(
+                    dir.path().to_owned(),
+                    mare_plugin::Mode::Acp,
+                    true,
+                    json!([{ "text": slow_body, "delay_ms": 20 }]),
+                )
+                .await;
 
                 let queued_a = host.prompt("prompt A", json!({ "source": "acp", "queue_only": true })).await.unwrap();
                 assert_eq!(queued_a["status"], "queued", "{queued_a}");
@@ -2285,25 +2180,13 @@ mod tests {
             .run_until(async {
                 let dir = tempfile::tempdir().unwrap();
                 let slow_body = "y".repeat(400);
-                let host = Host::new(mare_host::HostOptions {
-                    cwd: dir.path().to_owned(),
-                    mode: mare_plugin::Mode::Acp,
-                    config: json!({
-                        "model": "faux/echo",
-                        "plugins": {
-                            "permissions": { "enabled": false },
-                            "provider-faux": {
-                                "script_json": json!([{ "text": slow_body, "delay_ms": 20 }]).to_string()
-                            }
-                        }
-                    }),
-                    load_init: false,
-                    project_trusted: true,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: true,
-                })
-                .await
-                .unwrap();
+                let host = faux_host(
+                    dir.path().to_owned(),
+                    mare_plugin::Mode::Acp,
+                    true,
+                    json!([{ "text": slow_body, "delay_ms": 20 }]),
+                )
+                .await;
 
                 let started = host.prompt("slow turn", json!({ "source": "acp", "wait": false })).await.unwrap();
                 let running_turn_id = started["turn_id"].as_str().unwrap().to_string();

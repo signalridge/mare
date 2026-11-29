@@ -87,19 +87,7 @@ impl Vt {
             let h = self.host.clone();
             let tx = self.app.app_tx.clone();
             self.startup = Some(tokio::task::spawn_local(async move {
-                h.restore_startup_gc();
-                if let Err(error) = settle_and_ask_trust(&h).await {
-                    let _ = tx.send(AppMsg::StartupFailed(format!("{error:#}"), StartupFailure::Trust));
-                    return;
-                }
-                h.emit_json("app/ready", serde_json::json!({})).await;
-                if let Some(error) = crate::headless::resume_error(&h).await {
-                    let _ = tx.send(AppMsg::StartupFailed(error, StartupFailure::Resume));
-                    return;
-                }
-                let _ = tx.send(AppMsg::StartupReady);
-                // as the TUI does (event_loop.rs)
-                crate::app::startup::gate::finish_startup(&h).await;
+                crate::app::startup::gate::complete_startup(h, tx, false).await;
             }));
             for _ in 0..4 {
                 tokio::task::yield_now().await;

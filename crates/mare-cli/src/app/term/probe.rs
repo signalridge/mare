@@ -27,7 +27,7 @@ pub(in crate::app) fn init_terminal(ui: &UiShared, config: &serde_json::Value) -
                 && ws.cols > 0
                 && ws.rows > 0
             {
-                let (cw, ch) = (pw as u32 / ws.cols as u32, ph as u32 / ws.rows as u32);
+                let (cw, ch) = mare_tui::image::cell_size_from_terminal_pixels(pw, ph, ws.cols, ws.rows);
                 if cw > 0 && ch > 0 {
                     mare_tui::image::set_cell_px(cw, ch);
                 }

@@ -35,7 +35,6 @@ impl App {
             notices: Notices::new(startup_hint.clone()),
             editor,
             last_editor_revision: 0,
-            last_editor_text: String::new(),
             startup: StartupGate::new(),
             hint: None,
             modal: None,

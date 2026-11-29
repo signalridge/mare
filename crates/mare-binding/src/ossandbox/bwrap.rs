@@ -352,7 +352,7 @@ fn has_symlink_ancestor_under(path: &Path, root: &Path) -> bool {
     let abs =
         if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(path) };
     let Ok(root_res) = crate::realpath::resolve(root) else { return true };
-    let root_abs = crate::realpath::lexical(&if root.is_absolute() {
+    let root_abs = mare_shared::paths::lexical(&if root.is_absolute() {
         root.to_path_buf()
     } else {
         std::env::current_dir().unwrap_or_default().join(root)

@@ -636,6 +636,38 @@ async fn drain_ready(
     }
 }
 
+async fn drain_common_event(
+    rx: &mut mare_kernel::HeadlessCursor,
+    tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
+    state: &mut HeadlessRunState,
+    output: &crate::headless_output::Output,
+    event_failed: &mut bool,
+    res: &mut Result<Value>,
+) -> bool {
+    tokio::select! {
+        _ = tap_failure.changed() => {
+            if tap_failure.borrow().is_some() {
+                *event_failed = true;
+                *res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
+                rx.close();
+                false
+            } else {
+                true
+            }
+        }
+        Some(record) = rx.recv() => {
+            if let Err(error) = state.handle_record(output, record).await {
+                *event_failed = true;
+                *res = Err(error);
+                rx.close();
+                false
+            } else {
+                true
+            }
+        }
+    }
+}
+
 async fn drain_shutdown(
     host: Arc<Host>,
     rx: &mut mare_kernel::HeadlessCursor,
@@ -658,19 +690,8 @@ async fn drain_shutdown(
                 }
                 break;
             }
-            _ = tap_failure.changed() => {
-                if tap_failure.borrow().is_some() {
-                    *event_failed = true;
-                    *res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
-                    rx.close();
-                    break;
-                }
-            }
-            Some(record) = rx.recv() => {
-                if let Err(error) = state.handle_record(output, record).await {
-                    *event_failed = true;
-                    *res = Err(error);
-                    rx.close();
+            keep_draining = drain_common_event(rx, tap_failure, state, output, event_failed, res) => {
+                if !keep_draining {
                     break;
                 }
             }
@@ -702,19 +723,8 @@ async fn drain_flush_lagged(
                 }
                 break;
             }
-            _ = tap_failure.changed() => {
-                if tap_failure.borrow().is_some() {
-                    *event_failed = true;
-                    *res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
-                    rx.close();
-                    break;
-                }
-            }
-            Some(record) = rx.recv() => {
-                if let Err(error) = state.handle_record(output, record).await {
-                    *event_failed = true;
-                    *res = Err(error);
-                    rx.close();
+            keep_draining = drain_common_event(rx, tap_failure, state, output, event_failed, res) => {
+                if !keep_draining {
                     break;
                 }
             }

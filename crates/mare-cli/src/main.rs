@@ -729,7 +729,7 @@ fn decode_stdin_bytes(bytes: Vec<u8>) -> Result<String, String> {
     if bytes.len() > MAX_STDIN_PROMPT {
         return Err(format!("stdin is larger than {} MiB", MAX_STDIN_PROMPT / (1024 * 1024)));
     }
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let bytes = mare_shared::strip_utf8_bom_bytes(&bytes);
     String::from_utf8(bytes.to_vec()).map_err(|e| {
         format!(
             "stdin is not valid UTF-8 (invalid byte at offset {}): pass text, or convert it first",

@@ -45,19 +45,7 @@ fn apply_host_config(app: &mut App, config: &serde_json::Value) {
             .collect();
         mare_shared::style::set_width_overrides(ranges);
     }
-    if let Some(list) = config.get("key_conflicts").and_then(|v| v.as_array().cloned()) {
-        for e in list {
-            let s = |k: &str| e.get(k).and_then(|v| v.as_str()).map(str::to_string);
-            if let Some(key) = s("key") {
-                app.conflict_table.push(mare_tui::keyconflict::Entry {
-                    key,
-                    terminal: s("terminal").unwrap_or_else(|| "any".into()),
-                    by: s("by").unwrap_or_else(|| "the terminal or OS".into()),
-                    fix: s("fix").unwrap_or_else(|| "rebind it in mare".into()),
-                });
-            }
-        }
-    }
+    mare_tui::keyconflict::append_config_entries(&mut app.conflict_table, config);
     if let Some(b) = config.get("paste_burst").and_then(|v| v.as_bool()) {
         app.burst_enabled = b;
     }
@@ -81,7 +69,7 @@ fn init_app(
                 && ws.cols > 0
                 && ws.rows > 0
             {
-                let (cw, ch) = (pw as u32 / ws.cols as u32, ph as u32 / ws.rows as u32);
+                let (cw, ch) = mare_tui::image::cell_size_from_terminal_pixels(pw, ph, ws.cols, ws.rows);
                 if cw > 0 && ch > 0 {
                     initial_cell_px = Some((cw, ch));
                     mare_tui::image::set_cell_px(cw, ch);
@@ -148,7 +136,7 @@ pub(super) fn handle_event(app: &mut App, ui: &UiShared, ev: Event) {
                 && nw > 0
                 && nh > 0
             {
-                let (cw, ch) = (pw as u32 / nw as u32, ph as u32 / nh as u32);
+                let (cw, ch) = mare_tui::image::cell_size_from_terminal_pixels(pw, ph, nw, nh);
                 app.update_cell_px(cw, ch, now);
             }
             super::term::probe::maybe_reprobe_inband(app);
@@ -220,20 +208,7 @@ fn on_first_frame(
     let h = host.clone();
     let ready_tx = app.app_tx.clone();
     tokio::task::spawn_local(async move {
-        h.restore_startup_gc();
-        if let Err(error) = settle_and_ask_trust(&h).await {
-            let _ = ready_tx.send(AppMsg::StartupFailed(format!("{error:#}"), StartupFailure::Trust));
-            return;
-        }
-        h.emit_json("app/ready", serde_json::json!({})).await;
-        if let Some(error) = crate::headless::resume_error(&h).await {
-            let _ = ready_tx.send(AppMsg::StartupFailed(error, StartupFailure::Resume));
-            return;
-        }
-        let _ = ready_tx.send(AppMsg::StartupReady);
-        tokio::task::yield_now().await;
-        // ui/ready once the first frame is drawn (a startup block that lifts later sends it then)
-        crate::app::startup::gate::finish_startup(&h).await;
+        crate::app::startup::gate::complete_startup(h, ready_tx, true).await;
     });
     let _ = mare_binding::blocking::spawn(host.lua(), || {
         if let Err(e) = mare_plugin::runtime::ensure() {
@@ -1092,6 +1067,74 @@ mod suspend_pty_tests {
         }
     }
 
+    fn spawn_mare_pty(
+        home: &std::path::Path,
+        work: &std::path::Path,
+        before_spawn: impl FnOnce(&File, &File),
+    ) -> (ChildGuard, File, File) {
+        let (mut master, mut slave) = (-1, -1);
+        let mut size = libc::winsize { ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
+        // SAFETY: openpty initializes both descriptors and reads the initialized winsize.
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::addr_of_mut!(size),
+                )
+            },
+            0
+        );
+        // SAFETY: each successful openpty descriptor is owned exactly once.
+        let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+            // SAFETY: these descriptors belong to this fixture; stdio is duplicated on exec.
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) }, 0);
+        }
+        before_spawn(&master, &slave);
+
+        let test_exe = std::env::current_exe().unwrap();
+        let mare = test_exe
+            .ancestors()
+            .map(|dir| dir.join("mare"))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("build the faux mare binary before this test: {}", test_exe.display()));
+        let mut command = Command::new(mare);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("MARE_")
+                || matches!(key.to_str(), Some("GIT_DIR" | "GIT_WORK_TREE" | "GIT_INDEX_FILE"))
+            {
+                command.env_remove(key);
+            }
+        }
+        command
+            .args(["--model", "faux/echo", "--no-session", "--no-trust", "--set", "plugins.onboarding.plugins=false"])
+            .current_dir(work)
+            .env("MARE_HOME", home)
+            .env("MARE_TEST_OFFLINE", "1")
+            .env("MARE_NO_TERM_PROBE", "1")
+            .env("TERM", "xterm-256color")
+            // A distinct process group in the parent's session is not orphaned, so SIGTSTP can stop it.
+            .process_group(0)
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave.try_clone().unwrap()));
+        // SAFETY: resetting a signal disposition is async-signal-safe in the child before exec.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::signal(libc::SIGTSTP, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = ChildGuard(command.spawn().unwrap());
+        drop(command);
+        (child, master, slave)
+    }
+
     fn tty_flags(slave: &File) -> libc::tcflag_t {
         // SAFETY: termios is initialized by tcgetattr and slave is an open PTY descriptor.
         let mut term: libc::termios = unsafe { std::mem::zeroed() };
@@ -1162,67 +1205,9 @@ mod suspend_pty_tests {
         // Restores the terminal before SIGTSTP.
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let mut master = -1;
-        let mut slave = -1;
-        let mut size = libc::winsize { ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
-        // SAFETY: openpty writes the two descriptors and reads the initialized winsize.
-        assert_eq!(
-            unsafe {
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::addr_of_mut!(size),
-                )
-            },
-            0
-        );
-        // SAFETY: openpty returned two owned descriptors, each transferred exactly once.
-        let (mut master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
-        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
-            // SAFETY: fd is valid; set close-on-exec so the child inherits only its stdio copies.
-            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) }, 0);
-        }
-        assert_eq!(tty_flags(&slave), TTY_FLAGS, "PTY must start cooked");
-
-        let test_exe = std::env::current_exe().unwrap();
-        let mare = test_exe
-            .ancestors()
-            .map(|dir| dir.join("mare"))
-            .find(|path| path.is_file())
-            .unwrap_or_else(|| panic!("build the faux mare binary before this test: {}", test_exe.display()));
-        let mut command = Command::new(mare);
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("MARE_")
-                || matches!(key.to_str(), Some("GIT_DIR" | "GIT_WORK_TREE" | "GIT_INDEX_FILE"))
-            {
-                command.env_remove(key);
-            }
-        }
-        command
-            .args(["--model", "faux/echo", "--no-session", "--no-trust", "--set", "plugins.onboarding.plugins=false"])
-            .current_dir(work.path())
-            .env("MARE_HOME", home.path())
-            .env("MARE_TEST_OFFLINE", "1")
-            .env("MARE_NO_TERM_PROBE", "1")
-            .env("TERM", "xterm-256color")
-            .process_group(0)
-            .stdin(Stdio::from(slave.try_clone().unwrap()))
-            .stdout(Stdio::from(slave.try_clone().unwrap()))
-            .stderr(Stdio::from(slave.try_clone().unwrap()));
-        // A distinct process group in the parent's session is not orphaned, so SIGTSTP can stop it.
-        // SAFETY: resetting a signal disposition is async-signal-safe in the child before exec.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::signal(libc::SIGTSTP, libc::SIG_DFL) == libc::SIG_ERR {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = ChildGuard(command.spawn().unwrap());
-        drop(command);
+        let (mut child, mut master, slave) = spawn_mare_pty(home.path(), work.path(), |_, slave| {
+            assert_eq!(tty_flags(slave), TTY_FLAGS, "PTY must start cooked");
+        });
         wait_raw_frame(&mut child.0, &mut master, &slave);
         for _ in 0..2 {
             // SAFETY: the pid is our live child, and these signals are sent only to that child.
@@ -1264,65 +1249,7 @@ end)
         std::fs::create_dir_all(home.path().join("config")).unwrap();
         std::fs::write(home.path().join("config").join("init.lua"), init_lua).unwrap();
 
-        let mut master = -1;
-        let mut slave = -1;
-        let mut size = libc::winsize { ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
-        // SAFETY: openpty writes the two descriptors and reads the initialized winsize.
-        assert_eq!(
-            unsafe {
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::addr_of_mut!(size),
-                )
-            },
-            0
-        );
-        // SAFETY: openpty returned two owned descriptors, each transferred exactly once.
-        let (mut master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
-        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
-            // SAFETY: fd is valid; set close-on-exec so the child inherits only its stdio copies.
-            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) }, 0);
-        }
-
-        let test_exe = std::env::current_exe().unwrap();
-        let mare = test_exe
-            .ancestors()
-            .map(|dir| dir.join("mare"))
-            .find(|path| path.is_file())
-            .unwrap_or_else(|| panic!("build the faux mare binary before this test: {}", test_exe.display()));
-        let mut command = Command::new(mare);
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("MARE_")
-                || matches!(key.to_str(), Some("GIT_DIR" | "GIT_WORK_TREE" | "GIT_INDEX_FILE"))
-            {
-                command.env_remove(key);
-            }
-        }
-        command
-            .args(["--model", "faux/echo", "--no-session", "--no-trust", "--set", "plugins.onboarding.plugins=false"])
-            .current_dir(work.path())
-            .env("MARE_HOME", home.path())
-            .env("MARE_TEST_OFFLINE", "1")
-            .env("MARE_NO_TERM_PROBE", "1")
-            .env("TERM", "xterm-256color")
-            .process_group(0)
-            .stdin(Stdio::from(slave.try_clone().unwrap()))
-            .stdout(Stdio::from(slave.try_clone().unwrap()))
-            .stderr(Stdio::from(slave.try_clone().unwrap()));
-        // SAFETY: resetting a signal disposition is async-signal-safe in the child before exec.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::signal(libc::SIGTSTP, libc::SIG_DFL) == libc::SIG_ERR {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = ChildGuard(command.spawn().unwrap());
-        drop(command);
+        let (mut child, mut master, slave) = spawn_mare_pty(home.path(), work.path(), |_, _| {});
         wait_raw_frame(&mut child.0, &mut master, &slave);
 
         // Wait until the initial printed paragraph has been emitted.
