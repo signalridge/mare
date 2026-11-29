@@ -7,6 +7,8 @@
 
 use mlua::{Function, Lua, Table, Value};
 
+use crate::json::merge_json_plain;
+
 /// Public `mare` fields replaced during `/reload config` evaluation and restored on rollback.
 const REEVAL_PUBLIC_FIELDS: &[&str] = &[
     "config",
@@ -271,17 +273,6 @@ pub fn is_plugin_option_whole(lua: &Lua, plugin: &str, option: &str) -> bool {
         return false;
     };
     matches!(ty.as_str(), "union" | "list")
-}
-
-pub fn merge_json_plain(base: &mut serde_json::Value, other: serde_json::Value) {
-    match (base, other) {
-        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
-            for (k, v) in b {
-                merge_json_plain(a.entry(k).or_insert(serde_json::Value::Null), v);
-            }
-        }
-        (a, b) => *a = b,
-    }
 }
 
 /// Merge a single plugin's option table `src` into `dst`, replacing `union`/`list` options whole

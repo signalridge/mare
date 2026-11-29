@@ -39,6 +39,17 @@ impl Admitted {
 
 pub(crate) use super::contracts::parse_contracts;
 
+fn contract_events<'a>(
+    contracts: &'a BTreeMap<String, Arc<ServiceContract>>,
+    defs: &'a [crate::PluginDef],
+) -> impl Iterator<Item = &'a super::contracts::EventSpec> + 'a {
+    contracts
+        .values()
+        .map(Arc::as_ref)
+        .chain(defs.iter().flat_map(|def| def.contracts.values()))
+        .flat_map(|contract| contract.events.values())
+}
+
 fn contract_for<'a>(st: &'a crate::State, service: &str) -> Option<&'a ServiceContract> {
     st.contracts
         .get(service)
@@ -97,13 +108,7 @@ impl Kernel {
         let map = {
             let st = self.st();
             let mut map = std::collections::HashMap::new();
-            for spec in st
-                .contracts
-                .values()
-                .map(Arc::as_ref)
-                .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
-                .flat_map(|contract| contract.events.values())
-            {
+            for spec in contract_events(&st.contracts, &st.defs) {
                 map.entry(spec.name.clone()).or_insert(super::tap::ContractTapMeta {
                     reach: spec.expose,
                     scope: spec.scope,
@@ -119,23 +124,19 @@ impl Kernel {
     }
 
     pub(crate) fn rebuild_event_catalog_locked(st: &mut crate::State) {
-        st.policy_metadata.clear();
-        st.policy_points.clear();
-        st.rewrite_points.clear();
-        for spec in st
-            .contracts
-            .values()
-            .map(Arc::as_ref)
-            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
-            .flat_map(|contract| contract.events.values())
-        {
+        let (contracts, defs, policy_metadata, policy_points, rewrite_points) =
+            (&st.contracts, &st.defs, &mut st.policy_metadata, &mut st.policy_points, &mut st.rewrite_points);
+        policy_metadata.clear();
+        policy_points.clear();
+        rewrite_points.clear();
+        for spec in contract_events(contracts, defs) {
             if spec.mode == mare_protocol::EventMode::Policy {
-                st.policy_points.insert(spec.name.clone());
+                policy_points.insert(spec.name.clone());
                 if let Some(meta) = spec.policy_metadata() {
-                    st.policy_metadata.insert(spec.name.clone(), meta);
+                    policy_metadata.insert(spec.name.clone(), meta);
                 }
             } else if spec.mode == mare_protocol::EventMode::Rewrite {
-                st.rewrite_points.insert(spec.name.clone());
+                rewrite_points.insert(spec.name.clone());
             }
         }
     }
@@ -143,13 +144,7 @@ impl Kernel {
     /// Look up one active contract event declaration (`contracts.<root>.events`) by full name.
     pub fn event_spec(&self, event: &str) -> Option<super::contracts::EventSpec> {
         let st = self.st();
-        st.contracts
-            .values()
-            .map(Arc::as_ref)
-            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
-            .flat_map(|contract| contract.events.values())
-            .find(|spec| spec.name == event)
-            .cloned()
+        contract_events(&st.contracts, &st.defs).find(|spec| spec.name == event).cloned()
     }
 
     /// Whether `event` is declared `expose = "process"` in any active contract.
@@ -252,13 +247,7 @@ impl Kernel {
         }
 
         let st = self.st();
-        let spec = st
-            .contracts
-            .values()
-            .map(Arc::as_ref)
-            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
-            .flat_map(|contract| contract.events.values())
-            .find(|s| s.name == event);
+        let spec = contract_events(&st.contracts, &st.defs).find(|s| s.name == event);
 
         let Some(spec) = spec else {
             return Err(mlua::Error::runtime(format!(
@@ -306,13 +295,7 @@ impl Kernel {
         let mut out = mare_protocol::event_registry::list_events();
         let mut seen: BTreeSet<String> = out.iter().map(|info| info.name.clone()).collect();
         let st = self.st();
-        for spec in st
-            .contracts
-            .values()
-            .map(Arc::as_ref)
-            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
-            .flat_map(|contract| contract.events.values())
-        {
+        for spec in contract_events(&st.contracts, &st.defs) {
             if seen.insert(spec.name.clone()) {
                 out.push(spec.to_info());
             }
@@ -324,13 +307,7 @@ impl Kernel {
     pub fn contract_events(&self) -> std::collections::BTreeMap<String, super::contracts::EventSpec> {
         let mut out = std::collections::BTreeMap::new();
         let st = self.st();
-        for spec in st
-            .contracts
-            .values()
-            .map(Arc::as_ref)
-            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
-            .flat_map(|contract| contract.events.values())
-        {
+        for spec in contract_events(&st.contracts, &st.defs) {
             out.entry(spec.name.clone()).or_insert_with(|| spec.clone());
         }
         out
@@ -339,13 +316,7 @@ impl Kernel {
     /// Look up the declared `EventScope` of a loaded contract event, if any.
     pub(crate) fn contract_event_scope(&self, event: &str) -> Option<mare_protocol::EventScope> {
         let st = self.st();
-        st.contracts
-            .values()
-            .map(Arc::as_ref)
-            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
-            .flat_map(|contract| contract.events.values())
-            .find(|spec| spec.name == event)
-            .map(|spec| spec.scope)
+        contract_events(&st.contracts, &st.defs).find(|spec| spec.name == event).map(|spec| spec.scope)
     }
 
     /// The contract a new provider of `name` must implement: built in, declared by a plugin, or

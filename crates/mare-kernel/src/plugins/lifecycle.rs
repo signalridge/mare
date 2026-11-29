@@ -298,7 +298,7 @@ pub fn effective_option(
 ) -> Option<serde_json::Value> {
     match (default, committed) {
         (Some(mut d), Some(c)) => {
-            mare_shared::lua::core::config::merge_json_plain(&mut d, c);
+            mare_shared::json::merge_json_plain(&mut d, c);
             Some(d)
         }
         (d, c) => c.or(d),

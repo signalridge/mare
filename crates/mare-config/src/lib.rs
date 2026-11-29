@@ -208,7 +208,7 @@ pub fn parse_override(s: &str) -> Result<(String, Value), String> {
     Ok((k.to_string(), parse_value(v)?))
 }
 
-pub use mare_shared::lua::core::config::merge_json_plain as merge_json;
+pub use mare_shared::json::merge_json_plain as merge_json;
 
 #[cfg(test)]
 mod tests {

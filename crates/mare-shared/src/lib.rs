@@ -36,6 +36,7 @@ pub mod version;
 pub mod wire_projection;
 
 pub mod image_resource;
+pub mod json;
 pub mod layout;
 
 /// Plugin definition table field for declarative static web assets.
