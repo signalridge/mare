@@ -50,6 +50,40 @@ async fn the_most_recent_user_message_is_kept_and_truncated_to_the_budget() {
     .await
 }
 
+#[tokio::test]
+async fn compaction_works_when_the_session_plugin_is_disabled() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "plugins": {
+                "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 },
+                "session": { "enabled": false }
+            }
+        });
+        let script = json!([{ "text": "## Summary\nSESSION-DISABLED-SUMMARY" }]);
+        let h = env.host().builtins(&["compact", "usage"]).faux(script).config(cfg).no_session().build().await;
+        assert!(h.service_table("session").is_none(), "the session service must be unavailable");
+        global(&h, "A", h.service_table("agent").unwrap());
+        h.kernel.expose_test_boot();
+        exec(&h, &long_history(3)).await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (status, summary): (String, String) = eval(
+            &h,
+            r#"local result = K:run()
+               local summary = ""
+               for _, message in ipairs(A:list_messages().data) do
+                   if message.compaction then summary = message.content[1].text end
+               end
+               return result.status, summary"#,
+        )
+        .await;
+        assert_eq!(status, "compacted");
+        assert!(summary.contains("SESSION-DISABLED-SUMMARY"), "{summary}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Mid-turn compaction follows Codex: the whole turn goes into the
 /// summary, which is the last message; the turn's prompt is kept verbatim before it. The
 /// summary request reports its usage as `compact`, the conversation's as `agent`.

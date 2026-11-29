@@ -71,6 +71,18 @@ function M.trim_end(text) end
 ---@return string
 function M.strip_markdown_code_spans(text, strip_unquoted) end
 
+---@param text string
+---@return string
+function M.compaction_summary_wrap(text) end
+
+---@param preserved table[]|nil
+---@param summary string
+---@param details any
+---@param method any
+---@param remote any
+---@return table[]
+function M.compaction_summary_messages(preserved, summary, details, method, remote) end
+
 ---@param left table[]
 ---@param right table[]
 ---@return boolean

@@ -4,8 +4,9 @@
 return function(D)
 	local ctx, S, disabled = D.ctx, D.S, D.disabled
 	local hydrate = D.store.hydrate
-	local maybe_yield = require("mare_lib").maybe_yield
-	local summary_message = require("session.summary_message")
+	local mare_lib = require("mare_lib")
+	local maybe_yield = mare_lib.maybe_yield
+	local summary_messages = mare_lib.compaction_summary_messages
 
 	--- Resolve a semantic item id through the Rust item projection to its owning entry in `source`.
 	function D.resolve_item_entry(source, item_id)
@@ -94,7 +95,7 @@ return function(D)
 		if summary then
 			for _, message in
 				ipairs(
-					summary_message.messages(
+					summary_messages(
 						summary.preserved,
 						summary.summary,
 						summary.details,

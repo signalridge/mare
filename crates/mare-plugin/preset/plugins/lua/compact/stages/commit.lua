@@ -4,7 +4,7 @@
 return function(D)
 	local ctx, changed = D.ctx, D.changed
 	local S = D.S
-	local summary_message = require("session.summary_message")
+	local mare_lib = require("mare_lib")
 	local id_of, session_path = D.summarize.id_of, D.summarize.session_path
 
 	--- commit a summary stage's result atomically: persisted first, then swapped in
@@ -47,7 +47,8 @@ return function(D)
 				return nil, err
 			end
 		else
-			new = summary_message.messages(extra.preserved, summary_text, details, extra.method, extra.remote)
+			new =
+				mare_lib.compaction_summary_messages(extra.preserved, summary_text, details, extra.method, extra.remote)
 			for _, m in ipairs(kept) do
 				new[#new + 1] = m
 			end
