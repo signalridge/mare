@@ -1,6 +1,6 @@
 {
   "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
-  "protocol_version": "3.0",
+  "protocol_version": "3.1",
   "envelope": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Message",
@@ -4988,6 +4988,16 @@
               "string",
               "null"
             ]
+          },
+          "command_argv": {
+            "description": "structured direct argv vector, when the tool runs a direct argv command",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "diff": {
             "description": "proposed change (patch / edit), when the tool writes files",

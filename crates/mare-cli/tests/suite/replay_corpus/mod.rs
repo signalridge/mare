@@ -196,9 +196,9 @@ async fn replay_corpus_from_env_path() {
 }
 
 /// Regression for `SESSION-WRITE`: a prompt whose multi-byte Chinese character crosses byte 2000
-/// (`changes.lua:80`) must persist cleanly to the session `.jsonl` without UTF-8 byte-slice corruption.
+/// must persist cleanly, with its full admitted text, to the session `.jsonl`.
 #[tokio::test]
-async fn replay_corpus_multibyte_prompt_crossing_2000_bytes() {
+async fn replay_corpus_multibyte_prompt_crossing_2000_bytes_persists_full_text() {
     local(async {
         let cassette = Cassette::load(&fixture_path("opencode-go-glm-5.3-flash.json"));
         let server = MockServer::start().await;
@@ -240,11 +240,7 @@ async fn replay_corpus_multibyte_prompt_crossing_2000_bytes() {
             .expect("saved session must contain changes/turn entry");
         let turn_text = changes_turn["data"]["text"].as_str().expect("changes/turn data.text string");
         assert!(!turn_text.contains('\u{FFFD}'), "UTF-8 replacement char found in changes/turn text: {turn_text}");
-        assert_eq!(
-            turn_text,
-            "a".repeat(1999),
-            "changes/turn text must truncate cleanly at byte 1999 before '中' (changes.lua:80 -> mare.text.cut(..., 2000))"
-        );
+        assert_eq!(turn_text, prompt, "changes/turn preserves the full admitted prompt");
 
         let user_text = entries
             .iter()

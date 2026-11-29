@@ -774,7 +774,7 @@ async fn repro_308_filtered_compat_reply_must_not_dispatch_local_tool_call() {
             &mut env,
             &server,
             json!({
-                "model": "deepseek/deepseek-chat",
+                "model": "compat/chat-model",
                 "plugins": { "llm": { "retries": 0 } }
             }),
         )

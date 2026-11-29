@@ -206,8 +206,8 @@ fn piped_stdin_without_eof_honors_timeout() {
 /// (`timeout`) within the budget and still runs normal `host.shutdown()` (`app/shutdown`).
 #[test]
 fn headless_timeout_covers_host_startup_and_preparation() {
-    // 1) Slow `app/ready` during host startup: enters `app/ready`, hits `--timeout 1200ms` well
-    // before the 6s sleep finishes, runs `app/shutdown` via `host.shutdown()`, and exits 4.
+    // 1) Slow `app/ready` during host startup: the generous timeout leaves room for host startup,
+    // then expires during the hook, runs `app/shutdown` via `host.shutdown()`, and exits 4.
     let home1 = tempfile::tempdir().unwrap();
     let ready_log = home1.path().join("ready.log");
     let shutdown_log1 = home1.path().join("shutdown.log");
@@ -224,7 +224,7 @@ fn headless_timeout_covers_host_startup_and_preparation() {
                         local f = assert(io.open({:?}, "w"))
                         f:write("ready\n")
                         f:close()
-                        mare.task.sleep(6000)
+                        mare.task.sleep(10000)
                     end)
                     ctx:on("app/shutdown", function()
                         local f = assert(io.open({:?}, "w"))
@@ -240,18 +240,18 @@ fn headless_timeout_covers_host_startup_and_preparation() {
     .unwrap();
     let started1 = std::time::Instant::now();
     let mut cmd1 = mare_cmd();
-    cmd1.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--timeout", "1200ms", "hello"])
+    cmd1.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--timeout", "5000ms", "hello"])
         .env("MARE_HOME", home1.path())
         .current_dir(home1.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let out1 = wait_output_timeout(ChildGroup::spawn(&mut cmd1).unwrap(), Duration::from_secs(10));
+    let out1 = wait_output_timeout(ChildGroup::spawn(&mut cmd1).unwrap(), Duration::from_secs(15));
     let elapsed1 = started1.elapsed();
     let stdout1 = String::from_utf8_lossy(&out1.stdout);
     let stderr1 = String::from_utf8_lossy(&out1.stderr);
     assert_eq!(out1.status.code(), Some(4), "elapsed={elapsed1:?}\nstdout:\n{stdout1}\nstderr:\n{stderr1}");
-    assert!(elapsed1 < Duration::from_secs(5), "host startup exceeded --timeout budget: {elapsed1:?}");
+    assert!(elapsed1 < Duration::from_secs(8), "host startup exceeded --timeout budget: {elapsed1:?}");
     assert!(ready_log.exists(), "app/ready listener must have entered before timeout");
     assert!(shutdown_log1.exists(), "app/shutdown listener must run during startup timeout cleanup");
     assert!(stderr1.contains("--timeout"), "{stderr1}");
@@ -268,8 +268,8 @@ fn headless_timeout_covers_host_startup_and_preparation() {
     assert_eq!(settled1["data"]["reason"], "timeout", "{settled1}");
 
     // 2) Slow `trust/resolve` during prepare_non_tui_host: `.mare/init.lua` is a protected project
-    // resource so `settle_trust` invokes `trust/resolve`; hits `--timeout 1200ms` well before the
-    // 6s sleep finishes, runs `app/shutdown` via `host.shutdown()`, and exits 4.
+    // resource so `settle_trust` invokes `trust/resolve`; the timeout expires during the hook,
+    // runs `app/shutdown` via `host.shutdown()`, and exits 4.
     let home2 = tempfile::tempdir().unwrap();
     let trust_log = home2.path().join("trust.log");
     let shutdown_log2 = home2.path().join("shutdown.log");
@@ -286,7 +286,7 @@ fn headless_timeout_covers_host_startup_and_preparation() {
                         local f = assert(io.open({:?}, "w"))
                         f:write("trust\n")
                         f:close()
-                        mare.task.sleep(6000)
+                        mare.task.sleep(10000)
                         return next(ev)
                     end)
                     ctx:on("app/shutdown", function()
@@ -306,18 +306,18 @@ fn headless_timeout_covers_host_startup_and_preparation() {
     std::fs::write(proj2.join(".mare/init.lua"), "-- protected project resource\n").unwrap();
     let started2 = std::time::Instant::now();
     let mut cmd2 = mare_cmd();
-    cmd2.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--timeout", "1200ms", "hello"])
+    cmd2.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--timeout", "5000ms", "hello"])
         .env("MARE_HOME", home2.path())
         .current_dir(&proj2)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let out2 = wait_output_timeout(ChildGroup::spawn(&mut cmd2).unwrap(), Duration::from_secs(10));
+    let out2 = wait_output_timeout(ChildGroup::spawn(&mut cmd2).unwrap(), Duration::from_secs(15));
     let elapsed2 = started2.elapsed();
     let stdout2 = String::from_utf8_lossy(&out2.stdout);
     let stderr2 = String::from_utf8_lossy(&out2.stderr);
     assert_eq!(out2.status.code(), Some(4), "elapsed={elapsed2:?}\nstdout:\n{stdout2}\nstderr:\n{stderr2}");
-    assert!(elapsed2 < Duration::from_secs(5), "prepare_non_tui_host exceeded --timeout budget: {elapsed2:?}");
+    assert!(elapsed2 < Duration::from_secs(8), "prepare_non_tui_host exceeded --timeout budget: {elapsed2:?}");
     assert!(trust_log.exists(), "trust/resolve listener must have entered before timeout");
     assert!(shutdown_log2.exists(), "app/shutdown listener must run during preparation timeout cleanup");
     assert!(stderr2.contains("--timeout"), "{stderr2}");

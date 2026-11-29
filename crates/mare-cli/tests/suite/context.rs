@@ -58,7 +58,7 @@ async fn skills_cache_persists_and_reuses_large_catalog() {
         let cfg = json!({ "plugins": { "context": { "skill_dirs": [root] } } });
         let h = context_host(&env, cfg.clone()).await;
         let count: i64 = eval(&h, "return #X:skills()").await;
-        assert_eq!(count, 500);
+        assert_eq!(count, 501, "500 configured skills plus the bundled plugin-authoring skill");
         h.shutdown().await;
 
         let cache_dir = env.home.path().join("state/skills-cache");
@@ -74,7 +74,7 @@ async fn skills_cache_persists_and_reuses_large_catalog() {
                  if type(path) == 'string' and path:sub(-9) == '/SKILL.md' then count = count + 1 end
                  return read(path, ...)
                end
-               assert(#X:skills() == 500)
+               assert(#X:skills() == 501)
                return count"#,
         )
         .await;
@@ -315,23 +315,23 @@ async fn skills_cache_tracks_changes_on_the_first_request_and_recovers_corruptio
 }
 
 /// reference implementation: incomplete scans remain uncached and retry.
-#[cfg(unix)]
 #[tokio::test]
 async fn skills_unreadable_file_is_not_cached_and_recovers() {
-    use std::os::unix::fs::PermissionsExt;
     local(async {
         let env = TestEnv::new().await;
         let root = env.home.path().join("skills");
         let skill = root.join("one/SKILL.md");
-        write(&skill, "---\nname: one\ndescription: readable again\n---\nbody\n");
-        std::fs::set_permissions(&skill, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::create_dir_all(&skill).unwrap(); // reading a directory as SKILL.md fails, even as root
         let h = context_host(&env, json!({ "plugins": { "context": { "skill_dirs": [root] } } })).await;
         let unavailable: i64 = eval(&h, "return #X:skills()").await;
         let cache_dir = env.home.path().join("state/skills-cache");
         let cached_incomplete = std::fs::read_dir(&cache_dir).is_ok_and(|mut files| files.next().is_some());
-        std::fs::set_permissions(&skill, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(unavailable, 0);
+        assert_eq!(unavailable, 1, "the bundled skill remains available while the configured file is unreadable");
+        let bundled_only: bool = eval(&h, "return X:skills()[1].name == 'plugin-authoring'").await;
+        assert!(bundled_only, "the unreadable configured skill must not be published");
         assert!(!cached_incomplete, "an unreadable skill must not produce a partial cache");
+        std::fs::remove_dir_all(&skill).unwrap();
+        write(&skill, "---\nname: one\ndescription: readable again\n---\nbody\n");
         let description: String = eval(&h, "return X:skills()[1].description").await;
         assert_eq!(description, "readable again");
         assert!(std::fs::read_dir(&cache_dir).is_ok_and(|mut files| files.next().is_some()));
@@ -767,7 +767,16 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
         names.sort();
         assert_eq!(
             names,
-            ["Bad_Name--", "colon-in-value", "folded", "full-spec", "literal", "no-name", "quoted"],
+            [
+                "Bad_Name--",
+                "colon-in-value",
+                "folded",
+                "full-spec",
+                "literal",
+                "no-name",
+                "plugin-authoring",
+                "quoted"
+            ],
             "only the empty description is skipped; the collision keeps the first"
         );
         assert_eq!(
@@ -871,7 +880,7 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
         .await;
         let check = to_json(&h, check);
         assert_eq!(check["ok"], false, "{check}");
-        assert!(check["detail"].as_str().unwrap().starts_with("7 loaded, 2 skipped"), "{check}");
+        assert!(check["detail"].as_str().unwrap().starts_with("8 loaded, 2 skipped"), "{check}");
         h.shutdown().await;
     })
     .await
@@ -1224,14 +1233,14 @@ async fn a_full_reload_picks_up_a_skill_added_on_disk() {
             n
         };
         let before: mlua::Value = eval(&h, "return X:skills(nil)").await;
-        assert_eq!(names(&h, before), ["first"]);
+        assert_eq!(names(&h, before), ["first", "plugin-authoring"]);
         write(&dir.join("second/SKILL.md"), "---\nname: second\ndescription: added later\n---\nbody\n");
         h.reload_all().await.unwrap();
         global(&h, "X", h.service_table("context").unwrap());
         let after: mlua::Value = eval(&h, "return X:skills(nil)").await;
         let after = names(&h, after);
         h.shutdown().await;
-        assert_eq!(after, ["first", "second"], "the reload read the skill directory again");
+        assert_eq!(after, ["first", "plugin-authoring", "second"], "the reload read the skill directory again");
     })
     .await
 }

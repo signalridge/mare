@@ -480,86 +480,91 @@ for _, row in ipairs(expected_efforts) do
     )
 end
 
+-- The public setter validates; mirror `/effort` by clamping to the selected model first.
+local function set_model_effort(model, requested)
+    LLM:set_effort(LLM:clamp_effort(model, requested) or requested, { save = false })
+end
+
 -- 1. Real model #1: Gemini 3 Flash supports minimal..high (clamps xhigh -> high).
 local g3_flash = assert(LLM:resolve("google/gemini-3-flash-preview"), "discovered gemini-3-flash-preview missing")
 local msg = LLM:stream({ model = g3_flash, system = "sys", effort = "high", messages = msgs }, function() end)
 assert(msg and not msg.error, tostring(msg and msg.error))
 LLM:set_model("google/gemini-3-flash-preview", { save = false })
-LLM:set_effort("minimal", { save = false })
+set_model_effort(g3_flash, "minimal")
 assert(LLM:stream({ model = g3_flash, system = "sys", messages = msgs }, function() end).error == nil)
-LLM:set_effort("xhigh", { save = false })
+set_model_effort(g3_flash, "xhigh")
 assert(LLM:stream({ model = g3_flash, system = "sys", messages = msgs }, function() end).error == nil)
 
 -- 2. Real model #2: Gemini 3.1 Pro supports low/medium/high (clamps minimal -> low, xhigh -> high).
 local g31_pro = assert(LLM:resolve("google/gemini-3.1-pro-preview"), "discovered gemini-3.1-pro-preview missing")
 LLM:set_model("google/gemini-3.1-pro-preview", { save = false })
-LLM:set_effort("minimal", { save = false })
+set_model_effort(g31_pro, "minimal")
 assert(LLM:stream({ model = g31_pro, system = "sys", messages = msgs }, function() end).error == nil)
-LLM:set_effort("xhigh", { save = false })
+set_model_effort(g31_pro, "xhigh")
 assert(LLM:stream({ model = g31_pro, system = "sys", messages = msgs }, function() end).error == nil)
 
 -- 2a. gemini-3.6-flash keeps minimal; gemini-3.7-flash drops minimal (low/medium/high only).
 local g36_flash = assert(LLM:resolve("google/gemini-3.6-flash"), "discovered gemini-3.6-flash missing")
 LLM:set_model("google/gemini-3.6-flash", { save = false })
-LLM:set_effort("minimal", { save = false })
+set_model_effort(g36_flash, "minimal")
 assert(LLM:stream({ model = g36_flash, system = "sys", messages = msgs }, function() end).error == nil)
 
 local g37_flash = assert(LLM:resolve("google/gemini-3.7-flash"), "discovered gemini-3.7-flash missing")
 LLM:set_model("google/gemini-3.7-flash", { save = false })
-LLM:set_effort("minimal", { save = false })
+set_model_effort(g37_flash, "minimal")
 assert(LLM:stream({ model = g37_flash, system = "sys", messages = msgs }, function() end).error == nil)
-LLM:set_effort("xhigh", { save = false })
+set_model_effort(g37_flash, "xhigh")
 assert(LLM:stream({ model = g37_flash, system = "sys", messages = msgs }, function() end).error == nil)
 
 -- 2b. gemini-3.8-flash supports low/medium/high only (must NOT advertise/send minimal or xhigh).
 local g38_flash = assert(LLM:resolve("google/gemini-3.8-flash"), "discovered gemini-3.8-flash missing")
 LLM:set_model("google/gemini-3.8-flash", { save = false })
-LLM:set_effort("minimal", { save = false })
+set_model_effort(g38_flash, "minimal")
 assert(LLM:stream({ model = g38_flash, system = "sys", messages = msgs }, function() end).error == nil)
-LLM:set_effort("xhigh", { save = false })
+set_model_effort(g38_flash, "xhigh")
 assert(LLM:stream({ model = g38_flash, system = "sys", messages = msgs }, function() end).error == nil)
 
 -- 2c. gemini-4-argon supports low/medium/high (preserves medium, clamps minimal -> low and xhigh -> high).
 local g4_argon = assert(LLM:resolve("google/gemini-4-argon"), "discovered gemini-4-argon missing")
 LLM:set_model("google/gemini-4-argon", { save = false })
-LLM:set_effort("medium", { save = false })
+set_model_effort(g4_argon, "medium")
 assert(LLM:stream({ model = g4_argon, system = "sys", messages = msgs }, function() end).error == nil)
-LLM:set_effort("minimal", { save = false })
+set_model_effort(g4_argon, "minimal")
 assert(LLM:stream({ model = g4_argon, system = "sys", messages = msgs }, function() end).error == nil)
-LLM:set_effort("xhigh", { save = false })
+set_model_effort(g4_argon, "xhigh")
 assert(LLM:stream({ model = g4_argon, system = "sys", messages = msgs }, function() end).error == nil)
 
 -- 3. gemini-4-carbon supports low/medium/high only (must NOT advertise/send xhigh).
 local g4_carbon = assert(LLM:resolve("google/gemini-4-carbon"), "discovered gemini-4-carbon missing")
 LLM:set_model("google/gemini-4-carbon", { save = false })
-LLM:set_effort("xhigh", { save = false })
+set_model_effort(g4_carbon, "xhigh")
 assert(LLM:stream({ model = g4_carbon, system = "sys", messages = msgs }, function() end).error == nil)
 
 -- 3b. gemini-4-neon and gemini-4-hydrogen support low/medium/high/xhigh (must allow xhigh, clamp minimal -> low).
 local g4_neon = assert(LLM:resolve("google/gemini-4-neon"), "discovered gemini-4-neon missing")
 LLM:set_model("google/gemini-4-neon", { save = false })
-LLM:set_effort("xhigh", { save = false })
+set_model_effort(g4_neon, "xhigh")
 assert(LLM:stream({ model = g4_neon, system = "sys", messages = msgs }, function() end).error == nil)
-LLM:set_effort("minimal", { save = false })
+set_model_effort(g4_neon, "minimal")
 assert(LLM:stream({ model = g4_neon, system = "sys", messages = msgs }, function() end).error == nil)
 
 local g4_hydro = assert(LLM:resolve("google/gemini-4-hydrogen"), "discovered gemini-4-hydrogen missing")
 LLM:set_model("google/gemini-4-hydrogen", { save = false })
-LLM:set_effort("xhigh", { save = false })
+set_model_effort(g4_hydro, "xhigh")
 assert(LLM:stream({ model = g4_hydro, system = "sys", messages = msgs }, function() end).error == nil)
-LLM:set_effort("minimal", { save = false })
+set_model_effort(g4_hydro, "minimal")
 assert(LLM:stream({ model = g4_hydro, system = "sys", messages = msgs }, function() end).error == nil)
 
 -- 4. Unknown Gemini 4 model falls back conservatively to low/high (clamps xhigh -> high).
 local g4_unk = assert(LLM:resolve("google/gemini-4-unknown-preview"), "discovered gemini-4-unknown-preview missing")
 LLM:set_model("google/gemini-4-unknown-preview", { save = false })
-LLM:set_effort("xhigh", { save = false })
+set_model_effort(g4_unk, "xhigh")
 assert(LLM:stream({ model = g4_unk, system = "sys", messages = msgs }, function() end).error == nil)
 
 -- 5. Explicit `efforts` override in mare.model permits xhigh on a custom/future model.
 local g4_custom = assert(LLM:resolve("google/gemini-4-custom-efforts"), "discovered gemini-4-custom-efforts missing")
 LLM:set_model("google/gemini-4-custom-efforts", { save = false })
-LLM:set_effort("xhigh", { save = false })
+set_model_effort(g4_custom, "xhigh")
 assert(LLM:stream({ model = g4_custom, system = "sys", messages = msgs }, function() end).error == nil)
 
 -- 6. Explicit model override `reasoning_level = false` forces thinkingBudget even on gemini-3*.

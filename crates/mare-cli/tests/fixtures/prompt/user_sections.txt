@@ -4,13 +4,10 @@
 +EARLY
 +</early>
 @@ after: 
--<cwd>
--<CWD>
--</cwd>
 +<persona>
 +MY PERSONA
 +</persona>
-@@ after: 
++
 +<addendum>
 +USER APPEND
 +</addendum>
@@ -19,3 +16,8 @@
 +USER SECTION {{x}}
 +</custom>
 +
+@@ after: 
+-<cwd>
+-<CWD>
+-</cwd>
+-

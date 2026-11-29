@@ -156,7 +156,6 @@ return function(D)
 			end
 			decl_holder.tools = narrowed
 		end
-		req._on_wire_tools_filtered = narrow_declarations
 		local function prepare_parameters(prepared)
 			local base = lib.output_limit(prepared.max_tokens, prepared.model.max_output)
 			if not base then
@@ -275,6 +274,9 @@ return function(D)
 			return out
 		end
 		local request_base = copy_request(req)
+		-- This internal callback is consumed by llm/send after request/build hooks. Keep it out of
+		-- the fallback rebuild base so public RPC request/build hooks only receive serializable data.
+		req._on_wire_tools_filtered = narrow_declarations
 		-- A fallback is a new provider request and may enable different tools or produce a
 		-- different dynamic schema. Bind its actual declarations to its response, not to
 		-- the primary model's request.

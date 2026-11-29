@@ -216,6 +216,11 @@ fn volatile_strings() -> &'static [(regex::Regex, &'static str)] {
                 r"(?s)<environment>\n.*?\n</environment>",
                 "<environment>\nOS: <OS>\nShell for commands: <SHELL>\n</environment>",
             ),
+            // The bundled plugin-authoring skill is covered byte-for-byte by prompt goldens. It
+            // was added after provider cassettes were recorded; omit just that entry so configured
+            // skills remain part of cassette matching.
+            (r"(?s)(<available_skills>\n.*?)  <skill>\n    <name>plugin-authoring</name>.*?\n  </skill>", "${1}"),
+            (r"(?s)\n\n<skills>\n.*?<available_skills>\n\s*</available_skills>\n</skills>", ""),
             (r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<UUID>"),
             // session entry ids, only where a compaction summary names the range it replaced
             // ("summarized: entries <id> … <id>"); any other 16-hex value (a checksum in a message
@@ -507,6 +512,32 @@ mod tests {
         let replay = replay_with_body(recorded);
         assert_eq!(replay.respond(&request("/v1/messages", actual)).status, 200);
         replay.assert_done();
+    }
+
+    #[test]
+    fn cassette_normalizes_only_the_new_bundled_plugin_authoring_skill() {
+        let recorded = r#"{"instructions":"before\n\n<cwd>\n/old/path\n</cwd>"}"#;
+        let current = r#"{"instructions":"before\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\n\n<available_skills>\n  <skill>\n    <name>plugin-authoring</name>\n    <description>Author plugins</description>\n    <location>/runtime/skills/plugin-authoring/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>\n\n<cwd>\n/new/path\n</cwd>"}"#;
+        assert_eq!(canonical_body(recorded), canonical_body(current));
+
+        let other_skill =
+            "  <skill>\\n    <name>other</name>\\n    <description>Another skill</description>\\n  </skill>\\n";
+        let with_another_skill = current.replace("</available_skills>", &format!("{other_skill}</available_skills>"));
+        assert_ne!(canonical_body(recorded), canonical_body(&with_another_skill));
+
+        let current_value: serde_json::Value = serde_json::from_str(&with_another_skill).unwrap();
+        let current_instructions = current_value["instructions"].as_str().unwrap();
+        let name_start = current_instructions.find("    <name>plugin-authoring</name>").unwrap();
+        let bundled_start = current_instructions[..name_start].rfind("  <skill>").unwrap();
+        let bundled_end =
+            current_instructions[name_start..].find("  </skill>").unwrap() + name_start + "  </skill>".len();
+        let recorded_instructions =
+            format!("{}{}", &current_instructions[..bundled_start], &current_instructions[bundled_end..]);
+        let recorded_with_another_skill = serde_json::json!({"instructions": recorded_instructions}).to_string();
+        assert_eq!(canonical_body(&recorded_with_another_skill), canonical_body(&with_another_skill));
+
+        let changed_another_skill = with_another_skill.replace("Another skill", "Changed skill");
+        assert_ne!(canonical_body(&recorded_with_another_skill), canonical_body(&changed_another_skill));
     }
 
     #[test]

@@ -206,7 +206,7 @@ export const COPY: Record<Lang, Copy> = {
 			},
 			integrate: {
 				title: 'One engine, five front ends.',
-				body: 'Run headless prompts or JSON streams in CI, connect editors via ACP, or drive sessions over mare RPC 3.0 (JSON-RPC 2.0) and WebSocket.',
+				body: 'Run headless prompts or JSON streams in CI, connect editors via ACP, or drive sessions over mare RPC 3.1 (JSON-RPC 2.0) and WebSocket.',
 				link: 'en/integrate/rpc/',
 				more: 'RPC and integrations',
 			},
@@ -354,7 +354,7 @@ export const COPY: Record<Lang, Copy> = {
 			},
 			integrate: {
 				title: '一套引擎，五种前端入口。',
-				body: '在 CI 中运行无界面提示或 JSON 事件流，通过 ACP 接入编辑器，或使用 mare RPC 3.0（JSON-RPC 2.0）与 WebSocket 驱动会话。',
+				body: '在 CI 中运行无界面提示或 JSON 事件流，通过 ACP 接入编辑器，或使用 mare RPC 3.1（JSON-RPC 2.0）与 WebSocket 驱动会话。',
 				link: 'zh/integrate/rpc/',
 				more: 'RPC 与集成',
 			},
@@ -502,7 +502,7 @@ export const COPY: Record<Lang, Copy> = {
 			},
 			integrate: {
 				title: '1 つのエンジン、5 つのフロントエンド。',
-				body: 'CI 向けのヘッドレス実行や JSON ストリーム、エディター向けの ACP、mare RPC 3.0（JSON-RPC 2.0）と WebSocket に対応します。',
+				body: 'CI 向けのヘッドレス実行や JSON ストリーム、エディター向けの ACP、mare RPC 3.1（JSON-RPC 2.0）と WebSocket に対応します。',
 				link: 'ja/integrate/rpc/',
 				more: 'RPC と連携',
 			},

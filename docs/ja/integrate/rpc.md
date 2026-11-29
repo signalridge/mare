@@ -69,7 +69,7 @@ def call(method, params=None):
 
 
 call("initialize", {
-    "protocol_version": "3.0",
+    "protocol_version": "3.1",
     "client": {"name": "demo", "version": "0.1"},
     "capabilities": {"approvals": True},
 })
@@ -91,7 +91,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-  "protocol_version":"3.0",
+  "protocol_version":"3.1",
   "client":{"name":"my-host","version":"1.0"},
   "capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":false},
   "callback_timeout_ms":30000,
