@@ -226,31 +226,11 @@ pub fn install(host: &Host, transcript: Rc<RefCell<Transcript>>) -> mlua::Result
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct TempDir(std::path::PathBuf);
-    impl TempDir {
-        fn new() -> Self {
-            let p = std::env::temp_dir().join(format!(
-                "mare-child-transcript-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-            ));
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_utils::TempDir;
 
     #[test]
     fn forked_transcript_persists_the_snapshot_model_and_effort_before_messages() {
-        let dir = TempDir::new();
+        let dir = TempDir::new("mare-child-transcript-test");
         let spec = json!({
             "_fork_origin":{"source_session_id":"parent", "source_leaf_entry_id":"leaf"},
             "_history_model":"faux/echo", "_history_effort":"high",
@@ -271,7 +251,7 @@ mod tests {
 
     #[test]
     fn create_batches_header_state_and_forked_messages_with_parent_chain() {
-        let dir = TempDir::new();
+        let dir = TempDir::new("mare-child-transcript-test");
         let spec = json!({
             "run_id": "run-1",
             "seq": 2,

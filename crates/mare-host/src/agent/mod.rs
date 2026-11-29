@@ -12,7 +12,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::Host;
-use crate::agent_registry::{AgentEntry, AgentInfo, AgentRegistry, AgentStatus, SteerMessage, now_ms, try_send_steer};
+use crate::agent_registry::{AgentEntry, AgentInfo, AgentRegistry, AgentStatus, SteerMessage, try_send_steer};
 use mare_kernel::TapEvent;
 use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, json_to_lua_lossless_bounded, lua_to_json, rt_err};
 
@@ -495,7 +495,7 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
         task,
         parent_session_id: parent_session.as_ref().map(|p| p.id.clone()),
         status: AgentStatus::Running,
-        started_at_ms: now_ms(),
+        started_at_ms: mare_shared::time::now_ms(),
         ended_at_ms: None,
         error: None,
         error_kind: None,

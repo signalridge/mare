@@ -621,13 +621,6 @@ pub struct EmptyParams {}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct EmptyResult {}
 
-/// Uniform registration result (`{ registration_id }`) for `registrations.release`.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RegistrationResult {
-    pub registration_id: String,
-}
-
 // ---------------------------------------------------------------------------
 // peer socket
 // ---------------------------------------------------------------------------
@@ -824,28 +817,6 @@ pub struct EventParams {
 // ---------------------------------------------------------------------------
 // host tools / hooks
 // ---------------------------------------------------------------------------
-
-/// Public web capability kind, shared by direct calls and reverse backend registration.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum WebKind {
-    Search,
-    Fetch,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct WebProvidersParams {
-    pub kind: WebKind,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct WebProviderInfo {
-    pub provider_id: String,
-    pub available: bool,
-    #[serde(default)]
-    pub unconfined: bool,
-}
 
 // ---------------------------------------------------------------------------
 // UI callbacks

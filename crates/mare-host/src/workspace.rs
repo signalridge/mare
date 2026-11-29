@@ -449,31 +449,11 @@ impl WorkspaceRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct TempDir(PathBuf);
-    impl TempDir {
-        fn new() -> Self {
-            let p = std::env::temp_dir().join(format!(
-                "mare-ws-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-            ));
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_utils::TempDir;
 
     #[test]
     fn workspace_id_always_uses_local_env_id_and_canonicalizes_cwd() {
-        let dir = TempDir::new();
+        let dir = TempDir::new("mare-ws-test");
         let real = dir.path().join("real");
         std::fs::create_dir_all(&real).unwrap();
 
@@ -505,7 +485,7 @@ mod tests {
 
     #[test]
     fn workspace_state_tracks_trust_and_config_snapshot() {
-        let dir = TempDir::new();
+        let dir = TempDir::new("mare-ws-test");
         let ws = WorkspaceState::new(dir.path().to_path_buf(), false, serde_json::json!({"a": 1})).unwrap();
         assert_eq!(ws.id().env_id, "local");
         assert!(!ws.is_trusted());
@@ -517,7 +497,7 @@ mod tests {
 
     #[tokio::test]
     async fn unloaded_workspace_set_trust_returns_false_without_polluting_state() {
-        let dir = TempDir::new();
+        let dir = TempDir::new("mare-ws-test");
         let ws_id = WorkspaceId::local(dir.path()).unwrap();
         let reg = WorkspaceRegistry::new();
         assert!(!reg.set_trust(&ws_id, true, false).await.unwrap());
@@ -527,8 +507,8 @@ mod tests {
 
     #[test]
     fn resolve_workspace_trust_honors_cli_flags_and_workspace_scope() {
-        let dir = TempDir::new();
-        let sibling = TempDir::new();
+        let dir = TempDir::new("mare-ws-test");
+        let sibling = TempDir::new("mare-ws-test");
         // `--clean` (`no_user_plugins = true`) forces untrusted everywhere, even with `--trust` or startup trust.
         assert!(!resolve_workspace_trust(dir.path(), true, true, Some(true), true));
         assert!(!resolve_workspace_trust(sibling.path(), false, true, None, true));
@@ -546,8 +526,8 @@ mod tests {
 
     #[test]
     fn sync_workspace_trust_args_scopes_cli_and_preserves_undecided_sources() {
-        let dir = TempDir::new();
-        let sibling = TempDir::new();
+        let dir = TempDir::new("mare-ws-test");
+        let sibling = TempDir::new("mare-ws-test");
         std::fs::create_dir_all(sibling.path().join(".mare/plugins")).unwrap();
 
         let mut args = serde_json::json!({ "trust": "trusted", "trust_source": "cli" });

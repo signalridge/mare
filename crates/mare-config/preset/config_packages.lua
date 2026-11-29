@@ -21,14 +21,6 @@ local key_get = state.key_get
 local key_set = state.key_set
 local guard_option_write = state.guard_option_write
 
-local function split_dots(s)
-	local out = {}
-	for seg in string.gmatch(s, "[^%.]+") do
-		out[#out + 1] = seg
-	end
-	return out
-end
-
 --- a full git address by git's rules (mare-plugin-manager `source::classify`): `<helper>::`, `scheme://`,
 --- an absolute or drive path, or scp `[user@]host:path` (a colon before the first `/`, not a
 --- drive letter); anything else is a short name, where `owner/repo:subdir` is Yazi's subdir
@@ -311,7 +303,7 @@ local function pkg_values(ret, values, extend, info)
 	end
 	local lists = {}
 	for _, key in ipairs(extend) do
-		local path = split_dots(key)
+		local path = core.config.split_dots(key)
 		local r, v = key_get(ret, path), key_get(values, path)
 		if type(r) == "table" and type(v) == "table" then
 			local l = {}

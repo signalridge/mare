@@ -262,32 +262,12 @@ impl crate::RuntimeSet for HostManager {
 mod tests {
     use super::*;
     use crate::session_orchestrator::host_session_info_field;
+    use crate::test_utils::TempDir;
     use mare_shared::ui::Mode;
     use std::cell::Cell;
     use std::path::PathBuf;
     use std::time::Duration;
     use tokio_util::sync::CancellationToken;
-
-    struct TempDir(PathBuf);
-    impl TempDir {
-        fn new() -> Self {
-            let p = std::env::temp_dir().join(format!(
-                "mare-mgr-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-            ));
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn opts(cwd: PathBuf, no_session: bool) -> HostOptions {
         HostOptions {
@@ -313,7 +293,7 @@ mod tests {
     impl HomeGuard {
         fn enter() -> Self {
             let lock = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let dir = TempDir::new();
+            let dir = TempDir::new("mare-mgr-test");
             let prev = std::env::var_os("MARE_HOME");
             unsafe { std::env::set_var("MARE_HOME", dir.path()) };
             Self { _lock: lock, _dir: dir, prev }
@@ -346,8 +326,8 @@ mod tests {
     async fn create_keeps_multiple_sessions_loaded_and_isolated() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
-                let d2 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
+                let d2 = TempDir::new("mare-mgr-test");
                 let mgr = HostManager::new();
 
                 let s1 = mgr.create_session(opts(d1.path().to_path_buf(), true)).await.unwrap();
@@ -382,7 +362,7 @@ mod tests {
     async fn register_host_rejects_duplicate_and_closing_sessions() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
                 let mgr = HostManager::new();
                 let no_sess_opts = || {
                     let mut o = opts(d1.path().to_path_buf(), true);
@@ -449,8 +429,8 @@ mod tests {
     async fn serialized_config_queue_preserves_fifo_per_session_without_blocking_other_session() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
-                let d2 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
+                let d2 = TempDir::new("mare-mgr-test");
                 let mgr = HostManager::new();
                 let s1 = mgr.create_session(opts(d1.path().to_path_buf(), true)).await.unwrap();
                 let s2 = mgr.create_session(opts(d2.path().to_path_buf(), true)).await.unwrap();
@@ -499,7 +479,7 @@ mod tests {
     async fn fork_session_rejects_missing_or_ephemeral_source_without_mutating_source() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
                 let mgr = HostManager::new();
 
                 let missing = mgr.fork_session("missing-sid", opts(d1.path().to_path_buf(), true)).await;
@@ -570,7 +550,7 @@ mod tests {
     async fn begin_close_unconfirmed_releases_closing_when_shutdown_all_cancels() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
                 let mgr = HostManager::new();
                 let s1 = mgr.create_session(opts(d1.path().to_path_buf(), true)).await.unwrap();
                 let sid = s1.session_id.clone();
@@ -607,7 +587,7 @@ mod tests {
     async fn close_cancels_config_worker_drops_queued_tasks_and_releases_host() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
                 let mgr = HostManager::new();
                 let s1 = mgr.create_session(opts(d1.path().to_path_buf(), true)).await.unwrap();
                 let sid = s1.session_id.clone();
@@ -654,7 +634,7 @@ mod tests {
     async fn close_session_marks_closing_across_shutdown_await() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
                 let mgr = HostManager::new();
                 let mut o = opts(d1.path().to_path_buf(), true);
                 o.config["shutdown_grace_ms"] = serde_json::json!(200);
@@ -707,7 +687,7 @@ mod tests {
     async fn load_session_reserves_loading_slot_cleans_on_failure_and_shutdown_rejects_new_sessions() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
                 let mgr = HostManager::new();
 
                 // Concurrent load_session calls reserve `loading` deterministically and clean up on failure.
@@ -759,8 +739,8 @@ mod tests {
         let _home = HomeGuard::enter();
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
-                let d2 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
+                let d2 = TempDir::new("mare-mgr-test");
                 let mgr = HostManager::new();
 
                 // Create two persisted sessions in distinct directories.
@@ -829,7 +809,7 @@ mod tests {
     async fn close_session_cancellation_releases_closing_and_wakes_waiter() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
                 let mgr = HostManager::new();
                 let mut o = opts(d1.path().to_path_buf(), true);
                 o.config["shutdown_grace_ms"] = serde_json::json!(200);
@@ -884,7 +864,7 @@ mod tests {
                 let mgr = HostManager::new();
 
                 // Slow background begin_close entry holding closing[s0] across shutdown_grace_ms.
-                let d0 = TempDir::new();
+                let d0 = TempDir::new("mare-mgr-test");
                 let mut o0 = opts(d0.path().to_path_buf(), true);
                 o0.config["shutdown_grace_ms"] = serde_json::json!(200);
                 let s0 = mgr.create_session(o0).await.unwrap();
@@ -904,7 +884,7 @@ mod tests {
                 let mut fast_sessions = Vec::new();
                 let mut fast_dirs = Vec::new();
                 for _ in 0..4 {
-                    let df = TempDir::new();
+                    let df = TempDir::new("mare-mgr-test");
                     let mut of = opts(df.path().to_path_buf(), true);
                     of.config["shutdown_grace_ms"] = serde_json::json!(10);
                     let sf = mgr.create_session(of).await.unwrap();
@@ -968,7 +948,7 @@ mod tests {
         let _home = HomeGuard::enter();
         tokio::task::LocalSet::new()
             .run_until(async {
-                let base = TempDir::new();
+                let base = TempDir::new("mare-mgr-test");
                 let d1 = base.path().join("ws-a");
                 let d2 = base.path().join("ws-b");
                 std::fs::create_dir_all(&d1).unwrap();
@@ -1033,7 +1013,7 @@ mod tests {
         let _home = HomeGuard::enter();
         tokio::task::LocalSet::new()
             .run_until(async {
-                let base = TempDir::new();
+                let base = TempDir::new("mare-mgr-test");
                 let d1 = base.path().join("ws-a");
                 let d2 = base.path().join("ws-b");
                 std::fs::create_dir_all(d1.join(".mare/plugins")).unwrap();
@@ -1131,7 +1111,7 @@ mod tests {
         let home = HomeGuard::enter();
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
                 let ws_opts = |cwd: PathBuf| {
                     let mut o = opts(cwd, true);
                     o.no_user_plugins = false;
@@ -1168,9 +1148,9 @@ mod tests {
     async fn shutdown_all_report_drains_closing_queue_concurrently_and_shares_in_flight_report() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
-                let d2 = TempDir::new();
-                let d3 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
+                let d2 = TempDir::new("mare-mgr-test");
+                let d3 = TempDir::new("mare-mgr-test");
                 let mgr = HostManager::new();
                 let s1 = mgr.create_session(opts(d1.path().to_path_buf(), true)).await.unwrap();
                 let s2 = mgr.create_session(opts(d2.path().to_path_buf(), true)).await.unwrap();
@@ -1241,7 +1221,7 @@ mod tests {
         let _home = HomeGuard::enter();
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
                 let write_target = d1.path().join("probe.txt");
                 let persisted_opts = |trusted: bool, resume_path: Option<&str>| {
                     let mut args = serde_json::json!({ "no_session": false });
@@ -1325,7 +1305,7 @@ mod tests {
         let _home = HomeGuard::enter();
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
                 let opts = || HostOptions {
                     cwd: d1.path().to_path_buf(),
                     mode: Mode::Print,
@@ -1363,7 +1343,7 @@ mod tests {
         let _home = HomeGuard::enter();
         tokio::task::LocalSet::new()
             .run_until(async {
-                let d1 = TempDir::new();
+                let d1 = TempDir::new("mare-mgr-test");
                 let host = Host::new(HostOptions {
                     cwd: d1.path().to_path_buf(),
                     mode: Mode::Print,

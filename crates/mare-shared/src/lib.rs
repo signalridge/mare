@@ -29,6 +29,7 @@ pub mod schema;
 pub mod schema_redaction;
 pub mod session_barrier;
 pub mod style;
+pub mod time;
 pub mod txn_scope;
 pub mod ui;
 pub mod version;

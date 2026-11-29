@@ -361,22 +361,6 @@ impl UiShellState {
         Ok(guard.editor_state(session_id))
     }
 
-    pub fn take_editor_submit(
-        &self,
-        session_id: Option<&str>,
-        override_text: Option<String>,
-    ) -> (String, Vec<UiEditorAttachment>, UiEditorStateParams) {
-        let mut guard = self.inner.borrow_mut();
-        let submitted = override_text.unwrap_or_else(|| guard.editor_text.clone());
-        let attachments = std::mem::take(&mut guard.editor_attachments);
-        guard.editor_text.clear();
-        guard.editor_cursor = 0;
-        guard.editor_image_markers.clear();
-        guard.editor_revision = guard.editor_revision.wrapping_add(1);
-        let state = guard.editor_state(session_id);
-        (submitted, attachments, state)
-    }
-
     pub fn editor_is_empty(&self) -> bool {
         self.inner.borrow().editor_text.is_empty()
     }

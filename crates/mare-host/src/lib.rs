@@ -27,6 +27,8 @@ pub mod reload;
 pub mod session_orchestrator;
 pub mod session_state;
 mod startup;
+#[cfg(test)]
+mod test_utils;
 pub mod ui_shell;
 mod ui_wait;
 pub mod web_registry;
@@ -41,8 +43,8 @@ pub use session_orchestrator::{
     SingleCloseMatch,
 };
 pub use session_state::{
-    AnswererSlot, ConnId, DEFAULT_MAX_INBOUND_HELD, InboundHeld, InboundHeldGuard, PendingPrompt, PendingPromptOutcome,
-    PromptRequestCache, SessionPromptReceipts, alloc_conn_id,
+    AnswererSlot, ConnId, DEFAULT_MAX_INBOUND_HELD, InboundHeld, InboundHeldGuard, PromptRequestCache,
+    SessionPromptReceipts, alloc_conn_id,
 };
 pub use startup::config_error::ConfigError;
 pub use startup::flags::discover_cli_flags;

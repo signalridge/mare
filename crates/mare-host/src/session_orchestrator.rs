@@ -135,10 +135,6 @@ impl OrchestratorCaller {
         self.conn_id
     }
 
-    pub fn is_unrestricted(&self) -> bool {
-        self.unrestricted
-    }
-
     pub fn may_list(&self) -> bool {
         self.may_list
     }

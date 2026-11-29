@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 
-use super::schema::{kv_set, now_ms};
+use super::schema::kv_set;
 use super::{Index, norm, scan, session_files};
 
 /// One connection per database per process, shared by the Lua bindings and the background
@@ -86,6 +86,14 @@ fn record_rollback_outcome(path: &Path, out: &mut Reconciled) {
 
 pub fn reconcile(s: &Shared) -> Result<Reconciled> {
     let lock = || s.lock().unwrap_or_else(|e| e.into_inner());
+    let retry_update_with_change = |path: &Path, out: &mut Reconciled| match lock().update_with_change(path, None) {
+        Ok(outcome) => {
+            out.updated += outcome.updated;
+            out.removed += outcome.removed;
+        }
+        Err(error) if error.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => record_rollback_outcome(path, out),
+        Err(_) => out.failed += 1,
+    };
     let (root, marks) = {
         let ix = lock();
         (ix.root.clone(), ix.watermarks()?)
@@ -138,31 +146,13 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
                         if removed.is_none() || scan::source_generation(&f).is_ok_and(|current| current != source) {
                             unsupported.remove(&f.to_string_lossy().into_owned());
                             out.removed -= removed.unwrap_or(0);
-                            match lock().update_with_change(&f, None) {
-                                Ok(outcome) => {
-                                    out.updated += outcome.updated;
-                                    out.removed += outcome.removed;
-                                }
-                                Err(error) if error.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => {
-                                    record_rollback_outcome(&f, &mut out);
-                                }
-                                Err(_) => out.failed += 1,
-                            }
+                            retry_update_with_change(&f, &mut out);
                         }
                     }
                 } else {
                     // A valid replacement may have appeared after this scan's error. Retry it
                     // while preserving any newer row already committed by another reconciler.
-                    match lock().update_with_change(&f, None) {
-                        Ok(outcome) => {
-                            out.updated += outcome.updated;
-                            out.removed += outcome.removed;
-                        }
-                        Err(error) if error.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => {
-                            record_rollback_outcome(&f, &mut out);
-                        }
-                        Err(_) => out.failed += 1,
-                    }
+                    retry_update_with_change(&f, &mut out);
                 }
             }
             Err(e) if e.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => record_rollback_outcome(&f, &mut out),
@@ -179,23 +169,14 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
             if removed.is_none() || source.exists() {
                 // Recreated after inventory or deletion: catch up from the surviving row.
                 out.removed -= removed.unwrap_or(0);
-                match lock().update_with_change(source, None) {
-                    Ok(outcome) => {
-                        out.updated += outcome.updated;
-                        out.removed += outcome.removed;
-                    }
-                    Err(error) if error.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => {
-                        record_rollback_outcome(source, &mut out);
-                    }
-                    Err(_) => out.failed += 1,
-                }
+                retry_update_with_change(source, &mut out);
             }
         }
     }
     let mut ix = lock();
     ix.unsupported = unsupported;
     out.unsupported = ix.unsupported();
-    kv_set(&ix.conn, "reconciled_at", now_ms())?;
+    kv_set(&ix.conn, "reconciled_at", mare_shared::time::now_ms())?;
     Ok(out)
 }
 

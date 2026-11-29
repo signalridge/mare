@@ -28,9 +28,6 @@ end
 local function snap(v)
 	return { present = v ~= nil, value = copy(v) }
 end
-local function is_list(t)
-	return type(t) == "table" and #t > 0
-end
 local function equal(a, b)
 	if type(a) ~= type(b) then
 		return false
@@ -77,7 +74,12 @@ end
 -- `src` merged into `dst` by key (tables that are not lists recurse; anything else replaces)
 local function merge(dst, src)
 	for k, v in pairs(src) do
-		if type(v) == "table" and not is_list(v) and type(dst[k]) == "table" and not is_list(dst[k]) then
+		if
+			type(v) == "table"
+			and not cfg.is_nonempty_list(v)
+			and type(dst[k]) == "table"
+			and not cfg.is_nonempty_list(dst[k])
+		then
 			merge(dst[k], v)
 		else
 			dst[k] = copy(v)
@@ -91,10 +93,10 @@ local function diff(old, new, path, one, out)
 	-- an object on either side is compared leaf by leaf (a side that is absent counts as empty),
 	-- so a new or removed entry is announced by its leaves
 	local function object(v)
-		return type(v) == "table" and not is_list(v) and next(v) ~= nil
+		return type(v) == "table" and not cfg.is_nonempty_list(v) and next(v) ~= nil
 	end
 	local function object_or_absent(v)
-		return v == nil or (type(v) == "table" and not is_list(v))
+		return v == nil or (type(v) == "table" and not cfg.is_nonempty_list(v))
 	end
 	local tables = (object(old) or object(new)) and object_or_absent(old) and object_or_absent(new)
 	if tables then
@@ -197,7 +199,7 @@ function state.config_run(job)
 				else
 					value = copy(patch)
 				end
-			elseif type(patch) == "table" and not is_list(patch) and type(o.old_c.value) == "table" then
+			elseif type(patch) == "table" and not cfg.is_nonempty_list(patch) and type(o.old_c.value) == "table" then
 				-- an object or a map: by key into the committed value (a dotted write is a sparse
 				-- patch, so untouched siblings are never copied into the runtime layer)
 				value = merge(copy(o.old_c.value), patch)

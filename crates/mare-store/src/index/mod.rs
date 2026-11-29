@@ -44,9 +44,7 @@ use reconcile::OPEN;
 pub use reconcile::{Reconciled, Shared, close_idle, must_report_error, ready, reconcile, shared};
 pub use scan::{Row, git_branch, norm, one_line as normalize_title, project_root, session_files};
 pub use schema::Status;
-use schema::{
-    COLS, OpenError, by_path, connect, kv_get, kv_set, next_seq, now_ms, remove_index, row_of, set_aside, write_row,
-};
+use schema::{COLS, OpenError, by_path, connect, kv_get, kv_set, next_seq, remove_index, row_of, set_aside, write_row};
 pub use search::{content_snippet, file_contains};
 
 /// The database file's name in the sessions directory.
@@ -389,7 +387,7 @@ impl Index {
                 write_row(&tx, r)?;
             }
             kv_set(&tx, "seq", rows.len() as i64)?;
-            kv_set(&tx, "built", now_ms())?;
+            kv_set(&tx, "built", mare_shared::time::now_ms())?;
             // The scan and SQLite commit cannot be one filesystem transaction. Recheck every
             // candidate after writing the derived rows but before commit; a replacement during
             // scanning or the SQLite write rolls this transaction back and retries. Also check

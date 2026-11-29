@@ -1,13 +1,11 @@
 local mare, C, apis, core = ...
 local cfg = core.config
 local state = cfg.state
+local split_dots = cfg.split_dots
 for _, api in ipairs(apis) do
 	for path, fn in pairs(api) do
 		local t, last = mare, nil
-		local parts = {}
-		for seg in string.gmatch(path, "[^%.]+") do
-			parts[#parts + 1] = seg
-		end
+		local parts = split_dots(path)
 		for i = 1, #parts - 1 do
 			if not t[parts[i]] then
 				if state.api_undo then

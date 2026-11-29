@@ -66,16 +66,7 @@ fn normalize(s: &str) -> Norm {
 }
 
 fn find_all(hay: &str, needle: &str) -> Vec<usize> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(i) = hay[from..].find(needle) {
-        out.push(from + i);
-        from += i + needle.len().max(1);
-        if from > hay.len() {
-            break;
-        }
-    }
-    out
+    hay.match_indices(needle).map(|(i, _)| i).collect()
 }
 
 fn find_overlapping(hay: &str, needle: &str) -> Vec<usize> {

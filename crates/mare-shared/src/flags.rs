@@ -222,12 +222,6 @@ impl FlagStore {
         Ok(warning)
     }
 
-    /// Remove all registrations whose `source` matches `exact`.
-    pub fn clear_source(&self, exact: &str) {
-        let mut inner = self.inner.lock().expect("flag store poisoned");
-        inner.specs.retain(|_, s| s.source.as_deref() != Some(exact));
-    }
-
     /// Remove all registrations whose `source` starts with `prefix`.
     pub fn clear_source_prefix(&self, prefix: &str) {
         let mut inner = self.inner.lock().expect("flag store poisoned");

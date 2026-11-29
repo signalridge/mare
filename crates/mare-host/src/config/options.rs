@@ -20,11 +20,6 @@ pub fn service_backed_options() -> &'static [(&'static str, &'static str, &'stat
     &[("model", LLM_SERVICE_NAME, LLM_SET_MODEL_METHOD), ("effort", LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD)]
 }
 
-/// Whether `key` is backed by a service operation rather than a plain config option.
-pub fn is_service_backed_option(key: &str) -> bool {
-    service_backed_options().iter().any(|(k, _, _)| *k == key)
-}
-
 /// Apply runtime default overrides (service-backed `model`/`effort` and plain options) to a newly
 /// created session runtime without persisting them to disk.
 pub async fn apply_runtime_defaults(

@@ -225,11 +225,16 @@ pub fn overlay_line(base: &Line, x: usize, top: &Line) -> Line {
 
 /// Expand tabs to spaces (tab stop 4) – terminals disagree on tab rendering.
 pub fn expand_tabs(s: &str) -> String {
+    expand_tabs_from(s, 0)
+}
+
+/// Expand tabs to spaces (tab stop 4), counting columns from `start_col`.
+pub fn expand_tabs_from(s: &str, start_col: usize) -> String {
     if !s.contains('\t') {
         return s.to_string();
     }
     let mut out = String::with_capacity(s.len() + 8);
-    let mut col = 0;
+    let mut col = start_col;
     for g in s.graphemes(true) {
         if g == "\t" {
             let n = 4 - (col % 4);

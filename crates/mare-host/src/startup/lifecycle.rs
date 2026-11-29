@@ -121,24 +121,6 @@ impl Host {
         .await
     }
 
-    pub async fn new_with_web(opts: HostOptions, web: std::rc::Rc<crate::WebRegistry>) -> Result<Arc<Self>> {
-        Self::with_ui_inherited_ready(
-            opts,
-            UiShared::new(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(web),
-            None,
-            true,
-        )
-        .await
-    }
-
     /// Build a [`Host`] sharing `web` with a pre-bound [`crate::SessionOrchestrator`] attached
     /// before `app/ready` fires (used for RPC fallback anchor hosts).
     pub async fn new_with_web_and_orchestrator(
@@ -161,12 +143,6 @@ impl Host {
             true,
         )
         .await
-    }
-
-    /// Build a [`Host`] like [`Self::new_with_web`] without emitting `app/ready` yet, so the caller
-    /// can attach UI/capability bridges before plugins run startup/resume hooks.
-    pub async fn new_with_web_deferred(opts: HostOptions, web: std::rc::Rc<crate::WebRegistry>) -> Result<Arc<Self>> {
-        Self::new_with_web_deferred_and_orchestrator(opts, web, None).await
     }
 
     pub(crate) async fn new_with_web_deferred_and_orchestrator(

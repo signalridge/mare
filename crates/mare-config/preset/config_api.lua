@@ -1,5 +1,16 @@
 local mare, C, core, ui_layout_factory, validate_factory = ...
 local cfg = (core and core.config) or {}
+cfg.split_dots = cfg.split_dots
+	or function(s)
+		local out = {}
+		for seg in string.gmatch(s, "[^%.]+") do
+			out[#out + 1] = seg
+		end
+		return out
+	end
+cfg.is_nonempty_list = cfg.is_nonempty_list or function(t)
+	return type(t) == "table" and #t > 0
+end
 local state = cfg.state
 if not state then
 	state = {}
@@ -842,16 +853,11 @@ local function record(key, layer, at)
 	state.sources[key] = { layer = layer or current_layer(), where = at }
 end
 
--- an empty table has no leaves to record either way
-local function is_list_value(t)
-	return type(t) == "table" and #t > 0
-end
-
 --- record `key` and, below a table, every leaf (sources are kept per leaf;
 --- a list is one value, so one leaf)
 local function record_leaves(key, value, layer, at)
 	record(key, layer, at)
-	if type(value) == "table" and not is_list_value(value) then
+	if type(value) == "table" and not cfg.is_nonempty_list(value) then
 		for k, v in pairs(value) do
 			if type(k) == "string" then
 				record_leaves(key .. "." .. k, v, layer, at)

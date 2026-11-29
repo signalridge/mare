@@ -422,26 +422,7 @@ mod tests {
         }
     }
 
-    struct TempDir(std::path::PathBuf);
-    impl TempDir {
-        fn new() -> Self {
-            let p = std::env::temp_dir().join(format!(
-                "mare-net-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-            ));
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_utils::TempDir;
 
     fn opts(cwd: std::path::PathBuf, mode: Mode) -> HostOptions {
         HostOptions {
@@ -459,7 +440,7 @@ mod tests {
     async fn child_startup_events_use_assigned_session_identity() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let tmp = TempDir::new();
+                let tmp = TempDir::new("mare-net-test");
                 let scope = crate::agent_tree::Scope::root(&serde_json::json!({})).unwrap();
                 let child = Host::new_child(
                     opts(tmp.path().to_path_buf(), Mode::Child),
@@ -501,7 +482,7 @@ mod tests {
         let local = tokio::task::LocalSet::new();
         local
             .run_until(async {
-                let tmp = TempDir::new();
+                let tmp = TempDir::new("mare-net-test");
                 let p1 = Host::new(opts(tmp.path().to_path_buf(), Mode::Print)).await.unwrap();
                 let p2 = Host::new(opts(tmp.path().to_path_buf(), Mode::Print)).await.unwrap();
 
@@ -602,7 +583,7 @@ mod tests {
         const EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
         tokio::task::LocalSet::new()
             .run_until(async {
-                let tmp = TempDir::new();
+                let tmp = TempDir::new("mare-net-test");
                 let h = Host::new(opts(tmp.path().to_path_buf(), Mode::Print)).await.unwrap();
 
                 let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
@@ -737,7 +718,7 @@ mod tests {
     async fn net_ask_freezes_origin_session_and_rejects_after_session_switch() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let tmp = TempDir::new();
+                let tmp = TempDir::new("mare-net-test");
                 let h = Host::new(opts(tmp.path().to_path_buf(), Mode::Print)).await.unwrap();
                 let lua = h.lua();
                 let (hc, ho) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
@@ -817,7 +798,7 @@ mod tests {
     async fn net_ask_inflight_when_session_switches_never_caches_or_allows() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let tmp = TempDir::new();
+                let tmp = TempDir::new("mare-net-test");
                 let h = Host::new(opts(tmp.path().to_path_buf(), Mode::Print)).await.unwrap();
                 let lua = h.lua();
                 let (hc, ho) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
@@ -880,7 +861,7 @@ mod tests {
     async fn child_inherited_net_approver_rejects_after_parent_s1_s2_s1_switch_and_cancels_recheck() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let tmp = TempDir::new();
+                let tmp = TempDir::new("mare-net-test");
                 let parent = Host::new(opts(tmp.path().to_path_buf(), Mode::Print)).await.unwrap();
                 let lua = parent.lua();
                 let (hc, ho) = (parent.kernel.host_ctx().unwrap(), parent.kernel.host_owner().unwrap());
@@ -983,7 +964,7 @@ mod tests {
         let local = tokio::task::LocalSet::new();
         local
             .run_until(async {
-                let tmp = TempDir::new();
+                let tmp = TempDir::new("mare-net-test");
                 let host = Host::new(opts(tmp.path().to_path_buf(), Mode::Print)).await.unwrap();
                 host.revoke_session_only_trust().await.unwrap();
                 host.revoke_session_only_trust_with_gate().await.unwrap();
@@ -1025,7 +1006,7 @@ mod tests {
     async fn allow_session_network_cache_invalidates_when_sandbox_policy_generation_changes() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let tmp = TempDir::new();
+                let tmp = TempDir::new("mare-net-test");
                 let host = Host::new(opts(tmp.path().to_path_buf(), Mode::Print)).await.unwrap();
                 let lua = host.lua();
                 let (hc, ho) = (host.kernel.host_ctx().unwrap(), host.kernel.host_owner().unwrap());

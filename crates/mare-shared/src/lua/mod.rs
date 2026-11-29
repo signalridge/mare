@@ -32,13 +32,6 @@ pub use tasks::{TaskHandle, Token};
 
 use mlua::{Lua, Table, Value};
 
-pub fn table_or_empty(lua: &Lua, t: Option<Table>) -> mlua::Result<Table> {
-    match t {
-        Some(t) => Ok(t),
-        None => lua.create_table(),
-    }
-}
-
 pub fn rt_err(msg: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(msg.to_string())
 }

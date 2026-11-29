@@ -476,10 +476,6 @@ impl SessionFile {
         self.dirty = false;
         Ok(true)
     }
-
-    pub fn is_dirty(&self) -> bool {
-        self.dirty
-    }
 }
 
 /// A detached snapshot source retains the original identity and exclusive session lock.

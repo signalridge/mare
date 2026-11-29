@@ -146,10 +146,6 @@ pub(super) fn kv_set(c: &Connection, k: &str, v: impl rusqlite::ToSql) -> rusqli
     Ok(())
 }
 
-pub(super) fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
 /// Why opening failed: an unusable file (set it aside and rebuild) or anything else (busy,
 /// permissions, I/O: leave the file alone and work without the index for now).
 pub(super) enum OpenError {
@@ -236,7 +232,7 @@ pub(super) fn remove_index(db: &Path) -> Result<()> {
 
 /// Move an unusable database out of the way (`index.sqlite.bad-<unix ts>`).
 pub(super) fn set_aside(db: &Path) -> Result<PathBuf> {
-    let ts = now_ms() / 1000;
+    let ts = mare_shared::time::now_ms() / 1000;
     let mut bad = db.as_os_str().to_owned();
     bad.push(format!(".bad-{ts}"));
     let bad = PathBuf::from(bad);

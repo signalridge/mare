@@ -4,6 +4,7 @@
 -- staging views and rollback stay consistent across coroutines.
 local mare, core = ...
 local cfg = core.config
+local split_dots = cfg.split_dots
 local function S()
 	return cfg.state or {}
 end
@@ -114,10 +115,7 @@ local function is_option_sensitive(path)
 	if type(schema) ~= "table" then
 		return false
 	end
-	local parts = {}
-	for part in rest:gmatch("[^%.]+") do
-		parts[#parts + 1] = part
-	end
+	local parts = split_dots(rest)
 	return schema_sensitive(schema[parts[1]], parts, 2)
 end
 
@@ -134,10 +132,7 @@ local function is_sensitive_path(path, sensitive, value)
 	if is_marked(path, sensitive) or is_option_sensitive(path) then
 		return true
 	end
-	local parts = {}
-	for part in string.gmatch(path, "[^%.]+") do
-		parts[#parts + 1] = part
-	end
+	local parts = split_dots(path)
 	for i, part in ipairs(parts) do
 		if i < #parts then
 			if hidden_key(part) then
@@ -218,14 +213,6 @@ function mare.config_redact(path, value)
 	-- pass no flag they could forget
 	local force = is_sensitive_path(p, sensitive, value)
 	return redact_walk(p, value, force, sensitive)
-end
-
-local function split_dots(s)
-	local out = {}
-	for seg in string.gmatch(s, "[^%.]+") do
-		out[#out + 1] = seg
-	end
-	return out
 end
 
 local function walk_path(root, parts, start_idx)

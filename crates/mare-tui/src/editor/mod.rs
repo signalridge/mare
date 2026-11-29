@@ -122,27 +122,6 @@ enum LastOp {
     Yank,
 }
 
-/// Tabs to spaces (tab stop 4), counting columns from `start_col` so a tab typed or pasted
-/// mid-line still lands on the next stop.
-fn expand_tabs_from(s: &str, start_col: usize) -> String {
-    if !s.contains('\t') {
-        return s.to_string();
-    }
-    let mut out = String::with_capacity(s.len() + 8);
-    let mut col = start_col;
-    for g in s.graphemes(true) {
-        if g == "\t" {
-            let n = 4 - (col % 4);
-            out.extend(std::iter::repeat_n(' ', n));
-            col += n;
-        } else {
-            out.push_str(g);
-            col += grapheme_width(g);
-        }
-    }
-    out
-}
-
 pub struct Editor {
     /// shared lines: undo snapshots copy pointers, and only an edited line is duplicated
     lines: Vec<TextLine>,

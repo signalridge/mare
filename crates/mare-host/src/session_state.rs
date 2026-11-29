@@ -1,7 +1,7 @@
 //! Per-session runtime state held by `Host` and `SessionRuntime`:
 //! - `AnswererSlot`: exclusive UI/approval/elicitation answerer lease
 //! - `InboundHeld`: per-session inbound peer message hold quota (replaces process-global `HELD`)
-//! - `SessionPromptReceipts`: per-session prompt idempotency cache & in-flight map
+//! - `SessionPromptReceipts`: per-session prompt idempotency cache
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -262,15 +262,6 @@ impl Drop for InboundHeldGuard {
     }
 }
 
-pub type PendingPromptOutcome = Result<J, mare_protocol::RpcError>;
-
-/// In-flight prompt entry shared by concurrent duplicate `requestId` callers.
-pub struct PendingPrompt {
-    pub fingerprint: [u8; 32],
-    pub notify: Rc<tokio::sync::Notify>,
-    pub result: RefCell<Option<PendingPromptOutcome>>,
-}
-
 struct PromptRequestEntry {
     fingerprint: [u8; 32],
     answer: J,
@@ -491,11 +482,9 @@ impl PromptRequestCache {
     }
 }
 
-/// Per-host / per-session prompt idempotency cache and pending-prompt registry,
-/// replacing process-wide `thread_local!` `PROMPT_REQUESTS` / `PENDING_PROMPTS`.
+/// Per-host / per-session prompt idempotency cache.
 pub struct SessionPromptReceipts {
     cache: RefCell<PromptRequestCache>,
-    pending: RefCell<HashMap<(String, String), Rc<PendingPrompt>>>,
 }
 
 impl Default for SessionPromptReceipts {
@@ -527,7 +516,6 @@ impl SessionPromptReceipts {
                 max_total_entries,
                 max_total_bytes,
             )),
-            pending: RefCell::new(HashMap::new()),
         }
     }
 
@@ -540,20 +528,7 @@ impl SessionPromptReceipts {
     }
 
     pub fn remove_session(&self, sid: &str) -> bool {
-        self.pending.borrow_mut().retain(|(pending_sid, _), _| pending_sid != sid);
         self.cache.borrow_mut().remove_session(sid)
-    }
-
-    pub fn get_pending(&self, sid: &str, rid: &str) -> Option<Rc<PendingPrompt>> {
-        self.pending.borrow().get(&(sid.to_string(), rid.to_string())).cloned()
-    }
-
-    pub fn insert_pending(&self, sid: String, rid: String, entry: Rc<PendingPrompt>) {
-        self.pending.borrow_mut().insert((sid, rid), entry);
-    }
-
-    pub fn remove_pending(&self, sid: &str, rid: &str) {
-        self.pending.borrow_mut().remove(&(sid.to_string(), rid.to_string()));
     }
 }
 

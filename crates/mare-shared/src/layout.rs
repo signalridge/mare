@@ -33,9 +33,6 @@ pub const DEFAULT_STACK_ORDER: [StackRegion; 7] = [
     StackRegion::Status,
 ];
 
-/// Fixed overlay z-order (bottom to top: `modal` on top, then `notices`, then `which-key`).
-pub const OVERLAY_Z_ORDER: [OverlayRegion; 3] = [OverlayRegion::WhichKey, OverlayRegion::Notices, OverlayRegion::Modal];
-
 /// Valid widget slot names.
 pub const WIDGET_SLOTS: &[&str] = &["above-editor", "below-editor"];
 

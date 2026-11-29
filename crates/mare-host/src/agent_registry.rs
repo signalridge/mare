@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
@@ -158,10 +158,6 @@ impl Drop for NameReservation {
     }
 }
 
-pub(crate) fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
 /// Maximum number of finished agent entries retained in memory; finished entries beyond this cap
 /// are pruned (collected first, then oldest-first) while running entries are always kept.
 const MAX_ENTRIES: usize = 64;
@@ -296,7 +292,7 @@ impl AgentRegistry {
         let mut inner = self.inner.lock().unwrap();
         if let Some(entry) = inner.entries.get_mut(session_id) {
             entry.info.status = status;
-            entry.info.ended_at_ms = Some(now_ms());
+            entry.info.ended_at_ms = Some(mare_shared::time::now_ms());
             entry.info.error = error;
             entry.info.error_kind = error_kind;
         }
@@ -574,7 +570,7 @@ mod tests {
                 task: Some("test task".into()),
                 parent_session_id: Some("sess-p".into()),
                 status: AgentStatus::Running,
-                started_at_ms: now_ms(),
+                started_at_ms: mare_shared::time::now_ms(),
                 ended_at_ms: None,
                 error: None,
                 error_kind: None,

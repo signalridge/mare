@@ -435,18 +435,7 @@ protocol_events! {
 
 /// Event wire name constant for unified process status changes (carried inside `event` envelope).
 pub const EVENT_STATUS_CHANGED: &str = "status/changed";
-pub const EVENT_NOTICE: &str = "host/notice";
 pub const EVENT_QUEUE_CHANGED: &str = "queue/changed";
-pub const EVENT_TURN_STARTED: &str = "turn/started";
-pub const EVENT_TURN_COMPLETED: &str = "turn/completed";
-pub const EVENT_STEP_STARTED: &str = "step/started";
-pub const EVENT_STEP_COMPLETED: &str = "step/completed";
-pub const EVENT_ITEM_STARTED: &str = "item/started";
-pub const EVENT_ITEM_DELTA: &str = "item/delta";
-pub const EVENT_ITEM_COMPLETED: &str = "item/completed";
-pub const EVENT_SUBAGENT_STARTED: &str = "subagent/started";
-pub const EVENT_SUBAGENT_PROGRESS: &str = "subagent/progress";
-pub const EVENT_SUBAGENT_COMPLETED: &str = "subagent/completed";
 
 /// Whether `name` is one of the static core protocol events in [`PROTOCOL_EVENTS`].
 pub fn is_protocol_event(name: &str) -> bool {

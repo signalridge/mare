@@ -764,7 +764,6 @@ pub struct ApprovalAuditCall {
     pub tool_call_id: String,
     pub name: String,
 }
-pub type CallIdentity = ApprovalAuditCall;
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalAuditDecision {
@@ -826,46 +825,7 @@ pub struct ApprovalResolved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
 }
-payload!(CompactStage { stage: String, phase: String, tokens: Option<f64>, changed: Option<bool>, tokens_before: Option<f64>, tokens_after: Option<f64>, reason: Option<String> });
-payload!(JobsChanged { job: Object });
 payload!(StatusChanged { state: String, message: String, session: Object, seq: u64 });
-payload!(ApprovalChanged { policy: Value, revision: u64 });
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ApprovalReviewResult {
-    pub category: String,
-    pub result: ApprovalResult,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub truncated: Option<bool>,
-}
-payload!(PermissionChanged { preset: Option<String>, label: Option<String>, partial: Option<bool> });
-payload!(SessionChanged { session_id: String, path: Option<String>, reason: String });
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct ModelChanged {
-    pub provider_id: String,
-    pub model_id: String,
-    #[serde(rename = "ref")]
-    pub model_ref: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub truncated: Option<bool>,
-    #[serde(flatten)]
-    pub extra: Extra,
-}
-payload!(UsageChanged {
-    input: f64,
-    output: f64,
-    cache_read: f64,
-    cache_write: f64,
-    cache_write_1h: Option<f64>,
-    cost: f64,
-    cost_unknown: Option<bool>,
-    requests: f64,
-    subscription_requests: f64,
-    side_requests: f64,
-    last_context: f64,
-    last_cache_read: f64
-});
-payload!(WebProvidersChanged { kind: String });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -898,23 +858,6 @@ payload!(InteractionResolved {
     title: Option<String>,
     session_id: Option<String>,
 });
-payload!(UiPrint { text: String, lines: Option<Vec<String>>, node: Option<Value> });
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct UiCard {
-    pub card_id: Option<String>,
-    pub block_id: Option<u64>,
-    pub title: String,
-    pub markdown: String,
-    pub kind: String,
-    pub persistent: bool,
-    pub after_entry_id: Option<String>,
-    pub meta: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub truncated: Option<bool>,
-    #[serde(flatten)]
-    pub extra: Extra,
-}
-
 pub use crate::event_registry::ProtocolEvent;
 
 /// Validate protocol event payloads before delivery. Domain/extension event names stay open here
