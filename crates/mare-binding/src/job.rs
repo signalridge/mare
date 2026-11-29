@@ -231,6 +231,12 @@ impl Ring {
     /// Both start and end boundaries are aligned to valid UTF-8 characters when `offset` or `max`
     /// lands mid-character (preserving genuinely invalid raw bytes verbatim).
     fn read(&self, offset: u64, max: usize, only: Option<Stream>) -> (Vec<u8>, u64, u64) {
+        self.read_with_end(offset, max, only, true)
+    }
+
+    /// Read buffered bytes while the stream may still be producing output. An incomplete trailing
+    /// UTF-8 character stays unread until more bytes arrive or `ended` is true.
+    fn read_with_end(&self, offset: u64, max: usize, only: Option<Stream>, ended: bool) -> (Vec<u8>, u64, u64) {
         if max == 0 {
             return (Vec::new(), offset, 0);
         }
@@ -300,6 +306,7 @@ impl Ring {
                     {
                         let rewind_off = last_offs[last_offs.len() - pre];
                         out.truncate(out.len() - pre);
+                        last_offs.truncate(last_offs.len() - pre);
                         from = rewind_off;
                     } else if hit_gap {
                         let trim = trailing_incomplete_utf8_len(&out);
@@ -309,6 +316,7 @@ impl Ring {
                             probe.extend_from_slice(&after);
                             if trailing_incomplete_utf8_len(&probe) == trim + after.len() {
                                 out.truncate(out.len() - trim);
+                                last_offs.clear();
                                 from = after_end;
                                 dropped += (trim + after.len()) as u64;
                             }
@@ -318,6 +326,23 @@ impl Ring {
                 }
             } else {
                 from = end;
+            }
+        }
+        if !ended {
+            let trim = trailing_incomplete_utf8_len(&out);
+            if trim > 0 {
+                let after_offset = last_offs.last().map_or(from, |&last| last + 1);
+                let (after, hit_gap, _) = self.peek_bytes_at_with_gap(after_offset, 3, only);
+                if !hit_gap {
+                    let mut pending = Vec::with_capacity(trim + after.len());
+                    pending.extend_from_slice(&out[out.len() - trim..]);
+                    pending.extend_from_slice(&after);
+                    let hold = trailing_incomplete_utf8_len(&pending).saturating_sub(after.len());
+                    if hold > 0 {
+                        from = last_offs[last_offs.len() - hold];
+                        out.truncate(out.len() - hold);
+                    }
+                }
             }
         }
         (out, from, dropped)
@@ -432,7 +457,7 @@ impl UserData for Job {
                 o.as_ref().and_then(|o| o.get::<Option<usize>>("max_bytes").ok().flatten()).unwrap_or(DEFAULT_READ);
             let only = stream_arg(o.as_ref().and_then(|o| o.get("stream").ok().flatten()));
             let mut st = this.state.lock().unwrap();
-            let (data, next, dropped) = st.ring.read(st.cursor, max, only);
+            let (data, next, dropped) = st.ring.read_with_end(st.cursor, max, only, st.exit.is_some());
             let offset = st.cursor + dropped;
             st.cursor = next;
             let t = lua.create_table()?;
@@ -448,7 +473,7 @@ impl UserData for Job {
                 o.as_ref().and_then(|o| o.get::<Option<usize>>("max_bytes").ok().flatten()).unwrap_or(DEFAULT_READ);
             let only = stream_arg(o.as_ref().and_then(|o| o.get("stream").ok().flatten()));
             let st = this.state.lock().unwrap();
-            let (data, next, dropped) = st.ring.read(offset, max, only);
+            let (data, next, dropped) = st.ring.read_with_end(offset, max, only, st.exit.is_some());
             let t = lua.create_table()?;
             t.set("text", lua.create_string(&data)?)?;
             t.set("next", next)?;
@@ -1033,6 +1058,61 @@ mod tests {
         assert_eq!((d.as_slice(), next, dropped), (&b"rld!!"[..], 13, 2));
         let (d, _, _) = r.read(8, 100, Some(Stream::Err));
         assert_eq!(d, b"rld!!");
+    }
+
+    #[test]
+    fn job_read_waits_for_split_utf8_and_flushes_at_exit() {
+        let lua = Lua::new();
+        let (_tx, exited) = watch::channel(false);
+        let state = Arc::new(Mutex::new(State {
+            ring: Ring::new(1024),
+            cursor: 0,
+            exit: None,
+            ended: None,
+            stop_unconfirmed: false,
+            background_left: false,
+        }));
+        state.lock().unwrap().ring.push(Stream::Out, b"\xe4");
+        let job = Job {
+            pid: None,
+            started: Instant::now(),
+            state: state.clone(),
+            exited,
+            input: Input::Pipe(AsyncMutex::new(None)),
+            sandbox: None,
+            lease: None,
+        };
+        lua.globals().set("job", lua.create_userdata(job).unwrap()).unwrap();
+        let read: mlua::Function =
+            lua.load("return function() return job:read({ max_bytes = 1024 }) end").eval().unwrap();
+
+        let first: Table = read.call(()).unwrap();
+        let first_text: mlua::LuaString = first.get("text").unwrap();
+        assert_eq!(first_text.as_bytes().as_ref(), b"");
+        assert_eq!(first.get::<u64>("offset").unwrap(), 0);
+        assert_eq!(first.get::<u64>("dropped").unwrap(), 0);
+        assert!(!first.get::<bool>("done").unwrap());
+        assert_eq!(state.lock().unwrap().cursor, 0);
+
+        state.lock().unwrap().ring.push(Stream::Out, b"\xb8\xad");
+        let second: Table = read.call(()).unwrap();
+        let second_text: mlua::LuaString = second.get("text").unwrap();
+        assert_eq!(second_text.as_bytes().as_ref(), "中".as_bytes());
+        assert_eq!(second.get::<u64>("dropped").unwrap(), 0);
+        assert_eq!(state.lock().unwrap().cursor, 3);
+
+        state.lock().unwrap().ring.push(Stream::Out, b"\xe4");
+        let pending: Table = read.call(()).unwrap();
+        let pending_text: mlua::LuaString = pending.get("text").unwrap();
+        assert_eq!(pending_text.as_bytes().as_ref(), b"");
+        assert_eq!(state.lock().unwrap().cursor, 3);
+
+        state.lock().unwrap().exit = Some(Exit { code: Some(0), signal: None });
+        let final_read: Table = read.call(()).unwrap();
+        let final_text: mlua::LuaString = final_read.get("text").unwrap();
+        assert_eq!(final_text.as_bytes().as_ref(), b"\xe4");
+        assert!(final_read.get::<bool>("done").unwrap());
+        assert_eq!(state.lock().unwrap().cursor, 4);
     }
 
     #[cfg(unix)]
