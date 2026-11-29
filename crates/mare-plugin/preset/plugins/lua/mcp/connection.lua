@@ -338,12 +338,10 @@ return function(D)
 					local record = { client = client, id = ev.id }
 					input_tasks[record] = true
 					record.task = ctx:spawn(function()
-						local cleanup <close> = setmetatable({}, {
-							__close = function()
-								input_tasks[record] = nil
-								pcall(client.respond, client, ev.id, { action = "cancel" })
-							end,
-						})
+						local cleanup <close> = require("mare_lib").guard(function()
+							input_tasks[record] = nil
+							pcall(client.respond, client, ev.id, { action = "cancel" })
+						end)
 						if ev.cancel:is_cancelled() then
 							return
 						end

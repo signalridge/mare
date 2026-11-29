@@ -4,6 +4,7 @@ return function(D)
 	local owner_of, status_text = D.format.owner_of, D.format.status_text
 	local service = D.registry.service
 	local with_reader = D.registry.with_reader
+	local resolve_read_max = D.registry.resolve_read_max
 
 	-- ---- tools ---------------------------------------------------------------------------
 
@@ -20,10 +21,7 @@ return function(D)
 	local function tail_lines(j, n, max)
 		local raw = mare.text.sanitize(j.handle:tail(max) or "")
 		raw = string.gsub(raw, "\n$", "")
-		local lines = {}
-		for line in string.gmatch(raw .. "\n", "([^\n]*)\n") do
-			lines[#lines + 1] = line
-		end
+		local lines = mare.text.split_lines(raw .. "\n")
 		local from = math.max(1, #lines - n + 1)
 		return table.concat(lines, "\n", from)
 	end
@@ -71,11 +69,7 @@ return function(D)
 			if not j then
 				return err
 			end
-			local max = cfg.read_max_bytes
-			local req_max = tonumber(a.max_bytes)
-			if req_max then
-				max = math.max(1, math.min(math.floor(req_max), cfg.read_max_bytes))
-			end
+			local max = resolve_read_max(a)
 			local req_tail = tonumber(a.tail)
 			if req_tail then
 				local n = math.max(1, math.floor(req_tail))
@@ -202,11 +196,7 @@ return function(D)
 			end
 			local data = type(a.input) == "string" and a.input or ""
 			local want_eof = a.eof == true
-			local max = cfg.read_max_bytes
-			local max_n = tonumber(a.max_bytes)
-			if max_n then
-				max = math.max(1, math.min(math.floor(max_n), cfg.read_max_bytes))
-			end
+			local max = resolve_read_max(a)
 			if j.status ~= "running" then
 				if data ~= "" or want_eof then
 					return {

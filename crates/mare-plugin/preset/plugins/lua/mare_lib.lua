@@ -84,6 +84,32 @@ function M.format_token_count(n)
 	return n >= 1000 and ("%.1fk"):format(n / 1000) or tostring(n)
 end
 
+--- Convert a tool result's string or text blocks to display text.
+function M.tool_result_text(result)
+	if type(result.content) == "string" then
+		return result.content
+	end
+	local parts = {}
+	for _, block in ipairs(result.content or {}) do
+		if block.type == "text" then
+			parts[#parts + 1] = block.text
+		end
+	end
+	return table.concat(parts, "\n")
+end
+
+--- Return the active session ID and epoch, or two nil values when unavailable.
+function M.session_identity(session)
+	if not (session and session.info) then
+		return nil, nil
+	end
+	local ok, info = pcall(session.info, session)
+	if not ok or type(info) ~= "table" then
+		return nil, nil
+	end
+	return info.session_id, info.session_epoch
+end
+
 local MIN_CONTEXT_WINDOW = 2048
 M.MIN_CONTEXT_WINDOW = MIN_CONTEXT_WINDOW
 

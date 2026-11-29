@@ -85,7 +85,7 @@ return {
 		local svc = require("mare_lib").followers(ctx, { "llm", "context" })
 		local service, has_selected = require("web.registry")(ctx, cfg, svc)
 		local web = require("mare_lib").service(ctx, "web", service)
-		require("web.tools")(ctx, cfg, svc, web, has_selected)
+		require("web.tools")(ctx, cfg, web, has_selected)
 		local function valid_mode(mode)
 			return mode == "disabled" or mode == "cached" or mode == "indexed" or mode == "live"
 		end

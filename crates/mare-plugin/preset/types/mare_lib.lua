@@ -29,6 +29,14 @@ function M.output_limit(requested, model_limit) end
 ---@return string
 function M.format_token_count(n) end
 
+---@param result any
+---@return string
+function M.tool_result_text(result) end
+
+---@param session any
+---@return string|nil session_id, string|nil session_epoch
+function M.session_identity(session) end
+
 ---@type integer
 M.MIN_CONTEXT_WINDOW = 2048
 

@@ -1,7 +1,7 @@
 -- tools.bash_output: spill files, output cleaning, the bash result text, input-prompt hints and
 -- the bounded output accumulator; part of the `tools` plugin (plugins/tools.lua), loaded at the start of its apply.
 return function(D)
-	local ctx, cfg = D.ctx, D.cfg
+	local cfg = D.cfg
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
 	local function coded_failure(err)
 		return D.pipeline.coded_failure(err)
@@ -22,28 +22,6 @@ return function(D)
 			mare.date("%Y%m%d-%H%M%S"),
 			mare.crypto.random_hex(3)
 		)
-	end
-	local function clean_spill()
-		local dir = mare.paths.state .. "/spill"
-		local ok, entries = pcall(mare.fs.list, dir)
-		if not ok or type(entries) ~= "table" then
-			return
-		end
-		for _, e in ipairs(entries) do
-			local name = type(e) == "table" and e.name or e
-			if type(name) == "string" and name:sub(-4) == ".log" then
-				local pid_s, start_s = string.match(name, "^bash%-(%d+)%-s(%d+)%-")
-				local pid = tonumber(pid_s) or tonumber(string.match(name, "^bash%-(%d+)%-"))
-				local start = tonumber(start_s)
-				local is_self = pid == mare.pid and (not start or not own_start or start == own_start)
-				if pid and not is_self and not mare.proc.alive(pid, start) then
-					pcall(mare.fs.remove, dir .. "/" .. name)
-				end
-			end
-		end
-	end
-	if not D.spill_cleaned then
-		ctx:spawn(clean_spill)
 	end
 
 	--- result of a bash run. r = {out, dropped, code, notes={...}, failed, sandbox, program}

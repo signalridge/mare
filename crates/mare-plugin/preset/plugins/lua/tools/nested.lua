@@ -132,13 +132,11 @@ return function(D)
 						token:cancel()
 					end)
 				end
-				local watcher_guard <close> = setmetatable({}, {
-					__close = function()
-						if watcher then
-							watcher:abort()
-						end
-					end,
-				})
+				local watcher_guard <close> = require("mare_lib").guard(function()
+					if watcher then
+						watcher:abort()
+					end
+				end)
 				local audience = options.audience or "program"
 				local forwarded_sandbox = parent_opts and parent_opts.sandbox or nil
 				if options.sandbox ~= nil then
@@ -230,11 +228,9 @@ return function(D)
 				end
 			)
 			local function run(name, arguments, phase)
-				local guard <close> = setmetatable({}, {
-					__close = function()
-						phase:abort()
-					end,
-				})
+				local guard <close> = require("mare_lib").guard(function()
+					phase:abort()
+				end)
 				local ok, result = pcall(perform, name, arguments, phase)
 				if not phase.committing then
 					phase:body()

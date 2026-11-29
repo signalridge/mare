@@ -590,13 +590,11 @@ return function(D)
 			end
 		end
 		-- A cancelled Lua task closes this variable, even if the approval callback was yielding.
-		local lease <close> = setmetatable({}, {
-			__close = function()
-				if owned then
-					release()
-				end
-			end,
-		})
+		local lease <close> = require("mare_lib").guard(function()
+			if owned then
+				release()
+			end
+		end)
 		if cancel and cancel:is_cancelled() then
 			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }
 		end

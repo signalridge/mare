@@ -21,14 +21,6 @@ return function(D)
 		["full-access"] = "no sandbox, never asks",
 	}
 
-	local function copy_table(t)
-		local out = {}
-		for k, v in pairs(t) do
-			out[k] = v
-		end
-		return out
-	end
-
 	local function same_value(a, b)
 		if type(a) ~= type(b) then
 			return false
@@ -62,7 +54,7 @@ return function(D)
 	local LEVEL_RANK = { ["read-only"] = 1, ["workspace-write"] = 2, ["danger-full-access"] = 3 }
 	local APPROVAL_RANK = { ["read-only"] = 1, auto = 2, ["full-access"] = 3 }
 	local RANK, LEVEL, LABEL, DESC, PRESETS, LIKE, EXTRA =
-		copy_table(RANK), copy_table(LEVEL), copy_table(LABEL), copy_table(DESC), copy_table(PRESETS), {}, {}
+		table.copy(RANK), table.copy(LEVEL), table.copy(LABEL), table.copy(DESC), table.copy(PRESETS), {}, {}
 	local BUILTIN_PRESETS = {}
 	for _, name in ipairs(PRESETS) do
 		LIKE[name] = name
@@ -124,12 +116,7 @@ return function(D)
 		return CAPS
 	end
 	local function has_cap(name)
-		for _, c in ipairs(caps().caps or {}) do
-			if c == name then
-				return true
-			end
-		end
-		return false
+		return table.find(caps().caps or {}, name) ~= nil
 	end
 	local function no_net_control()
 		return caps().mechanism ~= "none" and not has_cap("net_block") and not has_cap("net_proxy")

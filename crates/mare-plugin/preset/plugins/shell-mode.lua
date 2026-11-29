@@ -30,17 +30,7 @@ return {
 		local svc = require("mare_lib").followers(ctx, { "agent", "session" })
 		local U = mare.ui
 
-		local function session_identity()
-			local s = svc.session
-			if not (s and s.info) then
-				return nil, nil
-			end
-			local ok, info = pcall(s.info, s)
-			if not ok or type(info) ~= "table" then
-				return nil, nil
-			end
-			return info.session_id, info.session_epoch
-		end
+		local session_identity = require("mare_lib").session_identity
 
 		-- `!` / `!!` on an empty input enter shell mode only while this plugin says so; the look
 		-- is ours too (the core just draws it)
@@ -97,7 +87,7 @@ return {
 				return false
 			end
 			local tok = mare.task.token()
-			local start_sid, start_epoch = session_identity()
+			local start_sid, start_epoch = session_identity(svc.session)
 			running[tok] = true
 			ctx:spawn(function()
 				local run, show = require("shell-mode.execute")(ctx, cfg, running, function()
@@ -112,7 +102,7 @@ return {
 				if U.connected() and next(running) == nil and not (agent and agent:activity().busy) then
 					U.working(nil)
 				end
-				local cur_sid, cur_epoch = session_identity()
+				local cur_sid, cur_epoch = session_identity(svc.session)
 				if start_sid ~= cur_sid or start_epoch ~= cur_epoch then
 					return
 				end

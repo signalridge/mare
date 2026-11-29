@@ -72,8 +72,7 @@ return function(classify, limit, interrupted)
 			self.owns_lane = true
 			self.committing = true
 		end
-		function phase:finish()
-			self.finished = true
+		local function release_state(self)
 			if self.running then
 				active = active - 1
 			end
@@ -84,6 +83,10 @@ return function(classify, limit, interrupted)
 				lane = false
 				self.owns_lane = false
 			end
+		end
+		function phase:finish()
+			self.finished = true
+			release_state(self)
 			phases[self.index] = nil
 			next_commit = next_commit + 1
 			sweep()
@@ -93,16 +96,7 @@ return function(classify, limit, interrupted)
 				return
 			end
 			interrupted()
-			if self.running then
-				active = active - 1
-			end
-			if self.exclusive then
-				exclusive = false
-			end
-			if self.owns_lane then
-				lane = false
-				self.owns_lane = false
-			end
+			release_state(self)
 			self.aborted = true
 			sweep()
 		end

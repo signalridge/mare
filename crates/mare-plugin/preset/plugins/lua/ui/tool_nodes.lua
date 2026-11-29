@@ -4,7 +4,7 @@ return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 
 	local tool_node -- forward declaration (defined below)
-	local result_text -- forward declaration (defined below)
+	local result_text = require("mare_lib").tool_result_text
 
 	--- " (exit N)" for a failed command, " (failed)" for any other failed call, "" otherwise
 	local function failure_note(res)
@@ -200,19 +200,6 @@ return function(D)
 		end
 		local args = call.arguments and mare.json.encode(call.arguments) or ""
 		return ("%s(%s)"):format(call.name, mare.text.trunc_width(args, 60))
-	end
-
-	result_text = function(res)
-		if type(res.content) == "string" then
-			return res.content
-		end
-		local parts = {}
-		for _, b in ipairs(res.content or {}) do
-			if b.type == "text" then
-				parts[#parts + 1] = b.text
-			end
-		end
-		return table.concat(parts, "\n")
 	end
 
 	tool_node = function(call, res, expanded, live)

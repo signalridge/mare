@@ -68,6 +68,17 @@ return function(D)
 		end
 		return out
 	end
+	local function apply_env_file_read(e, srv, ok, text, path)
+		if ok and type(text) == "string" then
+			local env = parse_dotenv(text)
+			for k, v in pairs(type(srv.env) == "table" and srv.env or {}) do
+				env[k] = v
+			end
+			srv.env = env
+		else
+			e.problem = "env_file not readable: " .. path
+		end
+	end
 	-- ---- configuration -------------------------------------------------------------
 
 	local SERVER_ALIASES = {
@@ -319,15 +330,7 @@ return function(D)
 							no_follow = true,
 							cwd = r_root.physical,
 						})
-						if ok and type(text) == "string" then
-							local env = parse_dotenv(text)
-							for k, v in pairs(type(srv.env) == "table" and srv.env or {}) do
-								env[k] = v
-							end
-							srv.env = env
-						else
-							e.problem = "env_file not readable: " .. raw_p
-						end
+						apply_env_file_read(e, srv, ok, text, raw_p)
 					end
 				end
 			else
@@ -336,15 +339,7 @@ return function(D)
 					p = (srv.cwd or mare.cwd) .. "/" .. p
 				end
 				local ok, text = pcall(mare.fs.read, p)
-				if ok and type(text) == "string" then
-					local env = parse_dotenv(text)
-					for k, v in pairs(type(srv.env) == "table" and srv.env or {}) do
-						env[k] = v
-					end
-					srv.env = env
-				else
-					e.problem = "env_file not readable: " .. p
-				end
+				apply_env_file_read(e, srv, ok, text, p)
 			end
 		end
 		if not defer_env and type(srv.bearer_token_env_var) == "string" then

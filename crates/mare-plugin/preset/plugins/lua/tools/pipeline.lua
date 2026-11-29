@@ -53,17 +53,15 @@ return function(D)
 			end)
 		end
 		local running
-		local _invocation_guard <close> = setmetatable({}, {
-			__close = function()
-				if scope_watcher then
-					scope_watcher:abort()
-				end
-				tok:cancel()
-				if running then
-					running[tok] = nil
-				end
-			end,
-		})
+		local _invocation_guard <close> = require("mare_lib").guard(function()
+			if scope_watcher then
+				scope_watcher:abort()
+			end
+			tok:cancel()
+			if running then
+				running[tok] = nil
+			end
+		end)
 		local def = registry[call.name]
 		if not def then
 			return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
