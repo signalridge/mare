@@ -1790,11 +1790,16 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/plugins/news.lua"),
         )
         .unwrap();
+        let mare_lib_src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/mare_lib.lua"),
+        )
+        .unwrap();
         let (seen_calls, upgrade_calls, upgrade_shown): (usize, usize, usize) = lua
             .load(format!(
                 r###"
                 local function run_case(seen_version)
                     local calls, shown = 0, 0
+                    package.loaded.mare_lib = (function() {mare_lib_src} end)()
                     mare = {{
                         version = "1.0.3",
                         paths = {{ state = "/tmp" }},
