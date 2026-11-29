@@ -64,11 +64,11 @@ class BenchProtocolTests(unittest.TestCase):
                 self.assertFalse(thread.is_alive(), "RPC fixture server did not stop")
                 self.assertFalse(errors, f"RPC fixture server failed: {errors}")
 
-    def test_rpc_initialize_accepts_3x_and_rejects_other_majors(self):
+    def test_rpc_initialize_accepts_3x_and_rejects_invalid_versions(self):
         for version in ("3.1", "3.99"):
             with self.subTest(version=version):
                 self.assertEqual(self.call_rpc(version), {"state": "idle"})
-        for version in ("2.9", "4.0"):
+        for version in ("2.9", "4.0", "3.1.0"):
             with self.subTest(version=version), self.assertRaisesRegex(RuntimeError, "protocol 3.x"):
                 self.call_rpc(version)
 
@@ -140,11 +140,11 @@ class BenchProtocolTests(unittest.TestCase):
             ):
                 return bench.bench_headless(str(home), str(work))
 
-    def test_headless_events_accept_3x_and_reject_other_majors(self):
+    def test_headless_events_accept_3x_and_reject_invalid_versions(self):
         for version in ("3.1", "3.99"):
             with self.subTest(version=version):
                 self.assertEqual(len(self.call_headless(version)), 4)
-        for version in ("2.9", "4.0"):
+        for version in ("2.9", "4.0", "3.1.0"):
             with self.subTest(version=version), self.assertRaisesRegex(RuntimeError, "headless output is not protocol 3.x"):
                 self.call_headless(version)
 

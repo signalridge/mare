@@ -15,11 +15,11 @@ LOGS = "/logs/agent"
 
 
 def supports_protocol_version(version):
-    """Accept numeric minor/patch versions within the supported protocol major."""
+    """Accept numeric major.minor versions within the supported protocol major."""
     if not isinstance(version, str):
         return False
     parts = version.split(".")
-    return len(parts) >= 2 and all(part.isascii() and part.isdecimal() for part in parts) and int(parts[0]) == 3
+    return len(parts) == 2 and all(part.isascii() and part.isdecimal() for part in parts) and int(parts[0]) == 3
 
 
 def _unique_object(pairs):
