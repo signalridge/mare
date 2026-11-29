@@ -1,7 +1,7 @@
 //! Windows named pipes behind the path-addressed IPC API.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
