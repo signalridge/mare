@@ -526,6 +526,7 @@ mod tests {
                 "cancel",
                 "capabilities",
                 "get",
+                "input_turn",
                 "interrupted",
                 "list_messages",
                 "list_queue",
@@ -717,6 +718,24 @@ mod tests {
                 k2.shutdown().await;
             })
             .await;
+    }
+
+    #[test]
+    fn agent_providers_may_omit_input_turn() {
+        let kernel = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        let contracts: Table = kernel.lua().load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+        kernel.install_service_contracts(contracts).unwrap();
+
+        let contract = kernel.declared_contract("agent").expect("built-in agent contract");
+        let owner = kernel.open_owner("legacy-agent", "user").unwrap();
+        let provider = kernel.lua().create_table().unwrap();
+        let method = kernel.lua().create_function(|_, ()| Ok(())).unwrap();
+        for name in contract.required.iter().filter(|name| name.as_str() != "input_turn") {
+            provider.set(name.as_str(), method.clone()).unwrap();
+        }
+
+        let result = kernel.check_admission(owner, "agent", &Value::Table(provider), None, false);
+        assert!(result.is_ok(), "agent provider without `input_turn` should be admitted: {result:?}");
     }
 
     /// Paths inside the user's home directory are formatted with `~/…`.

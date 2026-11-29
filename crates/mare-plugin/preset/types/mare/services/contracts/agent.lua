@@ -324,6 +324,7 @@ return {
 			},
 			input_turn = {
 				doc = "Return the `turn_id` that claimed a queued `input_id` in the current session, independent of model context compaction.",
+				optional = true,
 				expose = "lua",
 				poisoned = "allow",
 				params = object({ input_id = string }, { "input_id" }),
