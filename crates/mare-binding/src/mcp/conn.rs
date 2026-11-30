@@ -19,14 +19,15 @@ use tokio_util::sync::CancellationToken;
 
 use super::conn_handler::{DebounceSlot, Handler, ProgressTracker, Service};
 use super::conn_transport::{
-    AbandonedHandshakeGuard, ChildProc, Listings, connect_http_with_guard, prefetch, roots_of, spawn_stdio,
+    AbandonedHandshakeGuard, ChildProc, Listings, McpError, classify_error_chain, connect_http_with_guard, prefetch,
+    roots_of, spawn_stdio,
 };
 #[cfg(test)]
 use super::conn_transport::{DEFAULT_STARTUP, MAX_STARTUP, env_value, is_retryable_http};
-use mare_shared::redact::redact_str;
+use super::oauth::RefreshObserver;
 
 pub(crate) use super::conn_handler::{Event, log_path, mcp_log};
-pub(crate) use super::conn_transport::Spec;
+pub(crate) use super::conn_transport::{McpError as ConnError, Spec};
 
 /// Bounded per-connection progress fanout; lagging calls fail rather than missing progress.
 pub(crate) const PROGRESS_CAPACITY: usize = 4096;
@@ -74,6 +75,7 @@ pub(crate) struct Inner {
     reconnected: AtomicBool,
     reconnected_notify: Notify,
     restart_changed_gen: AtomicU64,
+    refresh_observer: StdMutex<Option<Arc<RefreshObserver>>>,
     /// the host whose shutdown ends a stdio server's tree
     owner: Option<crate::trees::Owner>,
     #[cfg(test)]
@@ -113,6 +115,7 @@ impl Inner {
             reconnected: AtomicBool::new(false),
             reconnected_notify: Notify::new(),
             restart_changed_gen: AtomicU64::new(0),
+            refresh_observer: StdMutex::new(None),
             owner,
             #[cfg(test)]
             response_received: StdMutex::new(None),
@@ -162,38 +165,46 @@ impl Inner {
         }
     }
 
+    pub(crate) fn classify_service_error(&self, err: &rmcp::ServiceError) -> McpError {
+        let observer = self.refresh_observer.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        classify_error_chain(&self.spec.name, err, observer.as_deref()).redacted()
+    }
+
     /// initialize + prefetch, all within the startup timeout
-    async fn open(&self, conn: &mut Conn, cancel: Option<&CancellationToken>) -> Result<(), String> {
+    async fn open(&self, conn: &mut Conn, cancel: Option<&CancellationToken>) -> Result<(), McpError> {
         if self.closed.is_cancelled() || cancel.is_some_and(CancellationToken::is_cancelled) {
-            return Err("MCP connection cancelled".into());
+            return Err(McpError::Other("MCP connection cancelled".into()));
         }
         let deadline = Instant::now() + self.spec.startup;
-        let timeout_msg = || format!("MCP server did not initialize within {}ms", self.spec.startup.as_millis());
+        let timeout_msg =
+            || McpError::Other(format!("MCP server did not initialize within {}ms", self.spec.startup.as_millis()));
         let handler = self.handler();
         let fut = async {
             let handshake_guard = AbandonedHandshakeGuard::new();
-            let (mut svc, mut proc) = if self.spec.str("command").is_some() {
-                let (s, p) = spawn_stdio(&self.spec, handler, &self.stderr, self.owner.clone(), cancel).await?;
-                (s, Some(p))
+            let (mut svc, mut proc, observer) = if self.spec.str("command").is_some() {
+                let (s, p) = spawn_stdio(&self.spec, handler, &self.stderr, self.owner.clone(), cancel)
+                    .await
+                    .map_err(McpError::Other)?;
+                (s, Some(p), None)
             } else {
-                let s = tokio::select! {
+                let (s, observer) = tokio::select! {
                     biased;
-                    _ = self.wait_cancel(cancel) => return Err("MCP connection cancelled".into()),
+                    _ = self.wait_cancel(cancel) => return Err(McpError::Other("MCP connection cancelled".into())),
                     res = connect_http_with_guard(&self.spec, handler, deadline, &handshake_guard) => res?,
                 };
-                (s, None)
+                (s, None, observer)
             };
             // rmcp 3 caches list responses and serves stale ones on errors: a refresh must
             // really ask the server
-            let prefetch_res: Result<Listings, String> = tokio::select! {
+            let prefetch_res: Result<Listings, McpError> = tokio::select! {
                 biased;
-                _ = self.wait_cancel(cancel) => Err("MCP connection cancelled".into()),
+                _ = self.wait_cancel(cancel) => Err(McpError::Other("MCP connection cancelled".into())),
                 res = async {
                     svc.peer().set_response_cache_config(ClientCacheConfig::disabled()).await;
                     let generation = self.tools_generation();
-                    let mut listings = prefetch(&svc, &self.spec.name).await?;
+                    let mut listings = prefetch(&svc, &self.spec.name, observer.as_deref()).await?;
                     if self.tools_generation() != generation {
-                        return Err("MCP tools changed while listing; retry the connection".to_string());
+                        return Err(McpError::Other("MCP tools changed while listing; retry the connection".to_string()));
                     }
                     listings.tools_generation = generation;
                     Ok(listings)
@@ -211,9 +222,9 @@ impl Inner {
                 }
             };
             handshake_guard.disarm();
-            Ok::<_, String>((svc, proc, listings))
+            Ok::<_, McpError>((svc, proc, listings, observer))
         };
-        let (svc, proc, listings) = match tokio::time::timeout(self.spec.startup, fut).await {
+        let (svc, proc, listings, observer) = match tokio::time::timeout(self.spec.startup, fut).await {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => {
                 self.progress_tracker.clear();
@@ -224,6 +235,7 @@ impl Inner {
                 return Err(timeout_msg());
             }
         };
+        *self.refresh_observer.lock().unwrap_or_else(|e| e.into_inner()) = observer;
         conn.info = svc.peer_info().map(|i| serde_json::to_value(i.as_ref()).unwrap_or_default()).unwrap_or_default();
         conn.svc = Some(svc);
         conn.proc = proc;
@@ -233,6 +245,7 @@ impl Inner {
     }
 
     async fn teardown(&self, conn: &mut Conn) {
+        *self.refresh_observer.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(mut svc) = conn.svc.take() {
             let _ = svc.close_with_timeout(CLOSE_TIMEOUT).await;
         }
@@ -249,27 +262,27 @@ impl Inner {
     /// First connect (errors are the caller's to report).
     #[cfg(test)]
     pub(crate) async fn start(&self) -> Result<(), String> {
-        self.start_with_cancel(None).await
+        self.start_with_cancel(None).await.map_err(|e| e.to_runtime_message())
     }
 
     /// First connect (errors are the caller's to report), optionally aborting on `cancel`.
-    pub(crate) async fn start_with_cancel(&self, cancel: Option<&CancellationToken>) -> Result<(), String> {
+    pub(crate) async fn start_with_cancel(&self, cancel: Option<&CancellationToken>) -> Result<(), McpError> {
         let mut conn = self.conn.lock().await;
-        self.open(&mut conn, cancel).await.map_err(|e| redact_str(&e))
+        self.open(&mut conn, cancel).await.map_err(McpError::redacted)
     }
 
     /// The peer of a live connection, reconnecting first when the server went away (stdio
     /// process exited, HTTP session gone and not recoverable).
-    pub(crate) async fn peer(&self, allow_reconnect: bool) -> Result<Peer<RoleClient>, String> {
+    pub(crate) async fn peer(&self, allow_reconnect: bool) -> Result<Peer<RoleClient>, McpError> {
         if self.closed.is_cancelled() {
-            return Err("MCP client is closed".into());
+            return Err(McpError::Other("MCP client is closed".into()));
         }
         let mut conn = self.conn.lock().await;
         if Self::alive(&conn) {
             return Ok(conn.svc.as_ref().map(|s| s.peer().clone()).expect("alive"));
         }
         if !allow_reconnect {
-            return Err("sandbox: MCP reconnect cannot be safely confined with deny_read".into());
+            return Err(McpError::Other("sandbox: MCP reconnect cannot be safely confined with deny_read".into()));
         }
         let had = conn.connects > 0;
         let old_tools = had.then(|| conn.listings.tools.clone());
@@ -277,7 +290,7 @@ impl Inner {
         if had {
             mcp_log(&self.spec.name, "info", "connection lost; reconnecting");
         }
-        self.open(&mut conn, None).await.map_err(|e| redact_str(&e))?;
+        self.open(&mut conn, None).await.map_err(McpError::redacted)?;
         if let Some(prev_tools) = old_tools {
             if conn.listings.tools != prev_tools {
                 let _gate = self.dispatch_gate.lock().await;
@@ -292,14 +305,14 @@ impl Inner {
     }
 
     /// `/mcp reconnect`: drop the connection and open a new one.
-    pub(crate) async fn reconnect(&self) -> Result<(), String> {
+    pub(crate) async fn reconnect(&self) -> Result<(), McpError> {
         let mut conn = self.conn.lock().await;
         {
             let _gate = self.dispatch_gate.lock().await;
             self.gens[0].fetch_add(1, Ordering::SeqCst);
         }
         self.teardown(&mut conn).await;
-        self.open(&mut conn, None).await.map_err(|e| redact_str(&e))?;
+        self.open(&mut conn, None).await.map_err(McpError::redacted)?;
         self.reconnected.store(true, Ordering::SeqCst);
         self.reconnected_notify.notify_one();
         Ok(())
@@ -336,16 +349,19 @@ impl Inner {
     }
 
     /// List everything again on the live connection (reconnecting first when needed).
-    pub(crate) async fn refresh(&self) -> Result<(), String> {
+    pub(crate) async fn refresh(&self) -> Result<(), McpError> {
         self.peer(true).await?;
         let mut conn = self.conn.lock().await;
-        let Some(svc) = conn.svc.as_ref() else { return Err("MCP server is not connected".into()) };
+        let Some(svc) = conn.svc.as_ref() else { return Err(McpError::Other("MCP server is not connected".into())) };
+        let observer = self.refresh_observer.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let generation = self.tools_generation();
-        let mut listings = tokio::time::timeout(self.spec.startup, prefetch(svc, &self.spec.name))
+        let mut listings = tokio::time::timeout(self.spec.startup, prefetch(svc, &self.spec.name, observer.as_deref()))
             .await
-            .map_err(|_| format!("listing tools did not finish within {}ms", self.spec.startup.as_millis()))??;
+            .map_err(|_| {
+                McpError::Other(format!("listing tools did not finish within {}ms", self.spec.startup.as_millis()))
+            })??;
         if self.tools_generation() != generation {
-            return Err("MCP tools changed while listing; retry the refresh".into());
+            return Err(McpError::Other("MCP tools changed while listing; retry the refresh".into()));
         }
         listings.tools_generation = generation;
         conn.listings = listings;
@@ -517,7 +533,7 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
     )
     .await
     .map_err(|_| format!("tools/call {name} could not be submitted within {}ms", timeout.as_millis()))?
-    .map_err(|e| redact_str(&e.to_string()))?;
+    .map_err(|e| inner.classify_service_error(&e).to_runtime_message())?;
     drop(gate);
     let mut guard = CancelGuard { peer: Some(peer.clone()), id: handle.id.clone(), reason: "cancelled by the user" };
     let token = handle.progress_token.clone();
@@ -529,7 +545,7 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
     let res = loop {
         tokio::select! {
             biased;
-            result = &mut response => break result.map_err(|e| redact_str(&e.to_string())),
+            result = &mut response => break result.map_err(|e| inner.classify_service_error(&e).to_runtime_message()),
             _ = clock.until(idle_deadline) => {
                 guard.reason = "tool request timed out";
                 return Err(format!("tools/call {name} timed out after {}ms", timeout.as_millis()));

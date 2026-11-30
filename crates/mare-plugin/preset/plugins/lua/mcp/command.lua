@@ -86,7 +86,7 @@ return function(D, args)
 		elseif st == "disabled" then
 			acts = { "enable" }
 		else
-			acts = { "reconnect", "tools", "disable" }
+			acts = { "reconnect", e.srv.oauth and "login" or nil, "tools", "disable" }
 		end
 		local labels, keys = {}, {}
 		for _, a in pairs(acts) do

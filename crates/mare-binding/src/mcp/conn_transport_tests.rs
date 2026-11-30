@@ -31,7 +31,12 @@ async fn post_ping(port: u16) -> StreamableHttpError<reqwest::Error> {
 
 #[tokio::test]
 async fn forbidden_with_a_non_scope_challenge_is_not_insufficient_scope() {
-    for header in [r#"Bearer error="invalid_token""#, r#"Bearer realm="mcp""#, "Basic realm=\"x\""] {
+    for header in [
+        r#"Bearer error="invalid_token""#,
+        r#"Bearer realm="mcp""#,
+        "Basic realm=\"x\"",
+        r#"Basic error="insufficient_scope", scope="basic:write", Bearer realm="mcp""#,
+    ] {
         let (port, task) = forbidden_server(header).await;
         let err = post_ping(port).await;
         task.abort();
@@ -45,6 +50,7 @@ async fn forbidden_with_insufficient_scope_stays_insufficient_scope() {
     for header in [
         r#"Bearer error="insufficient_scope", scope="files:write""#,
         r#"Bearer realm="mcp", error=insufficient_scope, scope="files:write""#,
+        r#"Basic realm="internal", scope="basic-scope", Bearer error="insufficient_scope", scope="files:write""#,
     ] {
         let (port, task) = forbidden_server(header).await;
         let err = post_ping(port).await;

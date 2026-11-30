@@ -113,9 +113,68 @@ return function(D)
 		flush_tool_updates()
 	end)
 
+	local REFRESH_BACKOFF_BASE_MS = 2000
+	local REFRESH_BACKOFF_MAX_MS = 60000
+	local REFRESH_RETRY_AFTER_MAX_MS = 300000
+
+	local function clear_backoff(e)
+		e.refresh_backoff_until = nil
+		e.refresh_backoff_failures = nil
+	end
+
+	local function record_refresh_backoff(e, retry_after_ms)
+		local n = (e.refresh_backoff_failures or 0) + 1
+		e.refresh_backoff_failures = n
+		local exp_ms = math.min(REFRESH_BACKOFF_BASE_MS * (2 ^ (n - 1)), REFRESH_BACKOFF_MAX_MS)
+		local wait_ms = exp_ms
+		if type(retry_after_ms) == "number" and retry_after_ms > 0 then
+			wait_ms = math.min(math.max(retry_after_ms, exp_ms), REFRESH_RETRY_AFTER_MAX_MS)
+		end
+		e.refresh_backoff_until = mare.task.clock() + wait_ms
+	end
+
+	local function classify_error(e, err)
+		if type(err) == "table" and type(err.code) == "string" then
+			local msg = mare.mcp.redact(tostring(err.message or err))
+			if err.code == "mcp.auth_required" then
+				return "needs_login", msg, nil
+			elseif err.code == "mcp.refresh_transient" then
+				local retry_after = type(err.data) == "table" and err.data.retry_after_ms or nil
+				return "refresh_transient", msg, retry_after
+			end
+			return "error", msg, nil
+		end
+		local msg = mare.mcp.redact(tostring(err))
+		if msg:find("OAuth token refresh temporarily failed", 1, true) then
+			local retry_after = tonumber(msg:match("retry_after_ms=(%d+)"))
+			return "refresh_transient", msg, retry_after
+		end
+		if
+			msg:find("OAuth refresh token rejected", 1, true)
+			or msg:find("not logged in", 1, true)
+			or msg:find("OAuth login required", 1, true)
+			or msg:find("Auth required", 1, true)
+			or msg:find("Insufficient scope", 1, true)
+			or msg:find("401", 1, true)
+			or (e.srv.oauth and e.srv.url and not mare.mcp.has_credentials(e.name, e.srv.url))
+		then
+			return "needs_login", msg, nil
+		end
+		return "error", msg, nil
+	end
+
 	local function fail(e, err, quiet)
-		e.error = mare.mcp.redact(tostring(err))
-		e.state = (e.error:find("not logged in", 1, true) or e.error:find("401", 1, true)) and "needs_login" or "error"
+		local kind, msg, retry_after_ms = classify_error(e, err)
+		e.error = msg
+		if kind == "needs_login" then
+			clear_backoff(e)
+			e.state = "needs_login"
+		elseif kind == "refresh_transient" then
+			record_refresh_backoff(e, retry_after_ms)
+			e.state = "error"
+		else
+			e.state = "error"
+		end
 		ctx.bus:emit("mcp/error", { server = e.name, error = e.error })
 		mare.mcp.log(e.name, "error", e.error)
 		if not quiet and not e.told then
@@ -236,6 +295,15 @@ return function(D)
 					})
 				end)
 				if not cok then
+					if e.srv.oauth then
+						local kind, _, retry_after_ms = classify_error(e, r)
+						if kind == "needs_login" then
+							fail(e, r, true)
+							disconnect(e)
+						elseif kind == "refresh_transient" then
+							record_refresh_backoff(e, retry_after_ms)
+						end
+					end
 					return { content = ("MCP %s: %s"):format(e.name, tostring(r)), is_error = true }
 				end
 				return { content = content_of(e.name, r), is_error = r.isError == true }
@@ -418,7 +486,16 @@ return function(D)
 			return false
 		end
 		if e.srv.oauth and e.srv.url and not mare.mcp.has_credentials(name, e.srv.url) then
+			clear_backoff(e)
 			e.state, e.error = "needs_login", ("not logged in — run /mcp login %s"):format(name)
+			return false
+		end
+		if e.refresh_backoff_until and mare.task.clock() < e.refresh_backoff_until then
+			if claimed_guard then
+				claimed_guard:disarm()
+				e.connecting = false
+			end
+			e.state = "error"
 			return false
 		end
 		local my_gen = (e.connect_gen or 0) + 1
@@ -571,6 +648,7 @@ return function(D)
 				pcall(client.close, client)
 			end
 		end, "cleanup")
+		clear_backoff(e)
 		e.connecting, e.state, e.told = false, "connected", nil
 		completed = true
 		ctx.bus:emit("mcp/ready", { server = name, tools = direct })
@@ -608,5 +686,6 @@ return function(D)
 		unregister = unregister,
 		fail = fail,
 		disconnect = disconnect,
+		clear_backoff = clear_backoff,
 	}
 end

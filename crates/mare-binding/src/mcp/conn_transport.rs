@@ -11,7 +11,7 @@ use rmcp::model::PaginatedRequestParams;
 use rmcp::model::Root;
 use rmcp::service::{Peer, RoleClient};
 use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::transport::auth::AuthClient;
+use rmcp::transport::auth::{AuthClient, AuthError};
 use rmcp::transport::common::client_side_sse::BoxedSseResponse;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::streamable_http_client::{
@@ -19,6 +19,179 @@ use rmcp::transport::streamable_http_client::{
     StreamableHttpResponseLimits,
 };
 use tokio_util::sync::CancellationToken;
+
+/// Typed MCP connection / request error propagating OAuth refresh outcomes to Lua.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum McpError {
+    /// Generic error message.
+    Other(String),
+    /// Authentication / sign-in is required (missing credentials, definitive `invalid_grant`
+    /// refresh rejection, HTTP 401 / `AuthRequired`, or `InsufficientScope`).
+    AuthRequired { message: String, refresh_rejected: bool },
+    /// Transient OAuth token refresh failure (e.g. HTTP 429 throttling, 5xx, network error).
+    /// Credentials remain on disk and callers should back off before retrying.
+    RefreshTransient { message: String, retry_after_ms: Option<u64> },
+}
+
+impl McpError {
+    pub(crate) fn redacted(self) -> Self {
+        match self {
+            Self::Other(m) => Self::Other(redact_str(&m)),
+            Self::AuthRequired { message, refresh_rejected } => {
+                Self::AuthRequired { message: redact_str(&message), refresh_rejected }
+            }
+            Self::RefreshTransient { message, retry_after_ms } => {
+                Self::RefreshTransient { message: redact_str(&message), retry_after_ms }
+            }
+        }
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Other(m) | Self::AuthRequired { message: m, .. } | Self::RefreshTransient { message: m, .. } => m,
+        }
+    }
+
+    /// Format as a single redacted string for UserData error paths that return `mlua::Error`.
+    pub(crate) fn to_runtime_message(&self) -> String {
+        match self {
+            Self::Other(m) => redact_str(m),
+            Self::AuthRequired { message, .. } => redact_str(message),
+            Self::RefreshTransient { message, retry_after_ms: Some(ms) } => {
+                redact_str(&format!("{message} (retry_after_ms={ms})"))
+            }
+            Self::RefreshTransient { message, retry_after_ms: None } => redact_str(message),
+        }
+    }
+}
+
+impl std::fmt::Display for McpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl From<String> for McpError {
+    fn from(s: String) -> Self {
+        Self::Other(s)
+    }
+}
+
+impl From<McpError> for String {
+    fn from(e: McpError) -> Self {
+        e.to_runtime_message()
+    }
+}
+
+/// Walk `err`'s `source()` chain to classify typed rmcp transport / OAuth errors without losing
+/// refresh-rejection or transient-refresh-failure semantics.
+pub(crate) fn classify_error_chain(
+    server_name: &str,
+    err: &(dyn std::error::Error + 'static),
+    observer: Option<&super::oauth::RefreshObserver>,
+) -> McpError {
+    let refresh_rejected = observer.is_some_and(super::oauth::RefreshObserver::take_rejected);
+    let retry_after_ms = observer.and_then(super::oauth::RefreshObserver::take_retry_after_ms);
+    let mut cur: Option<&(dyn std::error::Error + 'static)> =
+        match err.downcast_ref::<rmcp::service::ClientInitializeError>() {
+            Some(rmcp::service::ClientInitializeError::TransportError { error, .. }) => Some(error.error.as_ref()),
+            _ => Some(err),
+        };
+    while let Some(e) = cur {
+        if let Some(http_err) = e.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
+            match http_err {
+                StreamableHttpError::Auth(AuthError::TokenRefreshRejected(detail)) => {
+                    return McpError::AuthRequired {
+                        message: format!("OAuth refresh token rejected — run `/mcp login {server_name}` ({detail})"),
+                        refresh_rejected: true,
+                    };
+                }
+                StreamableHttpError::Auth(AuthError::AuthorizationRequired) => {
+                    let message = if refresh_rejected {
+                        format!("OAuth refresh token rejected — run `/mcp login {server_name}`")
+                    } else {
+                        format!("not logged in to this MCP server — run `/mcp login {server_name}`")
+                    };
+                    return McpError::AuthRequired { message, refresh_rejected };
+                }
+                StreamableHttpError::Auth(AuthError::TokenRefreshFailed(detail)) => {
+                    return McpError::RefreshTransient {
+                        message: format!("OAuth token refresh temporarily failed: {detail}"),
+                        retry_after_ms,
+                    };
+                }
+                StreamableHttpError::AuthRequired(req) => {
+                    let message = if refresh_rejected {
+                        format!("OAuth refresh token rejected — run `/mcp login {server_name}` ({req})")
+                    } else {
+                        format!("OAuth login required — run `/mcp login {server_name}` ({req})")
+                    };
+                    return McpError::AuthRequired { message, refresh_rejected };
+                }
+                StreamableHttpError::InsufficientScope(scope_err) => {
+                    return McpError::AuthRequired {
+                        message: format!(
+                            "MCP server requires additional OAuth scope — run `/mcp login {server_name}` ({scope_err})"
+                        ),
+                        refresh_rejected: false,
+                    };
+                }
+                StreamableHttpError::HttpStatus(status_err)
+                    if status_err.status == reqwest::StatusCode::UNAUTHORIZED =>
+                {
+                    let message = if refresh_rejected {
+                        format!("OAuth refresh token rejected — run `/mcp login {server_name}` ({status_err})")
+                    } else {
+                        format!("OAuth login required — run `/mcp login {server_name}` ({status_err})")
+                    };
+                    return McpError::AuthRequired { message, refresh_rejected };
+                }
+                StreamableHttpError::Client(req_err) if req_err.status() == Some(reqwest::StatusCode::UNAUTHORIZED) => {
+                    let message = if refresh_rejected {
+                        format!("OAuth refresh token rejected — run `/mcp login {server_name}` ({req_err})")
+                    } else {
+                        format!("OAuth login required — run `/mcp login {server_name}` ({req_err})")
+                    };
+                    return McpError::AuthRequired { message, refresh_rejected };
+                }
+                _ => {}
+            }
+        }
+        if let Some(auth_err) = e.downcast_ref::<AuthError>() {
+            match auth_err {
+                AuthError::TokenRefreshRejected(detail) => {
+                    return McpError::AuthRequired {
+                        message: format!("OAuth refresh token rejected — run `/mcp login {server_name}` ({detail})"),
+                        refresh_rejected: true,
+                    };
+                }
+                AuthError::AuthorizationRequired => {
+                    let message = if refresh_rejected {
+                        format!("OAuth refresh token rejected — run `/mcp login {server_name}`")
+                    } else {
+                        format!("not logged in to this MCP server — run `/mcp login {server_name}`")
+                    };
+                    return McpError::AuthRequired { message, refresh_rejected };
+                }
+                AuthError::TokenRefreshFailed(detail) => {
+                    return McpError::RefreshTransient {
+                        message: format!("OAuth token refresh temporarily failed: {detail}"),
+                        retry_after_ms,
+                    };
+                }
+                _ => {}
+            }
+        }
+        cur = e.source();
+    }
+    if refresh_rejected {
+        return McpError::AuthRequired {
+            message: format!("OAuth refresh token rejected — run `/mcp login {server_name}` ({err})"),
+            refresh_rejected: true,
+        };
+    }
+    McpError::Other(err.to_string())
+}
 
 /// Timeout for best-effort `DELETE` cleanup of a session abandoned mid-handshake.
 const HANDSHAKE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -254,9 +427,9 @@ impl StreamableHttpClient for ReplyGuard {
             return Err(StreamableHttpError::AuthRequired(AuthRequiredError::new(header)));
         }
         if status == reqwest::StatusCode::FORBIDDEN
-            && let Some(header) = pick_www_authenticate(response.headers())?
+            && let Some(header) = pick_forbidden_www_authenticate(response.headers())?
         {
-            let scope = super::oauth::auth_param(&header, "scope");
+            let scope = super::oauth::bearer_insufficient_scope(&header).flatten();
             return Err(reclassify_forbidden(StreamableHttpError::InsufficientScope(InsufficientScopeError::new(
                 header, scope,
             ))));
@@ -366,13 +539,16 @@ fn reclassify_forbidden<E: std::error::Error + Send + Sync + 'static>(
     e: StreamableHttpError<E>,
 ) -> StreamableHttpError<E> {
     match e {
-        StreamableHttpError::InsufficientScope(s)
-            if super::oauth::auth_param(&s.www_authenticate_header, "error").as_deref()
-                != Some("insufficient_scope") =>
-        {
-            StreamableHttpError::UnexpectedServerResponse(
-                format!("HTTP 403 Forbidden ({})", redact_str(&s.www_authenticate_header)).into(),
-            )
+        StreamableHttpError::InsufficientScope(s) => {
+            match super::oauth::bearer_insufficient_scope(&s.www_authenticate_header) {
+                Some(scope) => StreamableHttpError::InsufficientScope(InsufficientScopeError::new(
+                    s.www_authenticate_header,
+                    scope,
+                )),
+                None => StreamableHttpError::UnexpectedServerResponse(
+                    format!("HTTP 403 Forbidden ({})", redact_str(&s.www_authenticate_header)).into(),
+                ),
+            }
         }
         e => e,
     }
@@ -649,7 +825,7 @@ pub(super) async fn connect_http(spec: &Spec, handler: Handler, deadline: Instan
     if res.is_ok() {
         guard.disarm();
     }
-    res
+    res.map(|(svc, _)| svc).map_err(|e| e.to_string())
 }
 
 pub(super) async fn connect_http_with_guard(
@@ -657,13 +833,13 @@ pub(super) async fn connect_http_with_guard(
     handler: Handler,
     deadline: Instant,
     handshake_guard: &AbandonedHandshakeGuard,
-) -> Result<Service, String> {
+) -> Result<(Service, Option<Arc<super::oauth::RefreshObserver>>), McpError> {
     let url = spec.str("url").unwrap_or_default();
-    crate::http::check_offline_url(&url)?;
+    crate::http::check_offline_url(&url).map_err(McpError::Other)?;
     let oauth = spec.raw.get("oauth").filter(|o| !o.is_null() && *o != &serde_json::Value::Bool(false));
     let mut attempt = 0;
     loop {
-        let http = http_client(spec).await?;
+        let http = http_client(spec).await.map_err(McpError::Other)?;
         let mut cfg = StreamableHttpClientTransportConfig::with_uri(url.clone());
         cfg.reinit_on_expired_session = true; // HTTP 404 on a session: re-initialize (rmcp)
         if let Some(t) = spec.str("bearer_token") {
@@ -675,9 +851,18 @@ pub(super) async fn connect_http_with_guard(
             let key = o.get("key").and_then(|k| k.as_str()).unwrap_or(&spec.name).to_string();
             let mut opts = super::oauth::OAuthOpts::from_json(Some(o));
             opts.ca_bundle = spec_ca_bundle(spec).map(str::to_string);
-            let not_logged_in = || format!("not logged in to this MCP server — run `/mcp login {}`", spec.name);
-            let mut m = super::oauth::auth_manager_with_ca(&url, &key, opts.ca_bundle.as_deref()).await?;
-            if !super::oauth::FileCredentialStore(super::oauth::oauth_file(&key, &url)).load_present().await? {
+            let not_logged_in = || McpError::AuthRequired {
+                message: format!("not logged in to this MCP server — run `/mcp login {}`", spec.name),
+                refresh_rejected: false,
+            };
+            let (mut m, observer) = super::oauth::auth_manager_with_observer(&url, &key, opts.ca_bundle.as_deref())
+                .await
+                .map_err(McpError::Other)?;
+            if !super::oauth::FileCredentialStore(super::oauth::oauth_file(&key, &url))
+                .load_present()
+                .await
+                .map_err(McpError::Other)?
+            {
                 return Err(not_logged_in());
             }
             super::oauth::discover(
@@ -687,8 +872,9 @@ pub(super) async fn connect_http_with_guard(
                 &|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()),
                 false,
             )
-            .await?;
-            if !m.initialize_from_store().await.map_err(|e| e.to_string())? {
+            .await
+            .map_err(McpError::Other)?;
+            if !m.initialize_from_store().await.map_err(|e| McpError::Other(e.to_string()))? {
                 return Err(not_logged_in());
             }
             let transport = StreamableHttpClientTransport::with_client(AuthClient::new(reply_guard, m), cfg);
@@ -697,7 +883,12 @@ pub(super) async fn connect_http_with_guard(
                 handler.progress_tracker.clone(),
             )
             .with_abort(reply_expired);
-            handler.clone().serve(tracked).await.map_err(|e| e.to_string())
+            handler
+                .clone()
+                .serve(tracked)
+                .await
+                .map(|svc| (svc, Some(observer.clone())))
+                .map_err(|e| classify_error_chain(&spec.name, &e, Some(&observer)))
         } else {
             let transport = StreamableHttpClientTransport::with_client(reply_guard, cfg);
             let tracked = super::conn_handler::ProgressTrackingTransport::new(
@@ -705,16 +896,21 @@ pub(super) async fn connect_http_with_guard(
                 handler.progress_tracker.clone(),
             )
             .with_abort(reply_expired);
-            handler.clone().serve(tracked).await.map_err(|e| e.to_string())
+            handler
+                .clone()
+                .serve(tracked)
+                .await
+                .map(|svc| (svc, None))
+                .map_err(|e| classify_error_chain(&spec.name, &e, None))
         };
         match res {
             Ok(svc) => return Ok(svc),
-            Err(e) if is_retryable_http(&e) && attempt < HTTP_RETRY_DELAYS_MS.len() => {
+            Err(McpError::Other(e)) if is_retryable_http(&e) && attempt < HTTP_RETRY_DELAYS_MS.len() => {
                 handshake_guard.cleanup_now().await;
                 let delay = Duration::from_millis(HTTP_RETRY_DELAYS_MS[attempt]);
                 attempt += 1;
                 if Instant::now() + delay >= deadline {
-                    return Err(e);
+                    return Err(McpError::Other(e));
                 }
                 mcp_log(&spec.name, "warn", &format!("initialize failed ({e}); retrying in {}ms", delay.as_millis()));
                 tokio::time::sleep(delay).await;
@@ -768,7 +964,11 @@ async fn list_tools(peer: &Peer<RoleClient>) -> Result<(serde_json::Value, bool)
     list_all!(peer, list_tools, tools)
 }
 
-pub(super) async fn prefetch(svc: &Service, server: &str) -> Result<Listings, String> {
+pub(super) async fn prefetch(
+    svc: &Service,
+    server: &str,
+    observer: Option<&super::oauth::RefreshObserver>,
+) -> Result<Listings, McpError> {
     let peer = svc.peer().clone();
     let caps = svc.peer_info().map(|i| serde_json::to_value(&i.capabilities).unwrap_or_default()).unwrap_or_default();
     let has = |k: &str| caps.get(k).is_some_and(|v| !v.is_null());
@@ -784,9 +984,9 @@ pub(super) async fn prefetch(svc: &Service, server: &str) -> Result<Listings, St
                     if !has("tools") && err.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND =>
                 {
                     mcp_log(server, "info", "tools/list returned method not found; capabilities.tools omitted");
-                    empty()
+                    Ok((serde_json::json!([]), false))
                 }
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err(classify_error_chain(server, &e, observer)),
             }
         },
         async {
@@ -807,7 +1007,10 @@ pub(super) async fn prefetch(svc: &Service, server: &str) -> Result<Listings, St
             if has("prompts") { list_all!(peer, list_prompts, prompts).map_err(|e| e.to_string()) } else { empty() }
         },
     );
-    let (tools, t_trunc) = tools.map_err(|e| format!("tools/list: {e}"))?;
+    let (tools, t_trunc) = tools.map_err(|e| match e {
+        McpError::Other(m) => McpError::Other(format!("tools/list: {m}")),
+        typed => typed,
+    })?;
     let mut l = Listings { tools, ..Default::default() };
     if t_trunc {
         l.truncated.push("tools");
@@ -844,7 +1047,7 @@ fn pick_www_authenticate(
         let s = value.to_str().map_err(|_| {
             StreamableHttpError::UnexpectedServerResponse("invalid www-authenticate header value".into())
         })?;
-        if s.split_whitespace().next().is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer")) {
+        if !super::oauth::parse_bearer_challenges(s).is_empty() {
             return Ok(Some(s.to_string()));
         }
         if first.is_none() {
@@ -852,6 +1055,20 @@ fn pick_www_authenticate(
         }
     }
     Ok(first)
+}
+
+fn pick_forbidden_www_authenticate(
+    headers: &reqwest::header::HeaderMap,
+) -> Result<Option<String>, StreamableHttpError<reqwest::Error>> {
+    for value in headers.get_all(reqwest::header::WWW_AUTHENTICATE) {
+        let s = value.to_str().map_err(|_| {
+            StreamableHttpError::UnexpectedServerResponse("invalid www-authenticate header value".into())
+        })?;
+        if super::oauth::bearer_insufficient_scope(s).is_some() {
+            return Ok(Some(s.to_string()));
+        }
+    }
+    pick_www_authenticate(headers)
 }
 
 #[cfg(test)]
@@ -867,6 +1084,62 @@ mod www_authenticate_tests {
         let picked = pick_www_authenticate(&headers).unwrap().expect("must find bearer header");
         assert!(picked.starts_with("Bearer "), "{picked}");
         assert_eq!(crate::mcp::oauth::auth_param(&picked, "scope").as_deref(), Some("mcp:read"));
+    }
+
+    #[test]
+    fn repro_276_auth_param_respects_bearer_challenge_boundary() {
+        let header = r#"Basic realm="internal", scope="basic-scope", Bearer realm="mcp", scope="mcp:read", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource""#;
+        assert_eq!(
+            crate::mcp::oauth::auth_param(header, "scope").as_deref(),
+            Some("mcp:read"),
+            "auth_param crossed Basic->Bearer challenge boundary"
+        );
+    }
+
+    #[test]
+    fn repro_276_pick_www_authenticate_finds_bearer_in_multi_challenge_header() {
+        let mut headers = HeaderMap::new();
+        headers.append(WWW_AUTHENTICATE, HeaderValue::from_static(r#"Digest realm="first""#));
+        headers.append(
+            WWW_AUTHENTICATE,
+            HeaderValue::from_static(r#"Basic realm="internal", Bearer realm="mcp", scope="mcp:read""#),
+        );
+        let picked = pick_www_authenticate(&headers).unwrap().expect("must find bearer header");
+        assert!(
+            picked.contains("Bearer "),
+            "pick_www_authenticate missed Bearer challenge when preceded by Basic in the same header: {picked}"
+        );
+        assert_eq!(crate::mcp::oauth::auth_param(&picked, "scope").as_deref(), Some("mcp:read"));
+    }
+
+    #[test]
+    fn bearer_parser_handles_quoted_commas_escapes_duplicates_and_boundaries() {
+        use crate::mcp::oauth::{auth_param, bearer_insufficient_scope};
+
+        // Quoted comma + escaped quote inside error_description do not split or leak params.
+        let escaped = r#"Bearer error="insufficient_scope", error_description="request scope=admin, not \"root\"", scope="files:read""#;
+        assert_eq!(bearer_insufficient_scope(escaped), Some(Some("files:read".into())));
+
+        // Escaped space inside quoted scope decodes per RFC 9110 §5.6.4.
+        let esc_space = r#"Bearer error="insufficient_scope", scope="files:read\ files:write""#;
+        assert_eq!(bearer_insufficient_scope(esc_space), Some(Some("files:read files:write".into())));
+
+        // Basic challenge carrying error=insufficient_scope does not trigger Bearer step-up.
+        let basic_err = r#"Basic realm="internal", error="insufficient_scope", scope="basic:read", Bearer realm="mcp""#;
+        assert_eq!(bearer_insufficient_scope(basic_err), None);
+        assert_eq!(auth_param(basic_err, "scope"), None);
+
+        // Multiple Bearer challenges in one header: error=insufficient_scope binds to its own scope.
+        let multi_bearer = r#"Bearer realm="a", scope="wrong:scope", Bearer realm="b", error="insufficient_scope", scope="right:scope""#;
+        assert_eq!(bearer_insufficient_scope(multi_bearer), Some(Some("right:scope".into())));
+
+        // Duplicate scope parameter in one Bearer challenge is invalid (RFC 6750 §3).
+        let dup_scope = r#"Bearer error="insufficient_scope", scope="read", scope="write""#;
+        assert_eq!(bearer_insufficient_scope(dup_scope), Some(None));
+
+        // Unterminated quote or non-token unquoted scope rejected.
+        assert_eq!(bearer_insufficient_scope(r#"Bearer error="insufficient_scope", scope="unterminated"#), None);
+        assert_eq!(bearer_insufficient_scope(r#"Bearer error="insufficient_scope", scope=read:data"#), Some(None));
     }
 }
 

@@ -8,10 +8,15 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use http_body_util::Full;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use rmcp::transport::auth::{
     AuthError, AuthorizationManager, AuthorizationMetadata, AuthorizationMetadataSource, AuthorizationRequest,
     AuthorizationSession, CredentialRefreshGuard, CredentialStore, OAuthHttpClient, OAuthHttpClientError,
@@ -92,6 +97,7 @@ const REFRESH_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 const REFRESH_LOCK_POLL: Duration = Duration::from_millis(15);
 const DISCOVERY_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const CALLBACK_MAX_HEAD_BYTES: usize = 64 * 1024;
 
 async fn in_process_refresh_lock(cred_path: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
@@ -172,6 +178,78 @@ impl FileCredentialStore {
     }
 }
 
+fn token_generation(creds: &StoredCredentials) -> Option<(Option<String>, Option<String>)> {
+    let v = serde_json::to_value(creds.token_response.as_ref()?).ok()?;
+    let access = v.get("access_token").and_then(|x| x.as_str()).map(str::to_string);
+    let refresh = v.get("refresh_token").and_then(|x| x.as_str()).map(str::to_string);
+    Some((access, refresh))
+}
+
+/// True when `current` on disk is still the same credential generation as `rejected`.
+fn same_credential_generation(current: &StoredCredentials, rejected: &StoredCredentials) -> bool {
+    let (Some(cur_tok), Some(rej_tok)) = (token_generation(current), token_generation(rejected)) else {
+        return false;
+    };
+    current.client_id == rejected.client_id
+        && current.issuer == rejected.issuer
+        && current.token_received_at == rejected.token_received_at
+        && cur_tok == rej_tok
+}
+
+/// Observes refresh rejection and transient throttling signals across one connection's OAuth manager.
+#[derive(Default)]
+pub(crate) struct RefreshObserver {
+    refresh_rejected: AtomicBool,
+    retry_after_ms: StdMutex<Option<u64>>,
+}
+
+impl RefreshObserver {
+    pub(crate) fn record_rejected(&self) {
+        self.refresh_rejected.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn take_rejected(&self) -> bool {
+        self.refresh_rejected.swap(false, Ordering::SeqCst)
+    }
+
+    pub(crate) fn record_retry_after_ms(&self, ms: u64) {
+        *self.retry_after_ms.lock().unwrap_or_else(|e| e.into_inner()) = Some(ms);
+    }
+
+    pub(crate) fn clear_retry_after(&self) {
+        *self.retry_after_ms.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub(crate) fn take_retry_after_ms(&self) -> Option<u64> {
+        self.retry_after_ms.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+struct ObservedCredentialStore {
+    inner: FileCredentialStore,
+    observer: Arc<RefreshObserver>,
+}
+
+#[async_trait::async_trait]
+impl CredentialStore for ObservedCredentialStore {
+    async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
+        self.inner.load().await
+    }
+    async fn save(&self, c: StoredCredentials) -> Result<(), AuthError> {
+        self.inner.save(c).await
+    }
+    async fn clear(&self) -> Result<(), AuthError> {
+        self.inner.clear().await
+    }
+    async fn on_refresh_token_rejected(&self, credentials: &StoredCredentials) -> Result<(), AuthError> {
+        self.observer.record_rejected();
+        self.inner.on_refresh_token_rejected(credentials).await
+    }
+    async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
+        self.inner.acquire_refresh_guard().await
+    }
+}
+
 #[async_trait::async_trait]
 impl CredentialStore for FileCredentialStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
@@ -197,6 +275,20 @@ impl CredentialStore for FileCredentialStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(AuthError::InternalError(e.to_string())),
         }
+    }
+    async fn on_refresh_token_rejected(&self, credentials: &StoredCredentials) -> Result<(), AuthError> {
+        // rmcp invokes this while holding `acquire_refresh_guard`; never reacquire the guard here.
+        let Some(current) = self.load().await? else {
+            return Ok(());
+        };
+        if !same_credential_generation(&current, credentials) {
+            tracing::debug!(
+                path = %self.0.display(),
+                "preserving newer OAuth credentials after stale refresh rejection"
+            );
+            return Ok(());
+        }
+        self.clear().await
     }
     async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
         self.acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT).await.map(Some)
@@ -385,6 +477,7 @@ struct OAuthHttpClients {
     follow: reqwest::Client,
     stop: reqwest::Client,
     policy: OAuthAddressPolicy,
+    observer: Arc<RefreshObserver>,
 }
 
 impl OAuthHttpClients {
@@ -393,6 +486,7 @@ impl OAuthHttpClients {
         allow_private: bool,
         ca_bundle: Option<&str>,
         env: &dyn Fn(&str) -> Option<String>,
+        observer: Arc<RefreshObserver>,
     ) -> Result<Self, String> {
         let policy = OAuthAddressPolicy::for_resource(base, allow_private, env);
         let hop_policy = policy.clone();
@@ -414,7 +508,7 @@ impl OAuthHttpClients {
             }),
         )?;
         let stop = oauth_client(base, allow_private, ca_bundle, env, reqwest::redirect::Policy::none())?;
-        Ok(Self { follow, stop, policy })
+        Ok(Self { follow, stop, policy, observer })
     }
 
     /// The no-redirect client, installed through `AuthorizationManager::with_client` on the
@@ -487,7 +581,22 @@ impl OAuthHttpClient for OAuthHttpClients {
             };
             let request = reqwest::Request::try_from(request).map_err(|e| Box::new(e) as OAuthHttpClientError)?;
             let response = client.execute(request).await.map_err(|e| Box::new(e) as OAuthHttpClientError)?;
-            let mut builder = http::Response::builder().status(response.status()).version(response.version());
+            let status = response.status();
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+                let header_pairs: Vec<(String, String)> = response
+                    .headers()
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
+                    .collect();
+                if let Some(ms) = crate::http::retry_after_ms(&header_pairs) {
+                    self.observer.record_retry_after_ms(ms);
+                } else {
+                    self.observer.clear_retry_after();
+                }
+            } else if status.is_success() {
+                self.observer.clear_retry_after();
+            }
+            let mut builder = http::Response::builder().status(status).version(response.version());
             for (name, value) in response.headers() {
                 builder = builder.header(name, value);
             }
@@ -537,51 +646,197 @@ async fn fetch_metadata(
         .map_err(|e| mare_shared::redact::redact_str(&format!("authorization server metadata: {e}")))
 }
 
-/// One auth-param of a `WWW-Authenticate` value (`error="insufficient_scope"`, `scope=a`), by
-/// case-insensitive name; quoted or bare token values.
-pub(crate) fn auth_param(header: &str, name: &str) -> Option<String> {
-    let mut rest = header;
-    while !rest.is_empty() {
-        let start = rest.find(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-')?;
-        rest = &rest[start..];
-        let key_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(rest.len());
-        let key = &rest[..key_end];
-        let after = rest[key_end..].trim_start();
-        let Some(after) = after.strip_prefix('=') else {
-            // the scheme name (`Bearer`) or a token68: skip it
-            rest = &rest[key_end..];
-            continue;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ParamSlot {
+    Valid(String),
+    Invalid,
+}
+
+/// One parsed `Bearer` authentication challenge from a `WWW-Authenticate` header (RFC 9110 §11.2,
+/// RFC 6750 §3). Duplicate or malformed parameters within the same challenge are marked invalid.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct BearerChallenge {
+    params: HashMap<String, ParamSlot>,
+}
+
+impl BearerChallenge {
+    fn add_param(&mut self, name: &str, value: Option<String>) {
+        let key = name.to_ascii_lowercase();
+        let entry = match (self.params.get(&key), value) {
+            (None, Some(v)) => ParamSlot::Valid(v),
+            _ => ParamSlot::Invalid,
         };
-        let after = after.trim_start();
-        let (value, tail) = if let Some(q) = after.strip_prefix('"') {
-            let mut out = String::new();
-            let mut chars = q.char_indices();
-            let mut end = q.len();
-            while let Some((i, c)) = chars.next() {
-                match c {
-                    '\\' => {
-                        if let Some((_, n)) = chars.next() {
-                            out.push(n);
-                        }
-                    }
-                    '"' => {
-                        end = i + 1;
-                        break;
-                    }
-                    c => out.push(c),
-                }
-            }
-            (out, &q[end.min(q.len())..])
-        } else {
-            let end = after.find(|c: char| c == ',' || c.is_whitespace()).unwrap_or(after.len());
-            (after[..end].to_string(), &after[end..])
-        };
-        if key.eq_ignore_ascii_case(name) {
-            return Some(value);
-        }
-        rest = tail;
+        self.params.insert(key, entry);
     }
-    None
+
+    pub(crate) fn param(&self, name: &str) -> Option<&str> {
+        match self.params.get(&name.to_ascii_lowercase()) {
+            Some(ParamSlot::Valid(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// When this Bearer challenge carries `error="insufficient_scope"`, returns `Some(required_scope)`.
+    /// Invalid or malformed `scope` values yield `Some(None)`.
+    pub(crate) fn insufficient_scope(&self) -> Option<Option<String>> {
+        if self.param("error") != Some("insufficient_scope") {
+            return None;
+        }
+        let scope = self.param("scope").filter(|s| valid_bearer_scope(s)).map(str::to_string);
+        Some(scope)
+    }
+}
+
+/// Parse every `Bearer` challenge contained in a single `WWW-Authenticate` header field value.
+/// Follows RFC 9110 §11.2 (`challenge = auth-scheme [ 1*SP ( token68 / #auth-param ) ]`) and
+/// Codex's `rmcp-client/src/www_authenticate.rs` segment parser so parameters never leak across
+/// challenge boundaries (e.g. `Basic realm="internal", scope="a", Bearer scope="b"`).
+pub(crate) fn parse_bearer_challenges(header: &str) -> Vec<BearerChallenge> {
+    let Some(segments) = split_unquoted_segments(header) else {
+        return Vec::new();
+    };
+    let mut challenges = Vec::new();
+    let mut current: Option<BearerChallenge> = None;
+
+    for segment in segments {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((name, value)) = parse_auth_param(trimmed) {
+            if let Some(challenge) = current.as_mut() {
+                challenge.add_param(name, value);
+            }
+            continue;
+        }
+        if let Some(challenge) = current.take() {
+            challenges.push(challenge);
+        }
+        let Some((scheme, first_param)) = parse_challenge_start(trimmed) else {
+            return challenges;
+        };
+        if scheme.eq_ignore_ascii_case("bearer") {
+            let mut challenge = BearerChallenge::default();
+            if let Some((name, value)) = first_param {
+                challenge.add_param(name, value);
+            }
+            current = Some(challenge);
+        }
+    }
+
+    if let Some(challenge) = current {
+        challenges.push(challenge);
+    }
+    challenges
+}
+
+/// Find the first `Bearer` challenge in `header` whose `error` is `insufficient_scope`, returning
+/// `Some(required_scope)` (`Some(None)` when `scope` is absent or invalid).
+pub(crate) fn bearer_insufficient_scope(header: &str) -> Option<Option<String>> {
+    parse_bearer_challenges(header).into_iter().find_map(|c| c.insufficient_scope())
+}
+
+/// One auth-param of a `Bearer` challenge within a `WWW-Authenticate` value
+/// (`error="insufficient_scope"`, `scope=a`), by case-insensitive name; quoted or bare token values.
+#[cfg(test)]
+pub(crate) fn auth_param(header: &str, name: &str) -> Option<String> {
+    parse_bearer_challenges(header).into_iter().find_map(|c| c.param(name).map(str::to_string))
+}
+
+type AuthParameter<'a> = (&'a str, Option<String>);
+type ChallengeStart<'a> = (&'a str, Option<AuthParameter<'a>>);
+
+fn parse_challenge_start(segment: &str) -> Option<ChallengeStart<'_>> {
+    let parameter_start = segment.find(char::is_whitespace);
+    let (scheme, parameter) = match parameter_start {
+        Some(pos) => (&segment[..pos], parse_auth_param(segment[pos..].trim())),
+        None => (segment, None),
+    };
+    is_http_token(scheme).then_some((scheme, parameter))
+}
+
+fn parse_auth_param(segment: &str) -> Option<AuthParameter<'_>> {
+    let (name, value) = segment.split_once('=')?;
+    let name = name.trim();
+    is_http_token(name).then_some((name, parse_auth_param_value(value.trim())))
+}
+
+fn parse_auth_param_value(value: &str) -> Option<String> {
+    if let Some(quoted) = value.strip_prefix('"') {
+        let quoted = quoted.strip_suffix('"')?;
+        let mut decoded = String::with_capacity(quoted.len());
+        let mut chars = quoted.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                decoded.push(chars.next()?);
+            } else {
+                decoded.push(c);
+            }
+        }
+        Some(decoded)
+    } else {
+        is_http_token(value).then(|| value.to_string())
+    }
+}
+
+fn split_unquoted_segments(header: &str) -> Option<Vec<&str>> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+
+    for (pos, ch) in header.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            ',' | ';' if !in_quotes => {
+                segments.push(&header[start..pos]);
+                start = pos + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+
+    if in_quotes || escaped {
+        None
+    } else {
+        segments.push(&header[start..]);
+        Some(segments)
+    }
+}
+
+fn valid_bearer_scope(scope: &str) -> bool {
+    scope
+        .split(' ')
+        .all(|token| !token.is_empty() && token.bytes().all(|b| matches!(b, b'!' | b'#'..=b'[' | b']'..=b'~')))
+}
+
+fn is_http_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
 }
 
 fn same_origin(a: &url::Url, b: &url::Url) -> bool {
@@ -740,27 +995,29 @@ async fn probe_challenge(
     for value in resp.headers().get_all(reqwest::header::WWW_AUTHENTICATE) {
         let Ok(value) = value.to_str() else { continue };
         reject_rmcp_cross_origin_pointers(value, &base)?;
-        let scope = auth_param(value, "scope").filter(|s| !s.trim().is_empty());
-        if let Some(pointer) = auth_param(value, "resource_metadata").filter(|p| !p.trim().is_empty()) {
-            let target = url::Url::parse(pointer.trim()).or_else(|_| base.join(pointer.trim()));
-            match target {
-                Ok(t) if same_origin(&base, &t) => {
-                    if same_origin_challenge.is_none() {
-                        same_origin_challenge = format_normalized_challenge(Some(t.as_str()), scope.as_deref())?;
+        for challenge in parse_bearer_challenges(value) {
+            let scope = challenge.param("scope").filter(|s| !s.trim().is_empty());
+            if let Some(pointer) = challenge.param("resource_metadata").filter(|p| !p.trim().is_empty()) {
+                let target = url::Url::parse(pointer.trim()).or_else(|_| base.join(pointer.trim()));
+                match target {
+                    Ok(t) if same_origin(&base, &t) => {
+                        if same_origin_challenge.is_none() {
+                            same_origin_challenge = format_normalized_challenge(Some(t.as_str()), scope)?;
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "the MCP server's protected resource metadata is on another origin ({}); \
+                             mare only follows metadata on the server's own origin",
+                            mare_shared::redact::redact_str(pointer)
+                        ));
                     }
                 }
-                _ => {
-                    return Err(format!(
-                        "the MCP server's protected resource metadata is on another origin ({}); \
-                         mare only follows metadata on the server's own origin",
-                        mare_shared::redact::redact_str(&pointer)
-                    ));
-                }
+            } else if scope_only_challenge.is_none()
+                && let Some(sc) = scope
+            {
+                scope_only_challenge = format_normalized_challenge(None, Some(sc))?;
             }
-        } else if scope_only_challenge.is_none()
-            && let Some(sc) = scope
-        {
-            scope_only_challenge = format_normalized_challenge(None, Some(&sc))?;
         }
     }
     Ok(same_origin_challenge.or(scope_only_challenge))
@@ -875,6 +1132,17 @@ async fn auth_manager_with_env(
     ca_bundle: Option<&str>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<AuthorizationManager, String> {
+    auth_manager_with_env_and_observer(url, key, mode, ca_bundle, env, Arc::new(RefreshObserver::default())).await
+}
+
+async fn auth_manager_with_env_and_observer(
+    url: &str,
+    key: &str,
+    mode: AuthManagerMode,
+    ca_bundle: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+    observer: Arc<RefreshObserver>,
+) -> Result<AuthorizationManager, String> {
     let enforce_offline = match mode {
         AuthManagerMode::Default => crate::http::offline_guard_active(),
         #[cfg(test)]
@@ -890,7 +1158,7 @@ async fn auth_manager_with_env(
     let allow_private = is_loopback(url);
     // mare's own client carries the CA roots (MARE_CA_CERTIFICATE / SSL_CERT_FILE / SSL_CERT_DIR
     // and the server's tls.ca_bundle).
-    let http = OAuthHttpClients::build(&base, allow_private, ca_bundle, env)?;
+    let http = OAuthHttpClients::build(&base, allow_private, ca_bundle, env, observer.clone())?;
     let mut m = if allow_private {
         // rmcp's `allow_private_metadata_addresses` (and with it the declared candidate order,
         // including a private IP authorization server) is only set by
@@ -904,7 +1172,7 @@ async fn auth_manager_with_env(
     } else {
         AuthorizationManager::new_with_oauth_http_client(url, Arc::new(http)).await.map_err(|e| e.to_string())?
     };
-    m.set_credential_store(FileCredentialStore(oauth_file(key, url)));
+    m.set_credential_store(ObservedCredentialStore { inner: FileCredentialStore(oauth_file(key, url)), observer });
     Ok(m)
 }
 
@@ -916,6 +1184,26 @@ pub(crate) async fn auth_manager_with_ca(
     ca_bundle: Option<&str>,
 ) -> Result<AuthorizationManager, String> {
     auth_manager_with_env(url, key, AuthManagerMode::Default, ca_bundle, &process_env).await
+}
+
+/// Like [`auth_manager_with_ca`], also returning the [`RefreshObserver`] attached to its
+/// credential store and OAuth HTTP client so connection errors can surface typed refresh outcomes.
+pub(crate) async fn auth_manager_with_observer(
+    url: &str,
+    key: &str,
+    ca_bundle: Option<&str>,
+) -> Result<(AuthorizationManager, Arc<RefreshObserver>), String> {
+    let observer = Arc::new(RefreshObserver::default());
+    let manager = auth_manager_with_env_and_observer(
+        url,
+        key,
+        AuthManagerMode::Default,
+        ca_bundle,
+        &process_env,
+        observer.clone(),
+    )
+    .await?;
+    Ok((manager, observer))
 }
 
 #[cfg(test)]
@@ -941,16 +1229,13 @@ fn url_state_param(raw_url: &str) -> Option<String> {
     url::Url::parse(raw_url).ok().and_then(|u| u.query().and_then(|q| query_param(q, "state")))
 }
 
-/// Parse one HTTP request head (`GET /callback?code=… HTTP/1.1`). `base` is the redirect URI's
-/// origin (`http://127.0.0.1:port`).
-pub(crate) fn parse_callback(head: &str, base: &str, path_prefix: &str) -> Callback {
-    let line = head.lines().next().unwrap_or("");
-    let mut parts = line.split_whitespace();
-    let (Some(_method), Some(target)) = (parts.next(), parts.next()) else { return Callback::Other };
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+/// Classify a callback path + optional query (from Hyper's `Request::uri()` or a pasted URL).
+/// `base` is the redirect URI's origin (`http://127.0.0.1:port`).
+pub(crate) fn classify_callback_parts(path: &str, query: Option<&str>, base: &str, path_prefix: &str) -> Callback {
     if path != path_prefix {
         return Callback::Other;
     }
+    let query = query.unwrap_or("");
     if let Some(err) = query_param(query, "error") {
         let desc = query_param(query, "error_description").map(|d| format!(": {d}")).unwrap_or_default();
         return Callback::Error {
@@ -958,45 +1243,64 @@ pub(crate) fn parse_callback(head: &str, base: &str, path_prefix: &str) -> Callb
             state: query_param(query, "state"),
         };
     }
-    Callback::Url(format!("{base}{target}"))
+    if query.is_empty() {
+        Callback::Url(format!("{base}{path}"))
+    } else {
+        Callback::Url(format!("{base}{path}?{query}"))
+    }
 }
 
-/// Read a request head: until the blank line, at most 64 KiB, at most 10 s.
-async fn read_head(sock: &mut tokio::net::TcpStream) -> std::io::Result<String> {
-    use tokio::io::AsyncReadExt;
-    const MAX: usize = 64 * 1024;
-    let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 4096];
-    let read = async {
-        loop {
-            let n = sock.read(&mut chunk).await?;
-            if n == 0 {
-                break;
+fn callback_text_response(status: http::StatusCode, body: String) -> http::Response<Full<bytes::Bytes>> {
+    http::Response::builder()
+        .status(status)
+        .header(http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(http::header::CONNECTION, "close")
+        .body(Full::new(bytes::Bytes::from(body)))
+        .expect("valid plain-text callback response")
+}
+
+/// Serve one loopback HTTP/1 OAuth callback connection via Hyper with bounded header read timeout
+/// and request head size.
+async fn serve_callback_connection<T, F, Fut>(
+    sock: tokio::net::TcpStream,
+    base: &str,
+    path_prefix: &str,
+    read_timeout: Duration,
+    on_callback: F,
+) -> Option<T>
+where
+    F: Fn(Callback) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = (http::StatusCode, String, Option<T>)> + Send + 'static,
+    T: Send + 'static,
+{
+    let base = base.to_string();
+    let path_prefix = path_prefix.to_string();
+    let on_callback = Arc::new(on_callback);
+    let outcome: Arc<Mutex<Option<T>>> = Arc::new(Mutex::new(None));
+    let outcome_svc = outcome.clone();
+    let svc = service_fn(move |req: http::Request<hyper::body::Incoming>| {
+        let base = base.clone();
+        let path_prefix = path_prefix.clone();
+        let on_callback = on_callback.clone();
+        let outcome_svc = outcome_svc.clone();
+        async move {
+            let cb = classify_callback_parts(req.uri().path(), req.uri().query(), &base, &path_prefix);
+            let (status, body, res) = on_callback(cb).await;
+            if let Some(val) = res {
+                *outcome_svc.lock().await = Some(val);
             }
-            buf.extend_from_slice(&chunk[..n]);
-            if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.windows(2).any(|w| w == b"\n\n") || buf.len() >= MAX {
-                break;
-            }
+            Ok::<_, std::convert::Infallible>(callback_text_response(status, body))
         }
-        Ok::<_, std::io::Error>(())
-    };
-    tokio::time::timeout(CALLBACK_READ_TIMEOUT, read)
-        .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "callback request timed out"))??;
-    Ok(String::from_utf8_lossy(&buf).into_owned())
-}
-
-async fn respond(sock: &mut tokio::net::TcpStream, status: &str, body: &str) {
-    use tokio::io::AsyncWriteExt;
-    let _ = sock
-        .write_all(
-            format!(
-                "HTTP/1.1 {status}\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .as_bytes(),
-        )
-        .await;
+    });
+    let mut builder = http1::Builder::new();
+    builder
+        .keep_alive(false)
+        .timer(TokioTimer::new())
+        .header_read_timeout(read_timeout)
+        .max_buf_size(CALLBACK_MAX_HEAD_BYTES)
+        .max_header_size(CALLBACK_MAX_HEAD_BYTES);
+    let _ = builder.serve_connection(TokioIo::new(sock), svc).await;
+    outcome.lock().await.take()
 }
 
 /// A started login: the session and the callback listeners (127.0.0.1 and ::1).
@@ -1067,13 +1371,10 @@ impl OAuthLogin {
         let Some((session, listeners)) = self.state.lock().await.take() else {
             return Err("this login was already finished".into());
         };
-        let store = FileCredentialStore(self.cred_path.clone());
+        let store = Arc::new(FileCredentialStore(self.cred_path.clone()));
+        let session = Arc::new(Mutex::new(Some(session)));
         let base = self.redirect.trim_end_matches("/callback").to_string();
-        let expected_state = url_state_param(&self.url);
-        let state_matches = |got: Option<&str>| match expected_state.as_deref() {
-            Some(exp) => got == Some(exp),
-            None => true,
-        };
+        let expected_state = Arc::new(url_state_param(&self.url));
         let mut paste = self.paste_rx.lock().await;
         let wait = async {
             loop {
@@ -1087,18 +1388,17 @@ impl OAuthLogin {
                 tokio::select! {
                     pasted = paste.recv() => {
                         let Some(pasted) = pasted else { continue };
-                        let pasted = pasted.trim().to_string();
-                        let (head_path, query) = match url::Url::parse(&pasted) {
-                            Ok(u) => (u.path().to_string(), u.query().unwrap_or("").to_string()),
-                            Err(e) => return Err(format!("not a URL: {e}")),
-                        };
-                        let target = if query.is_empty() { head_path.clone() } else { format!("{head_path}?{query}") };
-                        match parse_callback(&format!("GET {target} HTTP/1.1"), &base, "/callback") {
+                        let pasted = pasted.trim();
+                        let parsed = url::Url::parse(pasted).map_err(|e| format!("not a URL: {e}"))?;
+                        match classify_callback_parts(parsed.path(), parsed.query(), &base, "/callback") {
                             Callback::Url(u) => {
                                 let _guard = store
                                     .acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT)
                                     .await
                                     .map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
+                                let Some(session) = session.lock().await.take() else {
+                                    return Err("this login was already finished".into());
+                                };
                                 return session
                                     .handle_callback_url(&u)
                                     .await
@@ -1106,7 +1406,7 @@ impl OAuthLogin {
                                     .map_err(|e| mare_shared::redact::redact_str(&e.to_string()));
                             }
                             Callback::Error { message, state } => {
-                                if !state_matches(state.as_deref()) {
+                                if expected_state.as_deref().is_some_and(|exp| state.as_deref() != Some(exp)) {
                                     return Err("OAuth callback state mismatch".into());
                                 }
                                 return Err(mare_shared::redact::redact_str(&message));
@@ -1115,47 +1415,94 @@ impl OAuthLogin {
                         }
                     }
                     acc = accept => {
-                        let (mut sock, _) = acc.map_err(|e| e.to_string())?;
-                        let head = match read_head(&mut sock).await {
-                            Ok(h) => h,
-                            Err(_) => continue,
-                        };
-                        match parse_callback(&head, &base, "/callback") {
-                            Callback::Other => {
-                                respond(&mut sock, "404 Not Found", "").await;
-                            }
-                            Callback::Error { message, state } => {
-                                // Validate OAuth `state` before terminating the listener so unrelated
-                                // local requests to `/callback?error=...` cannot abort an active login.
-                                if !state_matches(state.as_deref()) {
-                                    respond(&mut sock, "400 Bad Request", "mare: invalid OAuth state").await;
-                                    continue;
+                        let (sock, _) = acc.map_err(|e| e.to_string())?;
+                        let store = store.clone();
+                        let session = session.clone();
+                        let expected_state = expected_state.clone();
+                        let outcome = serve_callback_connection(
+                            sock,
+                            &base,
+                            "/callback",
+                            CALLBACK_READ_TIMEOUT,
+                            move |cb| {
+                                let store = store.clone();
+                                let session = session.clone();
+                                let expected_state = expected_state.clone();
+                                async move {
+                                    let state_matches = |got: Option<&str>| match expected_state.as_deref() {
+                                        Some(exp) => got == Some(exp),
+                                        None => true,
+                                    };
+                                    match cb {
+                                        Callback::Other => (http::StatusCode::NOT_FOUND, String::new(), None),
+                                        Callback::Error { message, state } => {
+                                            // Validate OAuth `state` before terminating the listener so unrelated
+                                            // local requests to `/callback?error=...` cannot abort an active login.
+                                            if !state_matches(state.as_deref()) {
+                                                return (
+                                                    http::StatusCode::BAD_REQUEST,
+                                                    "mare: invalid OAuth state".to_string(),
+                                                    None,
+                                                );
+                                            }
+                                            let e = mare_shared::redact::redact_str(&message);
+                                            (
+                                                http::StatusCode::BAD_REQUEST,
+                                                format!("mare: login failed — {e}"),
+                                                Some(Err(e)),
+                                            )
+                                        }
+                                        Callback::Url(u) => {
+                                            if !state_matches(url_state_param(&u).as_deref()) {
+                                                return (
+                                                    http::StatusCode::BAD_REQUEST,
+                                                    "mare: invalid OAuth state".to_string(),
+                                                    None,
+                                                );
+                                            }
+                                            let _guard = match store.acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT).await {
+                                                Ok(g) => g,
+                                                Err(e) => {
+                                                    let e = mare_shared::redact::redact_str(&e.to_string());
+                                                    return (
+                                                        http::StatusCode::BAD_REQUEST,
+                                                        format!("mare: login failed — {e}"),
+                                                        Some(Err(e)),
+                                                    );
+                                                }
+                                            };
+                                            let Some(session) = session.lock().await.take() else {
+                                                let e = "this login was already finished".to_string();
+                                                return (
+                                                    http::StatusCode::BAD_REQUEST,
+                                                    format!("mare: login failed — {e}"),
+                                                    Some(Err(e)),
+                                                );
+                                            };
+                                            let res = session
+                                                .handle_callback_url(&u)
+                                                .await
+                                                .map(|_| ())
+                                                .map_err(|e| mare_shared::redact::redact_str(&e.to_string()));
+                                            let (status, body) = match &res {
+                                                Ok(()) => (
+                                                    http::StatusCode::OK,
+                                                    "mare: logged in — you can close this window".to_string(),
+                                                ),
+                                                Err(e) => (
+                                                    http::StatusCode::BAD_REQUEST,
+                                                    format!("mare: login failed — {e}"),
+                                                ),
+                                            };
+                                            (status, body, Some(res))
+                                        }
+                                    }
                                 }
-                                let e = mare_shared::redact::redact_str(&message);
-                                respond(&mut sock, "400 Bad Request", &format!("mare: login failed — {e}")).await;
-                                return Err(e);
-                            }
-                            Callback::Url(u) => {
-                                if !state_matches(url_state_param(&u).as_deref()) {
-                                    respond(&mut sock, "400 Bad Request", "mare: invalid OAuth state").await;
-                                    continue;
-                                }
-                                let _guard = store
-                                    .acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT)
-                                    .await
-                                    .map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
-                                let res = session
-                                    .handle_callback_url(&u)
-                                    .await
-                                    .map(|_| ())
-                                    .map_err(|e| mare_shared::redact::redact_str(&e.to_string()));
-                                let body = match &res {
-                                    Ok(()) => "mare: logged in — you can close this window".to_string(),
-                                    Err(e) => format!("mare: login failed — {e}"),
-                                };
-                                respond(&mut sock, if res.is_ok() { "200 OK" } else { "400 Bad Request" }, &body).await;
-                                return res;
-                            }
+                            },
+                        )
+                        .await;
+                        if let Some(res) = outcome {
+                            return res;
                         }
                     }
                 }

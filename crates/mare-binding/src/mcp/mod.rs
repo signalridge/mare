@@ -43,6 +43,34 @@ fn rt_err(e: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(mare_shared::redact::redact_str(&e.to_string()))
 }
 
+fn conn_err_to_lua(lua: &Lua, err: conn::ConnError) -> mlua::Result<Value> {
+    match err.redacted() {
+        conn::ConnError::AuthRequired { message, refresh_rejected } => {
+            let data = lua.create_table()?;
+            data.set("refresh_rejected", refresh_rejected)?;
+            Ok(Value::Table(mare_shared::lua_error::error_value(
+                lua,
+                "mcp.auth_required",
+                &message,
+                Value::Table(data),
+            )?))
+        }
+        conn::ConnError::RefreshTransient { message, retry_after_ms } => {
+            let data = lua.create_table()?;
+            if let Some(ms) = retry_after_ms {
+                data.set("retry_after_ms", ms)?;
+            }
+            Ok(Value::Table(mare_shared::lua_error::error_value(
+                lua,
+                "mcp.refresh_transient",
+                &message,
+                Value::Table(data),
+            )?))
+        }
+        conn::ConnError::Other(message) => Err(mlua::Error::runtime(message)),
+    }
+}
+
 fn opt_timeout(opts: &Option<Table>, default: u64) -> Duration {
     Duration::from_millis(
         opts.as_ref().and_then(|o| o.get::<Option<u64>>("timeout_ms").ok().flatten()).unwrap_or(default),
@@ -89,7 +117,7 @@ impl UserData for McpClient {
         m.add_async_method("refresh", |lua, this, ()| async move {
             // Prefetch may itself write host logs, even when the connection is alive.
             crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.refresh")?;
-            this.0.refresh().await.map_err(rt_err)
+            this.0.refresh().await.map_err(|e| rt_err(e.to_runtime_message()))
         });
         m.add_async_method("resources", |lua, this, ()| async move {
             json_to_lua(&lua, &this.0.listings().await.resources)
@@ -109,7 +137,7 @@ impl UserData for McpClient {
             };
             let expected = opts.as_ref().and_then(|o| o.get::<Option<u64>>("tools_generation").ok().flatten());
             let on_progress = opts.as_ref().and_then(|o| o.get::<Option<mlua::Function>>("progress").ok().flatten());
-            let peer = this.0.peer(allow_reconnect(&lua)?).await.map_err(rt_err)?;
+            let peer = this.0.peer(allow_reconnect(&lua)?).await.map_err(|e| rt_err(e.to_runtime_message()))?;
             let res = if let Some(f) = on_progress {
                 let forward = |p: &conn::ProgressUpdate| {
                     if let Ok(t) = lua.create_table() {
@@ -145,12 +173,12 @@ impl UserData for McpClient {
         });
         m.add_async_method("read_resource", |lua, this, (uri, opts): (String, Option<Table>)| async move {
             let timeout = opt_timeout(&opts, 120_000);
-            let peer = this.0.peer(allow_reconnect(&lua)?).await.map_err(rt_err)?;
+            let peer = this.0.peer(allow_reconnect(&lua)?).await.map_err(|e| rt_err(e.to_runtime_message()))?;
             let params = serde_json::from_value(serde_json::json!({ "uri": uri })).map_err(rt_err)?;
             let r = tokio::time::timeout(timeout, peer.read_resource(params))
                 .await
                 .map_err(|_| rt_err(format!("resources/read timed out after {}ms", timeout.as_millis())))?
-                .map_err(rt_err)?;
+                .map_err(|e| rt_err(this.0.classify_service_error(&e).to_runtime_message()))?;
             json_to_lua(&lua, &serde_json::to_value(r).map_err(rt_err)?)
         });
         m.add_async_method("get_prompt", |lua, this, (name, args, opts): (String, Value, Option<Table>)| async move {
@@ -159,13 +187,13 @@ impl UserData for McpClient {
                 serde_json::Value::Object(o) => serde_json::Value::Object(o),
                 _ => serde_json::Value::Null,
             };
-            let peer = this.0.peer(allow_reconnect(&lua)?).await.map_err(rt_err)?;
+            let peer = this.0.peer(allow_reconnect(&lua)?).await.map_err(|e| rt_err(e.to_runtime_message()))?;
             let params =
                 serde_json::from_value(serde_json::json!({ "name": name, "arguments": args })).map_err(rt_err)?;
             let r = tokio::time::timeout(timeout, peer.get_prompt(params))
                 .await
                 .map_err(|_| rt_err(format!("prompts/get timed out after {}ms", timeout.as_millis())))?
-                .map_err(rt_err)?;
+                .map_err(|e| rt_err(this.0.classify_service_error(&e).to_runtime_message()))?;
             json_to_lua(&lua, &serde_json::to_value(r).map_err(rt_err)?)
         });
         m.add_async_method("next_event", |lua, this, ()| async move {
@@ -191,7 +219,7 @@ impl UserData for McpClient {
         });
         m.add_async_method("reconnect", |lua, this, ()| async move {
             crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.reconnect")?;
-            this.0.reconnect().await.map_err(rt_err)
+            this.0.reconnect().await.map_err(|e| rt_err(e.to_runtime_message()))
         });
         m.add_async_method("close", |_, this, ()| async move {
             this.0.close().await;
@@ -234,24 +262,23 @@ fn spill(data: &[u8], ext: &str) -> std::io::Result<std::path::PathBuf> {
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    t.set(
-        "connect",
-        lua.create_async_function(|lua, (spec, cancel): (Value, Option<Value>)| async move {
-            crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.connect")?;
-            let cancel_tok = match cancel {
-                Some(Value::UserData(ud)) => Some(ud.borrow::<mare_shared::lua::Token>()?.0.clone()),
-                Some(Value::Nil) | None => None,
-                Some(_) => return Err(rt_err("connect cancel must be a cancel token")),
-            };
-            let spec = conn::Spec::parse(lua_to_json(&lua, spec)?).map_err(rt_err)?;
-            let inner = conn::Inner::new(spec, Some(crate::trees::Owner::of(&lua)));
-            if let Err(e) = inner.start_with_cancel(cancel_tok.as_ref()).await {
-                inner.close().await;
-                return Err(rt_err(e));
-            }
-            Ok(McpClient(inner))
-        })?,
-    )?;
+    let connect_raw = lua.create_async_function(|lua, (spec, cancel): (Value, Option<Value>)| async move {
+        crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.connect")?;
+        let cancel_tok = match cancel {
+            Some(Value::UserData(ud)) => Some(ud.borrow::<mare_shared::lua::Token>()?.0.clone()),
+            Some(Value::Nil) | None => None,
+            Some(_) => return Err(rt_err("connect cancel must be a cancel token")),
+        };
+        let spec = conn::Spec::parse(lua_to_json(&lua, spec)?).map_err(rt_err)?;
+        let inner = conn::Inner::new(spec, Some(crate::trees::Owner::of(&lua)));
+        if let Err(e) = inner.start_with_cancel(cancel_tok.as_ref()).await {
+            inner.close().await;
+            let err_val = conn_err_to_lua(&lua, e)?;
+            return Ok((false, err_val));
+        }
+        Ok((true, Value::UserData(lua.create_userdata(McpClient(inner))?)))
+    })?;
+    t.set("connect", mare_shared::lua_error::wrap_coded(lua, "@mcp/connect_wrap", connect_raw)?)?;
     t.set(
         "oauth_begin",
         lua.create_async_function(|lua, (url, key, opts): (String, String, Value)| async move {

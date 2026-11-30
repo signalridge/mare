@@ -7,12 +7,13 @@ return function(D)
 		D.approvals.approved, D.approvals.approve, D.approvals.enabled, D.approvals.set_enabled
 	local order, blocked = D.config.order, D.config.blocked
 	local eager, tool_tier = D.exposure.eager, D.exposure.tool_tier
-	local connect, client_of, unregister, fail, disconnect =
+	local connect, client_of, unregister, fail, disconnect, clear_backoff =
 		D.connection.connect,
 		D.connection.client_of,
 		D.connection.unregister,
 		D.connection.fail,
-		D.connection.disconnect
+		D.connection.disconnect,
+		D.connection.clear_backoff
 	local after_approval = D.startup.after_approval
 
 	-- ---- actions shared by /mcp, the CLI and doctor --------------------------------
@@ -100,6 +101,7 @@ return function(D)
 	local actions = {}
 	function actions.reconnect(name)
 		local e = find(name)
+		clear_backoff(e)
 		if e.client then
 			local ok, err = pcall(e.client.reconnect, e.client)
 			if not ok then
@@ -198,6 +200,7 @@ return function(D)
 			error(err, 0)
 		end
 		-- the old connection is closed before reconnecting with the new tokens
+		clear_backoff(e)
 		disconnect(e)
 		e.state, e.error, e.told = "idle", nil, nil
 		if eager(e) then
@@ -211,6 +214,7 @@ return function(D)
 			error("no MCP server named " .. tostring(name))
 		end
 		local had = mare.mcp.logout(name, e.srv.url)
+		clear_backoff(e)
 		disconnect(e)
 		if e.srv.oauth then
 			e.state = "needs_login"
@@ -319,6 +323,7 @@ return function(D)
 	end
 	function service.connect(name)
 		local e = find(name)
+		clear_backoff(e)
 		e.error = nil
 		local ok = connect(name, true)
 		if not ok then

@@ -142,15 +142,18 @@ fn logout_only_removes_url_keyed_oauth_file() {
     assert!(old_name_only.exists(), "logout must not touch unhashed <key>.json files");
 }
 
-#[test]
-fn mcp_oauth_callback_surfaces_error_and_description() {
+#[tokio::test]
+async fn mcp_oauth_callback_surfaces_error_and_description() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     let base = "http://127.0.0.1:5555";
     assert_eq!(
-        parse_callback("GET /callback?code=abc&state=xyz HTTP/1.1\r\nHost: x\r\n\r\n", base, "/callback"),
+        classify_callback_parts("/callback", Some("code=abc&state=xyz"), base, "/callback"),
         Callback::Url(format!("{base}/callback?code=abc&state=xyz"))
     );
-    match parse_callback(
-        "GET /callback?error=access_denied&error_description=User%20said%20no&state=s HTTP/1.1\r\n\r\n",
+    match classify_callback_parts(
+        "/callback",
+        Some("error=access_denied&error_description=User%20said%20no&state=s"),
         base,
         "/callback",
     ) {
@@ -160,8 +163,49 @@ fn mcp_oauth_callback_surfaces_error_and_description() {
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(parse_callback("GET /favicon.ico HTTP/1.1\r\n\r\n", base, "/callback"), Callback::Other);
-    assert_eq!(parse_callback("garbage", base, "/callback"), Callback::Other);
+    assert_eq!(classify_callback_parts("/favicon.ico", None, base, "/callback"), Callback::Other);
+
+    // Hyper path: /favicon.ico returns 404 without producing an outcome, and malformed HTTP is
+    // rejected cleanly without invoking the callback handler.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+
+    let client = tokio::spawn(async move {
+        let mut s1 = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s1.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut resp1 = String::new();
+        let _ = s1.read_to_string(&mut resp1).await;
+
+        let mut s2 = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s2.write_all(b"garbage\r\n\r\n").await.unwrap();
+        let _ = s2.shutdown().await;
+        let mut resp2 = String::new();
+        let _ = s2.read_to_string(&mut resp2).await;
+        (resp1, resp2)
+    });
+
+    let (sock1, _) = listener.accept().await.unwrap();
+    let out1: Option<Callback> =
+        serve_callback_connection(sock1, &base, "/callback", CALLBACK_READ_TIMEOUT, |cb| async move {
+            match cb {
+                Callback::Other => (http::StatusCode::NOT_FOUND, String::new(), None),
+                other => (http::StatusCode::OK, String::new(), Some(other)),
+            }
+        })
+        .await;
+    assert!(out1.is_none(), "non-/callback request must not settle login: {out1:?}");
+
+    let (sock2, _) = listener.accept().await.unwrap();
+    let out2: Option<Callback> =
+        serve_callback_connection(sock2, &base, "/callback", CALLBACK_READ_TIMEOUT, |cb| async move {
+            (http::StatusCode::OK, String::new(), Some(cb))
+        })
+        .await;
+    assert!(out2.is_none(), "malformed HTTP must not invoke callback handler: {out2:?}");
+
+    let (resp1, _resp2) = client.await.unwrap();
+    assert!(resp1.starts_with("HTTP/1.1 404"), "unexpected /favicon.ico response: {resp1}");
 }
 
 /// The real listener: a browser redirect carrying `error=` ends the login with that error
@@ -173,7 +217,7 @@ async fn mcp_oauth_callback_listener_reports_error_param() {
     let port = listener.local_addr().unwrap().port();
     let client = tokio::spawn(async move {
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        // the request line arrives in two writes: the reader must not stop at the first
+        // the request line arrives in two writes: Hyper must not stop at the first
         s.write_all(b"GET /callback?error=access_denied&error_descr").await.unwrap();
         // sleep-ok: moved unchanged from mcp/oauth.rs; the gap splits the request line across two reads
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -182,14 +226,189 @@ async fn mcp_oauth_callback_listener_reports_error_param() {
         s.read_to_string(&mut out).await.unwrap();
         out
     });
-    let (mut sock, _) = listener.accept().await.unwrap();
-    let head = read_head(&mut sock).await.unwrap();
-    let cb = parse_callback(&head, &format!("http://127.0.0.1:{port}"), "/callback");
+    let (sock, _) = listener.accept().await.unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let cb = serve_callback_connection(sock, &base, "/callback", CALLBACK_READ_TIMEOUT, |cb| async move {
+        match cb {
+            Callback::Error { message: e, state } => (
+                http::StatusCode::BAD_REQUEST,
+                format!("mare: login failed — {e}"),
+                Some(Callback::Error { message: e, state }),
+            ),
+            other => (http::StatusCode::NOT_FOUND, String::new(), Some(other)),
+        }
+    })
+    .await
+    .expect("callback error must be returned");
     let Callback::Error { message: e, .. } = cb else { panic!("{cb:?}") };
-    respond(&mut sock, "400 Bad Request", &format!("mare: login failed — {e}")).await;
-    drop(sock);
+    assert!(e.contains("access_denied") && e.contains("nope"), "{e}");
     let page = client.await.unwrap();
-    assert!(page.starts_with("HTTP/1.1 400") && page.contains("access_denied") && page.contains("nope"), "{page}");
+    assert!(
+        page.starts_with("HTTP/1.1 400")
+            && page.to_ascii_lowercase().contains("content-type: text/plain; charset=utf-8")
+            && page.contains("access_denied")
+            && page.contains("nope"),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn hyper_callback_enforces_header_read_timeout_and_max_head_size() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+
+    // 1. Stalled client that never finishes request headers times out cleanly.
+    let stalled = tokio::spawn(async move {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(b"GET /callback?code=abc HTTP/1.1\r\nHost: 127.0.0.1\r\n").await.unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out).await;
+    });
+    let (sock, _) = listener.accept().await.unwrap();
+    let t0 = std::time::Instant::now();
+    let timed_out: Option<Callback> =
+        serve_callback_connection(sock, &base, "/callback", Duration::from_millis(100), |cb| async move {
+            (http::StatusCode::OK, String::new(), Some(cb))
+        })
+        .await;
+    assert!(timed_out.is_none(), "stalled request must time out without invoking handler");
+    assert!(t0.elapsed() < Duration::from_secs(2), "timeout took too long: {:?}", t0.elapsed());
+    stalled.await.unwrap();
+
+    // 2. Oversized request head (> 64 KiB) is rejected by Hyper without invoking callback handler.
+    let oversized = tokio::spawn(async move {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let pad = "a".repeat(CALLBACK_MAX_HEAD_BYTES + 4096);
+        let req = format!("GET /callback?code=abc HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: {pad}\r\n\r\n");
+        let _ = s.write_all(req.as_bytes()).await;
+        let _ = s.shutdown().await;
+        let mut resp = String::new();
+        let _ = s.read_to_string(&mut resp).await;
+        resp
+    });
+    let (sock, _) = listener.accept().await.unwrap();
+    let big_out: Option<Callback> =
+        serve_callback_connection(sock, &base, "/callback", CALLBACK_READ_TIMEOUT, |cb| async move {
+            (http::StatusCode::OK, String::new(), Some(cb))
+        })
+        .await;
+    assert!(big_out.is_none(), "oversized request head must not reach callback handler");
+    let resp = oversized.await.unwrap();
+    assert!(resp.is_empty() || resp.starts_with("HTTP/1.1 431") || resp.starts_with("HTTP/1.1 400"), "{resp}");
+}
+
+#[tokio::test]
+async fn file_credential_store_invalidates_only_matching_rejected_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileCredentialStore(dir.path().join("mcp-oauth").join("gen.json"));
+
+    let gen1: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "client-1",
+        "token_response": {
+            "access_token": "acc-1",
+            "token_type": "Bearer",
+            "expires_in": 60,
+            "refresh_token": "rt-1"
+        },
+        "granted_scopes": ["mcp:read"],
+        "token_received_at": 100
+    }))
+    .unwrap();
+    let gen2: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "client-1",
+        "token_response": {
+            "access_token": "acc-2",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+            "refresh_token": "rt-2"
+        },
+        "granted_scopes": ["mcp:read"],
+        "token_received_at": 200
+    }))
+    .unwrap();
+
+    // 1. If a newer generation was saved before a stale rejection runs, keep the newer generation.
+    store.save(gen2.clone()).await.unwrap();
+    store.on_refresh_token_rejected(&gen1).await.unwrap();
+    let kept = store.load().await.unwrap().expect("newer credential generation must remain on disk");
+    assert_eq!(kept.token_received_at, Some(200));
+
+    // 2. When the rejected credentials match the active generation on disk, clear them.
+    store.on_refresh_token_rejected(&gen2).await.unwrap();
+    assert!(store.load().await.unwrap().is_none(), "matching rejected credential generation must be cleared");
+}
+
+#[tokio::test]
+async fn oauth_http_clients_records_retry_after_on_429_and_clears_on_success() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        for idx in 0..2 {
+            let Ok((mut s, _)) = listener.accept().await else { break };
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).await;
+            let (status, extra, body) = if idx == 0 {
+                ("429 Too Many Requests", "Retry-After: 7\r\n", r#"{"error":"temporarily_unavailable"}"#)
+            } else {
+                (
+                    "200 OK",
+                    "",
+                    r#"{"access_token":"fresh","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-2"}"#,
+                )
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let origin = format!("http://127.0.0.1:{port}");
+    let base = url::Url::parse(&format!("{origin}/mcp")).unwrap();
+    let observer = Arc::new(RefreshObserver::default());
+    let clients = OAuthHttpClients::build(&base, true, None, &|_| None, observer.clone()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileCredentialStore(dir.path().join("mcp-oauth").join("retry-after.json"));
+    let seeded: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": {
+            "access_token": "old",
+            "token_type": "Bearer",
+            "expires_in": 1,
+            "refresh_token": "rt-1"
+        },
+        "granted_scopes": [],
+        "token_received_at": 1
+    }))
+    .unwrap();
+    store.save(seeded).await.unwrap();
+
+    let mut mgr = AuthorizationManager::new_with_oauth_http_client(base.as_str(), Arc::new(clients)).await.unwrap();
+    mgr.set_credential_store(ObservedCredentialStore { inner: store, observer: observer.clone() });
+    let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+        "issuer": origin,
+        "authorization_endpoint": format!("{origin}/authorize"),
+        "token_endpoint": format!("{origin}/token"),
+        "code_challenge_methods_supported": ["S256"]
+    }))
+    .unwrap();
+    mgr.set_metadata(meta);
+    assert!(mgr.initialize_from_store().await.unwrap());
+
+    let err = mgr.refresh_token().await.unwrap_err();
+    assert!(matches!(err, AuthError::TokenRefreshFailed(_)), "expected TokenRefreshFailed, got {err:?}");
+    assert_eq!(observer.take_retry_after_ms(), Some(7000));
+    assert!(!observer.take_rejected(), "429 throttling must not mark refresh token rejected");
+
+    mgr.refresh_token().await.unwrap();
+    assert_eq!(observer.take_retry_after_ms(), None);
+    srv.abort();
 }
 
 #[tokio::test]
