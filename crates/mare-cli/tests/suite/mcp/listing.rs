@@ -1026,17 +1026,9 @@ async fn subagent_cold_discovery_supports_long_hashed_mcp_server_names_and_exclu
             })),
             json!({ "tier": "deferred" }),
         );
-        // Compute the exact hashed tool names produced by `mcp/exposure.lua` (`base:sub(1, 55) .. "_" .. sha256(srv/tool):sub(1, 8)`).
-        let hash_name = |tool: &str| {
-            use sha2::Digest as _;
-            let base = format!("mcp__{long_server}__{tool}");
-            assert!(base.len() > 64);
-            let digest = sha2::Sha256::digest(format!("{long_server}/{tool}").as_bytes());
-            let hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
-            format!("{}_{hex}", &base[..55])
-        };
-        let echo_hashed = hash_name("echo");
-        let other_hashed = hash_name("other");
+        // Fixed registered names for this 60-character server; name hashing has its own MCP test.
+        let echo_hashed = "mcp__ssssssssssssssssssssssssssssssssssssssssssssssssss_834108fe";
+        let other_hashed = "mcp__ssssssssssssssssssssssssssssssssssssssssssssssssss_69eb940e";
         let script = json!([
             { "tool_calls": [{ "name": "tool_search", "arguments": { "query": "echo" } }] },
             { "tool_calls": [{ "name": "call_tool", "arguments": { "name": echo_hashed, "arguments": { "text": "from-long" } } }] },

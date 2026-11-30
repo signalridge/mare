@@ -121,9 +121,8 @@ return function(D)
 			preflight.enqueue_initial_inputs(S, first_user, opts)
 		end
 
-		local tool_cache = { defs = nil, model = nil, gen = nil, loaded_gen = 0 }
+		local tool_cache = { defs = nil, model = nil, gen = nil }
 		local effective_tools = opts and opts.tools or nil
-		local loaded_gen = 0
 		local loaded_unsub = nil
 		if
 			type(effective_tools) == "table"
@@ -154,7 +153,7 @@ return function(D)
 					end
 				end
 				if added then
-					loaded_gen = loaded_gen + 1
+					ctx.tools:invalidate()
 				end
 			end)
 		end
@@ -283,8 +282,7 @@ return function(D)
 					end
 				end,
 			})
-			local req, decl_holder =
-				request.build_request(S, opts, tool_cache, reservation, effective_tools, loaded_gen)
+			local req, decl_holder = request.build_request(S, opts, tool_cache, reservation, effective_tools)
 			if not req then
 				emit_step_completed({
 					turn_id = A.turn_id,

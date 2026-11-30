@@ -44,18 +44,12 @@ return function(D)
 	-- the tool list is stable: it's re-read between requests only when tools
 	-- were added or removed (e.g. plugin reload, MCP server connect) or the model changed —
 	-- one provider cache invalidation, recorded in /profile; never inside a request
-	local function resolve_tool_defs(tool_cache, model, frozen_model, opt_tools, loaded_gen)
+	local function resolve_tool_defs(tool_cache, model, frozen_model, opt_tools)
 		local gen = ctx.tools.revision and ctx.tools:revision() or 0
-		if
-			not tool_cache.defs
-			or not model_snapshot.equal(tool_cache.model, frozen_model)
-			or tool_cache.gen ~= gen
-			or tool_cache.loaded_gen ~= loaded_gen
-		then
+		if not tool_cache.defs or not model_snapshot.equal(tool_cache.model, frozen_model) or tool_cache.gen ~= gen then
 			tool_cache.defs, tool_cache.model =
 				ctx.tools:definitions(model, opt_tools, { include_deferred_candidates = true }), frozen_model
 			tool_cache.gen = gen
-			tool_cache.loaded_gen = loaded_gen
 			local names = {}
 			for _, d in ipairs(tool_cache.defs or {}) do
 				if not d.defer_loading then
@@ -80,7 +74,7 @@ return function(D)
 		end
 	end
 
-	local function build_request(S, opts, tool_cache, reservation, effective_tools, loaded_gen)
+	local function build_request(S, opts, tool_cache, reservation, effective_tools)
 		local active_tools = effective_tools ~= nil and effective_tools or opts.tools
 		local lib = require("mare_lib")
 		-- Hooks and schema callbacks receive an isolated model value; no request may
@@ -130,7 +124,7 @@ return function(D)
 			model = model,
 			system = system,
 			messages = lib.copy_deep(history),
-			tools = resolve_tool_defs(tool_cache, model, frozen_model, active_tools, loaded_gen),
+			tools = resolve_tool_defs(tool_cache, model, frozen_model, active_tools),
 			cancel = S.token,
 			session_id = A.session_id,
 			turn_id = A.turn_id,
