@@ -1252,7 +1252,11 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                                 Ok(msgs) => helpers::messages_to_updates_with_context(
                                     &msgs,
                                     &tool_info,
-                                    helpers::TranslateOpts { cwd: Some(rt.host.cwd()), compaction_updates },
+                                    helpers::TranslateOpts {
+                                        cwd: Some(rt.host.cwd()),
+                                        compaction_updates,
+                                        context_window: None,
+                                    },
                                 ),
                                 Err(e) => {
                                     let err = AcpErr::Internal(e.to_string()).with_projector(&rt.host);

@@ -721,3 +721,131 @@ fn acp_overwrite_write_replays_unified_diff_and_custom_tool_public_changes_emit_
 
     rpc2.kill_and_wait();
 }
+
+#[test]
+fn acp_usage_updates_include_known_session_cost_and_omit_unknown_or_subscription_only() {
+    // 1. Priced (`faux/echo`) -> `usage_update` carries `used`, `size`, and `cost` in USD.
+    let home_priced = tempfile::tempdir().unwrap();
+    let work_priced = tempfile::tempdir().unwrap();
+    let cwd_priced = dunce::canonicalize(work_priced.path()).unwrap();
+    let mut rpc_priced = acp_in_home(
+        home_priced.path(),
+        json!([{ "text": "priced reply" }]),
+        &["--permission", "auto", "--approval-policy", "never"],
+        &[],
+    );
+    let _ =
+        rpc_priced.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let s1 = rpc_priced.call_raw("session/new", json!({ "cwd": cwd_priced, "mcpServers": [] }), |_| json!(null));
+    let sid1 = s1["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s1}")).to_string();
+    let p1 = rpc_priced.request(
+        "session/prompt",
+        json!({ "sessionId": sid1, "prompt": [{ "type": "text", "text": "hello priced" }] }),
+    );
+    let (r1, u1) = read_until(&mut rpc_priced, p1, Some(&sid1));
+    assert_eq!(r1["result"]["stopReason"], "end_turn", "{r1}");
+    let usage1 = u1
+        .iter()
+        .rfind(|u| u["sessionUpdate"] == "usage_update")
+        .unwrap_or_else(|| panic!("expected usage_update for priced turn: {u1:?}"));
+    assert_valid_session_update(&sid1, usage1);
+    assert!(usage1["used"].as_u64().unwrap_or(0) > 0, "{usage1}");
+    assert_eq!(usage1["size"], 100_000, "{usage1}");
+    assert_eq!(usage1["cost"]["currency"], "USD", "{usage1}");
+    assert!(usage1["cost"]["amount"].as_f64().unwrap_or(0.0) > 0.0, "{usage1}");
+    rpc_priced.kill_and_wait();
+
+    // 2. Unknown-cost (`faux/echo2`, which omits pricing) -> `usage_update` omits `cost`.
+    let home_unknown = tempfile::tempdir().unwrap();
+    let work_unknown = tempfile::tempdir().unwrap();
+    let cwd_unknown = dunce::canonicalize(work_unknown.path()).unwrap();
+    let mut rpc_unknown = acp_in_home(
+        home_unknown.path(),
+        json!([{ "text": "unpriced reply" }]),
+        &["--permission", "auto", "--approval-policy", "never"],
+        &[],
+    );
+    let _ =
+        rpc_unknown.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let s2 = rpc_unknown.call_raw("session/new", json!({ "cwd": cwd_unknown, "mcpServers": [] }), |_| json!(null));
+    let sid2 = s2["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s2}")).to_string();
+    let set_model = rpc_unknown.call_raw(
+        "session/set_config_option",
+        json!({ "sessionId": sid2, "configId": "model", "value": "faux/echo2" }),
+        |_| json!(null),
+    );
+    assert!(set_model["result"]["configOptions"].is_array(), "{set_model}");
+    let p2 = rpc_unknown.request(
+        "session/prompt",
+        json!({ "sessionId": sid2, "prompt": [{ "type": "text", "text": "hello unpriced" }] }),
+    );
+    let (r2, u2) = read_until(&mut rpc_unknown, p2, Some(&sid2));
+    assert_eq!(r2["result"]["stopReason"], "end_turn", "{r2}");
+    let usage2 = u2
+        .iter()
+        .rfind(|u| u["sessionUpdate"] == "usage_update")
+        .unwrap_or_else(|| panic!("expected usage_update for unknown-cost turn: {u2:?}"));
+    assert_valid_session_update(&sid2, usage2);
+    assert!(usage2["used"].as_u64().unwrap_or(0) > 0, "{usage2}");
+    assert_eq!(usage2["size"], 100_000, "{usage2}");
+    assert!(usage2.get("cost").is_none(), "unknown-cost usage_update must omit cost: {usage2}");
+    rpc_unknown.kill_and_wait();
+
+    // 3. Subscription-only provider (`subscription = true`) -> `usage_update` omits `cost`.
+    let home_sub = tempfile::tempdir().unwrap();
+    let work_sub = tempfile::tempdir().unwrap();
+    let cwd_sub = dunce::canonicalize(work_sub.path()).unwrap();
+    let plugins_dir = home_sub.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("sub-provider.lua"),
+        r#"return {
+            name = "sub-provider",
+            inject = { "llm" },
+            apply = function(ctx)
+                ctx.llm:register_provider({
+                    provider = "subplan",
+                    models_dev = false,
+                    default_model = "plan1",
+                    is_configured = function() return true end,
+                    models = {
+                        { model_id = "plan1", name = "Sub Plan 1", context_window = 64000, max_output = 2048 },
+                    },
+                    stream = function(_req, sink)
+                        sink({ type = "text_delta", delta = "sub ok" })
+                        return {
+                            role = "assistant",
+                            content = { { type = "text", text = "sub ok" } },
+                            stop_reason = "stop",
+                            subscription = true,
+                            usage = { input = 120, output = 30, cache_read = 0, cache_write = 0 },
+                        }
+                    end,
+                })
+            end,
+        }"#,
+    )
+    .unwrap();
+    let mut cmd_sub = mare_cmd();
+    cmd_sub
+        .args(["--model", "subplan/plan1", "--permission", "auto", "--approval-policy", "never", "acp"])
+        .env("MARE_HOME", home_sub.path())
+        .stderr(Stdio::piped());
+    let mut rpc_sub = RpcClient::spawn_cmd(&mut cmd_sub);
+    let _ = rpc_sub.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let s3 = rpc_sub.call_raw("session/new", json!({ "cwd": cwd_sub, "mcpServers": [] }), |_| json!(null));
+    let sid3 = s3["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s3}")).to_string();
+    let p3 = rpc_sub
+        .request("session/prompt", json!({ "sessionId": sid3, "prompt": [{ "type": "text", "text": "hello sub" }] }));
+    let (r3, u3) = read_until(&mut rpc_sub, p3, Some(&sid3));
+    assert_eq!(r3["result"]["stopReason"], "end_turn", "{r3}");
+    let usage3 = u3
+        .iter()
+        .rfind(|u| u["sessionUpdate"] == "usage_update")
+        .unwrap_or_else(|| panic!("expected usage_update for subscription-only turn: {u3:?}"));
+    assert_valid_session_update(&sid3, usage3);
+    assert_eq!(usage3["used"], 150, "{usage3}");
+    assert_eq!(usage3["size"], 64_000, "{usage3}");
+    assert!(usage3.get("cost").is_none(), "subscription-only usage_update must omit cost: {usage3}");
+    rpc_sub.kill_and_wait();
+}

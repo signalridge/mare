@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use agent_client_protocol::v1::schema::{
-    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, ContentBlock, EmbeddedResourceResource,
+    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, ContentBlock, Cost, EmbeddedResourceResource,
     ListSessionsResponse, McpServer, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
     SessionConfigSelectGroup, SessionConfigSelectOption, SessionConfigSelectOptions, SessionInfo, SessionUpdate,
-    UnstructuredCommandInput,
+    UnstructuredCommandInput, UsageUpdate,
 };
 use serde_json::{Map, Value as J, json};
 
@@ -209,6 +209,7 @@ pub(super) fn extract_prompt(blocks: &[ContentBlock]) -> Result<ExtractedPrompt,
 pub(super) struct TranslateOpts<'a> {
     pub cwd: Option<&'a Path>,
     pub compaction_updates: bool,
+    pub context_window: Option<u64>,
 }
 
 /// Restored conversation message paired with its persisted session `entry_id` (when available).
@@ -748,6 +749,22 @@ fn compaction_update_json(compaction_id: &str, status: &str, summary: Option<&st
     J::Object(obj)
 }
 
+fn known_usage_cost(p: &J) -> Option<Cost> {
+    if p.get("cost_unknown").and_then(J::as_bool) == Some(true) {
+        return None;
+    }
+    let requests = p.get("requests").and_then(J::as_u64);
+    if requests == Some(0) {
+        return None;
+    }
+    let subscription_requests = p.get("subscription_requests").and_then(J::as_u64).unwrap_or(0);
+    if subscription_requests > 0 && requests.is_none_or(|r| r <= subscription_requests) {
+        return None;
+    }
+    let amount = p.get("cost").and_then(J::as_f64).filter(|c| c.is_finite() && *c >= 0.0)?;
+    Some(Cost::new(amount, "USD"))
+}
+
 /// Map a mare kernel event to an ACP `SessionUpdate` (as JSON) using session context.
 pub(super) fn to_update_with(name: &str, p: &J, opts: TranslateOpts<'_>) -> Option<J> {
     match name {
@@ -810,9 +827,10 @@ pub(super) fn to_update_with(name: &str, p: &J, opts: TranslateOpts<'_>) -> Opti
             Some(compaction_update_json(compact_id, status, summary, error))
         }
         "usage/changed" => {
-            let used = p.get("last_context").and_then(|v| v.as_u64())?;
-            let size = p.get("context_window").and_then(|v| v.as_u64()).filter(|&s| s > 0)?;
-            Some(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }))
+            let used = p.get("last_context").and_then(J::as_u64)?;
+            let size = p.get("context_window").and_then(J::as_u64).or(opts.context_window).filter(|&s| s > 0)?;
+            let update = UsageUpdate::new(used, size).cost(known_usage_cost(p));
+            serde_json::to_value(SessionUpdate::UsageUpdate(update)).ok()
         }
         _ => None,
     }
@@ -1743,7 +1761,7 @@ mod tests {
         let a_path = cwd.join("a.txt").to_string_lossy().into_owned();
         let b_path = cwd.join("b.txt").to_string_lossy().into_owned();
         let src_path = cwd.join("src").to_string_lossy().into_owned();
-        let opts = TranslateOpts { cwd: Some(&cwd), compaction_updates: false };
+        let opts = TranslateOpts { cwd: Some(&cwd), ..TranslateOpts::default() };
 
         let cases = [
             (
@@ -1827,7 +1845,7 @@ mod tests {
     fn full_changes_emit_exact_diff_while_unified_hunks_emit_text_content() {
         let cwd = if cfg!(windows) { PathBuf::from(r"C:\workspace\proj") } else { PathBuf::from("/workspace/proj") };
         let big_path = cwd.join("big.txt").to_string_lossy().into_owned();
-        let opts = TranslateOpts { cwd: Some(&cwd), compaction_updates: false };
+        let opts = TranslateOpts { cwd: Some(&cwd), ..TranslateOpts::default() };
         let full_old: String = (1..=100).map(|i| format!("line {i:03}\n")).collect();
         let full_new = full_old.replace("line 050\n", "line 050 edited\n");
 
@@ -1923,11 +1941,11 @@ mod tests {
         });
         let cancelled = json!({ "compact_id": "cmp-3", "status": "cancelled", "cancelled": true });
 
-        let disabled = TranslateOpts { cwd: None, compaction_updates: false };
+        let disabled = TranslateOpts { compaction_updates: false, ..TranslateOpts::default() };
         assert!(to_update_with("compact/started", &started, disabled).is_none());
         assert!(to_update_with("compact/completed", &completed, disabled).is_none());
 
-        let enabled = TranslateOpts { cwd: None, compaction_updates: true };
+        let enabled = TranslateOpts { compaction_updates: true, ..TranslateOpts::default() };
         let u_start = to_update_with("compact/started", &started, enabled).unwrap();
         assert_eq!(
             u_start,
@@ -1979,5 +1997,117 @@ mod tests {
         assert_eq!(command_result_text(&json!({ "result": "done" })).as_deref(), Some("done"));
         assert_eq!(command_result_text(&json!({ "result": { "message": "ok" } })).as_deref(), Some("ok"));
         assert_eq!(command_result_text(&json!({})), None);
+    }
+
+    #[test]
+    fn usage_update_includes_known_cost_and_omits_unknown_or_subscription_only() {
+        let priced = to_update(
+            "usage/changed",
+            &json!({
+                "last_context": 1200,
+                "context_window": 128000,
+                "cost": 0.042,
+                "cost_unknown": false,
+                "requests": 1,
+                "subscription_requests": 0
+            }),
+        )
+        .expect("priced usage_update");
+        assert_eq!(
+            priced,
+            json!({
+                "sessionUpdate": "usage_update",
+                "used": 1200,
+                "size": 128000,
+                "cost": { "amount": 0.042, "currency": "USD" }
+            })
+        );
+        assert!(serde_json::from_value::<SessionNotification>(json!({ "sessionId": "s1", "update": priced })).is_ok());
+
+        let priced_via_opts = to_update_with(
+            "usage/changed",
+            &json!({
+                "last_context": 800,
+                "cost": 0.015,
+                "cost_unknown": false,
+                "requests": 1,
+                "subscription_requests": 0
+            }),
+            TranslateOpts { context_window: Some(64000), ..TranslateOpts::default() },
+        )
+        .expect("usage_update using TranslateOpts.context_window");
+        assert_eq!(
+            priced_via_opts,
+            json!({
+                "sessionUpdate": "usage_update",
+                "used": 800,
+                "size": 64000,
+                "cost": { "amount": 0.015, "currency": "USD" }
+            })
+        );
+
+        let unknown_zero = to_update(
+            "usage/changed",
+            &json!({
+                "last_context": 1200,
+                "context_window": 128000,
+                "cost": 0.0,
+                "cost_unknown": true,
+                "requests": 1,
+                "subscription_requests": 0
+            }),
+        )
+        .expect("unknown-cost usage_update");
+        assert_eq!(unknown_zero, json!({ "sessionUpdate": "usage_update", "used": 1200, "size": 128000 }));
+        assert!(unknown_zero.get("cost").is_none());
+
+        let unknown_incomplete = to_update(
+            "usage/changed",
+            &json!({
+                "last_context": 2400,
+                "context_window": 128000,
+                "cost": 0.042,
+                "cost_unknown": true,
+                "requests": 2,
+                "subscription_requests": 0
+            }),
+        )
+        .expect("incomplete-cost usage_update");
+        assert!(unknown_incomplete.get("cost").is_none());
+
+        let subscription_only = to_update(
+            "usage/changed",
+            &json!({
+                "last_context": 1500,
+                "context_window": 128000,
+                "cost": 0.0,
+                "cost_unknown": false,
+                "requests": 2,
+                "subscription_requests": 2
+            }),
+        )
+        .expect("subscription-only usage_update");
+        assert_eq!(subscription_only, json!({ "sessionUpdate": "usage_update", "used": 1500, "size": 128000 }));
+        assert!(subscription_only.get("cost").is_none());
+
+        let zero_requests = to_update(
+            "usage/changed",
+            &json!({
+                "last_context": 0,
+                "context_window": 128000,
+                "cost": 0.0,
+                "cost_unknown": false,
+                "requests": 0,
+                "subscription_requests": 0
+            }),
+        )
+        .expect("zero-requests usage_update");
+        assert!(zero_requests.get("cost").is_none());
+
+        for update in [unknown_zero, unknown_incomplete, subscription_only, zero_requests] {
+            assert!(
+                serde_json::from_value::<SessionNotification>(json!({ "sessionId": "s1", "update": update })).is_ok()
+            );
+        }
     }
 }

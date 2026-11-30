@@ -169,12 +169,23 @@ impl ConfigWatcher for ConfigSync {
     }
 
     async fn translate_event(&mut self, name: &str, payload: &J) -> Option<J> {
-        let opts = TranslateOpts { cwd: Some(&self.cwd), compaction_updates: self.compaction_updates };
+        let mut opts =
+            TranslateOpts { cwd: Some(&self.cwd), compaction_updates: self.compaction_updates, context_window: None };
         if name == "item/completed"
             && payload.pointer("/item/message/content").is_some_and(has_truncated_image)
             && let Some(host) = self.host.upgrade()
         {
             return hydrate_tool_result_update(&host, payload, opts.cwd).await;
+        }
+        if name == "usage/changed"
+            && payload.get("context_window").and_then(J::as_u64).filter(|&s| s > 0).is_none()
+            && let Some(host) = self.host.upgrade()
+        {
+            opts.context_window = call_service(&host, "llm", "current", vec![])
+                .await
+                .ok()
+                .and_then(|m| m.get("context_window").and_then(J::as_u64))
+                .filter(|&s| s > 0);
         }
         to_update_with(name, payload, opts)
     }
