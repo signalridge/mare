@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use rmcp::model::{
-    CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientRequest, ProgressToken, ServerResult,
+    CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientRequest, ProgressNotificationParam,
+    ServerResult,
 };
 use rmcp::service::{ClientCacheConfig, Peer, PeerRequestOptions, RoleClient};
 use tokio::sync::{Mutex, Notify, broadcast, mpsc, oneshot};
@@ -44,14 +45,6 @@ struct Conn {
     connects: u64,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct ProgressUpdate {
-    pub token: ProgressToken,
-    pub progress: f64,
-    pub total: Option<f64>,
-    pub message: Option<String>,
-}
-
 const EVENT_CAPACITY: usize = 256;
 
 pub(crate) struct Inner {
@@ -67,7 +60,7 @@ pub(crate) struct Inner {
     changed_notify: Arc<Notify>,
     poll_cursor: AtomicUsize,
     dispatch_gate: Arc<Mutex<()>>,
-    progress: broadcast::Sender<ProgressUpdate>,
+    progress: broadcast::Sender<ProgressNotificationParam>,
     progress_tracker: Arc<ProgressTracker>,
     human_waits: crate::human_wait::HumanWaits,
     pub stderr: Arc<StdMutex<VecDeque<String>>>,
@@ -481,7 +474,7 @@ pub(crate) async fn call_tool_with_progress(
     timeout: Duration,
     inner: &Inner,
     expected_generation: Option<u64>,
-    on_progress: Option<mpsc::Sender<ProgressUpdate>>,
+    on_progress: Option<mpsc::Sender<ProgressNotificationParam>>,
 ) -> Result<serde_json::Value, McpError> {
     call_tool_with_before_submit(
         peer,
@@ -504,7 +497,7 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
     timeout: Duration,
     inner: &Inner,
     expected_generation: Option<u64>,
-    on_progress: Option<mpsc::Sender<ProgressUpdate>>,
+    on_progress: Option<mpsc::Sender<ProgressNotificationParam>>,
     before_submit: F,
 ) -> Result<serde_json::Value, McpError> {
     let params = CallToolRequestParams::new(name.clone()).with_arguments(args);
@@ -555,7 +548,7 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
                 return Err(McpError::Other(format!("tools/call {name} exceeded its total timeout after {}ms", timeout.saturating_mul(10).as_millis())));
             }
             event = progress.recv() => match event {
-                Ok(update) if update.token == token => {
+                Ok(update) if update.progress_token == token => {
                     idle_deadline = clock.active_time() + timeout;
                     if let Some(tx) = &on_progress {
                         let _ = tx.send(update).await;
@@ -599,7 +592,7 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
         loop {
             match progress.try_recv() {
                 Ok(update) => {
-                    if update.token == token {
+                    if update.progress_token == token {
                         tokio::select! {
                             biased;
                             sent = tx.send(update) => {

@@ -1,4 +1,5 @@
 use super::*;
+use rmcp::model::ProgressToken;
 
 // The backpressure regression runs alone under nextest. Track live bytes rather than RSS so
 // repeated canceled submissions reveal retained SDK allocations without depending on the OS.

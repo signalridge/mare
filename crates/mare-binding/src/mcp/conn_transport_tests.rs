@@ -483,3 +483,166 @@ async fn read_http_request_handles_fragmented_headers_and_body() {
     assert!(captured.contains("X-API-Key: secret-107"), "missing header in:\n{captured}");
     assert!(captured.ends_with("\r\n\r\nhello world"), "missing full body in:\n{captured}");
 }
+
+async fn spawn_duplex_list_server(
+    capabilities: serde_json::Value,
+    tool_pages: Option<usize>,
+    rich_pages: usize,
+) -> (Service, Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
+    use rmcp::ServiceExt as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let (mut writer, client_read) = tokio::io::duplex(65536);
+    let (client_write, remote_read) = tokio::io::duplex(65536);
+    let tools_calls = Arc::new(AtomicUsize::new(0));
+    let tools_calls_srv = tools_calls.clone();
+
+    let server_task = tokio::spawn(async move {
+        let mut reader = tokio::io::BufReader::new(remote_read);
+        let mut res_calls = 0usize;
+        let mut tmpl_calls = 0usize;
+        let mut prompt_calls = 0usize;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let Ok(n) = reader.read_line(&mut line).await else { break };
+            if n == 0 {
+                break;
+            }
+            let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+            let Some(id) = req.get("id").cloned() else { continue };
+            let method = req["method"].as_str().unwrap_or("");
+            let msg = match method {
+                "initialize" => serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": capabilities,
+                        "serverInfo": { "name": "test-server", "version": "1.0.0" }
+                    }
+                }),
+                "tools/list" => {
+                    let page = tools_calls_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                    match tool_pages {
+                        None => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "Method not found" }
+                        }),
+                        Some(limit) => {
+                            let mut result = serde_json::json!({
+                                "tools": [{
+                                    "name": format!("tool-{page}"),
+                                    "inputSchema": { "type": "object" }
+                                }]
+                            });
+                            if page < limit {
+                                result["nextCursor"] = serde_json::json!(format!("t-{page}"));
+                            }
+                            serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result })
+                        }
+                    }
+                }
+                "resources/list" => {
+                    res_calls += 1;
+                    let mut result = serde_json::json!({
+                        "resources": [{ "uri": format!("mem://{res_calls}"), "name": format!("r-{res_calls}") }]
+                    });
+                    if res_calls < rich_pages {
+                        result["nextCursor"] = serde_json::json!(format!("r-{res_calls}"));
+                    }
+                    serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result })
+                }
+                "resources/templates/list" => {
+                    tmpl_calls += 1;
+                    let mut result = serde_json::json!({
+                        "resourceTemplates": [{ "uriTemplate": format!("mem://{{{tmpl_calls}}}"), "name": format!("rt-{tmpl_calls}") }]
+                    });
+                    if tmpl_calls < rich_pages {
+                        result["nextCursor"] = serde_json::json!(format!("rt-{tmpl_calls}"));
+                    }
+                    serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result })
+                }
+                "prompts/list" => {
+                    prompt_calls += 1;
+                    let mut result = serde_json::json!({
+                        "prompts": [{ "name": format!("prompt-{prompt_calls}") }]
+                    });
+                    if prompt_calls < rich_pages {
+                        result["nextCursor"] = serde_json::json!(format!("p-{prompt_calls}"));
+                    }
+                    serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result })
+                }
+                _ => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            };
+            if writer.write_all(format!("{msg}\n").as_bytes()).await.is_err() {
+                break;
+            }
+            let _ = writer.flush().await;
+        }
+    });
+
+    let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+    let inner = crate::mcp::conn::Inner::new(spec, None);
+    let handler = inner.handler();
+    let svc = handler.serve(rmcp::transport::IntoTransport::into_transport((client_read, client_write))).await.unwrap();
+    (svc, tools_calls, server_task)
+}
+
+#[tokio::test]
+async fn prefetch_paginates_all_advertised_lists() {
+    let (svc, tools_calls, server_task) =
+        spawn_duplex_list_server(serde_json::json!({ "tools": {}, "resources": {}, "prompts": {} }), Some(2), 2).await;
+
+    let listings = prefetch(&svc, "srv", None).await.expect("bounded multi-page prefetch must succeed");
+    assert_eq!(tools_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let tool_names: Vec<&str> = listings.tools.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(tool_names, vec!["tool-1", "tool-2"]);
+    let res_uris: Vec<&str> = listings.resources.as_array().unwrap().iter().filter_map(|r| r["uri"].as_str()).collect();
+    assert_eq!(res_uris, vec!["mem://1", "mem://2"]);
+    let tmpl_names: Vec<&str> =
+        listings.templates.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(tmpl_names, vec!["rt-1", "rt-2"]);
+    let prompt_names: Vec<&str> =
+        listings.prompts.as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
+    assert_eq!(prompt_names, vec!["prompt-1", "prompt-2"]);
+
+    let _ = svc.cancel().await;
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn prefetch_errors_when_tools_pagination_exceeds_max_pages() {
+    let (svc, tools_calls, server_task) =
+        spawn_duplex_list_server(serde_json::json!({ "tools": {} }), Some(MAX_PAGES + 5), 1).await;
+
+    let err = match prefetch(&svc, "srv", None).await {
+        Ok(_) => panic!("endless cursor past MAX_PAGES must fail"),
+        Err(e) => e,
+    };
+    assert_eq!(tools_calls.load(std::sync::atomic::Ordering::SeqCst), MAX_PAGES);
+    assert!(
+        err.contains("tools/list:") && err.contains(&format!("{MAX_PAGES} pages")),
+        "expected rmcp page-cap error, got: {err}"
+    );
+
+    let _ = svc.cancel().await;
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn prefetch_preserves_tools_method_not_found_and_capability_gating() {
+    let (svc, tools_calls, server_task) = spawn_duplex_list_server(serde_json::json!({}), None, 1).await;
+
+    let listings = prefetch(&svc, "srv", None).await.expect("unadvertised tools/list -32601 must fall back");
+    assert_eq!(tools_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(listings.tools, serde_json::json!([]));
+    assert_eq!(listings.resources, serde_json::json!([]));
+    assert_eq!(listings.templates, serde_json::json!([]));
+    assert_eq!(listings.prompts, serde_json::json!([]));
+
+    let _ = svc.cancel().await;
+    server_task.abort();
+}

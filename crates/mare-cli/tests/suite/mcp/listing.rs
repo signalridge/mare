@@ -2,22 +2,36 @@
 
 use super::*;
 
-/// tools/list is bounded: an endless cursor stops after 16 pages, and a list that never
-/// answers fails within the startup timeout instead of hanging.
+/// tools/list is bounded: bounded multi-page pagination collects all pages, an endless
+/// cursor fails at the 16-page cap, and a list that never answers fails within the startup
+/// timeout instead of hanging.
 #[tokio::test]
 async fn mcp_tools_list_is_capped_at_16_pages_and_bounded_by_the_startup_timeout() {
     local(async {
         let env = TestEnv::new().await;
-        let fake = Fake::new(&env, "pages");
         let h = env.host().builtins(&["mcp"]).no_session().build().await;
+
+        let finite = Fake::new(&env, "finite-pages");
+        global(
+            &h,
+            "SPEC",
+            mare_shared::lua::json_to_lua(h.lua(), &with(finite.entry(json!({ "pages": 3 })), json!({ "name": "f" })))
+                .unwrap(),
+        );
+        let n: i64 = eval(&h, "local c = mare.mcp.connect(SPEC); local n = #c:tools(); c:close(); return n").await;
+        assert_eq!(n, 3, "one tool per page across 3 bounded pages");
+        assert_eq!(finite.count("tools/list"), 3);
+
+        let fake = Fake::new(&env, "pages");
         global(
             &h,
             "SPEC",
             mare_shared::lua::json_to_lua(h.lua(), &with(fake.entry(json!({ "pages": true })), json!({ "name": "p" })))
                 .unwrap(),
         );
-        let n: i64 = eval(&h, "local c = mare.mcp.connect(SPEC); local n = #c:tools(); c:close(); return n").await;
-        assert_eq!(n, 16, "one tool per page, 16 pages");
+        let err: String =
+            eval(&h, "local ok, e = pcall(mare.mcp.connect, SPEC); assert(not ok); return tostring(e)").await;
+        assert!(err.contains("16 pages"), "expected rmcp 16-page cap error, got: {err}");
         assert_eq!(fake.count("tools/list"), 16);
 
         let slow = Fake::new(&env, "slow");

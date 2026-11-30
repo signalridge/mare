@@ -263,7 +263,7 @@ pub(crate) struct Handler {
     pub(super) pending_changed: Arc<[AtomicBool; 3]>,
     pub(super) changed_notify: Arc<Notify>,
     pub(super) dispatch_gate: Arc<Mutex<()>>,
-    pub(super) progress: broadcast::Sender<super::conn::ProgressUpdate>,
+    pub(super) progress: broadcast::Sender<ProgressNotificationParam>,
     pub(super) progress_tracker: Arc<ProgressTracker>,
     pub(super) human_waits: crate::human_wait::HumanWaits,
     #[cfg(test)]
@@ -439,7 +439,8 @@ impl ClientHandler for Handler {
     }
     async fn on_progress(&self, params: ProgressNotificationParam, context: NotificationContext<RoleClient>) {
         let _lease = context.extensions.get::<ProgressLease>().cloned();
-        let token = params.progress_token;
+        #[cfg(test)]
+        let token = params.progress_token.clone();
         #[cfg(test)]
         if let Some((entered, hold)) = &self.progress_hold {
             let _ = entered.send(());
@@ -452,15 +453,10 @@ impl ClientHandler for Handler {
             let _ = gate_tx.send((params.message.clone(), release_tx));
             let _ = release_rx.await;
         }
-        let _ = self.progress.send(super::conn::ProgressUpdate {
-            token: token.clone(),
-            progress: params.progress,
-            total: params.total,
-            message: params.message,
-        });
+        let _ = self.progress.send(params);
         #[cfg(test)]
         if let Some(seen) = &self.progress_seen {
-            let _ = seen.send(token.clone());
+            let _ = seen.send(token);
         }
     }
     async fn on_prompt_list_changed(&self, _context: NotificationContext<RoleClient>) {

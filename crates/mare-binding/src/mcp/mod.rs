@@ -97,6 +97,18 @@ where
     Ok(wrapped)
 }
 
+fn read_resource_params(uri: String) -> rmcp::model::ReadResourceRequestParams {
+    rmcp::model::ReadResourceRequestParams::new(uri)
+}
+
+fn get_prompt_params(lua: &Lua, name: String, args: Value) -> mlua::Result<rmcp::model::GetPromptRequestParams> {
+    let mut params = rmcp::model::GetPromptRequestParams::new(name);
+    if let serde_json::Value::Object(o) = lua_to_json(lua, args)? {
+        params = params.with_arguments(o);
+    }
+    Ok(params)
+}
+
 pub struct McpClient(Arc<conn::Inner>);
 
 impl UserData for McpClient {
@@ -136,7 +148,7 @@ impl UserData for McpClient {
                             Err(e) => return Ok((false, conn_err_to_lua(&lua, e)?)),
                         };
                         let res = if let Some(f) = on_progress {
-                            let forward = |p: &conn::ProgressUpdate| {
+                            let forward = |p: &rmcp::model::ProgressNotificationParam| {
                                 if let Ok(t) = lua.create_table() {
                                     let _ = t.set("progress", p.progress);
                                     if let Some(total) = p.total {
@@ -148,8 +160,9 @@ impl UserData for McpClient {
                                     let _ = f.call::<()>(t);
                                 }
                             };
-                            let (ptx, mut prx) =
-                                tokio::sync::mpsc::channel::<conn::ProgressUpdate>(conn::PROGRESS_CAPACITY.min(64));
+                            let (ptx, mut prx) = tokio::sync::mpsc::channel::<rmcp::model::ProgressNotificationParam>(
+                                conn::PROGRESS_CAPACITY.min(64),
+                            );
                             let call_fut =
                                 conn::call_tool_with_progress(peer, name, args, timeout, &inner, expected, Some(ptx));
                             tokio::pin!(call_fut);
@@ -185,7 +198,7 @@ impl UserData for McpClient {
                             Ok(p) => p,
                             Err(e) => return Ok((false, conn_err_to_lua(&lua, e)?)),
                         };
-                        let params = serde_json::from_value(serde_json::json!({ "uri": uri })).map_err(rt_err)?;
+                        let params = read_resource_params(uri);
                         let res = tokio::time::timeout(timeout, peer.read_resource(params))
                             .await
                             .map_err(|_| rt_err(format!("resources/read timed out after {}ms", timeout.as_millis())))?;
@@ -203,16 +216,11 @@ impl UserData for McpClient {
                     |lua, (ud, name, args, opts): (mlua::AnyUserData, String, Value, Option<Table>)| async move {
                         let inner = borrow_client(&ud)?;
                         let timeout = opt_timeout(&opts, 120_000);
-                        let args = match lua_to_json(&lua, args)? {
-                            serde_json::Value::Object(o) => serde_json::Value::Object(o),
-                            _ => serde_json::Value::Null,
-                        };
+                        let params = get_prompt_params(&lua, name, args)?;
                         let peer = match inner.peer(allow_reconnect(&lua)?).await {
                             Ok(p) => p,
                             Err(e) => return Ok((false, conn_err_to_lua(&lua, e)?)),
                         };
-                        let params = serde_json::from_value(serde_json::json!({ "name": name, "arguments": args }))
-                            .map_err(rt_err)?;
                         let res = tokio::time::timeout(timeout, peer.get_prompt(params))
                             .await
                             .map_err(|_| rt_err(format!("prompts/get timed out after {}ms", timeout.as_millis())))?;
@@ -400,4 +408,49 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set("redact", lua.create_function(|_, s: String| Ok(mare_shared::redact::redact_str(&s)))?)?;
     mare.set("mcp", t)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_resource_params_builds_typed_request() {
+        let params = read_resource_params("mem://doc".to_string());
+        assert_eq!(params.uri, "mem://doc");
+        assert_eq!(serde_json::to_value(&params).unwrap(), serde_json::json!({ "uri": "mem://doc" }));
+    }
+
+    #[test]
+    fn get_prompt_params_preserves_object_empty_and_non_object_args() {
+        let lua = Lua::new();
+
+        let obj: Value = lua.load(r#"return { who = "Ada" }"#).eval().unwrap();
+        let params = get_prompt_params(&lua, "greet".into(), obj).unwrap();
+        assert_eq!(params.name, "greet");
+        assert_eq!(
+            serde_json::to_value(&params).unwrap(),
+            serde_json::json!({ "name": "greet", "arguments": { "who": "Ada" } })
+        );
+
+        // Plain Lua `{}` converts to an empty JSON object -> `arguments: Some({})`.
+        let empty_obj: Value = lua.load("return {}").eval().unwrap();
+        let params = get_prompt_params(&lua, "greet".into(), empty_obj).unwrap();
+        assert_eq!(params.arguments, Some(serde_json::Map::new()));
+        assert_eq!(serde_json::to_value(&params).unwrap(), serde_json::json!({ "name": "greet", "arguments": {} }));
+
+        // `nil`, scalars, arrays, and array-metatable empty tables omit `arguments`.
+        let empty_arr = lua.create_table().unwrap();
+        empty_arr.set_metatable(Some(lua.array_metatable())).unwrap();
+        for v in [
+            lua.load("return nil").eval().unwrap(),
+            lua.load(r#"return "text""#).eval().unwrap(),
+            lua.load(r#"return { "a", "b" }"#).eval().unwrap(),
+            Value::Table(empty_arr),
+        ] {
+            let params = get_prompt_params(&lua, "greet".into(), v).unwrap();
+            assert_eq!(params.arguments, None);
+            assert_eq!(serde_json::to_value(&params).unwrap(), serde_json::json!({ "name": "greet" }));
+        }
+    }
 }

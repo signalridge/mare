@@ -89,6 +89,7 @@ pub fn run(cfg_text: &str) {
         std::fs::write(path, Value::Object(env).to_string()).unwrap_or_else(|e| die(&format!("env_dump: {e}")));
     }
     let mut tools = cfg.get("tools").map_or_else(|| vec!["echo".to_string()], names);
+    let mut tools_list_pages = 0u64;
     let mut changed = false;
     let mut human_calls = std::collections::HashMap::<u64, (Value, bool)>::new();
     let mut next_human_id = 10000_u64;
@@ -184,7 +185,12 @@ pub fn run(cfg_text: &str) {
                     }
                 }
                 let mut r = json!({ "tools": tools.iter().map(|n| tool(&cfg, n, changed)).collect::<Vec<_>>() });
-                if truthy(cfg.get("pages")) {
+                tools_list_pages += 1;
+                let has_more = match cfg.get("pages") {
+                    Some(Value::Number(n)) => n.as_u64().is_some_and(|limit| tools_list_pages < limit),
+                    other => truthy(other),
+                };
+                if has_more {
                     r["nextCursor"] = json!("more");
                 }
                 Some(r)

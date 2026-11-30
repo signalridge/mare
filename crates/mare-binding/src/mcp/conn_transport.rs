@@ -6,10 +6,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use rmcp::ServiceExt;
-use rmcp::model::PaginatedRequestParams;
 #[allow(deprecated)]
 use rmcp::model::Root;
-use rmcp::service::{Peer, RoleClient};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::auth::{AuthClient, AuthError};
 use rmcp::transport::common::client_side_sse::BoxedSseResponse;
@@ -572,7 +570,7 @@ use crate::platform::{self, ProcessBackend};
 use mare_shared::redact::redact_str;
 
 /// tools/list, resources/list, prompts/list: at most this many pages;
-/// a cursor loop ends as truncation, not a hang.
+/// a cursor loop fails at the page cap rather than hanging.
 pub(crate) const MAX_PAGES: usize = 16;
 /// Startup timeout (initialize + the first listings): default and cap.
 pub(crate) const DEFAULT_STARTUP: Duration = Duration::from_secs(60);
@@ -854,7 +852,6 @@ pub(super) async fn connect_http_with_guard(
     loop {
         let http = http_client(spec).await.map_err(McpError::Other)?;
         let mut cfg = StreamableHttpClientTransportConfig::with_uri(url.clone());
-        cfg.reinit_on_expired_session = true; // HTTP 404 on a session: re-initialize (rmcp)
         if let Some(t) = spec.str("bearer_token") {
             cfg = cfg.auth_header(t);
         }
@@ -937,38 +934,13 @@ pub(crate) struct Listings {
     pub resources: serde_json::Value,
     pub templates: serde_json::Value,
     pub prompts: serde_json::Value,
-    pub truncated: Vec<&'static str>,
     pub tools_generation: u64,
 }
 
-macro_rules! list_all {
-    ($peer:expr, $method:ident, $field:ident) => {
-        async {
-            let mut out = Vec::new();
-            let mut cursor: Option<String> = None;
-            let mut pages = 0usize;
-            let mut truncated = false;
-            loop {
-                let r = $peer.$method(Some(PaginatedRequestParams::default().with_cursor(cursor))).await?;
-                out.extend(r.$field);
-                pages += 1;
-                cursor = r.next_cursor;
-                if cursor.is_none() {
-                    break;
-                }
-                if pages >= MAX_PAGES {
-                    truncated = true;
-                    break;
-                }
-            }
-            Ok::<_, rmcp::ServiceError>((serde_json::to_value(out).unwrap_or_default(), truncated))
-        }
-        .await
-    };
-}
-
-async fn list_tools(peer: &Peer<RoleClient>) -> Result<(serde_json::Value, bool), rmcp::ServiceError> {
-    list_all!(peer, list_tools, tools)
+fn merged_items_to_json<T: serde::Serialize>(
+    res: Result<rmcp::service::MergedList<T>, rmcp::ServiceError>,
+) -> Result<serde_json::Value, rmcp::ServiceError> {
+    res.map(|merged| serde_json::to_value(merged.items).unwrap_or_default())
 }
 
 pub(super) async fn prefetch(
@@ -979,26 +951,44 @@ pub(super) async fn prefetch(
     let peer = svc.peer().clone();
     let caps = svc.peer_info().map(|i| serde_json::to_value(&i.capabilities).unwrap_or_default()).unwrap_or_default();
     let has = |k: &str| caps.get(k).is_some_and(|v| !v.is_null());
-    let empty = || Ok::<_, rmcp::ServiceError>((serde_json::json!([]), false));
+    let empty = || Ok::<_, rmcp::ServiceError>(serde_json::json!([]));
     // Always request tools/list even when `capabilities.tools` is omitted (matching Codex
     // `codex-mcp/src/rmcp_client.rs:1374`), falling back to empty only if an unadvertised
     // server rejects `tools/list` with JSON-RPC `-32601 Method not found` (rmcp 3.12 default).
     let (tools, resources, templates, prompts) = tokio::join!(
         async {
-            match list_tools(&peer).await {
+            match merged_items_to_json(peer.list_all_tools_with_max_pages(MAX_PAGES).await) {
                 Ok(v) => Ok(v),
                 Err(rmcp::ServiceError::McpError(ref err))
                     if !has("tools") && err.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND =>
                 {
                     mcp_log(server, "info", "tools/list returned method not found; capabilities.tools omitted");
-                    Ok((serde_json::json!([]), false))
+                    Ok(serde_json::json!([]))
                 }
                 Err(e) => Err(e),
             }
         },
-        async { if has("resources") { list_all!(peer, list_resources, resources) } else { empty() } },
-        async { if has("resources") { list_all!(peer, list_resource_templates, resource_templates) } else { empty() } },
-        async { if has("prompts") { list_all!(peer, list_prompts, prompts) } else { empty() } },
+        async {
+            if has("resources") {
+                merged_items_to_json(peer.list_all_resources_with_max_pages(MAX_PAGES).await)
+            } else {
+                empty()
+            }
+        },
+        async {
+            if has("resources") {
+                merged_items_to_json(peer.list_all_resource_templates_with_max_pages(MAX_PAGES).await)
+            } else {
+                empty()
+            }
+        },
+        async {
+            if has("prompts") {
+                merged_items_to_json(peer.list_all_prompts_with_max_pages(MAX_PAGES).await)
+            } else {
+                empty()
+            }
+        },
     );
     // Snapshot observer state once after all concurrent list requests finish so every branch
     // sees the same `refresh_rejected` / `retry_after_ms` without racing to consume it.
@@ -1013,25 +1003,19 @@ pub(super) async fn prefetch(
             McpError::Other(e.to_string())
         }
     };
-    let (tools, t_trunc) = tools.map_err(|e| match classify(&e) {
+    let tools = tools.map_err(|e| match classify(&e) {
         McpError::Other(m) => McpError::Other(format!("tools/list: {m}")),
         typed => typed,
     })?;
     let mut l = Listings { tools, ..Default::default() };
-    if t_trunc {
-        l.truncated.push("tools");
-    }
     for (kind, r, slot) in [
         ("resources", resources, &mut l.resources),
         ("resource templates", templates, &mut l.templates),
         ("prompts", prompts, &mut l.prompts),
     ] {
         match r {
-            Ok((v, trunc)) => {
+            Ok(v) => {
                 *slot = v;
-                if trunc {
-                    l.truncated.push(kind);
-                }
             }
             Err(e) => match classify(&e) {
                 typed @ (McpError::AuthRequired { .. } | McpError::RefreshTransient { .. }) => {
@@ -1043,9 +1027,6 @@ pub(super) async fn prefetch(
                 }
             },
         }
-    }
-    for kind in &l.truncated {
-        mcp_log(server, "warn", &format!("{kind}: stopped after {MAX_PAGES} pages"));
     }
     Ok(l)
 }
