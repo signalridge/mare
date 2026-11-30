@@ -1660,3 +1660,109 @@ async fn model_picker_updates_in_place_when_catalog_refreshes() {
     })
     .await
 }
+
+/// Issue #275: Empty stored API keys in auth.json (`{"type":"api_key","key":""}`) must be treated
+/// as unset across availability, status, and request preparation, with and without env fallback.
+#[tokio::test]
+async fn repro_275_empty_stored_api_key_treated_as_unset() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai", vec![Resp::sse(fixture("openai-responses.sse"))]);
+        let h = host(&env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        // 1. Legacy auth.json with empty stored API key and NO env fallback.
+        let no_env_json: String = eval(
+            &h,
+            r#"
+            mare.fs.write(mare.paths.auth, mare.json.encode({
+                version = 1,
+                openai = { type = "api_key", key = "" },
+            }), { mode = 384 })
+            local k = LLM:api_key("openai", { "OPENAI_API_KEY" })
+            local src = LLM:api_key_source("openai", { "OPENAI_API_KEY" })
+            local has_key = LLM:has_api_key("openai", { "OPENAI_API_KEY" })
+            local has_auth = LLM:has_auth("openai")
+            local active = LLM:active_credential("openai", { "OPENAI_API_KEY" })
+            local srcs = LLM:credential_sources("openai")
+            return mare.json.encode({
+                key = k == nil and mare.json.null or k,
+                source = src == nil and mare.json.null or src,
+                has_api_key = has_key,
+                has_auth = has_auth,
+                active = active == nil and mare.json.null or active,
+                srcs = mare.json.array(srcs),
+            })
+            "#,
+        )
+        .await;
+        let no_env: Value = serde_json::from_str(&no_env_json).unwrap();
+        assert!(
+            no_env["key"].is_null()
+                && no_env["source"].is_null()
+                && no_env["has_api_key"] == false
+                && no_env["has_auth"] == false
+                && no_env["active"].is_null()
+                && no_env["srcs"].as_array().unwrap().is_empty(),
+            "empty stored API key must be treated as unset without env fallback: {no_env}"
+        );
+
+        // 2. With OPENAI_API_KEY set: env fallback must win across availability, status, and request prep.
+        env.set_var("OPENAI_API_KEY", "sk-env-fallback-275");
+        let with_env_json: String = eval(
+            &h,
+            r#"
+            local k = LLM:api_key("openai", { "OPENAI_API_KEY" })
+            local src = LLM:api_key_source("openai", { "OPENAI_API_KEY" })
+            local has_key = LLM:has_api_key("openai", { "OPENAI_API_KEY" })
+            local has_auth = LLM:has_auth("openai")
+            local active = LLM:active_credential("openai", { "OPENAI_API_KEY" })
+            local openai_lines = {}
+            for _, l in ipairs(LLM:status_lines()) do
+                if l.provider == "openai" then
+                    openai_lines[#openai_lines + 1] = l
+                end
+            end
+            local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
+            local msg = LLM:stream({
+                model = m,
+                system = "S",
+                messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+            }, function() end)
+            return mare.json.encode({
+                key = k == nil and mare.json.null or k,
+                source = src == nil and mare.json.null or src,
+                has_api_key = has_key,
+                has_auth = has_auth,
+                active = active == nil and mare.json.null or active,
+                openai_lines = mare.json.array(openai_lines),
+                stop_reason = msg.stop_reason,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        let with_env: Value = serde_json::from_str(&with_env_json).unwrap();
+        assert_eq!(with_env["key"], "sk-env-fallback-275", "{with_env}");
+        assert_eq!(with_env["source"], "env OPENAI_API_KEY", "{with_env}");
+        assert_eq!(with_env["has_api_key"], true, "{with_env}");
+        assert_eq!(with_env["has_auth"], false, "{with_env}");
+        assert_eq!(with_env["active"]["source"], "env OPENAI_API_KEY", "{with_env}");
+        let lines = with_env["openai_lines"].as_array().unwrap();
+        assert!(!lines.is_empty(), "expected openai status line: {with_env}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l["logged_in"] == true && l["text"].as_str().unwrap_or("").contains("env OPENAI_API_KEY")),
+            "expected openai status line showing env OPENAI_API_KEY: {lines:?}"
+        );
+        assert!(
+            lines.iter().all(|l| l["warning"].is_null() && !l["text"].as_str().unwrap_or("").contains("auth.json")),
+            "empty stored key must not appear as active auth.json or warn about overriding env: {lines:?}"
+        );
+        assert_ne!(with_env["stop_reason"], "error", "{with_env}");
+        let req = server.requests().pop().expect("outgoing openai request");
+        assert_eq!(req.header("authorization"), Some("Bearer sk-env-fallback-275"));
+    })
+    .await
+}

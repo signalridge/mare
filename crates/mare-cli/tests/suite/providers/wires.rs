@@ -1920,3 +1920,260 @@ async fn repro_311_skip_empty_assistant_message_in_chat_completions() {
     })
     .await
 }
+
+/// Issue #397: When both `a` and `aab` are declared and one index streams `a`, `a`, `b`,
+/// the second `a` must not be dropped as a duplicate of `a`; it must assemble `aab`
+/// while exact full-name repeats `a`, `a` (without `b`) still resolve to `a`.
+#[tokio::test]
+async fn repro_397_repeated_prefix_declared_names_assemble_without_dropping_fragment() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("DEEPSEEK_API_KEY", "test-key");
+        let server = MockServer::start().await;
+        let mk = |tcs: Value| {
+            json!({
+                "id": "chatcmpl-397",
+                "object": "chat.completion.chunk",
+                "created": 1700000397,
+                "model": "deepseek-chat",
+                "choices": [{ "index": 0, "delta": { "tool_calls": tcs }, "finish_reason": Value::Null }]
+            })
+        };
+        let done = json!({
+            "id": "chatcmpl-397",
+            "object": "chat.completion.chunk",
+            "created": 1700000397,
+            "model": "deepseek-chat",
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }]
+        });
+        let s_aab = format!(
+            "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            mk(
+                json!([{"index":0,"id":"call_397_aab","type":"function","function":{"name":"a","arguments":"{\"k\":"}}])
+            ),
+            mk(json!([{"index":0,"function":{"name":"a","arguments":"\"v\"}"}}])),
+            mk(json!([{"index":0,"function":{"name":"b","arguments":""}}])),
+            done,
+        );
+        let s_a_repeat = format!(
+            "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            mk(json!([{"index":0,"id":"call_397_a","type":"function","function":{"name":"a","arguments":"{\"x\":"}}])),
+            mk(json!([{"index":0,"function":{"name":"a","arguments":"1}"}}])),
+            done,
+        );
+        server.route("/chat/completions", vec![Resp::sse(s_aab), Resp::sse(s_a_repeat)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "model": "compat/chat-model",
+                "fallback_models": [],
+                "providers": { "compat": { "base_url": server.base } }
+            }),
+        )
+        .await;
+        let out: String = eval(
+            &h,
+            r#"
+            local tools = {
+                { name = "a", description = "a", parameters = { type = "object" } },
+                { name = "aab", description = "aab", parameters = { type = "object" } },
+            }
+            local function run()
+                local starts, deltas, before = {}, {}, {}
+                local msg = LLM:stream({
+                    model = LLM:resolve("compat/chat-model"),
+                    system = "sys",
+                    messages = { { role = "user", content = { { type = "text", text = "go" } } } },
+                    tools = tools,
+                }, function(ev)
+                    if ev.type == "tool_call_start" then
+                        starts[ev.tool_call_id] = ev.name
+                    elseif ev.type == "tool_call_delta" then
+                        if not starts[ev.tool_call_id] then before[ev.tool_call_id] = true end
+                        deltas[ev.tool_call_id] = (deltas[ev.tool_call_id] or "") .. tostring(ev.delta or "")
+                    end
+                end)
+                local tc
+                for _, b in ipairs(msg.content or {}) do
+                    if b.type == "tool_call" then tc = b end
+                end
+                return { tc = tc, starts = starts, deltas = deltas, before = before }
+            end
+            return mare.json.encode({ r_aab = run(), r_a = run() })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        let p: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            p["r_aab"]["tc"]["name"], "aab",
+            "a + a + b with both `a` and `aab` declared must assemble `aab`, not `ab`: {p}"
+        );
+        assert_eq!(p["r_aab"]["starts"]["call_397_aab"], "aab", "{p}");
+        assert_eq!(p["r_aab"]["deltas"]["call_397_aab"], "{\"k\":\"v\"}", "{p}");
+        assert!(p["r_aab"]["before"]["call_397_aab"].is_null(), "{p}");
+        assert_eq!(p["r_a"]["tc"]["name"], "a", "exact repeated `a` + `a` without `b` must still resolve to `a`: {p}");
+        assert_eq!(p["r_a"]["starts"]["call_397_a"], "a", "{p}");
+        assert_eq!(p["r_a"]["deltas"]["call_397_a"], "{\"x\":1}", "{p}");
+        assert!(p["r_a"]["before"]["call_397_a"].is_null(), "{p}");
+    })
+    .await
+}
+
+/// Issue #409 (C1 + C2): Chat Completions wire skips whitespace-only assistant text (ASCII and
+/// Unicode, including with placeholder_reasoning enabled), preserves positive assistant turns,
+/// and handles #328 content_filter + empty/whitespace history cleanly in an agent session.
+#[tokio::test]
+async fn repro_409_compat_chat_skips_whitespace_only_assistant_and_filtered_328_turn() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/compat",
+            vec![
+                Resp::sse(compat_events(&[compat_text("ok_c1"), compat_stop()])),
+                Resp::sse(format!(
+                    "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    json!({
+                        "id": "f409",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {
+                                "role": "assistant",
+                                "content": "   \u{3000} ",
+                                "tool_calls": [{
+                                    "index": 0,
+                                    "id": "call_filtered_409",
+                                    "type": "function",
+                                    "function": { "name": "probe_409", "arguments": "{}" }
+                                }]
+                            },
+                            "finish_reason": Value::Null
+                        }]
+                    }),
+                    json!({
+                        "id": "f409",
+                        "choices": [{ "index": 0, "delta": {}, "finish_reason": "content_filter" }]
+                    }),
+                )),
+                Resp::sse(compat_events(&[compat_text("ok_after_filtered"), compat_stop()])),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "model": "compat/chat-model",
+                "fallback_models": [],
+                "providers": {
+                    "compat": {
+                        "dialect": "deepseek",
+                        "needs_reasoning_placeholder": true
+                    }
+                },
+                "plugins": { "llm": { "retries": 0 } }
+            }),
+        )
+        .await;
+
+        // C1: ASCII and Unicode whitespace-only assistant replies are skipped (and must not
+        // synthesize placeholder reasoning), while visible text, reasoning, and thought_signature
+        // positive turns remain preserved.
+        let res_c1: Value = mare_shared::lua::lua_to_json(
+            h.lua(),
+            h.lua()
+                .load(
+                    r#"local m = assert(LLM:resolve("compat/chat-model"))
+                    return LLM:stream({
+                        model = m,
+                        system = "S",
+                        tools = { { name = "echo", description = "echo", parameters = { type = "object" } } },
+                        messages = {
+                            { role = "user", content = { { type = "text", text = "u1" } } },
+                            { role = "assistant", content = { { type = "text", text = "   \n\t " } } },
+                            { role = "user", content = { { type = "text", text = "u2" } } },
+                            { role = "assistant", content = { { type = "text", text = "\u{3000}\u{00A0}" } } },
+                            { role = "user", content = { { type = "text", text = "u3" } } },
+                            { role = "assistant", content = { { type = "text", text = "  visible reply  " } } },
+                            {
+                                role = "assistant",
+                                provider_id = "compat",
+                                content = {
+                                    { type = "reasoning", text = "compat reasoning", native = { ["openai-chat"] = { reasoning_field = "reasoning_content" } } },
+                                },
+                            },
+                            {
+                                role = "assistant",
+                                provider_id = "compat",
+                                native = { ["openai-chat"] = { thought_signature = "sig_409" } },
+                                content = {},
+                            },
+                            { role = "user", content = { { type = "text", text = "u4" } } },
+                        },
+                    }, function() end)"#,
+                )
+                .call_async::<mlua::Value>(())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_ne!(res_c1["stop_reason"], "error", "{res_c1}");
+
+        let body1 = server.requests().pop().unwrap().json();
+        let msgs1 = body1["messages"].as_array().unwrap();
+        let assts: Vec<&Value> = msgs1.iter().filter(|m| m["role"] == "assistant").collect();
+        assert!(
+            !assts.iter().any(|m| {
+                m["content"].as_str().is_some_and(|s| s.trim().is_empty())
+                    && m.get("tool_calls").is_none_or(Value::is_null)
+                    && m.get("reasoning_content").is_none_or(|v| v.is_null() || v == " ")
+                    && m.get("reasoning").is_none_or(Value::is_null)
+                    && m.get("reasoning_details").is_none_or(Value::is_null)
+                    && m.get("thought_signature").is_none_or(Value::is_null)
+            }),
+            "whitespace-only assistant messages must not be sent on Chat Completions wire: {msgs1:?}"
+        );
+        assert_eq!(assts.len(), 3, "expected visible text + reasoning + thought_signature positive turns: {assts:?}");
+        assert_eq!(assts[0]["content"], "  visible reply  ");
+        assert_eq!(assts[1]["reasoning_content"], "compat reasoning");
+        assert_eq!(assts[2]["thought_signature"], "sig_409");
+
+        // C2 (#328 combined): Agent turn receives whitespace-only text + local tool call with
+        // finish_reason="content_filter". Local tool must not run, filtered record stays in session
+        // history without the tool call, and the next turn omits the whitespace-only filtered turn.
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            PROBE_409_CALLS = 0
+            T:register("probe_409", {
+                description = "probe",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    PROBE_409_CALLS = PROBE_409_CALLS + 1
+                    return { content = "ran" }
+                end,
+            })
+            "#,
+        )
+        .await;
+        let _ = h.prompt("turn 1", json!({})).await.unwrap();
+        let ran: i64 = eval(&h, "return PROBE_409_CALLS").await;
+        assert_eq!(ran, 0, "filtered reply must not execute local tool call");
+        let saved: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
+        assert!(saved.contains("\"stop_reason\":\"filtered\""), "filtered refusal must persist in history: {saved}");
+        assert!(!saved.contains("call_filtered_409"), "unexecuted local tool call must be stripped: {saved}");
+
+        let follow = h.prompt("turn 2", json!({})).await.unwrap();
+        assert_eq!(follow["status"], "completed", "{follow}");
+        let body2 = server.requests().pop().unwrap().json();
+        let has_asst2 = body2["messages"].as_array().unwrap().iter().any(|m| m["role"] == "assistant");
+        assert!(
+            !has_asst2,
+            "next turn on Chat Completions wire must skip persisted whitespace-only filtered turn: {body2}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

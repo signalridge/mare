@@ -4,6 +4,7 @@
 -- part of the `provider-openai` plugin (plugins/provider-openai.lua), loaded at the start of its apply.
 local M = {}
 local WIRE = "openai-responses"
+local lib = require("mare_lib")
 local native_of = require("mare_lib.native_of")
 
 --- Convert provider usage to mare's uncached input and separate cache counts.
@@ -121,37 +122,23 @@ local function remote_items_valid(remote, model_id, provider)
 	return has_compaction and enc_bytes <= 9500000
 end
 
-local non_whitespace_re
-local function has_non_whitespace(s)
-	if type(s) ~= "string" or s == "" then
-		return false
-	end
-	if non_whitespace_re == nil then
-		non_whitespace_re = (mare and mare.text and mare.text.regex and mare.text.regex("\\S")) or false
-	end
-	if non_whitespace_re then
-		return non_whitespace_re:is_match(s)
-	end
-	return s:match("%S") ~= nil
-end
-
 local function is_empty_assistant_message(it)
 	if it.type ~= "message" or it.role ~= "assistant" then
 		return false
 	end
 	local content = it.content
 	if type(content) == "string" then
-		return not has_non_whitespace(content)
+		return not lib.has_non_whitespace(content)
 	end
 	if type(content) ~= "table" then
 		return true
 	end
 	for _, part in ipairs(content) do
 		if type(part) == "table" then
-			if part.type == "output_text" and has_non_whitespace(part.text) then
+			if part.type == "output_text" and lib.has_non_whitespace(part.text) then
 				return false
 			end
-			if part.type == "refusal" and has_non_whitespace(part.refusal) then
+			if part.type == "refusal" and lib.has_non_whitespace(part.refusal) then
 				return false
 			end
 		end

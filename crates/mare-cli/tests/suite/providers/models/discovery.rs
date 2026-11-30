@@ -33,7 +33,7 @@ return mare.json.encode(history) == before, #history
         assert_eq!(n, 5);
         let body = server.requests().pop().unwrap().json();
         let text = body.to_string();
-        assert!(text.contains("Earlier reasoning."), "other model's thinking becomes text: {text}");
+        assert!(!text.contains("Earlier reasoning."), "other model's reasoning is dropped: {text}");
         assert!(!text.contains("enc-openai"), "never another provider's signature");
         assert!(text.contains("Attachment: /tmp/shot.png"), "images → paths when unsupported");
         assert!(text.contains("called tool apply_patch"), "a tool no longer offered becomes text");

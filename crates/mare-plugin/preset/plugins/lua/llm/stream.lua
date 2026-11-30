@@ -615,7 +615,7 @@ return function(D)
 							local is_text_like = b.type == "text"
 								or (type(b.type) == "string" and b.type:find(".", 1, true) ~= nil)
 							if is_text_like then
-								if type(b.text) == "string" and b.text:match("%S") ~= nil then
+								if lib.has_non_whitespace(b.text) then
 									has_visible = true
 									break
 								end

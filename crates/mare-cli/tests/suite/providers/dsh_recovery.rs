@@ -1022,3 +1022,75 @@ async fn unsupported_image_classifier_excludes_non_image_modality_and_corrupt_im
     })
     .await
 }
+
+/// Issue #443: Unicode whitespace-only replies (e.g., U+3000 ideographic space, U+00A0 NBSP)
+/// must not be treated as visible assistant output by llm/stream.lua.
+#[tokio::test]
+async fn repro_443_unicode_whitespace_only_reply_not_counted_as_visible() {
+    local(async {
+        // 1. Normal stop with U+3000 + U+00A0 only must retry and recover when next attempt answers.
+        let r_rec = run_wire(
+            Wire::Anthropic,
+            vec![Step::Reply(vec![Part::Text("\u{3000}\u{00A0}".into())]), recovered()],
+            json!({ "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 }),
+            None,
+        )
+        .await;
+        assert_eq!(r_rec.res["text"], "recovered", "{}", r_rec.res);
+        assert_eq!(r_rec.requests, 2, "Unicode whitespace-only reply must be retried as empty");
+        assert_eq!(r_rec.retries.len(), 1, "{:?}", r_rec.retries);
+
+        // 2. Exhausted retries on Unicode whitespace-only reply must fail visibly without persisting.
+        let r_fail = run_wire(
+            Wire::Anthropic,
+            vec![Step::Reply(vec![Part::Text("\u{3000}".into())]), Step::Reply(vec![Part::Text("\u{00A0}".into())])],
+            json!({ "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 }),
+            None,
+        )
+        .await;
+        assert_eq!(r_fail.res["status"], "failed", "Unicode whitespace-only reply must fail: {}", r_fail.res);
+        assert!(
+            r_fail.res["messages"].as_array().unwrap().iter().all(|m| m["role"] != "assistant"),
+            "failed Unicode whitespace-only reply must not be persisted: {}",
+            r_fail.res
+        );
+
+        // 3. stop_reason="length" with only U+3000 + U+00A0 must fail with invalid empty-response error.
+        let mut env = TestEnv::new().await;
+        env.set_var("ANTHROPIC_API_KEY", "test-anthropic");
+        let mock = ScriptedModel::start(
+            Wire::Anthropic,
+            vec![Step::Reply(vec![Part::Text("\u{3000}\u{00A0}".into()), Part::Finish(Finish::Length)])],
+        )
+        .await;
+        let mut cfg = mock.host_config();
+        merge(&mut cfg, json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }));
+        let h = env.host().builtins(&["compact", "usage"]).config(cfg).build().await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let msg = mare_shared::lua::lua_to_json(
+            h.lua(),
+            h.lua()
+                .load(
+                    r#"local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
+                    return LLM:stream({
+                        model = m,
+                        system = "S",
+                        messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+                    }, function() end)"#,
+                )
+                .call_async::<mlua::Value>(())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        h.shutdown().await;
+        mock.finish();
+        assert_eq!(msg["stop_reason"], "error", "length-truncated Unicode whitespace must error: {msg}");
+        assert_eq!(msg["error_kind"], "invalid", "{msg}");
+        assert!(
+            msg["error"].as_str().is_some_and(|e| e.contains("empty response")),
+            "expected empty-response error, got: {msg}"
+        );
+    })
+    .await
+}

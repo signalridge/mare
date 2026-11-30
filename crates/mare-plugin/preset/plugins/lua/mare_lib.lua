@@ -71,6 +71,24 @@ function M.trim_end(text)
 	return i == #text and text or string.sub(text, 1, i)
 end
 
+local non_whitespace_re
+--- Whether `text` is a string containing at least one non-whitespace Unicode character.
+function M.has_non_whitespace(text)
+	if type(text) ~= "string" or text == "" then
+		return false
+	end
+	if non_whitespace_re == nil then
+		non_whitespace_re = (mare and mare.text and mare.text.regex and mare.text.regex("\\S")) or false
+	end
+	if non_whitespace_re then
+		local ok, matched = pcall(non_whitespace_re.is_match, non_whitespace_re, text)
+		if ok then
+			return matched
+		end
+	end
+	return text:match("%S") ~= nil
+end
+
 function M.positive_integer(value)
 	return type(value) == "number" and value == value and value ~= math.huge and value > 0 and value % 1 == 0
 end

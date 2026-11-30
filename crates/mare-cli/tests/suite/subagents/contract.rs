@@ -938,7 +938,7 @@ async fn subagent_model_catalog_discloses_on_real_session_path_with_auth_file() 
             &h,
             r#"
             local llm = C.cordis:get("llm")
-            llm:auth_set("opencode-go", { api_key = "test-opencode-key" })
+            llm:auth_set("opencode-go", { type = "api_key", key = "test-opencode-key" })
             local seen_in_request = mare.json.array()
             C.cordis:on("request/build", function(req, next)
                 for _, m in ipairs(req.messages or {}) do

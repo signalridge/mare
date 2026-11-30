@@ -128,16 +128,16 @@ async fn native_bag_roundtrips_wire_metadata_and_strips_across_models() {
         assert_eq!(replay_blocks[1]["type"], "redacted_thinking");
         assert_eq!(replay_blocks[1]["data"], "enc-ant-1");
 
-        // Generic cross-model transform_messages stripped ALL native bags and resolved extension blocks
+        // Generic cross-model transform_messages stripped ALL native bags, dropped incompatible
+        // reasoning, and resolved extension blocks
         let ta = &out["transformed"][0];
         assert!(ta.get("native").is_none(), "message native stripped: {ta}");
         let tb = ta["content"].as_array().unwrap();
-        assert_eq!(tb.len(), 4, "expected reasoning->text, text, tool_call, card->text (redacted+opaque dropped): {tb:?}");
-        assert_eq!(tb[0], json!({ "type": "text", "text": "thought" }));
-        assert_eq!(tb[1], json!({ "type": "text", "text": "answer" }));
-        assert_eq!(tb[2]["type"], "tool_call");
-        assert!(tb[2].get("native").is_none(), "tool_call native stripped: {}", tb[2]);
-        assert_eq!(tb[3], json!({ "type": "text", "text": "fallback text" }));
+        assert_eq!(tb.len(), 3, "expected text, tool_call, card->text (reasoning+redacted+opaque dropped): {tb:?}");
+        assert_eq!(tb[0], json!({ "type": "text", "text": "answer" }));
+        assert_eq!(tb[1]["type"], "tool_call");
+        assert!(tb[1].get("native").is_none(), "tool_call native stripped: {}", tb[1]);
+        assert_eq!(tb[2], json!({ "type": "text", "text": "fallback text" }));
 
         h.shutdown().await;
     })
@@ -496,7 +496,10 @@ async fn anthropic_sealed_empty_and_mixed_reasoning_blocks_roundtrip_without_uns
             r2_blocks.iter().all(|b| b["type"] != "thinking"),
             "foreign unsigned reasoning must not be sent as thinking block: {r2_blocks:?}"
         );
-        assert!(r2_blocks.iter().any(|b| b["type"] == "text" && b["text"] == "foreign chain"));
+        assert!(
+            !r2_blocks.iter().any(|b| b["text"] == "foreign chain"),
+            "foreign reasoning must be dropped rather than converted to assistant text: {r2_blocks:?}"
+        );
         assert!(r2_blocks.iter().any(|b| b["type"] == "text" && b["text"] == "foreign reply"));
 
         h.shutdown().await;

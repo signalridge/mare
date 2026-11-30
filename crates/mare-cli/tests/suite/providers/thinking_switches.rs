@@ -739,3 +739,97 @@ assert(msg_ov and not msg_ov.error, tostring(msg_ov and msg_ov.error))
     })
     .await;
 }
+
+/// Issue #270: Prior-model reasoning must never be converted into assistant text when
+/// switching models, providers, or routes; compatible same-model replay stays intact.
+#[tokio::test]
+async fn repro_270_prior_model_reasoning_not_leaked_into_assistant_text_after_model_switch() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("DEEPSEEK_API_KEY", "test-deepseek");
+        let server = MockServer::start().await;
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+        server.route("/compat", vec![Resp::sse(compat_events(&[compat_text("same-ok"), compat_stop()]))]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "deepseek": { "wire": "openai-chat", "base_url": format!("{}/compat", server.base) }
+                },
+                "plugins": { "llm": { "retries": 0 } }
+            }),
+        )
+        .await;
+
+        let out_json: String = eval(
+            &h,
+            r#"
+            local ant = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
+            local ds = assert(LLM:resolve("deepseek/deepseek-flash"))
+            local oa = assert(LLM:resolve("openai/gpt-6.1-terra"))
+            local history = {
+                { role = "user", content = { { type = "text", text = "check file" } } },
+                {
+                    role = "assistant",
+                    provider_id = "deepseek",
+                    model_id = "deepseek-flash",
+                    content = {
+                        { type = "reasoning", text = "PRIVATE_PRIOR_REASONING_SENTINEL" },
+                        { type = "text", text = "Visible answer." },
+                        { type = "tool_call", id = "c_1", name = "read", arguments = { path = "a.txt" } },
+                    },
+                },
+                { role = "tool_result", tool_call_id = "c_1", tool_name = "read", content = { { type = "text", text = "ok" } } },
+                { role = "user", content = { { type = "text", text = "continue" } } },
+            }
+            local tools = { { name = "read", description = "read", parameters = { type = "object" } } }
+            local m_sw = LLM:stream({ model = ant, system = "S", messages = history, tools = tools }, function() end)
+            assert(m_sw and not m_sw.error, tostring(m_sw and m_sw.error))
+            local m_same = LLM:stream({ model = ds, system = "S", messages = history, tools = tools }, function() end)
+            assert(m_same and not m_same.error, tostring(m_same and m_same.error))
+            local transformed_oa = LLM:transform_messages(history, oa, tools)
+            return mare.json.encode({ transformed_oa = transformed_oa })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+        let switched_body = &reqs[0].body;
+        assert!(
+            !switched_body.contains("PRIVATE_PRIOR_REASONING_SENTINEL"),
+            "prior-model reasoning was converted into assistant text in switched-model request: {switched_body}"
+        );
+        assert!(
+            switched_body.contains("Visible answer."),
+            "visible assistant text must be preserved after model switch: {switched_body}"
+        );
+        assert!(
+            switched_body.contains("c_1"),
+            "supported tool call history must be preserved after model switch: {switched_body}"
+        );
+
+        let same_body = reqs[1].json();
+        let same_asst = same_body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "assistant")
+            .expect("same-model assistant turn");
+        assert_eq!(
+            same_asst["reasoning_content"], "PRIVATE_PRIOR_REASONING_SENTINEL",
+            "compatible same-model request must retain native reasoning replay: {same_asst}"
+        );
+
+        let parsed: Value = serde_json::from_str(&out_json).unwrap();
+        let oa_s = parsed["transformed_oa"].to_string();
+        assert!(
+            !oa_s.contains("PRIVATE_PRIOR_REASONING_SENTINEL"),
+            "cross-model transform_messages must drop incompatible reasoning: {oa_s}"
+        );
+        assert!(oa_s.contains("Visible answer."), "cross-model transform_messages must keep visible text: {oa_s}");
+    })
+    .await;
+}

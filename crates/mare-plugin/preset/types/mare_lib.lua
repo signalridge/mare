@@ -66,6 +66,10 @@ function M.trim_start(text) end
 ---@return string
 function M.trim_end(text) end
 
+---@param text any
+---@return boolean
+function M.has_non_whitespace(text) end
+
 ---@param text string
 ---@param strip_unquoted fun(segment: string): string
 ---@return string

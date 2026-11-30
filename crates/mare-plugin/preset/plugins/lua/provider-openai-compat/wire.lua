@@ -315,6 +315,7 @@ local function append_detail(details, raw)
 end
 
 local model_window = require("mare_lib")
+local lib = model_window
 
 --- One entry of GET /models, keeping what the endpoint says about the model: the
 --- context window, output limit, input modalities, reasoning, effort levels, dynamic tool
@@ -586,7 +587,7 @@ function M.convert_messages(system, messages, endpoint, opts)
 					msg.reasoning_details = out_details
 				end
 			end
-			local has_payload = msg.content ~= ""
+			local has_payload = lib.has_non_whitespace(msg.content)
 				or #calls > 0
 				or msg.reasoning_content ~= nil
 				or msg.reasoning ~= nil
@@ -860,8 +861,30 @@ function M.new_parser(sink, on_error, opts)
 		return cur
 	end
 
+	local function add_candidate(list, seen, cand)
+		if type(cand) == "string" and cand ~= "" and not seen[cand] then
+			seen[cand] = true
+			list[#list + 1] = cand
+		end
+	end
+
+	local function resolve_candidate_name(cur)
+		if cur.candidates and #cur.candidates > 1 and declared_tools then
+			for _, cand in ipairs(cur.candidates) do
+				if declared_tools[cand] then
+					return cand
+				end
+			end
+		end
+		return cur.name
+	end
+
 	local function emit_call_start(cur)
-		if cur.started or cur.name == "" then
+		if cur.started then
+			return
+		end
+		cur.name = resolve_candidate_name(cur)
+		if cur.name == "" then
 			return
 		end
 		if not cur.id then
@@ -902,6 +925,9 @@ function M.new_parser(sink, on_error, opts)
 			return false
 		end
 		if declared_tools then
+			if cur.candidates and #cur.candidates > 1 then
+				return false
+			end
 			if not declared_tools[cur.name] then
 				return false
 			end
@@ -1033,28 +1059,50 @@ function M.new_parser(sink, on_error, opts)
 			if type(fn.name) == "string" and fn.name ~= "" then
 				if cur.name == "" then
 					cur.name = fn.name
+					cur.candidates = { fn.name }
 					name_changed = true
-				elseif fn.name == cur.name then
-					local joined = cur.name .. fn.name
-					if declared_tools and not declared_tools[cur.name] and has_declared_prefix(joined, true) then
-						cur.name = joined
-						name_changed = true
-					else
+				elseif declared_tools and not cur.started then
+					local prev = cur.candidates or { cur.name }
+					local viable, viable_seen = {}, {}
+					local fallback, fallback_seen = {}, {}
+					for _, base in ipairs(prev) do
+						if fn.name == base then
+							local joined = base .. fn.name
+							if declared_tools[base] then
+								add_candidate(viable, viable_seen, base)
+							end
+							if has_declared_prefix(joined, true) then
+								add_candidate(viable, viable_seen, joined)
+							end
+							add_candidate(fallback, fallback_seen, base)
+						else
+							local joined = base .. fn.name
+							local next_cand = (
+								declared_tools[fn.name]
+								and not has_declared_prefix(joined, true)
+								and #fn.name > #base
+								and fn.name:sub(1, #base) == base
+							)
+									and fn.name
+								or joined
+							if has_declared_prefix(next_cand, true) then
+								add_candidate(viable, viable_seen, next_cand)
+							end
+							add_candidate(fallback, fallback_seen, next_cand)
+						end
+					end
+					local next_list = #viable > 0 and viable or fallback
+					if #next_list == 1 and next_list[1] == cur.name and fn.name == cur.name then
 						name_repeated = true
-					end
-				else
-					local joined = cur.name .. fn.name
-					if
-						declared_tools
-						and declared_tools[fn.name]
-						and not has_declared_prefix(joined, true)
-						and #fn.name > #cur.name
-						and fn.name:sub(1, #cur.name) == cur.name
-					then
-						cur.name = fn.name
 					else
-						cur.name = joined
+						cur.candidates = next_list
+						cur.name = next_list[1]
+						name_changed = true
 					end
+				elseif fn.name == cur.name then
+					name_repeated = true
+				else
+					cur.name = cur.name .. fn.name
 					name_changed = true
 				end
 			end

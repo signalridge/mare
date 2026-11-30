@@ -560,8 +560,8 @@ async fn pi_anthropic_empty_thinking_signature_dropped_on_cross_provider_handoff
             "unsigned thinking must not be sent as thinking block: {assistant}"
         );
         assert!(
-            blocks.iter().any(|b| b["type"] == "text" && b["text"] == "unsigned cross-provider thought"),
-            "unsigned thinking should be converted to text: {assistant}"
+            !blocks.iter().any(|b| b["text"] == "unsigned cross-provider thought"),
+            "cross-provider reasoning must be dropped rather than converted to text: {assistant}"
         );
         assert!(
             blocks.iter().any(|b| b["type"] == "text" && b["text"] == "visible answer"),

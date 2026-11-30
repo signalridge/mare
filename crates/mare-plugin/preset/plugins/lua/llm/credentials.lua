@@ -6,6 +6,7 @@ return function(D)
 	local providers, state, llm = D.providers, D.state, D.llm
 	local read_auth = D.auth_store.read_auth
 	local provider_cfg, is_env_name, known_envs = D.api_keys.provider_cfg, D.api_keys.is_env_name, D.api_keys.known_envs
+	local nonempty_key, has_stored_credential = D.api_keys.nonempty_key, D.api_keys.has_stored_credential
 
 	-- One owner per auth.json key in this VM; other processes coordinate through the file lock.
 	local refreshes = {}
@@ -240,10 +241,10 @@ return function(D)
 			})
 		elseif is_env_name(k) then
 			local v = mare.env(k)
-			if v and v ~= "" then
+			if nonempty_key(v) then
 				add({ source = "env " .. k .. " (init.lua)", kind = "api_key", account = mask(v), _tier = "config" })
 			end
-		elseif type(k) == "string" and k ~= "" then
+		elseif nonempty_key(k) then
 			add({ source = "init.lua", kind = "api_key", account = mask(k), _tier = "config" })
 		end
 		-- stored logins in auth.json: an OAuth login is preferred over a stored API key when both
@@ -262,12 +263,13 @@ return function(D)
 		end
 		for _, key in ipairs(auth_keys(name)) do
 			local a = auth[key]
-			if key ~= ok_key and type(a) == "table" and (a.key or a.access or a.refresh) then
+			if key ~= ok_key and has_stored_credential(a) then
+				local is_key = nonempty_key(a.key)
 				add({
 					source = key == name and "auth.json" or ("auth.json (" .. key .. ")"),
-					kind = a.key and "api_key" or "oauth",
+					kind = is_key and "api_key" or "oauth",
 					key = key,
-					account = (a.key and mask(a.key)) or (a.email and mask(a.email)) or nil,
+					account = (is_key and mask(a.key)) or (a.email and mask(a.email)) or nil,
 					expires_at_ms = lib.to_epoch_ms(tonumber(a.expires)),
 					_tier = "auth",
 				})
@@ -275,7 +277,7 @@ return function(D)
 		end
 		for _, e in ipairs(known_envs[name] or {}) do
 			local v = mare.env(e)
-			if v and v ~= "" then
+			if nonempty_key(v) then
 				add({ source = "env " .. e, kind = "api_key", account = mask(v), _tier = "env" })
 			end
 		end
@@ -340,7 +342,7 @@ return function(D)
 				c = nil
 			end
 			local resolved = c and c.key or nil
-			if type(resolved) == "string" and resolved ~= "" then
+			if nonempty_key(resolved) then
 				parts[#parts + 1] =
 					mare.crypto.sha256(mare.json.encode_strict({ source = "cmd", cmd = k.cmd, key = resolved }))
 			else
@@ -348,15 +350,15 @@ return function(D)
 			end
 		elseif is_env_name(k) then
 			local v = mare.env(k)
-			if v and v ~= "" then
+			if nonempty_key(v) then
 				parts[#parts + 1] = mare.crypto.sha256("env_cfg:" .. k .. ":" .. v)
 			end
-		elseif type(k) == "string" and k ~= "" then
+		elseif nonempty_key(k) then
 			parts[#parts + 1] = mare.crypto.sha256("init:" .. k)
 		end
 		for _, key in ipairs(auth_keys(name)) do
 			local a = auth[key]
-			if key ~= ok_key and type(a) == "table" and (a.key or a.access or a.refresh) then
+			if key ~= ok_key and has_stored_credential(a) then
 				parts[#parts + 1] = mare.crypto.sha256(mare.json.encode_strict({
 					source = "auth:" .. key,
 					key = a.key,
@@ -368,7 +370,7 @@ return function(D)
 		end
 		for _, e in ipairs(known_envs[name] or {}) do
 			local v = mare.env(e)
-			if v and v ~= "" then
+			if nonempty_key(v) then
 				parts[#parts + 1] = mare.crypto.sha256("env:" .. e .. ":" .. v)
 			end
 		end

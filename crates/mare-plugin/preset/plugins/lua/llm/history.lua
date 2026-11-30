@@ -50,7 +50,7 @@ end
 --- transform_messages(messages, model, tools, id_policy, route?, default_route?) -> converted copy
 ---   - same model (`provider_id`, `model_id`, `route`): keep `native` wire metadata and blocks verbatim
 ---   - cross-model / cross-route: strip `native` from the assistant message and every block,
----     convert non-redacted `reasoning` to plain `text` (drop empty/redacted), convert dotted
+---     drop incompatible `reasoning` blocks (never convert to plain `text`), convert dotted
 ---     extension blocks (`<wire>.<name>`) to plain `text` when `b.text` is non-empty else drop
 ---   - tool call ids normalized for the target provider (calls and results together)
 ---   - calls to tools that are no longer offered → "called X(args)" text, and their results → text
@@ -110,8 +110,6 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 				if b.type == "reasoning" then
 					if same then
 						content[#content + 1] = b
-					elseif not b.redacted and type(b.text) == "string" and b.text:match("%S") then
-						content[#content + 1] = { type = "text", text = b.text }
 					end
 				elseif b.type == "tool_call" then
 					if b.hosted then
@@ -145,7 +143,7 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 					local same_wire = wire == nil or block_wire == nil or block_wire == wire
 					if same and same_wire then
 						content[#content + 1] = b
-					elseif type(b.text) == "string" and b.text:match("%S") then
+					elseif lib.has_non_whitespace(b.text) then
 						content[#content + 1] = { type = "text", text = b.text }
 					end
 				else
