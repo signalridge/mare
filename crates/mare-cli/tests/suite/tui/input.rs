@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[cfg(unix)]
 async fn capture_shell_spill_refs(host: &mare_host::Host) {
     global(host, "SHELL_353_SPILL", host.service_table("spill").expect("built-in spill service"));
     global(host, "SHELL_353_SESSION", host.service_table("session").expect("session service"));
