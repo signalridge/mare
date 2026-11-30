@@ -810,6 +810,20 @@ fn install_write_gate_plugin(env: &TestEnv) {
                 return { content = "removed" }
               end,
             })
+            ctx.tools:register("create_file", {
+              description = "write a file through mare.fs.write",
+              side_effect = "write",
+              parameters = {
+                type = "object",
+                properties = { path = { type = "string" }, content = { type = "string" } },
+                required = { "path", "content" },
+              },
+              execute = function(args)
+                local ok, err = mare.fs.write(args.path, args.content)
+                if not ok then return { content = tostring(err), is_error = true } end
+                return { content = "written" }
+              end,
+            })
           end,
         }
         "#,
@@ -1314,6 +1328,49 @@ async fn cross_turn_subagent_recreate_after_later_delete_is_interleaved() {
         .await;
         assert_eq!(restored, 1);
         assert_eq!(body, "A\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A delete followed by a recreate in the same turn ends as content: `/diff` must show A -> B,
+/// not A -> empty, and neither `deleted` nor `unavailable` may survive the later record.
+#[tokio::test]
+async fn same_turn_delete_then_recreate_diffs_the_final_content() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f = env.cwd.join("f.txt");
+        std::fs::write(&f, "A\n").unwrap();
+        install_write_gate_plugin(&env);
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "f.txt" } }] },
+            { "tool_calls": [{ "name": "delete_file", "arguments": { "path": "f.txt" } }] },
+            { "tool_calls": [{ "name": "create_file", "arguments": { "path": "f.txt", "content": "B\n" } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().builtins(&["changes", "subagent", "agents"]).user_plugins().faux(script).build().await;
+        expose(&h);
+        global(&h, "CH", h.service_table("changes").unwrap());
+
+        let res = h.prompt("delete then recreate f.txt", json!({})).await.unwrap();
+        assert_eq!(res["text"], "done", "{res}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "B\n");
+
+        let (turns, old, new, deleted, unavailable): (usize, String, String, bool, bool) = eval(
+            &h,
+            r#"
+            local list = CH:diffs()
+            assert(#list == 1, "expected 1 turn with changes, got " .. #list)
+            local d = mare.snapshot.turns()[1].files[1]
+            return #list, list[1].files[1].old, list[1].files[1].new,
+                d.deleted == true, d.unavailable == true
+            "#,
+        )
+        .await;
+        assert_eq!(turns, 1);
+        assert_eq!((old.as_str(), new.as_str()), ("A\n", "B\n"), "the final content must be shown, not the delete");
+        assert!(!deleted, "the recreated file must not stay marked deleted");
+        assert!(!unavailable, "the recreated file must not stay marked unavailable");
         h.shutdown().await;
     })
     .await

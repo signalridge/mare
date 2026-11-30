@@ -490,7 +490,11 @@ fn turns(dir: &Path) -> Vec<TurnRecord> {
             }
         }
         if let Some(a) = r.get("after") {
+            // every completed write fully replaces the path's result state: a delete followed
+            // by a recreate in the same turn must end as content, not as `deleted`
             e.insert("after".into(), a.clone());
+            e.remove("deleted");
+            e.remove("unavailable");
             if a.is_null() {
                 // a null `after` is a deletion, unless the result existed but could not be read
                 let key =
