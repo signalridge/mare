@@ -586,6 +586,7 @@ mod tests {
                 "env_policy",
                 "executor",
                 "register_search_source",
+                "discovery_sources",
                 "concurrency_safe",
                 "cwd",
                 "revision",
