@@ -229,10 +229,10 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 			S.reset_compaction_guard()
 			S.last_compacted = metrics.estimate(ctx.agent:messages()) + metrics.overhead()
 		end
-		if ev.length_suppressed and not ev.changed then
+		if not mare.ui.connected() then
 			return
 		end
-		if not mare.ui.connected() then
+		if S.prepared and S.prepared.length_suppressed then
 			return
 		end
 		if ev.cancelled then

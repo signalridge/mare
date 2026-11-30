@@ -1237,20 +1237,15 @@ async fn repro_262_multi_tier_length_cap_suppresses_repeats_after_tier1_nonconve
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, PREPARE_REQUEST).await;
 
-        let (calls_first, calls_second, calls_after_budget, notices_first, notices_second, caps_json): (
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-            String,
-        ) = eval(
+        let out_json: String = eval(
             &h,
             r###"
             local now = 1000000
             local orig_clock = mare.task.clock
             mare.task.clock = function() return now end
             local calls, notices, caps, candidates = 0, 0, {}, 0
+            local compact_events, item_events = {}, {}
+            C.cordis:emit("turn/started", { turn_id = "turn-pure-dedup" })
             C.cordis:on("host/notice", function(ev)
                 if type(ev) == "table" and type(ev.text) == "string" and ev.text:find("token cap", 1, true) then
                     notices = notices + 1
@@ -1259,6 +1254,14 @@ async fn repro_262_multi_tier_length_cap_suppresses_repeats_after_tier1_nonconve
             C.cordis:on("compact/stage", function(ev)
                 if ev.stage == "local" and ev.phase == "candidate" then
                     candidates = candidates + 1
+                end
+            end)
+            C.cordis:on("compact/completed", function(ev)
+                compact_events[#compact_events + 1] = mare.json.decode(mare.json.encode(ev))
+            end)
+            C.cordis:on("item/completed", function(ev)
+                if ev.item and ev.item.type == "compaction" then
+                    item_events[#item_events + 1] = mare.json.decode(mare.json.encode(ev))
                 end
             end)
             L.complete = function(self, req)
@@ -1306,20 +1309,45 @@ async fn repro_262_multi_tier_length_cap_suppresses_repeats_after_tier1_nonconve
             PREPARE_REQUEST()
             local calls_after_budget = calls
 
+            C.cordis:emit("turn/completed", {})
             mare.task.clock = orig_clock
-            return calls_first, calls_second, calls_after_budget, notices_first, notices_second, mare.json.encode(caps)
+            return mare.json.encode({
+                calls_first = calls_first,
+                calls_second = calls_second,
+                calls_after_budget = calls_after_budget,
+                notices_first = notices_first,
+                notices_second = notices_second,
+                caps = caps,
+                dedup_compact = compact_events[2],
+                dedup_item = item_events[2],
+            })
             "###,
         )
         .await;
 
-        assert_eq!(calls_first, 2, "tier 1 oversized summary + tier 2 length cap must issue 2 calls initially");
-        assert_eq!(notices_first, 1);
-        assert_eq!(calls_second, 2, "unchanged re-prepare after tier 2 length cap must NOT re-run tier 1 or tier 2");
-        assert_eq!(notices_second, 1, "suppressed multi-tier prepare must not emit a duplicate notice");
-        assert!(calls_after_budget > 2, "raising effective summary cap must retry cleanly");
-        let caps: Vec<i64> = serde_json::from_str(&caps_json).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(v["calls_first"], 2, "tier 1 oversized summary + tier 2 length cap must issue 2 calls initially");
+        assert_eq!(v["notices_first"], 1);
+        assert_eq!(
+            v["calls_second"], 2,
+            "unchanged re-prepare after tier 2 length cap must NOT re-run tier 1 or tier 2"
+        );
+        assert_eq!(v["notices_second"], 1, "suppressed multi-tier prepare must not emit a duplicate notice");
+        assert!(v["calls_after_budget"].as_i64().unwrap() > 2, "raising effective summary cap must retry cleanly");
+        let caps: Vec<i64> = serde_json::from_value(v["caps"].clone()).unwrap();
         assert_eq!(&caps[..2], &[256, 256]);
         assert_eq!(*caps.last().unwrap(), 2048);
+
+        // Pure-dedup public contract assertions: compact/completed and item/completed agree.
+        let dc = &v["dedup_compact"];
+        let di = &v["dedup_item"];
+        assert_eq!(dc["status"], "failed", "pure-dedup compact/completed must stay within public enum: {dc}");
+        assert_eq!(di["status"], "failed", "pure-dedup item/completed must agree: {di}");
+        assert_eq!(dc["changed"], false);
+        assert_eq!(di["item"]["changed"], false);
+        assert!(dc.get("length_suppressed").is_none(), "undeclared length_suppressed must not appear: {dc}");
+        assert!(dc["error"].is_object(), "failed status must carry structured_error: {dc}");
+        assert_eq!(di["item"]["error"], dc["error"]);
         h.shutdown().await;
     })
     .await
@@ -1350,21 +1378,15 @@ async fn repro_262_suppressed_local_summary_still_runs_image_offload_stage() {
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, PREPARE_REQUEST).await;
 
-        let (calls_first, calls_second, notices_first, notices_second, offload_events, compacted2, req2_wire): (
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-            bool,
-            String,
-        ) = eval(
+        let out_json: String = eval(
             &h,
             r###"
             local now = 1000000
             local orig_clock = mare.task.clock
             mare.task.clock = function() return now end
             local calls, notices, offloads = 0, 0, 0
+            local compact_events, item_events = {}, {}
+            C.cordis:emit("turn/started", { turn_id = "turn-partial-offload" })
             C.cordis:on("host/notice", function(ev)
                 if type(ev) == "table" and type(ev.text) == "string" and ev.text:find("token cap", 1, true) then
                     notices = notices + 1
@@ -1373,6 +1395,14 @@ async fn repro_262_suppressed_local_summary_still_runs_image_offload_stage() {
             C.cordis:on("compact/stage", function(ev)
                 if ev.stage == "offload" and ev.phase == "after" and ev.changed then
                     offloads = offloads + 1
+                end
+            end)
+            C.cordis:on("compact/completed", function(ev)
+                compact_events[#compact_events + 1] = mare.json.decode(mare.json.encode(ev))
+            end)
+            C.cordis:on("item/completed", function(ev)
+                if ev.item and ev.item.type == "compaction" then
+                    item_events[#item_events + 1] = mare.json.decode(mare.json.encode(ev))
                 end
             end)
             L.complete = function()
@@ -1405,27 +1435,40 @@ async fn repro_262_suppressed_local_summary_still_runs_image_offload_stage() {
             local out2 = PREPARE_REQUEST()
             local calls_second, notices_second = calls, notices
 
+            C.cordis:emit("turn/completed", {})
             mare.task.clock = orig_clock
-            return calls_first, calls_second, notices_first, notices_second, offloads, out2.compacted, mare.json.encode(out2.messages)
+            return mare.json.encode({
+                calls_first = calls_first,
+                calls_second = calls_second,
+                notices_first = notices_first,
+                notices_second = notices_second,
+                offloads = offloads,
+                compacted2 = out2.compacted,
+                messages2 = out2.messages,
+                offload_compact = compact_events[2],
+                offload_item = item_events[2],
+            })
             "###,
         )
         .await;
 
-        assert_eq!(calls_first, 1);
-        assert_eq!(notices_first, 1);
+        let v: serde_json::Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(v["calls_first"], 1);
+        assert_eq!(v["notices_first"], 1);
         assert_eq!(
-            offload_events, 1,
+            v["offloads"], 1,
             "offload stage must still run when recent images exceed offload_keep_images"
         );
-        assert!(compacted2, "offloading older screenshot must update prepared messages");
+        assert_eq!(v["compacted2"], true, "offloading older screenshot must update prepared messages");
+        let req2_wire = v["messages2"].to_string();
         assert!(req2_wire.contains("[Attachment:"), "expected offloaded attachment reference in: {req2_wire}");
         assert_eq!(
-            calls_second, 1,
+            v["calls_second"], 1,
             "duplicate local summary LLM call must stay suppressed when cut/input did not change"
         );
-        assert_eq!(notices_second, 1, "suppressed local stage must not emit a duplicate pause notice");
+        assert_eq!(v["notices_second"], 1, "suppressed local stage must not emit a duplicate pause notice");
 
-        let msgs2: Vec<serde_json::Value> = serde_json::from_str(&req2_wire).unwrap();
+        let msgs2 = v["messages2"].as_array().unwrap();
         let remaining_images: usize = msgs2
             .iter()
             .flat_map(|m| m["content"].as_array().into_iter().flatten())
@@ -1433,6 +1476,144 @@ async fn repro_262_suppressed_local_summary_still_runs_image_offload_stage() {
             .count();
         assert_eq!(remaining_images, 2, "expected offload_keep_images=2 screenshots left inline");
 
+        // Partial-progress contract assertions: offload ran while local summary stayed suppressed
+        // and context remained over threshold -> both completion events report "failed" with
+        // changed=true and offloaded_count=1.
+        let oc = &v["offload_compact"];
+        let oi = &v["offload_item"];
+        assert_eq!(oc["status"], "failed", "partial offload still over threshold must report failed: {oc}");
+        assert_eq!(oi["status"], "failed", "item/completed must agree with compact/completed: {oi}");
+        assert_eq!(oc["changed"], true);
+        assert_eq!(oi["item"]["changed"], true);
+        assert_eq!(oc["offloaded_count"], 1);
+        assert_eq!(oi["item"]["offloaded_count"], 1);
+        assert!(oc.get("length_suppressed").is_none(), "undeclared length_suppressed must not appear: {oc}");
+        assert!(oc["error"].is_object(), "failed status must carry structured_error: {oc}");
+        assert_eq!(oi["item"]["error"], oc["error"]);
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_262_tier2_cache_reuse_before_tier3_length_cap_suppresses_repeats() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = (base + 2500) * 10 / 9;
+        let cfg = json!({
+            "models": {
+                "faux/echo": { "context_window": 128000, "max_output": 256 }
+            },
+            "plugins": {
+                "compact": {
+                    "threshold_tokens": limit,
+                    "keep_recent_tokens": 1500,
+                    "recent_user_tokens": 0,
+                    "stages": ["local"]
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
+
+        let out_json: String = eval(
+            &h,
+            r###"
+            local now = 1000000
+            local orig_clock = mare.task.clock
+            mare.task.clock = function() return now end
+            local calls, notices, candidates = 0, 0, 0
+            local caps, msg_counts = {}, {}
+            C.cordis:on("host/notice", function(ev)
+                if type(ev) == "table" and type(ev.text) == "string" and ev.text:find("token cap", 1, true) then
+                    notices = notices + 1
+                end
+            end)
+            C.cordis:on("compact/stage", function(ev)
+                if ev.stage == "local" and ev.phase == "candidate" then
+                    candidates = candidates + 1
+                end
+            end)
+            L.complete = function(self, req)
+                calls = calls + 1
+                caps[#caps + 1] = req.max_tokens
+                msg_counts[#msg_counts + 1] = #req.messages
+                -- Messages 1..2 (plus instruction = 3) come from Tier 1 (and Tier 2 cache reuse);
+                -- Tier 3 expands to include message 3 (total 4 messages in req.messages).
+                if #req.messages == 3 then
+                    return {
+                        role = "assistant",
+                        stop_reason = "stop",
+                        content = { { type = "text", text = "## Summary\n" .. string.rep("OVERSIZED ", 600) } },
+                    }
+                elseif req.max_tokens == 256 then
+                    return {
+                        role = "assistant",
+                        stop_reason = "length",
+                        content = { { type = "text", text = "## Goal\ntier 3 hit cap" } },
+                    }
+                else
+                    return {
+                        role = "assistant",
+                        stop_reason = "stop",
+                        content = { { type = "text", text = "## Goal\nConverged tier 3 summary" } },
+                    }
+                end
+            end
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = string.rep("first request ", 300) } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("answer one ", 400) } } },
+                { role = "user", content = { { type = "text", text = string.rep("long recent message ", 320) } } },
+            })
+
+            PREPARE_REQUEST()
+            local calls_first, notices_first, cand_first = calls, notices, candidates
+
+            now = now + 700000
+            PREPARE_REQUEST()
+            local calls_second, notices_second, cand_second = calls, notices, candidates
+
+            local cur = L:current()
+            cur.max_output = 2048
+            PREPARE_REQUEST()
+            local calls_after_cap = calls
+
+            mare.task.clock = orig_clock
+            return mare.json.encode({
+                calls_first = calls_first,
+                calls_second = calls_second,
+                calls_after_cap = calls_after_cap,
+                notices_first = notices_first,
+                notices_second = notices_second,
+                cand_first = cand_first,
+                cand_second = cand_second,
+                caps = caps,
+                msg_counts = msg_counts,
+            })
+            "###,
+        )
+        .await;
+
+        let v: serde_json::Value = serde_json::from_str(&out_json).unwrap();
+        // Tier 1 makes 1 call (3 msgs -> oversized), Tier 2 hits st.local_cache (0 calls, candidate #2),
+        // Tier 3 makes 1 call (4 msgs -> length) => 3 candidate attempts, 2 LLM calls.
+        assert_eq!(v["cand_first"], 3, "expected 3 candidate attempts across tiers 1, 2 (cached), 3");
+        assert_eq!(v["calls_first"], 2, "tier 2 must reuse tier 1 cache before tier 3 hits length");
+        assert_eq!(v["notices_first"], 1);
+        assert_eq!(
+            v["calls_second"], 2,
+            "unchanged re-prepare after tier-2 cache reuse + tier-3 length must make 0 additional LLM calls"
+        );
+        assert_eq!(v["cand_second"], 3, "suppressed re-prepare must not re-evaluate candidates");
+        assert_eq!(v["notices_second"], 1);
+        assert_eq!(v["calls_after_cap"], 4, "raising max_output must retry (tier 1 + cached tier 2 + tier 3 at 2048)");
+        assert_eq!(v["caps"], json!([256, 256, 2048, 2048]));
+        assert_eq!(v["msg_counts"], json!([3, 4, 3, 4]));
         h.shutdown().await;
     })
     .await

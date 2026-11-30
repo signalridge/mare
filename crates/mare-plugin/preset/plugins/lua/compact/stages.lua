@@ -388,10 +388,9 @@ return function(D)
 		local changed_any = did or S.version > version_before
 		local compact_status = (stalled_info and "stalled")
 			or (cancelled and "cancelled")
-			or (st.length_suppressed and (changed_any and "completed" or "skipped"))
 			or (success and "completed")
 			or "failed"
-		local ev_err = not st.length_suppressed
+		local ev_err = not success
 				and require("mare_lib").structured_error(err, (cancelled and "cancelled") or "compact.not_compacted")
 			or nil
 		local completed_payload = {
@@ -399,7 +398,6 @@ return function(D)
 			reason = reason,
 			status = compact_status,
 			stalled = stalled_info ~= nil or nil,
-			length_suppressed = st.length_suppressed or nil,
 			summary = st.summary,
 			tokens_before = before,
 			tokens_after = after,

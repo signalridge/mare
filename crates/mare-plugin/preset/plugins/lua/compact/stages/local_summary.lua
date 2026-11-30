@@ -661,6 +661,9 @@ return function(D)
 		local recorded_legs, main_leg, turn_leg = {}, nil, nil
 		if same then
 			summary, dropped = cached.summary, cached.dropped
+			recorded_legs = cached.recorded_legs or {}
+			prev_text = cached.prev_text
+			main_leg = cached.has_main_leg and true or nil
 		else
 			if S.prepared then
 				S.prepared.length_cap_record = nil
@@ -766,6 +769,9 @@ return function(D)
 			snapshot = snapshot,
 			summary = summary,
 			dropped = dropped,
+			recorded_legs = recorded_legs,
+			prev_text = prev_text,
+			has_main_leg = main_leg ~= nil,
 		}
 
 		local summarized = {}
@@ -1033,6 +1039,9 @@ return function(D)
 			matched, first_cand = matches_length_cap(S.length_cap_key)
 			if matched then
 				st.length_suppressed = true
+				if S.prepared then
+					S.prepared.length_suppressed = true
+				end
 				return false, "summary skipped: input and cap unchanged"
 			end
 			S.length_cap_key = nil
