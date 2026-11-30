@@ -400,7 +400,12 @@ impl SessionFile {
     /// and the error returned; if rollback itself fails (for example due to `ENOSPC`), the
     /// unfinished rollback offset is retained and revalidated before the next append or flush.
     pub fn append_batch(&mut self, entries: &[Value], sync: bool) -> Result<()> {
-        self.ensure_live_identity()?;
+        if self.identity_lost {
+            anyhow::bail!("session file identity changed before durable acknowledgement; reopen it");
+        }
+        if !self.path_binding(&self.path)? {
+            anyhow::bail!("session file identity changed before append; reopen it");
+        }
         self.recover_pending_rollback()?;
         if self.len == 0 && !entries.is_empty() {
             crate::format::check_header(&entries[0])?;
@@ -1053,5 +1058,31 @@ mod independent_snapshot_tests {
         let entries = crate::read_fork_snapshot(&path, Some("s")).unwrap();
         let kinds: Vec<_> = entries.iter().filter_map(|e| e.get("kind").and_then(Value::as_str)).collect();
         assert_eq!(kinds, ["test/after_eio_pre", "test/final"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temporary_replacement_before_append_does_not_poison_restored_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("restore-before-append.jsonl");
+        let backup = dir.path().join("restore-before-append.saved");
+        let mut writer = SessionFile::create_new(&path).unwrap();
+        writer.append(&serde_json::json!({"type":"session", "version":3, "session_id":"s"}), true).unwrap();
+
+        std::fs::rename(&path, &backup).unwrap();
+        std::fs::write(&path, b"replaced journal identity").unwrap();
+        let err = writer
+            .append(&serde_json::json!({"type":"custom", "kind":"test/while_replaced", "data":{}}), true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("before append"), "{err}");
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&backup, &path).unwrap();
+        assert!(writer.matches_path_checked(&path).unwrap());
+        writer.append(&serde_json::json!({"type":"custom", "kind":"test/after_restore", "data":{}}), true).unwrap();
+        let entries = crate::read_fork_snapshot(&path, Some("s")).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1]["kind"], "test/after_restore");
     }
 }
