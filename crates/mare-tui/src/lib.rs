@@ -42,4 +42,6 @@ pub mod term_input;
 pub mod termcaps;
 pub mod termdetect;
 pub mod tty;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod win_input;
 pub mod winprobe;

@@ -110,8 +110,6 @@ impl From<termina::Event> for Event {
         }
     }
 }
-#[cfg(not(unix))]
-use termina::{EventReader, PlatformWaker};
 use termina::{PlatformTerminal, Terminal as _};
 
 static TERM: Mutex<Option<PlatformTerminal>> = Mutex::new(None);
@@ -213,15 +211,8 @@ fn fd_window_size(fd: i32) -> io::Result<WindowSize> {
     })
 }
 
-/// termina's event source reads the new size from fd 1 on SIGWINCH; with fd 1 captured that
-/// fails with ENOTTY although nothing is wrong with the input. That error is a resize.
-#[cfg(not(unix))]
-fn is_capture_resize(e: &io::Error) -> bool {
-    let _ = e;
-    false
-}
-
 /// A resize event with the size (and pixel dimensions when reported) asked from the terminal itself.
+#[cfg(unix)]
 fn resize_event() -> Option<Event> {
     Some(Event::WindowResized(window_size().ok()?))
 }
@@ -457,6 +448,354 @@ fn read_fd_once(fd: libc::c_int, buf: &mut [u8]) -> io::Result<usize> {
     }
 }
 
+/// Input read from the platform reader, in terminal order.
+#[derive(Default)]
+struct InputBatch {
+    bytes: Vec<u8>,
+    /// Window-size changes at their byte offset in `bytes` (0 = before the first byte).
+    resizes: Vec<(usize, WindowSize)>,
+    /// The read may have stopped mid-sequence (a full buffer).
+    more: bool,
+}
+
+impl InputBatch {
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.resizes.clear();
+        self.more = false;
+    }
+}
+
+enum ReadOutcome {
+    Data,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Eof,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    None,
+}
+
+/// The platform-specific part of the input reader: waiting, reading, and the wake side.
+trait Reader: Send + 'static {
+    fn wait(&mut self, timeout: Option<Duration>) -> io::Result<(bool, bool)>;
+    fn read(&mut self, batch: &mut InputBatch) -> io::Result<ReadOutcome>;
+    fn drain_wake(&mut self);
+    fn reset(&mut self);
+}
+
+fn remaining(deadline: Option<std::time::Instant>) -> Option<Duration> {
+    deadline.map(|deadline| {
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        // Round up sub-millisecond remainders so the wait does not wake early and spin.
+        Duration::from_millis(rem.as_nanos().div_ceil(1_000_000) as u64)
+    })
+}
+
+fn flush_pending_esc(
+    decoder: &mut crate::live_input::LiveDecoder,
+    decoded: &mut Vec<Event>,
+    batch: &mut Vec<io::Result<TimedEvent>>,
+) {
+    decoded.clear();
+    if let Some(at) = decoder.flush_esc(decoded) {
+        for ev in decoded.drain(..) {
+            batch.push(Ok(TimedEvent { event: normalize_platform_event(ev), at }));
+        }
+    }
+}
+
+fn feed_bytes(
+    decoder: &mut crate::live_input::LiveDecoder,
+    bytes: &[u8],
+    more: bool,
+    at: std::time::Instant,
+    decoded: &mut Vec<Event>,
+    batch: &mut Vec<io::Result<TimedEvent>>,
+) {
+    decoded.clear();
+    if let Some(esc_at) = decoder.flush_expired_esc(at, decoded) {
+        for ev in decoded.drain(..) {
+            batch.push(Ok(TimedEvent { event: normalize_platform_event(ev), at: esc_at }));
+        }
+    }
+    decoder.feed_at(bytes, more, at, decoded);
+    for ev in decoded.drain(..) {
+        batch.push(Ok(TimedEvent { event: normalize_platform_event(ev), at }));
+    }
+}
+
+/// Feeds one read in record order: bytes before a resize, the resize, then the bytes after it.
+fn feed_input(
+    decoder: &mut crate::live_input::LiveDecoder,
+    input: &InputBatch,
+    decoded: &mut Vec<Event>,
+    batch: &mut Vec<io::Result<TimedEvent>>,
+) {
+    let at = std::time::Instant::now();
+    let mut offset = 0;
+    for &(position, size) in &input.resizes {
+        let position = position.min(input.bytes.len());
+        if position > offset {
+            feed_bytes(decoder, &input.bytes[offset..position], input.more, at, decoded, batch);
+        }
+        // A lone Escape already received before the resize must be emitted before it. A partial
+        // CSI-u sequence stays buffered in the decoder and completes across the resize.
+        flush_pending_esc(decoder, decoded, batch);
+        batch.push(Ok(TimedEvent { event: normalize_platform_event(Event::WindowResized(size)), at }));
+        offset = position;
+    }
+    if offset < input.bytes.len() {
+        feed_bytes(decoder, &input.bytes[offset..], input.more, at, decoded, batch);
+    }
+}
+
+#[cfg(unix)]
+struct UnixReader {
+    read_fd: UnixReadFd,
+    wake: std::os::unix::net::UnixStream,
+    buf: [u8; 1024],
+}
+
+#[cfg(unix)]
+impl Reader for UnixReader {
+    fn wait(&mut self, timeout: Option<Duration>) -> io::Result<(bool, bool)> {
+        use std::os::fd::AsRawFd as _;
+        poll_unix_fds(self.read_fd.raw_fd(), self.wake.as_raw_fd(), timeout)
+    }
+
+    fn read(&mut self, batch: &mut InputBatch) -> io::Result<ReadOutcome> {
+        let n = read_fd_once(self.read_fd.raw_fd(), &mut self.buf)?;
+        if n == 0 {
+            return Ok(ReadOutcome::Eof);
+        }
+        batch.bytes.extend_from_slice(&self.buf[..n]);
+        batch.more = n == self.buf.len();
+        Ok(ReadOutcome::Data)
+    }
+
+    fn drain_wake(&mut self) {
+        drain_wake_pipe(&mut self.wake);
+    }
+
+    fn reset(&mut self) {}
+}
+
+#[cfg(not(unix))]
+struct WindowsReader {
+    console: crate::win_input::ConsoleInput,
+    waker: crate::win_input::ConsoleWaker,
+}
+
+#[cfg(not(unix))]
+impl Reader for WindowsReader {
+    fn wait(&mut self, timeout: Option<Duration>) -> io::Result<(bool, bool)> {
+        self.console.wait(&self.waker, timeout)
+    }
+
+    fn read(&mut self, batch: &mut InputBatch) -> io::Result<ReadOutcome> {
+        Ok(if self.console.read(&mut batch.bytes, &mut batch.resizes)? { ReadOutcome::Data } else { ReadOutcome::None })
+    }
+
+    fn drain_wake(&mut self) {
+        self.waker.drain();
+    }
+
+    fn reset(&mut self) {
+        self.console.reset();
+    }
+}
+
+/// The one input thread both platforms use; only [`Reader`] differs by platform.
+fn spawn_reader<R: Reader>(
+    mut reader: R,
+    shared: Arc<Shared>,
+    requests: mpsc::Receiver<()>,
+) -> io::Result<std::thread::JoinHandle<()>> {
+    let s = shared;
+    std::thread::Builder::new().name("mare-input".into()).spawn(move || {
+        let mut decoder = crate::live_input::LiveDecoder::default();
+        let mut decoded = Vec::new();
+        let mut input = InputBatch::default();
+        let read_once = |reader: &mut R,
+                         input: &mut InputBatch,
+                         decoder: &mut crate::live_input::LiveDecoder,
+                         decoded: &mut Vec<Event>,
+                         batch: &mut Vec<io::Result<TimedEvent>>|
+         -> io::Result<ReadOutcome> {
+            input.clear();
+            let outcome = reader.read(input)?;
+            if matches!(outcome, ReadOutcome::Data) {
+                feed_input(decoder, input, decoded, batch);
+            }
+            Ok(outcome)
+        };
+        while requests.recv().is_ok() {
+            {
+                let mut active = s.active_poll.lock().unwrap_or_else(|e| e.into_inner());
+                if s.shutdown.load(Ordering::SeqCst) {
+                    s.waiting.store(false, Ordering::SeqCst);
+                    return;
+                }
+                if s.paused.load(Ordering::SeqCst) {
+                    s.waiting.store(false, Ordering::SeqCst);
+                    continue;
+                }
+                *active = true;
+            }
+            if s.clear_decoder.swap(false, Ordering::SeqCst) {
+                decoder.reset();
+                reader.reset();
+            }
+            {
+                let _active_guard = ActivePollGuard(&s);
+                let mut batch = Vec::new();
+                loop {
+                    if s.shutdown.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    if s.paused.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let wait_deadline = if batch.is_empty() { decoder.next_deadline() } else { decoder.esc_deadline() };
+                    match reader.wait(remaining(wait_deadline)) {
+                        Ok((input_ready, wake_ready)) => {
+                            if wake_ready {
+                                reader.drain_wake();
+                            }
+                            if s.shutdown.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            if s.paused.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if !input_ready {
+                                if !wake_ready {
+                                    decoded.clear();
+                                    if let Some(at) = decoder.flush_expired_esc(std::time::Instant::now(), &mut decoded)
+                                    {
+                                        for ev in decoded.drain(..) {
+                                            batch.push(Ok(TimedEvent { event: normalize_platform_event(ev), at }));
+                                        }
+                                    }
+                                    if !batch.is_empty() {
+                                        break;
+                                    }
+                                }
+                                continue;
+                            }
+                            match read_once(&mut reader, &mut input, &mut decoder, &mut decoded, &mut batch) {
+                                Ok(ReadOutcome::Eof) => {
+                                    flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
+                                    s.push_batch(&mut batch);
+                                    s.push(Err(io::Error::new(
+                                        io::ErrorKind::UnexpectedEof,
+                                        "terminal input reached end-of-file",
+                                    )));
+                                    return;
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
+                                    s.push_batch(&mut batch);
+                                    s.push(Err(e));
+                                    return;
+                                }
+                            }
+                            if !batch.is_empty() && decoder.esc_deadline().is_none() {
+                                break;
+                            }
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                            if s.paused.load(Ordering::SeqCst) {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
+                            s.push_batch(&mut batch);
+                            s.push(Err(e));
+                            return;
+                        }
+                    }
+                }
+                if !batch.is_empty() {
+                    // Drain already-queued input without blocking so burst input stays strictly
+                    // FIFO on this thread and reaches the queue as one batch without exposing a
+                    // half-drained prefix to `try_next`. Wait up to a pending Escape deadline so a
+                    // lone Escape is still flushed instead of being stranded.
+                    loop {
+                        if s.shutdown.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        if s.paused.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let timeout = remaining(decoder.esc_deadline()).unwrap_or(Duration::ZERO);
+                        match reader.wait(Some(timeout)) {
+                            Ok((input_ready, wake_ready)) => {
+                                if wake_ready {
+                                    reader.drain_wake();
+                                }
+                                if s.shutdown.load(Ordering::SeqCst) {
+                                    return;
+                                }
+                                if s.paused.load(Ordering::SeqCst) {
+                                    break;
+                                }
+                                if !input_ready {
+                                    if !wake_ready {
+                                        decoded.clear();
+                                        if let Some(at) =
+                                            decoder.flush_expired_esc(std::time::Instant::now(), &mut decoded)
+                                        {
+                                            for ev in decoded.drain(..) {
+                                                batch.push(Ok(TimedEvent { event: normalize_platform_event(ev), at }));
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    if decoder.esc_deadline().is_none() {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                match read_once(&mut reader, &mut input, &mut decoder, &mut decoded, &mut batch) {
+                                    Ok(ReadOutcome::Eof) => {
+                                        flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
+                                        s.push_batch(&mut batch);
+                                        s.push(Err(io::Error::new(
+                                            io::ErrorKind::UnexpectedEof,
+                                            "terminal input reached end-of-file",
+                                        )));
+                                        return;
+                                    }
+                                    Ok(_) => {}
+                                    Err(e) => {
+                                        flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
+                                        s.push_batch(&mut batch);
+                                        s.push(Err(e));
+                                        return;
+                                    }
+                                }
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                            Err(e) => {
+                                flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
+                                s.push_batch(&mut batch);
+                                s.push(Err(e));
+                                return;
+                            }
+                        }
+                    }
+                    s.push_batch(&mut batch);
+                }
+            }
+            if !s.paused.load(Ordering::SeqCst) {
+                s.wake();
+            }
+        }
+    })
+}
+
 /// Terminal input events as an async stream: `None` never comes before an error does, and an
 /// error (EOF / EIO) ends the stream. Each event carries its arrival timestamp recorded when read
 /// by `mare-input` (which exclusively owns the terminal reader and only waits on it while polled,
@@ -465,7 +804,7 @@ pub struct Events {
     #[cfg(unix)]
     wake_reader: ReaderWaker,
     #[cfg(not(unix))]
-    wake_reader: PlatformWaker,
+    wake_reader: crate::win_input::ConsoleWaker,
     #[cfg(unix)]
     sigwinch: Option<tokio::signal::unix::Signal>,
     shared: Arc<Shared>,
@@ -485,19 +824,17 @@ pub fn events() -> io::Result<Events> {
     }
     #[cfg(not(unix))]
     {
-        let reader = match term().as_ref() {
-            Some(t) => t.event_reader(),
-            None => return Err(io::Error::other("the terminal is not open")),
-        };
-        Events::new(reader)
+        if term().is_none() {
+            return Err(io::Error::other("the terminal is not open"));
+        }
+        Events::from_windows_console()
     }
 }
 
 impl Events {
     #[cfg(unix)]
     fn from_unix_read_fd(read_fd: UnixReadFd) -> io::Result<Self> {
-        use std::os::fd::AsRawFd as _;
-        let (mut wake_read, wake_write) = std::os::unix::net::UnixStream::pair()?;
+        let (wake_read, wake_write) = std::os::unix::net::UnixStream::pair()?;
         wake_read.set_nonblocking(true)?;
         wake_write.set_nonblocking(true)?;
         let wake_reader = ReaderWaker(Mutex::new(wake_write));
@@ -506,357 +843,20 @@ impl Events {
             .and_then(|_| tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change()).ok());
         let shared = Arc::new(Shared::default());
         let (wait, requests) = mpsc::sync_channel::<()>(1);
-        let s = shared.clone();
-        let thread = std::thread::Builder::new().name("mare-input".into()).spawn(move || {
-            let tty_fd = read_fd.raw_fd();
-            let wake_fd = wake_read.as_raw_fd();
-            let mut decoder = crate::live_input::LiveDecoder::default();
-            let mut decoded = Vec::new();
-            let mut buf = [0u8; 1024];
-            let flush_pending_esc = |decoder: &mut crate::live_input::LiveDecoder,
-                                     decoded: &mut Vec<Event>,
-                                     batch: &mut Vec<io::Result<TimedEvent>>| {
-                decoded.clear();
-                if let Some(at) = decoder.flush_esc(decoded) {
-                    for ev in decoded.drain(..) {
-                        batch.push(Ok(TimedEvent { event: normalize_platform_event(ev), at }));
-                    }
-                }
-            };
-            let feed_read = |decoder: &mut crate::live_input::LiveDecoder,
-                             bytes: &[u8],
-                             more: bool,
-                             at: std::time::Instant,
-                             decoded: &mut Vec<Event>,
-                             batch: &mut Vec<io::Result<TimedEvent>>| {
-                decoded.clear();
-                if let Some(esc_at) = decoder.flush_expired_esc(at, decoded) {
-                    for ev in decoded.drain(..) {
-                        batch.push(Ok(TimedEvent { event: normalize_platform_event(ev), at: esc_at }));
-                    }
-                }
-                decoder.feed_at(bytes, more, at, decoded);
-                for ev in decoded.drain(..) {
-                    batch.push(Ok(TimedEvent { event: normalize_platform_event(ev), at }));
-                }
-            };
-            let handle_read_result = |result: io::Result<usize>,
-                                      buf: &[u8],
-                                      decoder: &mut crate::live_input::LiveDecoder,
-                                      decoded: &mut Vec<Event>,
-                                      batch: &mut Vec<io::Result<TimedEvent>>| {
-                match result {
-                    Ok(0) => {
-                        flush_pending_esc(decoder, decoded, batch);
-                        s.push_batch(batch);
-                        s.push(Err(io::Error::new(io::ErrorKind::UnexpectedEof, "terminal input reached end-of-file")));
-                        true
-                    }
-                    Ok(n) => {
-                        let at = std::time::Instant::now();
-                        feed_read(decoder, &buf[..n], n == buf.len(), at, decoded, batch);
-                        false
-                    }
-                    Err(e) => {
-                        flush_pending_esc(decoder, decoded, batch);
-                        s.push_batch(batch);
-                        s.push(Err(e));
-                        true
-                    }
-                }
-            };
-            let remaining_timeout = |deadline: Option<std::time::Instant>| {
-                deadline.map(|deadline| {
-                    let rem = deadline.saturating_duration_since(std::time::Instant::now());
-                    // Round up sub-millisecond remainders so `poll(2)` does not wake early and spin.
-                    Duration::from_millis(rem.as_nanos().div_ceil(1_000_000) as u64)
-                })
-            };
-            let remaining_esc_timeout =
-                |decoder: &crate::live_input::LiveDecoder| remaining_timeout(decoder.esc_deadline());
-            while requests.recv().is_ok() {
-                {
-                    let mut active = s.active_poll.lock().unwrap_or_else(|e| e.into_inner());
-                    if s.shutdown.load(Ordering::SeqCst) {
-                        s.waiting.store(false, Ordering::SeqCst);
-                        return;
-                    }
-                    if s.paused.load(Ordering::SeqCst) {
-                        s.waiting.store(false, Ordering::SeqCst);
-                        continue;
-                    }
-                    *active = true;
-                }
-                if s.clear_decoder.swap(false, Ordering::SeqCst) {
-                    decoder.reset();
-                }
-                {
-                    let _active_guard = ActivePollGuard(&s);
-                    let mut batch = Vec::new();
-                    loop {
-                        if s.shutdown.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        if s.paused.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        let wait_deadline =
-                            if batch.is_empty() { decoder.next_deadline() } else { decoder.esc_deadline() };
-                        match poll_unix_fds(tty_fd, wake_fd, remaining_timeout(wait_deadline)) {
-                            Ok((tty_ready, wake_ready)) => {
-                                if wake_ready {
-                                    drain_wake_pipe(&mut wake_read);
-                                }
-                                if s.shutdown.load(Ordering::SeqCst) {
-                                    return;
-                                }
-                                if s.paused.load(Ordering::SeqCst) {
-                                    break;
-                                }
-                                if !tty_ready {
-                                    if !wake_ready {
-                                        if decoder.esc_deadline().is_some() {
-                                            flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
-                                        } else {
-                                            decoded.clear();
-                                            if let Some(at) =
-                                                decoder.flush_expired_esc(std::time::Instant::now(), &mut decoded)
-                                            {
-                                                for ev in decoded.drain(..) {
-                                                    batch.push(Ok(TimedEvent {
-                                                        event: normalize_platform_event(ev),
-                                                        at,
-                                                    }));
-                                                }
-                                            }
-                                        }
-                                        if !batch.is_empty() {
-                                            break;
-                                        }
-                                    }
-                                    continue;
-                                }
-                                if handle_read_result(
-                                    read_fd_once(tty_fd, &mut buf),
-                                    &buf,
-                                    &mut decoder,
-                                    &mut decoded,
-                                    &mut batch,
-                                ) {
-                                    return;
-                                }
-                                if !batch.is_empty() && decoder.esc_deadline().is_none() {
-                                    break;
-                                }
-                            }
-                            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                                if s.paused.load(Ordering::SeqCst) {
-                                    break;
-                                }
-                            }
-                            Err(e) => {
-                                flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
-                                s.push_batch(&mut batch);
-                                s.push(Err(e));
-                                return;
-                            }
-                        }
-                    }
-                    if !batch.is_empty() {
-                        // Drain any already-buffered bytes without blocking so burst input stays
-                        // strictly FIFO on this thread and reaches the queue as one batch without
-                        // exposing a half-drained prefix to `try_next`.
-                        while !s.shutdown.load(Ordering::SeqCst) && !s.paused.load(Ordering::SeqCst) {
-                            let drain_timeout = remaining_esc_timeout(&decoder).unwrap_or(Duration::ZERO);
-                            match poll_unix_fds(tty_fd, wake_fd, Some(drain_timeout)) {
-                                Ok((tty_ready, wake_ready)) => {
-                                    if wake_ready {
-                                        drain_wake_pipe(&mut wake_read);
-                                    }
-                                    if s.paused.load(Ordering::SeqCst) {
-                                        break;
-                                    }
-                                    if !tty_ready {
-                                        if !wake_ready {
-                                            flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
-                                            break;
-                                        }
-                                        if decoder.esc_deadline().is_none() {
-                                            break;
-                                        }
-                                        continue;
-                                    }
-                                    if handle_read_result(
-                                        read_fd_once(tty_fd, &mut buf),
-                                        &buf,
-                                        &mut decoder,
-                                        &mut decoded,
-                                        &mut batch,
-                                    ) {
-                                        return;
-                                    }
-                                }
-                                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                                Err(e) => {
-                                    flush_pending_esc(&mut decoder, &mut decoded, &mut batch);
-                                    s.push_batch(&mut batch);
-                                    s.push(Err(e));
-                                    return;
-                                }
-                            }
-                        }
-                        s.push_batch(&mut batch);
-                    }
-                }
-                if !s.paused.load(Ordering::SeqCst) {
-                    s.wake();
-                }
-            }
-            drop(read_fd);
-        })?;
+        let reader = UnixReader { read_fd, wake: wake_read, buf: [0u8; 1024] };
+        let thread = spawn_reader(reader, shared.clone(), requests)?;
         Ok(Self { wake_reader, sigwinch, shared, wait: Some(wait), thread: Some(thread), done: false })
     }
 
     #[cfg(not(unix))]
-    fn new(reader: EventReader) -> io::Result<Self> {
+    fn from_windows_console() -> io::Result<Self> {
+        let waker = crate::win_input::ConsoleWaker::new()?;
+        let wake_reader = waker.clone();
+        let console = crate::win_input::ConsoleInput::open()?;
         let shared = Arc::new(Shared::default());
         let (wait, requests) = mpsc::sync_channel::<()>(1);
-        let wake_reader = reader.waker();
-        let (r, s) = (reader, shared.clone());
-        let thread = std::thread::Builder::new().name("mare-input".into()).spawn(move || {
-            // Sole owner of `r`: block until input arrives, drain any already-buffered events in
-            // strict FIFO order stamped with their arrival Instant, then return to `requests` so
-            // handoff (Ctrl+Z / Ctrl+G) never has keys stolen while the loop isn't polling.
-            while requests.recv().is_ok() {
-                {
-                    let mut active = s.active_poll.lock().unwrap_or_else(|e| e.into_inner());
-                    if s.shutdown.load(Ordering::SeqCst) {
-                        s.waiting.store(false, Ordering::SeqCst);
-                        return;
-                    }
-                    if s.paused.load(Ordering::SeqCst) {
-                        s.waiting.store(false, Ordering::SeqCst);
-                        continue;
-                    }
-                    *active = true;
-                }
-                {
-                    let _active_guard = ActivePollGuard(&s);
-                    let mut batch = Vec::new();
-                    loop {
-                        if s.shutdown.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        if s.paused.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        match r.poll(None, |_| true) {
-                            Ok(true) => {
-                                if s.paused.load(Ordering::SeqCst) {
-                                    break;
-                                }
-                                match r.read(|_| true) {
-                                    Ok(ev) => {
-                                        batch.push(Ok(TimedEvent {
-                                            event: normalize_platform_event(Event::from(ev)),
-                                            at: std::time::Instant::now(),
-                                        }));
-                                        break;
-                                    }
-                                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                                        if s.paused.load(Ordering::SeqCst) {
-                                            break;
-                                        }
-                                    }
-                                    Err(e) if is_capture_resize(&e) => {
-                                        if let Some(ev) = resize_event() {
-                                            batch.push(Ok(TimedEvent { event: ev, at: std::time::Instant::now() }));
-                                        }
-                                        break;
-                                    }
-                                    Err(e) => {
-                                        s.push_batch(&mut batch);
-                                        s.push(Err(e));
-                                        return;
-                                    }
-                                }
-                            }
-                            Ok(false) => {
-                                if s.shutdown.load(Ordering::SeqCst) {
-                                    return;
-                                }
-                                if s.paused.load(Ordering::SeqCst) {
-                                    break;
-                                }
-                            }
-                            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                                if s.paused.load(Ordering::SeqCst) {
-                                    break;
-                                }
-                            }
-                            Err(e) if is_capture_resize(&e) => {
-                                if let Some(ev) = resize_event() {
-                                    batch.push(Ok(TimedEvent { event: ev, at: std::time::Instant::now() }));
-                                }
-                                break;
-                            }
-                            Err(e) => {
-                                s.push_batch(&mut batch);
-                                s.push(Err(e));
-                                return;
-                            }
-                        }
-                    }
-                    if !batch.is_empty() {
-                        // Drain any already-buffered events without blocking so burst input stays
-                        // strictly FIFO on this thread and reaches the queue as one batch without
-                        // exposing a half-drained prefix to `try_next`.
-                        while !s.shutdown.load(Ordering::SeqCst) && !s.paused.load(Ordering::SeqCst) {
-                            match r.poll(Some(Duration::ZERO), |_| true) {
-                                Ok(true) => {
-                                    if s.paused.load(Ordering::SeqCst) {
-                                        break;
-                                    }
-                                    match r.read(|_| true) {
-                                        Ok(ev) => batch.push(Ok(TimedEvent {
-                                            event: normalize_platform_event(Event::from(ev)),
-                                            at: std::time::Instant::now(),
-                                        })),
-                                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                                        Err(e) if is_capture_resize(&e) => {
-                                            if let Some(ev) = resize_event() {
-                                                batch.push(Ok(TimedEvent { event: ev, at: std::time::Instant::now() }));
-                                            }
-                                        }
-                                        Err(e) => {
-                                            s.push_batch(&mut batch);
-                                            s.push(Err(e));
-                                            return;
-                                        }
-                                    }
-                                }
-                                Ok(false) => break,
-                                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                                Err(e) if is_capture_resize(&e) => {
-                                    if let Some(ev) = resize_event() {
-                                        batch.push(Ok(TimedEvent { event: ev, at: std::time::Instant::now() }));
-                                    }
-                                }
-                                Err(e) => {
-                                    s.push_batch(&mut batch);
-                                    s.push(Err(e));
-                                    return;
-                                }
-                            }
-                        }
-                        s.push_batch(&mut batch);
-                    }
-                }
-                if !s.paused.load(Ordering::SeqCst) {
-                    s.wake();
-                }
-            }
-        })?;
+        let reader = WindowsReader { console, waker };
+        let thread = spawn_reader(reader, shared.clone(), requests)?;
         Ok(Self { wake_reader, shared, wait: Some(wait), thread: Some(thread), done: false })
     }
 
@@ -1211,5 +1211,55 @@ mod tests {
             }
             CloseHandle(handle);
         }
+    }
+    fn event_kinds(events: &[io::Result<TimedEvent>]) -> Vec<String> {
+        events
+            .iter()
+            .map(|event| match &event.as_ref().unwrap().event {
+                Event::Key(key) => format!("key:{:?}", key.code),
+                Event::WindowResized(_) => "resize".into(),
+                other => format!("other:{other:?}"),
+            })
+            .collect()
+    }
+
+    fn resize_at(position: usize) -> (usize, WindowSize) {
+        (position, WindowSize { cols: 80, rows: 24, pixel_width: None, pixel_height: None })
+    }
+
+    #[test]
+    fn input_batch_preserves_resize_order_between_keys() {
+        let mut decoder = crate::live_input::LiveDecoder::default();
+        let mut decoded = Vec::new();
+        let mut events = Vec::new();
+        let input = InputBatch { bytes: b"ab".to_vec(), resizes: vec![resize_at(1)], more: false };
+        feed_input(&mut decoder, &input, &mut decoded, &mut events);
+        // The size itself is normalized by `normalize_platform_event` (viewport-first); the
+        // order is what this test pins.
+        assert_eq!(event_kinds(&events), ["key:Char('a')", "resize", "key:Char('b')"]);
+    }
+
+    #[test]
+    fn input_batch_emits_a_pending_escape_before_a_resize() {
+        let mut decoder = crate::live_input::LiveDecoder::default();
+        let mut decoded = Vec::new();
+        let mut events = Vec::new();
+        let input = InputBatch { bytes: b"\x1b".to_vec(), resizes: vec![resize_at(1)], more: false };
+        feed_input(&mut decoder, &input, &mut decoded, &mut events);
+        assert_eq!(event_kinds(&events), ["key:Escape", "resize"]);
+    }
+
+    #[test]
+    fn input_batch_completes_a_csi_u_sequence_split_by_a_resize() {
+        let mut decoder = crate::live_input::LiveDecoder::default();
+        let mut decoded = Vec::new();
+        let mut events = Vec::new();
+        // Cyrillic `Ctrl+с` (primary 1089, base layout 99 = 'c', Ctrl), split inside the CSI.
+        let input = InputBatch { bytes: b"\x1b[1089::99;5u".to_vec(), resizes: vec![resize_at(8)], more: false };
+        feed_input(&mut decoder, &input, &mut decoded, &mut events);
+        assert_eq!(event_kinds(&events), ["resize", "key:Char('с')"]);
+        let Event::Key(key) = &events[1].as_ref().unwrap().event else { panic!("expected the CSI-u key") };
+        assert_eq!(key.base_layout_key, Some('c'));
+        assert!(crate::keys::is_ctrl_c(key));
     }
 }

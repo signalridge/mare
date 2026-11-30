@@ -1403,3 +1403,36 @@ end)
         "explicit flavor=dark must not emit OSC 11 on resume"
     );
 }
+
+/// Issue #244: on Windows the console's Kitty CSI-u bytes must keep the terminal-provided base
+/// layout key, so Ctrl+<Cyrillic с> clears the draft exactly like Ctrl+C. The production path is
+/// the real binary under ConPTY: the test types into the editor, sends each key sequence, and
+/// checks the rendered screen.
+#[cfg(windows)]
+#[test]
+fn issue244_windows_csi_u_base_layout_key_clears_the_draft() {
+    // Match the issue #244 reproduction: run the terminal probe, so the console is in the same
+    // Kitty-keyboard mode as a real Windows Terminal. `start_pty` sets MARE_NO_TERM_PROBE, which
+    // leaves ConPTY translating the injected Cyrillic CSI-u back into legacy ^C and hides the bug.
+    let mut p = MareCmd::new().faux(json!([])).setup(r#"mare.plugin("onboarding", { plugins = false })"#).pty(100, 30);
+    p.wait_screen("the input box", |s| s.contains(INPUT_BOX));
+
+    let cases: [(&str, &[u8], &str); 3] = [
+        ("ISSUE244_ALPHA", &b"\x1b[99;5u"[..], "plain CSI-u Ctrl+C"),
+        ("ISSUE244_BRAVO", &b"\x1b[1089::99;5u"[..], "Cyrillic Ctrl+с with base layout c"),
+        ("ISSUE244_CHARLIE", &b"\x03"[..], "legacy Ctrl+C"),
+    ];
+    for (draft, sequence, what) in cases {
+        p.send(draft.as_bytes());
+        p.wait_screen(&format!("{what} draft visible"), |s| s.contains(draft));
+        p.send(sequence);
+        // The live area repaints after the key; wait for it to settle before reading the screen so
+        // a transient blank frame cannot look like a cleared draft.
+        std::thread::sleep(Duration::from_millis(1500)); // sleep-ok: settle the live-area repaint after one key
+        let screen = p.screen();
+        assert!(!screen.contains(draft), "{what} must clear the draft; screen:\n{screen}");
+    }
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for the PTY child to exit");
+}

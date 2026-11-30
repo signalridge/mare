@@ -554,6 +554,10 @@ jobs:
       - name: Windows sandbox (default tier)
         if: runner.os == 'Windows'
         run: cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(/suite::win_sandbox::/)'
+      # Issue #244: the real TUI under ConPTY must keep the terminal's CSI-u base layout key.
+      - name: Windows CSI-u base layout input (ConPTY)
+        if: runner.os == 'Windows'
+        run: cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(issue244)'
       # Probe the actual runner station. Only WinSta0 exercises enhanced confinement;
       # service/SSH stations instead verify the explicit unavailable diagnostic.
       - name: Windows sandbox (enhanced tier or unsupported-station diagnosis)

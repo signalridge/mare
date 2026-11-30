@@ -1,4 +1,4 @@
-//! Streaming byte decoder for the live Unix terminal reader.
+//! Streaming byte decoder for the live terminal reader.
 //!
 //! Wraps [`termina::Parser`] so standard key, mouse, focus, paste, and escape-reply decoding stays
 //! identical to `termina`, while preserving the Kitty CSI-u `base_layout_key` (the third
