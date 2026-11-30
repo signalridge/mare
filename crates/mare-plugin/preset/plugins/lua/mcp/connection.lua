@@ -604,6 +604,7 @@ return function(D)
 
 	return {
 		connect = connect,
+		spec_of = spec_of,
 		client_of = client_of,
 		register = register,
 		unregister = unregister,

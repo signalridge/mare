@@ -575,9 +575,11 @@ return {
 					if candidates then
 						local discovery_names = mare.json.array()
 						for _, name in ipairs(candidates) do
+							local registered = type(name) == "string" and ctx.tools:get(name) or nil
 							if
 								type(name) == "string"
 								and name:match("^mcp__")
+								and (not registered or registered.exposure == "deferred")
 								and not denied[name]
 								and (wanted == nil or table.find(wanted, name))
 								and (cli_tools == nil or table.find(cli_tools, name))
@@ -590,6 +592,17 @@ return {
 									allow_set[name] = true
 								end
 							end
+						end
+						-- `call_tool` is only the non-native child's invocation adapter. Its
+						-- target name and MCP source remain bounded by the explicit grants above.
+						if
+							#discovery_names > 0
+							and not denied.call_tool
+							and (cli_tools == nil or table.find(cli_tools, "call_tool"))
+							and not allow_set.call_tool
+						then
+							allow[#allow + 1] = "call_tool"
+							allow_set.call_tool = true
 						end
 						resolved.tools = allow
 						resolved.tool_discovery_names = discovery_names

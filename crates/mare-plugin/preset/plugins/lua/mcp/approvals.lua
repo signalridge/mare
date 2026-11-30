@@ -45,15 +45,15 @@ return function(D)
 		end
 		return j
 	end
-	local function approval_key(e, effective)
+	local function approval_key(e, effective, connection_spec)
 		local r = effective and e.srv or e.raw
 		local identity = {
 			command = r.command,
 			args = r.args,
 			env = r.env,
 			env_file = r.env_file,
-			env_include = r.env_include,
-			env_exclude = r.env_exclude,
+			env_include = connection_spec and connection_spec.env_include or r.env_include,
+			env_exclude = connection_spec and connection_spec.env_exclude or r.env_exclude,
 			cwd = r.cwd,
 			url = r.url,
 			headers = r.headers,
@@ -80,7 +80,11 @@ return function(D)
 		return e.name .. "|" .. mare.crypto.sha256(mare.json.encode(identity)):sub(1, 16)
 	end
 	local function source_id(e)
-		return "mcp:" .. approval_key(e, true)
+		-- Keep source authorization aligned with the effective connection spec, including the
+		-- process-wide environment policy merged by mcp.connection. Persisted approval keys keep
+		-- their existing identity in approved(e) / approve(e).
+		local spec = D.connection and D.connection.spec_of and D.connection.spec_of(e)
+		return "mcp:" .. approval_key(e, true, spec)
 	end
 	local function needs_approval(e)
 		return e.source == "project" or e.source == "env"

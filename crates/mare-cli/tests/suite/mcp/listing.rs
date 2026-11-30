@@ -864,7 +864,10 @@ return {
             models_dev = false,
             default_model = "echo",
             is_configured = function() return true end,
-            models = {{ model_id = "echo", name = "Cold MCP Probe", reasoning = false }},
+            models = {
+                { model_id = "echo", name = "Cold MCP Probe", reasoning = false },
+                { model_id = "native", name = "Native Cold MCP Probe", reasoning = false, tool_update = "addition_only" },
+            },
             stream = function(req)
                 local history = mare.json.encode(req.messages)
                 local prompt
@@ -881,6 +884,7 @@ return {
                 end
                 local branch = prompt and prompt:find("branch=grandchild", 1, true) and "grandchild"
                     or prompt and prompt:find("branch=basic", 1, true) and "basic"
+                    or prompt and prompt:find("branch=direct", 1, true) and "direct"
                     or prompt and prompt:find("branch=explicit", 1, true) and "explicit"
                     or prompt and prompt:find("branch=denied", 1, true) and "denied"
                     or prompt and prompt:find("branch=nested", 1, true) and "nested"
@@ -893,7 +897,15 @@ return {
                 assert(not table.find(names, "mcp__cold__echo"), "non-native request must use its fixed proxy")
                 if declarations[branch] then assert(declarations[branch] == signature, "non-native declarations changed") end
                 declarations[branch] = signature
-                if branch == "explicit" then
+                if branch == "direct" then
+                    if turn == 1 then
+                        assert(table.find(names, "mcp__direct__echo"), "explicit direct MCP tool was filtered")
+                        return call("mcp__direct__echo", { text = "direct-granted" }, "direct-call")
+                    elseif turn == 2 then
+                        contains(history, "echo: direct-granted")
+                        return finish("direct-ok")
+                    end
+                elseif branch == "explicit" then
                     if turn == 1 then
                         return call("tool_search", { query = "select:echo" }, "explicit-search")
                     elseif turn == 2 then
@@ -962,6 +974,124 @@ return {
 "#,
     )
     .unwrap();
+}
+
+#[tokio::test]
+async fn subagent_explicit_direct_mcp_grant_survives_mixed_discovery_sources() {
+    local(async {
+        let env = TestEnv::new().await;
+        install_cold_mcp_discovery_provider(&env);
+        let direct = Fake::new(&env, "subagent-mixed-direct");
+        let deferred = Fake::new(&env, "subagent-mixed-deferred");
+        let direct_entry = with(direct.entry(json!({ "tools": ["echo"] })), json!({ "tier": "direct" }));
+        let deferred_entry = with(deferred.entry(json!({ "tools": ["echo"] })), json!({ "tier": "deferred" }));
+        let mut b = env
+            .host()
+            .builtins(&["subagent", "mcp"])
+            .config(json!({
+                "model": "coldprobe/echo",
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "full-access" },
+                    "approvals": { "policy": "never" },
+                    "mcp": { "servers": { "direct": direct_entry, "cold": deferred_entry } }
+                }
+            }))
+            .no_session();
+        b.opts.project_trusted = true;
+        b.opts.load_init = true;
+        b.opts.no_user_plugins = false;
+        let h = b.build().await;
+        expose(&h);
+        wait_until(15, "direct MCP tool registration", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('mcp__direct__echo') ~= nil").await }
+        })
+        .await;
+        assert!(!eval::<bool>(&h, "return T:get('mcp__cold__echo') ~= nil").await);
+
+        let result: String = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local run = svc:start({
+                prompt = "branch=direct",
+                model = "coldprobe/echo",
+                tools = { "tool_search", "mcp__direct__echo" },
+            })
+            local done = svc:wait(run.subagent_id, { timeout_ms = 15000 })
+            assert(done and done.status == "completed", mare.json.encode(done))
+            return tostring(done.text or "")
+            "#,
+        )
+        .await;
+
+        assert_eq!(result, "direct-ok");
+        assert_eq!(
+            direct.count("tools/call"),
+            1,
+            "authorized direct MCP tool must remain callable: {:?}",
+            direct.lines()
+        );
+        assert_eq!(deferred.count("tools/call"), 0, "the separate deferred source must remain uncalled");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn native_parent_gives_nonnative_child_the_deferred_call_proxy() {
+    local(async {
+        let env = TestEnv::new().await;
+        install_cold_mcp_discovery_provider(&env);
+        let fake = Fake::new(&env, "native-parent-nonnative-child");
+        let entry = with(fake.entry(json!({ "tools": ["echo"] })), json!({ "tier": "deferred" }));
+        let mut b = env
+            .host()
+            .builtins(&["subagent", "mcp"])
+            .config(json!({
+                "model": "coldprobe/native",
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "full-access" },
+                    "approvals": { "policy": "never" },
+                    "mcp": { "servers": { "cold": entry } }
+                }
+            }))
+            .no_session();
+        b.opts.project_trusted = true;
+        b.opts.load_init = true;
+        b.opts.no_user_plugins = false;
+        let h = b.build().await;
+        expose(&h);
+
+        let result: String = eval(
+            &h,
+            r#"
+            local llm = C.cordis:get("llm")
+            assert(llm:set_model("coldprobe/native"))
+            assert(llm:current().tool_update == "addition_only", "parent fixture must be native")
+            local svc = C.cordis:get("subagent")
+            local run = svc:start({
+                prompt = "branch=basic",
+                model = "coldprobe/echo",
+                tools = { "tool_search", "mcp__cold__echo" },
+            })
+            local done = svc:wait(run.subagent_id, { timeout_ms = 15000 })
+            assert(done and done.status == "completed", mare.json.encode(done))
+            return tostring(done.text or "")
+            "#,
+        )
+        .await;
+
+        assert_eq!(result, "child-done");
+        assert_eq!(
+            fake.count("tools/call"),
+            1,
+            "authorized deferred MCP tool must be callable through the child proxy: {:?}",
+            fake.lines()
+        );
+        h.shutdown().await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1067,6 +1197,26 @@ async fn mcp_deferred_discovery_source_matches_config_identity_and_registered_to
         assert!(search_result.contains("mcp__cold__echo"), "search result omitted discovered tool: {search_result}");
         assert!(search_result.contains("parameters:"), "search result omitted its schema: {search_result}");
         assert_eq!(call_result, "echo: identity");
+        h.shutdown().await;
+
+        let h = env
+            .host()
+            .builtins(&["mcp"])
+            .config(json!({
+                "plugins": {
+                    "mcp": { "servers": { "cold": entry.clone() } },
+                    "tools": { "env": { "include": ["LANG"] } }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        let policy_source: String = eval(&h, "return T:discovery_sources()[1]").await;
+        assert_ne!(
+            discovery_source, policy_source,
+            "tool process environment policy is part of the effective MCP connection identity"
+        );
         h.shutdown().await;
 
         let different_cwd = tempfile::tempdir().unwrap();
