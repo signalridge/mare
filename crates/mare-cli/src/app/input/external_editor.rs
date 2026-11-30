@@ -56,7 +56,6 @@ impl App {
         if self.external_editor.is_some() {
             return;
         }
-        self.pending_submit = None;
         let editor = crate::editor_cmd::program(&self.host);
         let (exe, args) = match crate::editor_cmd::split_program(&editor) {
             Ok(parts) => parts,

@@ -11,4 +11,3 @@ pub(in crate::app) use modal_keys::select_chain;
 pub(in crate::app) mod paste;
 pub(in crate::app) mod prompt_history;
 mod submit;
-pub(in crate::app) use submit::PendingSubmit;

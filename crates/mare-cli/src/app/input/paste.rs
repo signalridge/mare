@@ -199,7 +199,6 @@ impl App {
         if !self.paste_target_matches(target) {
             self.paste_queues.remove(&target);
         }
-        self.flush_pending_submit();
     }
 
     /// Deliver one ordered paste unless the external editor owns the draft; then hold both
@@ -764,6 +763,111 @@ mod clipboard_tests {
         (tmp, host, app, app_rx)
     }
 
+    fn install_submit_probe(host: &mare_host::Host) {
+        let ctx = mare_kernel::test_ctx(&host.kernel).unwrap();
+        host.lua().globals().set("C", ctx).unwrap();
+        host.kernel.expose_test_boot();
+        host.lua()
+            .load(
+                r#"
+                SUBMITTED = {}
+                local function record(kind, ev)
+                    SUBMITTED[#SUBMITTED + 1] = {
+                        kind = kind,
+                        text = ev.text or "",
+                        images = ev.images or {},
+                        markers = ev.image_markers or {},
+                    }
+                    ev.handled = true
+                end
+                C.cordis:on("input/submit", function(ev) record("submit", ev) end)
+                C.cordis:on("input/steer", function(ev) record("steer", ev) end)
+                C.cordis:on("input/follow-up", function(ev) record("follow-up", ev) end)
+                "#,
+            )
+            .set_name("=submit-probe")
+            .exec()
+            .unwrap();
+    }
+
+    async fn wait_for_submissions(host: &mare_host::Host, expected: i64) -> i64 {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let count: i64 = host.lua().load("return #SUBMITTED").eval().unwrap();
+            if count >= expected {
+                return count;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {expected} submitted events; got {count}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn assert_no_submissions(host: &mare_host::Host) {
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let count: i64 = host.lua().load("return #SUBMITTED").eval().unwrap();
+        assert_eq!(count, 0, "expected no submitted events, got {count}");
+    }
+
+    fn submitted_text(host: &mare_host::Host, index: i64) -> String {
+        host.lua().load(format!("return SUBMITTED[{index}].text")).eval().unwrap()
+    }
+
+    fn submitted_kind(host: &mare_host::Host, index: i64) -> String {
+        host.lua().load(format!("return SUBMITTED[{index}].kind")).eval().unwrap()
+    }
+
+    fn submitted_image(host: &mare_host::Host, index: i64, field: &str) -> String {
+        host.lua().load(format!("return SUBMITTED[{index}].images[1].{field}")).eval().unwrap()
+    }
+
+    fn submitted_image_count(host: &mare_host::Host, index: i64) -> i64 {
+        host.lua().load(format!("return #SUBMITTED[{index}].images")).eval().unwrap()
+    }
+
+    fn submitted_marker_count(host: &mare_host::Host, index: i64) -> i64 {
+        host.lua().load(format!("return #SUBMITTED[{index}].markers")).eval().unwrap()
+    }
+
+    fn set_blocked_image_reader(app: &mut App) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        app.set_clipboard_reader({
+            let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+            let started_tx = std::sync::Arc::new(std::sync::Mutex::new(started_tx));
+            move |_read_text| {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().ok();
+                Ok(Some(ClipboardPaste::Image(mare_binding::image::Encoded {
+                    mime: "image/png",
+                    data: "AAAA".into(),
+                    width: 1,
+                    height: 1,
+                })))
+            }
+        });
+        (release_tx, started_rx)
+    }
+
+    fn set_blocked_text_reader(
+        app: &mut App,
+        text: &'static str,
+    ) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        app.set_clipboard_reader({
+            let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+            let started_tx = std::sync::Arc::new(std::sync::Mutex::new(started_tx));
+            move |_read_text| {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().ok();
+                Ok(Some(ClipboardPaste::Text(text.into())))
+            }
+        });
+        (release_tx, started_rx)
+    }
+
     #[tokio::test]
     async fn async_main_editor_paste_survives_transient_modal_open() {
         let local = tokio::task::LocalSet::new();
@@ -992,40 +1096,24 @@ mod clipboard_tests {
     }
 
     #[tokio::test]
-    async fn submit_waits_for_pending_pastes_and_includes_them() {
+    async fn enter_blocks_while_pasting_then_submits_full_draft_once() {
         let local = tokio::task::LocalSet::new();
         local
             .run_until(async {
                 let (_tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
-                let (release_tx, release_rx) = std::sync::mpsc::channel();
-                let (started_tx, started_rx) = std::sync::mpsc::channel();
-                app.set_clipboard_reader({
-                    let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
-                    let started_tx = std::sync::Arc::new(std::sync::Mutex::new(started_tx));
-                    move |_read_text| {
-                        started_tx.lock().unwrap().send(()).unwrap();
-                        release_rx.lock().unwrap().recv().ok();
-                        Ok(Some(ClipboardPaste::Image(mare_binding::image::Encoded {
-                            mime: "image/png",
-                            data: "AAAA".into(),
-                            width: 1,
-                            height: 1,
-                        })))
-                    }
-                });
+                install_submit_probe(&host);
+                let (release_tx, started_rx) = set_blocked_image_reader(&mut app);
 
                 app.ed().set_text("prompt ");
                 app.paste_clipboard();
                 started_rx.recv_timeout(Duration::from_secs(5)).expect("image paste read started");
-
-                // The terminal delivers B while A is still encoding; B joins the same queue.
                 app.handle_paste_at("B", Instant::now());
-                assert_eq!(app.ed().text(), "prompt ", "B waits for the earlier image paste");
 
-                // Submit must not send the incomplete draft; it is held until the queue drains.
-                app.submit("prompt ".into());
-                assert!(app.pending_submit.is_some(), "submit must be deferred while a paste is in flight");
-                assert_eq!(app.ed().text(), "prompt ", "deferred submit must not clear the draft");
+                // Enter while the image is still encoding keeps the draft; it does not hold a
+                // submit that later fires on its own.
+                assert!(app.run_action("editor.submit"));
+                assert_eq!(app.ed().text(), "prompt ", "blocked Enter must not alter the draft");
+                assert_no_submissions(&host).await;
 
                 release_tx.send(()).unwrap();
                 let msg = tokio::time::timeout(Duration::from_secs(5), app_rx.recv())
@@ -1033,17 +1121,144 @@ mod clipboard_tests {
                     .expect("paste completion")
                     .expect("paste message");
                 crate::app::event_loop::handle_app_msg(&mut app, msg);
+                assert!(app.ed().text().contains("[Image #1]B"), "editor: {:?}", app.ed().text());
+                assert_no_submissions(&host).await;
 
-                assert!(app.pending_submit.is_none(), "deferred submit runs after the queue drains");
-                assert_eq!(app.ed().text(), "", "deferred submit clears the completed draft");
-                let submitted = app.history.prev(String::new).expect("submitted history entry");
-                assert!(submitted.starts_with("prompt "), "submitted text: {submitted:?}");
-                assert!(submitted.contains("[Image #1]"), "submitted text lost the image: {submitted:?}");
-                assert!(submitted.ends_with('B'), "submitted text lost the queued terminal paste: {submitted:?}");
+                // The user confirms after the paste lands; the full draft goes out once.
+                assert!(app.run_action("editor.submit"));
+                assert_eq!(wait_for_submissions(&host, 1).await, 1);
+                assert_eq!(submitted_kind(&host, 1), "submit");
+                let text = submitted_text(&host, 1);
+                assert!(text.starts_with("prompt "), "submitted text: {text:?}");
+                assert!(text.contains("[Image #1]"), "submitted text: {text:?}");
+                assert!(text.ends_with('B'), "submitted text: {text:?}");
+                assert!(
+                    text.find("[Image #1]") < text.rfind('B'),
+                    "attachment must precede the terminal paste: {text:?}"
+                );
+                assert_eq!(submitted_image_count(&host, 1), 1);
+                assert_eq!(submitted_image(&host, 1, "data"), "AAAA");
+                assert_eq!(submitted_marker_count(&host, 1), 1);
+                assert_eq!(app.ed().text(), "");
+
+                // The normal Enter snapshot still restores the submitted draft and image on undo.
+                assert!(app.run_action("text.undo"));
+                assert!(app.ed().text().contains("prompt "), "undo text: {:?}", app.ed().text());
+                assert!(app.ed().text().contains("[Image #1]"), "undo text: {:?}", app.ed().text());
+                assert!(!app.attachments.is_empty(), "undo must keep the submitted image attachment");
 
                 host.shutdown().await;
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn cancel_after_blocked_enter_does_not_auto_submit() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                install_submit_probe(&host);
+                let (release_tx, started_rx) = set_blocked_image_reader(&mut app);
+
+                app.paste_clipboard();
+                started_rx.recv_timeout(Duration::from_secs(5)).expect("image paste read started");
+                assert!(app.run_action("editor.submit"));
+                assert_no_submissions(&host).await;
+
+                // Ctrl+C on the still-empty editor must not leave a submit that fires later.
+                app.handle_key_at(mare_tui::keys::ctrl_c_event(), Instant::now());
+                release_tx.send(()).unwrap();
+                let msg = tokio::time::timeout(Duration::from_secs(5), app_rx.recv())
+                    .await
+                    .expect("paste completion")
+                    .expect("paste message");
+                crate::app::event_loop::handle_app_msg(&mut app, msg);
+                assert!(app.ed().text().contains("[Image #1]"));
+                assert_no_submissions(&host).await;
+
+                // Confirming afterwards still submits normally.
+                assert!(app.run_action("editor.submit"));
+                assert_eq!(wait_for_submissions(&host, 1).await, 1);
+                assert_eq!(submitted_image(&host, 1, "data"), "AAAA");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn pending_paste_preserves_backslash_continuation() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                install_submit_probe(&host);
+                let (release_tx, started_rx) = set_blocked_text_reader(&mut app, "past\\");
+
+                app.paste_clipboard();
+                started_rx.recv_timeout(Duration::from_secs(5)).expect("text paste read started");
+                assert!(app.run_action("editor.submit"));
+                assert_no_submissions(&host).await;
+
+                release_tx.send(()).unwrap();
+                let msg = tokio::time::timeout(Duration::from_secs(5), app_rx.recv())
+                    .await
+                    .expect("paste completion")
+                    .expect("paste message");
+                crate::app::event_loop::handle_app_msg(&mut app, msg);
+                assert_eq!(app.ed().text(), "past\\");
+
+                // The real Editor::enter path turns a trailing backslash into a newline.
+                assert!(app.run_action("editor.submit"));
+                assert_eq!(app.ed().text(), "past\n");
+                assert_no_submissions(&host).await;
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn steer_and_follow_up_block_while_pasting_and_send_full_draft() {
+        for action in ["steer", "follow-up"] {
+            let local = tokio::task::LocalSet::new();
+            local
+                .run_until(async {
+                    let (_tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                    install_submit_probe(&host);
+                    let (release_tx, started_rx) = set_blocked_image_reader(&mut app);
+
+                    app.ed().set_text("prompt ");
+                    app.paste_clipboard();
+                    started_rx.recv_timeout(Duration::from_secs(5)).expect("image paste read started");
+                    app.handle_paste_at("B", Instant::now());
+
+                    assert!(app.run_action(action));
+                    assert_eq!(app.ed().text(), "prompt ", "{action} must not alter the draft");
+                    assert_no_submissions(&host).await;
+
+                    release_tx.send(()).unwrap();
+                    let msg = tokio::time::timeout(Duration::from_secs(5), app_rx.recv())
+                        .await
+                        .expect("paste completion")
+                        .expect("paste message");
+                    crate::app::event_loop::handle_app_msg(&mut app, msg);
+
+                    assert!(app.run_action(action));
+                    assert_eq!(wait_for_submissions(&host, 1).await, 1);
+                    assert_eq!(submitted_kind(&host, 1), action);
+                    let text = submitted_text(&host, 1);
+                    assert!(text.contains("[Image #1]") && text.ends_with('B'), "{action} text: {text:?}");
+                    assert!(text.find("[Image #1]") < text.rfind('B'), "{action} attachment order: {text:?}");
+                    assert_eq!(submitted_image_count(&host, 1), 1);
+                    assert_eq!(submitted_image(&host, 1, "data"), "AAAA");
+                    assert_eq!(submitted_marker_count(&host, 1), 1);
+
+                    host.shutdown().await;
+                })
+                .await;
+        }
     }
 
     #[cfg(unix)]
