@@ -739,12 +739,18 @@ pub(crate) async fn discover(
         fetch_metadata(meta_url, opts.ca_bundle.as_deref(), crate::http::offline_guard_active(), env).await?
     } else {
         let challenge = probe_challenge(server_url, opts.ca_bundle.as_deref(), env).await?;
-        let res = match m.resolve_metadata_from_challenge(challenge.as_deref()).await {
-            Ok(res) => res,
-            Err(AuthError::AuthorizationServersUnavailable { .. }) if is_loopback(server_url) => {
-                discover_allowing_private_addresses(server_url, challenge.as_deref(), opts, env).await?
-            }
-            Err(e) => return Err(mare_shared::redact::redact_str(&e.to_string())),
+        let res = if is_loopback(server_url) {
+            // Keep rmcp's declared candidate order (a private/loopback authorization server is
+            // chosen before a later public one) even though the session manager cannot carry
+            // rmcp's private-address flag. The session manager still runs its own discovery
+            // first: rmcp records the protected resource's `resource` and scopes before it
+            // reaches the address check, and those stay on `m`.
+            let _ = m.resolve_metadata_from_challenge(challenge.as_deref()).await;
+            discover_allowing_private_addresses(server_url, challenge.as_deref(), opts, env).await?
+        } else {
+            m.resolve_metadata_from_challenge(challenge.as_deref())
+                .await
+                .map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?
         };
         if res.source == AuthorizationMetadataSource::LegacyEndpointFallback {
             return Err("the MCP server publishes no OAuth metadata (no protected resource or authorization \
@@ -759,13 +765,11 @@ pub(crate) async fn discover(
 }
 
 /// `AuthorizationManager::new_with_oauth_http_client` cannot set rmcp's
-/// `allow_private_metadata_addresses` (it has no public setter), so a loopback resource naming a
-/// private IP authorization server — the local-development case
-/// `AuthorizationManager::new_allowing_private_addresses` covered — would be refused during
-/// discovery. Rediscover on rmcp's private-allowing manager with the same CA client; the session
-/// manager keeps the stricter client for every later request. rmcp records the protected
-/// resource's `resource` and scopes before it reaches the address check, so only the
-/// authorization server metadata is taken from the second manager.
+/// `allow_private_metadata_addresses` (it has no public setter), so a loopback resource would
+/// otherwise skip a private IP authorization server — the local-development case
+/// `AuthorizationManager::new_allowing_private_addresses` covered — or pick a later public one
+/// out of declaration order. Discover on rmcp's private-allowing manager with the same CA client;
+/// the session manager keeps the stricter client for every later request.
 async fn discover_allowing_private_addresses(
     server_url: &str,
     challenge: Option<&str>,

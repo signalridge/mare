@@ -1239,6 +1239,9 @@ pub async fn run_spec_with_options(
 }
 
 #[cfg(test)]
+mod mcp_login_ca_tests;
+
+#[cfg(test)]
 mod tool_constraints_tests;
 
 #[cfg(unix)]

@@ -58,7 +58,7 @@
 ---@field scopes? string[]
 ---@field authorization_url? string
 ---@field token_url? string
----@field tls? mare.McpTls the server's `tls`, so login discovery and token requests trust the same roots
+---@field tls? mare.McpTls set by the MCP plugin for `oauth_begin`, so login discovery and token requests trust the server's roots; configure servers with the top-level `tls`
 
 ---@class mare.McpSpec
 ---@field command? string

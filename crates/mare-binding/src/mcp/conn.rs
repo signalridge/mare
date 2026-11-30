@@ -121,7 +121,7 @@ impl Inner {
         })
     }
 
-    fn handler(&self) -> Handler {
+    pub(crate) fn handler(&self) -> Handler {
         Handler {
             server: Arc::from(self.spec.name.as_str()),
             tx: self.tx.clone(),

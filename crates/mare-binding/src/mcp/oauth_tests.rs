@@ -1355,7 +1355,10 @@ async fn oauth_discovery_normalizes_challenge_and_ignores_lookalike_resource_met
     evil_srv.abort();
     assert_eq!(evil_hits.load(Ordering::SeqCst), 0, "other-origin decoy must never be fetched");
     assert_eq!(decoy_hits.load(Ordering::SeqCst), 0, "lookalike x_resource_metadata must be stripped before rmcp");
-    assert_eq!(prm_hits.load(Ordering::SeqCst), 1, "validated same-origin PRM URL must be fetched");
+    // A loopback resource runs discovery twice (once to record the protected resource's
+    // `resource`/scopes on the session manager, once on the private-allowing manager that keeps
+    // rmcp's candidate order); neither pass may fetch the lookalike decoy.
+    assert_eq!(prm_hits.load(Ordering::SeqCst), 2, "validated same-origin PRM URL must be fetched once per pass");
     assert!(login2.url.starts_with(&format!("http://127.0.0.1:{port2}/authorize")), "{}", login2.url);
     assert!(login2.url.contains("scope=mcp%3Aread"), "scope must be preserved: {}", login2.url);
 
@@ -1403,8 +1406,16 @@ qtmV09yl2koHZTlwky62HperYI6hRANCAASOPCywubH3TBT5ooo45Bzx4wphd2KP\n\
 r3AM+pLeJb1Mh8cNjbCfKCEMhNVbya+d8tNUYbCE3Bx6W76Q2mExlFSD\n\
 -----END PRIVATE KEY-----\n";
 
-/// One request answered by [`tls_server`]: status line, extra headers, body.
-type TlsAnswer = dyn Fn(u16, &str, &str, &str) -> (String, String, String) + Send + Sync + 'static;
+/// One HTTPS request answered by [`tls_server`].
+struct TlsRequest<'a> {
+    method: &'a str,
+    path: &'a str,
+    headers: &'a str,
+    body: &'a str,
+}
+
+/// The answer to one [`TlsRequest`]: status line, extra headers, body.
+type TlsAnswer = dyn Fn(u16, &TlsRequest<'_>) -> (String, String, String) + Send + Sync + 'static;
 
 fn tls_acceptor(cert_pem: &str, key_pem: &str) -> tokio_rustls::TlsAcceptor {
     use rustls::pki_types::pem::PemObject;
@@ -1416,8 +1427,8 @@ fn tls_acceptor(cert_pem: &str, key_pem: &str) -> tokio_rustls::TlsAcceptor {
     tokio_rustls::TlsAcceptor::from(Arc::new(config))
 }
 
-/// A one-request-per-connection HTTPS server; `answer` gets the listening port, method, path and
-/// request body, and returns status line, extra headers and body.
+/// A one-request-per-connection HTTPS server. The whole request head and its `Content-Length`
+/// body are read before `answer` runs.
 async fn tls_server(cert_pem: &str, key_pem: &str, answer: Arc<TlsAnswer>) -> (u16, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1431,14 +1442,41 @@ async fn tls_server(cert_pem: &str, key_pem: &str, answer: Arc<TlsAnswer>) -> (u
             let answer = answer.clone();
             tokio::spawn(async move {
                 let Ok(mut tls) = acceptor.accept(tcp).await else { return };
-                let mut buf = vec![0u8; 16384];
-                let n = tls.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let mut line = req.lines().next().unwrap_or("").split_whitespace();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let head_end = loop {
+                    let n = tls.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+                        break pos;
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+                let body_start = head_end + 4;
+                let content_length = head
+                    .lines()
+                    .skip(1)
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.trim().eq_ignore_ascii_case("content-length").then(|| value.trim().parse().ok()).flatten()
+                    })
+                    .unwrap_or(0usize);
+                while buf.len() < body_start + content_length {
+                    let n = tls.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let mut line = head.lines().next().unwrap_or("").split_whitespace();
                 let method = line.next().unwrap_or("").to_string();
                 let path = line.next().unwrap_or("").split('?').next().unwrap_or("").to_string();
-                let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
-                let (status, headers, resp_body) = answer(port, &method, &path, body);
+                let body = String::from_utf8_lossy(&buf[body_start..]).into_owned();
+                let request = TlsRequest { method: &method, path: &path, headers: &head, body: &body };
+                let (status, headers, resp_body) = answer(port, &request);
                 let resp = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
                     resp_body.len()
@@ -1458,9 +1496,9 @@ async fn https_oauth_fixture() -> (u16, tokio::task::JoinHandle<()>) {
     tls_server(
         OAUTH_TEST_SERVER_CERT_PEM,
         OAUTH_TEST_SERVER_KEY_PEM,
-        Arc::new(|port, method, path, _body| {
+        Arc::new(|port, req| {
             let origin = format!("https://127.0.0.1:{port}");
-            match (method, path) {
+            match (req.method, req.path) {
                 ("GET", "/mcp") => (
                     "401 Unauthorized".to_string(),
                     format!("WWW-Authenticate: Bearer resource_metadata=\"{origin}/prm\"\r\n"),
@@ -1634,14 +1672,15 @@ JxtJfGTuc6tcfHGunAiSllfl46RIVteyjJAEAWCn8irMDWfnrIkiaFyw\n\
 -----END PRIVATE KEY-----\n";
 
 /// A loopback MCP resource (certificate for `127.0.0.1`) whose protected resource metadata
-/// names `https://10.9.8.7:{as_port}` as the authorization server.
-async fn https_loopback_fixture_for_private_as(as_port: u16) -> (u16, tokio::task::JoinHandle<()>) {
+/// names `as_servers` as the authorization servers, in order.
+async fn https_loopback_fixture_naming(as_servers: Vec<String>) -> (u16, tokio::task::JoinHandle<()>) {
+    let as_servers = Arc::new(as_servers);
     tls_server(
         OAUTH_TEST_SERVER_CERT_PEM,
         OAUTH_TEST_SERVER_KEY_PEM,
-        Arc::new(move |port, method, path, _body| {
+        Arc::new(move |port, req| {
             let origin = format!("https://127.0.0.1:{port}");
-            match (method, path) {
+            match (req.method, req.path) {
                 ("GET", "/mcp") => (
                     "401 Unauthorized".to_string(),
                     format!("WWW-Authenticate: Bearer resource_metadata=\"{origin}/prm\"\r\n"),
@@ -1650,7 +1689,10 @@ async fn https_loopback_fixture_for_private_as(as_port: u16) -> (u16, tokio::tas
                 ("GET", "/prm") => (
                     "200 OK".to_string(),
                     String::new(),
-                    format!(r#"{{"resource":"{origin}/mcp","authorization_servers":["https://10.9.8.7:{as_port}"]}}"#),
+                    format!(
+                        r#"{{"resource":"{origin}/mcp","authorization_servers":{}}}"#,
+                        serde_json::to_string(&*as_servers).unwrap()
+                    ),
                 ),
                 _ => ("404 Not Found".to_string(), String::new(), String::new()),
             }
@@ -1659,17 +1701,20 @@ async fn https_loopback_fixture_for_private_as(as_port: u16) -> (u16, tokio::tas
     .await
 }
 
-/// The private-IP authorization server itself (certificate for `10.9.8.7`); records the
-/// `resource` form parameter of every token request.
-async fn https_private_as_fixture(
+/// An authorization server reached at `https://{host}:{port}` (its certificate's SAN must match
+/// `host`); records the `resource` form parameter of every token request.
+async fn https_as_fixture(
+    host: &'static str,
+    cert_pem: &'static str,
+    key_pem: &'static str,
     token_resources: Arc<std::sync::Mutex<Vec<String>>>,
 ) -> (u16, tokio::task::JoinHandle<()>) {
     tls_server(
-        OAUTH_TEST_PRIVATE_AS_CERT_PEM,
-        OAUTH_TEST_PRIVATE_AS_KEY_PEM,
-        Arc::new(move |port, method, path, body| {
-            let origin = format!("https://10.9.8.7:{port}");
-            match (method, path) {
+        cert_pem,
+        key_pem,
+        Arc::new(move |port, req| {
+            let origin = format!("https://{host}:{port}");
+            match (req.method, req.path) {
                 ("GET", "/.well-known/oauth-authorization-server") => (
                     "200 OK".to_string(),
                     String::new(),
@@ -1678,7 +1723,7 @@ async fn https_private_as_fixture(
                     ),
                 ),
                 ("POST", "/token") => {
-                    let resource = url::form_urlencoded::parse(body.as_bytes())
+                    let resource = url::form_urlencoded::parse(req.body.as_bytes())
                         .find(|(k, _)| k == "resource")
                         .map(|(_, v)| v.into_owned())
                         .unwrap_or_default();
@@ -1696,9 +1741,9 @@ async fn https_private_as_fixture(
     .await
 }
 
-/// A CONNECT proxy on loopback tunnelling every tunnel to `target_port`, so a test can reach a
-/// private IP literal without owning that address.
-async fn connect_proxy(target_port: u16) -> (u16, tokio::task::JoinHandle<()>) {
+/// A CONNECT proxy on loopback: each tunnel is forwarded to `127.0.0.1` on the CONNECT target's
+/// port, so a test can reach a private IP literal without owning that address.
+async fn connect_proxy() -> (u16, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -1709,21 +1754,100 @@ async fn connect_proxy(target_port: u16) -> (u16, tokio::task::JoinHandle<()>) {
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let n = client.read(&mut buf).await.unwrap_or(0);
-                let head = String::from_utf8_lossy(&buf[..n]);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let Some(first) = head.lines().next() else { return };
-                if !first.starts_with("CONNECT ") {
+                let Some(target) = first.strip_prefix("CONNECT ") else {
                     let _ = client.write_all(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n").await;
                     return;
-                }
-                let Ok(mut upstream) = tokio::net::TcpStream::connect(("127.0.0.1", target_port)).await else {
+                };
+                let Some(port) = target.rsplit(':').next().and_then(|p| p.trim_end_matches(" HTTP/1.1").parse().ok())
+                else {
                     return;
                 };
+                let Ok(mut upstream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else { return };
                 let _ = client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await;
                 let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
             });
         }
     });
     (port, server)
+}
+
+/// A TLS MCP server that needs OAuth: a GET challenge for discovery, protected-resource and
+/// authorization-server metadata, a token endpoint, and a streamable-HTTP initialize handshake.
+/// Counts token and initialize requests.
+#[derive(Default)]
+struct McpFixtureState {
+    token_hits: std::sync::atomic::AtomicUsize,
+    init_hits: std::sync::atomic::AtomicUsize,
+}
+
+async fn https_mcp_fixture(state: Arc<McpFixtureState>) -> (u16, tokio::task::JoinHandle<()>) {
+    use std::sync::atomic::Ordering;
+
+    tls_server(
+        OAUTH_TEST_SERVER_CERT_PEM,
+        OAUTH_TEST_SERVER_KEY_PEM,
+        Arc::new(move |port, req| {
+            let origin = format!("https://127.0.0.1:{port}");
+            let authenticated = req.headers.to_ascii_lowercase().contains("authorization:");
+            match (req.method, req.path) {
+                ("GET", "/mcp") if !authenticated => (
+                    "401 Unauthorized".to_string(),
+                    format!("WWW-Authenticate: Bearer resource_metadata=\"{origin}/prm\"\r\n"),
+                    String::new(),
+                ),
+                ("GET", "/mcp") => ("405 Method Not Allowed".to_string(), String::new(), String::new()),
+                ("GET", "/prm") => (
+                    "200 OK".to_string(),
+                    String::new(),
+                    format!(
+                        r#"{{"resource":"{origin}/mcp","authorization_servers":["{origin}"],"scopes_supported":["mcp:read"]}}"#
+                    ),
+                ),
+                ("GET", "/.well-known/oauth-authorization-server") => (
+                    "200 OK".to_string(),
+                    String::new(),
+                    format!(
+                        r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/authorize","token_endpoint":"{origin}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+                    ),
+                ),
+                ("POST", "/token") => {
+                    state.token_hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        "200 OK".to_string(),
+                        String::new(),
+                        r#"{"access_token":"ca-access","token_type":"Bearer","refresh_token":"rt-ca"}"#.to_string(),
+                    )
+                }
+                ("POST", "/mcp") => {
+                    let request: serde_json::Value =
+                        serde_json::from_str(req.body).unwrap_or(serde_json::Value::Null);
+                    if request["method"] == "initialize" {
+                        state.init_hits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            "200 OK".to_string(),
+                            "Mcp-Session-Id: ca-session\r\n".to_string(),
+                            serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": request["id"],
+                                "result": {
+                                    "protocolVersion": "2025-03-26",
+                                    "capabilities": {},
+                                    "serverInfo": {"name": "ca-mcp", "version": "1"}
+                                }
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        ("202 Accepted".to_string(), String::new(), String::new())
+                    }
+                }
+                _ => ("404 Not Found".to_string(), String::new(), String::new()),
+            }
+        }),
+    )
+    .await
 }
 
 const PRIVATE_AS_CHILD: &str = "MARE_TEST_PRIVATE_AS_CHILD";
@@ -1782,9 +1906,15 @@ async fn loopback_resource_discovers_private_ip_authorization_server_child() {
     let dir = tempfile::tempdir().unwrap();
     let ca = write_test_ca(&dir);
     let token_resources = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (as_port, as_srv) = https_private_as_fixture(token_resources.clone()).await;
-    let (base_port, base_srv) = https_loopback_fixture_for_private_as(as_port).await;
-    let (proxy_port, proxy) = connect_proxy(as_port).await;
+    let (as_port, as_srv) = https_as_fixture(
+        "10.9.8.7",
+        OAUTH_TEST_PRIVATE_AS_CERT_PEM,
+        OAUTH_TEST_PRIVATE_AS_KEY_PEM,
+        token_resources.clone(),
+    )
+    .await;
+    let (base_port, base_srv) = https_loopback_fixture_naming(vec![format!("https://10.9.8.7:{as_port}")]).await;
+    let (proxy_port, proxy) = connect_proxy().await;
     // SAFETY: this child process runs this one test, before any client is built.
     unsafe {
         std::env::set_var("HTTPS_PROXY", format!("http://127.0.0.1:{proxy_port}"));
@@ -1798,17 +1928,57 @@ async fn loopback_resource_discovers_private_ip_authorization_server_child() {
     let (store, token_resp) = seed_store(&dir, "private-as.json");
     store.save(StoredCredentials::new("test-client".into(), Some(token_resp), vec![], None)).await.unwrap();
     mgr.set_credential_store(store);
-    let opts = OAuthOpts { ca_bundle: Some(ca), ..Default::default() };
+    let opts = OAuthOpts { ca_bundle: Some(ca.clone()), ..Default::default() };
     discover(&mut mgr, &server_url, &opts, &process_env)
         .await
         .expect("a loopback resource must discover a private IP authorization server");
     assert!(mgr.initialize_from_store().await.unwrap());
     mgr.refresh_token().await.expect("refresh must reach the private IP token endpoint");
     let resources = token_resources.lock().unwrap().clone();
-    assert_eq!(resources, vec![server_url], "the protected resource's `resource` must survive discovery");
-
+    assert_eq!(resources, vec![server_url.clone()], "the protected resource's `resource` must survive discovery");
     base_srv.abort();
     as_srv.abort();
+
+    // Two declared authorization servers, private first and public second: rmcp's original
+    // policy uses the first usable one in declaration order. A discovery that only retries
+    // after every candidate failed would skip the private one and use the public one.
+    let private_resources = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let public_resources = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (private_port, private_srv) = https_as_fixture(
+        "10.9.8.7",
+        OAUTH_TEST_PRIVATE_AS_CERT_PEM,
+        OAUTH_TEST_PRIVATE_AS_KEY_PEM,
+        private_resources.clone(),
+    )
+    .await;
+    let (public_port, public_srv) =
+        https_as_fixture("127.0.0.1", OAUTH_TEST_SERVER_CERT_PEM, OAUTH_TEST_SERVER_KEY_PEM, public_resources.clone())
+            .await;
+    let (base_port, base_srv) = https_loopback_fixture_naming(vec![
+        format!("https://10.9.8.7:{private_port}"),
+        format!("https://127.0.0.1:{public_port}"),
+    ])
+    .await;
+    let server_url = format!("https://127.0.0.1:{base_port}/mcp");
+    let mut mgr = auth_manager_with_ca(&server_url, "private-as-order", Some(&ca)).await.unwrap();
+    let (store, token_resp) = seed_store(&dir, "private-as-order.json");
+    store.save(StoredCredentials::new("test-client".into(), Some(token_resp), vec![], None)).await.unwrap();
+    mgr.set_credential_store(store);
+    discover(&mut mgr, &server_url, &opts, &process_env)
+        .await
+        .expect("the first declared authorization server must be discovered");
+    assert!(mgr.initialize_from_store().await.unwrap());
+    mgr.refresh_token().await.expect("refresh must reach the first declared authorization server");
+    assert_eq!(
+        private_resources.lock().unwrap().clone(),
+        vec![server_url],
+        "the first declared (private) authorization server must be used"
+    );
+    assert!(public_resources.lock().unwrap().is_empty(), "the later public authorization server must not be used");
+
+    base_srv.abort();
+    private_srv.abort();
+    public_srv.abort();
     proxy.abort();
 }
 
@@ -1895,4 +2065,52 @@ async fn oauth_empty_ca_bundle_is_an_error() {
         Err(err) => err,
     };
     assert!(err.contains("tls.ca_bundle"), "{err}");
+}
+
+/// The configured `tls.ca_bundle` reaches the real connect path: `connect_http` on a spec built
+/// from configuration, with an expired stored token, must discover, refresh and initialize over
+/// the CA-signed server. Removing the spec's CA from the OAuth options or the transport client
+/// fails this test.
+#[tokio::test]
+async fn oauth_connect_uses_the_spec_ca_bundle_for_discovery_refresh_and_transport() {
+    use std::sync::atomic::Ordering;
+
+    let state = Arc::new(McpFixtureState::default());
+    let (port, server) = https_mcp_fixture(state.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ca = write_test_ca(&dir);
+    let url = format!("https://127.0.0.1:{port}/mcp");
+    let key = "ca-connect";
+    let cred_path = oauth_file(key, &url);
+    let token: rmcp::transport::auth::OAuthTokenResponse = serde_json::from_value(serde_json::json!({
+        "access_token": "stale-token", "token_type": "Bearer", "refresh_token": "rt-1", "expires_in": 1
+    }))
+    .unwrap();
+    FileCredentialStore(cred_path.clone())
+        .save(StoredCredentials::new("test-client".into(), Some(token), vec![], Some(1)))
+        .await
+        .unwrap();
+
+    let spec = crate::mcp::conn::Spec::parse(serde_json::json!({
+        "name": key,
+        "url": url,
+        "oauth": true,
+        "tls": { "ca_bundle": ca }
+    }))
+    .unwrap();
+    let inner = crate::mcp::conn::Inner::new(spec, None);
+    let connected = crate::mcp::conn_transport::connect_http(
+        &inner.spec,
+        inner.handler(),
+        std::time::Instant::now() + Duration::from_secs(10),
+    )
+    .await;
+    let _ = std::fs::remove_file(&cred_path);
+    let _ = std::fs::remove_file(mare_shared::paths::sibling_lock_path(&cred_path));
+    server.abort();
+    let service =
+        connected.expect("connect_http must use the spec tls.ca_bundle for OAuth discovery, refresh and transport");
+    assert!(state.token_hits.load(Ordering::SeqCst) >= 1, "the expired token must refresh over the configured CA");
+    assert!(state.init_hits.load(Ordering::SeqCst) >= 1, "the MCP initialize must reach the server");
+    drop(service);
 }
