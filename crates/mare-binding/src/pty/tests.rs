@@ -82,7 +82,8 @@ async fn pty_foreground_signal_rejects_shell_kill_and_stops_foreground_command()
     let p: mlua::AnyUserData = lua.globals().get("p").unwrap();
     let p = p.borrow::<Pty>().unwrap();
     assert!(p.foreground(&lua).unwrap().is_some());
-    if let Inner::Native { term, .. } = &p.inner {
+    if let Inner::Native(native) = &p.inner {
+        let term = native.term();
         assert!(term.lock().unwrap().signal_foreground("SIGKILL", None).is_err());
         assert!(term.lock().unwrap().signal_foreground("NOT_A_SIGNAL", None).is_err());
         term.lock().unwrap().signal_foreground("SIGTERM", None).unwrap();

@@ -601,17 +601,41 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
 #[tokio::test]
 async fn repeated_foreground_tty_jobs_release_pty_resources_while_retained() {
     #[cfg(target_os = "linux")]
+    fn is_ptmx_fd(fd_path: &std::path::Path, ptmx_meta: Option<(u64, u64, u64)>) -> bool {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        if let Ok(meta) = std::fs::metadata(fd_path)
+            && meta.file_type().is_char_device()
+        {
+            if let Some((ptmx_dev, ptmx_ino, ptmx_rdev)) = ptmx_meta
+                && (meta.rdev() == ptmx_rdev || (meta.dev(), meta.ino()) == (ptmx_dev, ptmx_ino))
+            {
+                return true;
+            }
+            if libc::major(meta.rdev()) == 5 && libc::minor(meta.rdev()) == 2 {
+                return true;
+            }
+        }
+        std::fs::read_link(fd_path).is_ok_and(|target| {
+            target == std::path::Path::new("/dev/ptmx")
+                || target == std::path::Path::new("/dev/pts/ptmx")
+                || target == std::path::Path::new("pts/ptmx")
+        })
+    }
+
+    #[cfg(target_os = "linux")]
     fn count_writers_and_ptmx() -> (usize, usize) {
+        use std::os::unix::fs::MetadataExt;
         let writers = std::fs::read_dir("/proc/self/task")
             .unwrap()
             .flatten()
             .filter(|e| std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "mare-pty-writer"))
             .count();
-        let ptmx = std::fs::read_dir("/proc/self/fd")
-            .unwrap()
-            .flatten()
-            .filter(|e| std::fs::read_link(e.path()).is_ok_and(|t| t == std::path::Path::new("/dev/ptmx")))
-            .count();
+        let ptmx_meta = std::fs::metadata("/dev/ptmx")
+            .or_else(|_| std::fs::metadata("/dev/pts/ptmx"))
+            .ok()
+            .map(|m| (m.dev(), m.ino(), m.rdev()));
+        let ptmx =
+            std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter(|e| is_ptmx_fd(&e.path(), ptmx_meta)).count();
         (writers, ptmx)
     }
 
@@ -623,6 +647,31 @@ async fn repeated_foreground_tty_jobs_release_pty_resources_while_retained() {
 
         #[cfg(target_os = "linux")]
         let (base_writers, base_ptmx) = count_writers_and_ptmx();
+
+        // Start one live background TTY job to prove the helper positively observes live PTY
+        // writer threads and master FDs before completing it.
+        let live = call_tool(
+            &h,
+            "bash",
+            json!({ "command": "echo LIVE_BG; read _", "tty": true, "run_in_background": true }),
+        )
+        .await;
+        assert!(live["is_error"] != true, "{live}");
+        let live_id = job_id(&content(&live));
+        let ready =
+            call_tool(&h, "job_output", json!({ "job_id": live_id, "until": "LIVE_BG", "timeout_ms": 5000 })).await;
+        assert!(ready["is_error"] != true && content(&ready).contains("LIVE_BG"), "{ready}");
+        #[cfg(target_os = "linux")]
+        {
+            let (live_writers, live_ptmx) = count_writers_and_ptmx();
+            assert!(
+                live_writers > base_writers && live_ptmx > base_ptmx,
+                "helper must observe live PTY resources: writers {base_writers}->{live_writers}, ptmx {base_ptmx}->{live_ptmx}"
+            );
+        }
+        let finish_live =
+            call_tool(&h, "job_write", json!({ "job_id": live_id, "input": "\n", "timeout_ms": 5000 })).await;
+        assert!(finish_live["is_error"] != true, "{finish_live}");
 
         for i in 0..5 {
             let r = call_tool(&h, "bash", json!({ "command": format!("echo fg-tty-{i}"), "tty": true })).await;
@@ -641,7 +690,7 @@ async fn repeated_foreground_tty_jobs_release_pty_resources_while_retained() {
                return completed"#,
         )
         .await;
-        assert_eq!(retained_count, 5, "expected all 5 completed foreground TTY jobs retained");
+        assert_eq!(retained_count, 6, "expected all 6 completed TTY jobs retained");
 
         #[cfg(target_os = "linux")]
         {
@@ -653,7 +702,7 @@ async fn repeated_foreground_tty_jobs_release_pty_resources_while_retained() {
                 }
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "retained foreground TTY jobs leaked resources: mare-pty-writer {base_writers}->{writers}, /dev/ptmx {base_ptmx}->{ptmx}"
+                    "retained foreground TTY jobs leaked resources: mare-pty-writer {base_writers}->{writers}, ptmx fds {base_ptmx}->{ptmx}"
                 );
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }

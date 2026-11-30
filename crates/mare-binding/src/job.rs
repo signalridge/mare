@@ -1441,29 +1441,108 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn count_ptmx_fds() -> usize {
-        std::fs::read_dir("/proc/self/fd")
-            .unwrap()
-            .flatten()
-            .filter(|e| std::fs::read_link(e.path()).is_ok_and(|target| target == std::path::Path::new("/dev/ptmx")))
-            .count()
+    fn is_ptmx_fd(fd_path: &std::path::Path, ptmx_meta: Option<(u64, u64, u64)>) -> bool {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        if let Ok(meta) = std::fs::metadata(fd_path)
+            && meta.file_type().is_char_device()
+        {
+            if let Some((ptmx_dev, ptmx_ino, ptmx_rdev)) = ptmx_meta
+                && (meta.rdev() == ptmx_rdev || (meta.dev(), meta.ino()) == (ptmx_dev, ptmx_ino))
+            {
+                return true;
+            }
+            if libc::major(meta.rdev()) == 5 && libc::minor(meta.rdev()) == 2 {
+                return true;
+            }
+        }
+        std::fs::read_link(fd_path).is_ok_and(|target| {
+            target == std::path::Path::new("/dev/ptmx")
+                || target == std::path::Path::new("/dev/pts/ptmx")
+                || target == std::path::Path::new("pts/ptmx")
+        })
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    fn count_ptmx_fds() -> usize {
+        use std::os::unix::fs::MetadataExt;
+        let ptmx_meta = std::fs::metadata("/dev/ptmx")
+            .or_else(|_| std::fs::metadata("/dev/pts/ptmx"))
+            .ok()
+            .map(|m| (m.dev(), m.ino(), m.rdev()));
+        std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter(|e| is_ptmx_fd(&e.path(), ptmx_meta)).count()
+    }
+
     #[tokio::test]
     async fn retained_finished_pty_jobs_release_master_handles_and_writer_threads() {
         let lua = Lua::new();
         let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let base_active_writers = crate::pty::active_writer_count();
+        let base_active_terms = crate::pty::active_terminal_count();
         #[cfg(target_os = "linux")]
         let base_writers = count_proc_threads("mare-pty-writer");
         #[cfg(target_os = "linux")]
         let base_ptmx = count_ptmx_fds();
 
-        let mut retained = Vec::new();
+        // 1) Start a live PTY job first and verify all counters positively observe its active
+        //    writer thread and master handle before it exits.
+        let live_opts = lua.create_table().unwrap();
+        #[cfg(unix)]
+        let (live_cmd, live_args) = ("sh", vec!["-c", "echo LIVE_READY; IFS= read -r _"]);
+        #[cfg(windows)]
+        let (live_cmd, live_args) = ("cmd", vec!["/c", "echo LIVE_READY & ping -n 30 127.0.0.1 >NUL"]);
+        live_opts.set("cmd", live_cmd).unwrap();
+        live_opts.set("args", live_args).unwrap();
+        live_opts.set("tty", true).unwrap();
+        let live_job = start(&lua, &live_opts, &cwd).unwrap();
+        let ready_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let text = {
+                let st = live_job.state.lock().unwrap();
+                String::from_utf8_lossy(&st.ring.read(0, 1024, None).0).into_owned()
+            };
+            if text.contains("LIVE_READY") {
+                break;
+            }
+            assert!(Instant::now() < ready_deadline, "live PTY job never became ready: {text:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(live_job.pty().is_some(), "live PTY job must hold its Pty handle while running");
+        assert!(
+            crate::pty::active_writer_count() > base_active_writers,
+            "active writer counter must observe live PTY writer thread"
+        );
+        assert!(
+            crate::pty::active_terminal_count() > base_active_terms,
+            "active terminal counter must observe live PTY master handle"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            assert!(
+                count_proc_threads("mare-pty-writer") > base_writers,
+                "Linux /proc thread counter must observe live mare-pty-writer thread"
+            );
+            assert!(count_ptmx_fds() > base_ptmx, "Linux /proc fd counter must observe live PTY master FDs");
+        }
+        #[cfg(unix)]
+        live_job.pty().unwrap().write(b"\n").unwrap();
+        #[cfg(windows)]
+        live_job.pty().unwrap().kill().unwrap();
+        let mut live_exited = live_job.exited.clone();
+        tokio::time::timeout(Duration::from_secs(5), live_exited.wait_for(|v| *v))
+            .await
+            .expect("live PTY job should exit promptly")
+            .unwrap();
+
+        // 2) Run repeated finite foreground TTY jobs and retain all completed Job handles.
+        let mut retained = vec![live_job];
         for i in 0..5 {
             let opts = lua.create_table().unwrap();
-            opts.set("cmd", "sh").unwrap();
-            opts.set("args", vec!["-c", &format!("echo done-{i}")]).unwrap();
+            #[cfg(unix)]
+            let (cmd, args) = ("sh", vec!["-c".to_string(), format!("echo done-{i}")]);
+            #[cfg(windows)]
+            let (cmd, args) = ("cmd", vec!["/c".to_string(), format!("echo done-{i}")]);
+            opts.set("cmd", cmd).unwrap();
+            opts.set("args", args).unwrap();
             opts.set("tty", true).unwrap();
             let job = start(&lua, &opts, &cwd).unwrap();
             let mut exited = job.exited.clone();
@@ -1474,9 +1553,10 @@ mod tests {
             retained.push(job);
         }
 
-        // All completed jobs are still retained: PTY handle is released, while output, status,
+        // All completed jobs are still retained: PTY handles are released, while output, status,
         // and post-exit write rejection remain available.
-        for (i, job) in retained.iter().enumerate() {
+        assert!(retained[0].pty().is_none(), "live probe job should have released its Pty handle after exit");
+        for (i, job) in retained.iter().skip(1).enumerate() {
             assert!(job.pty().is_none(), "job {i} should have released its Pty handle after exit");
             let st = job.state.lock().unwrap();
             assert_eq!(st.exit.as_ref().and_then(|e| e.code), Some(0));
@@ -1484,16 +1564,26 @@ mod tests {
             assert!(text.contains(&format!("done-{i}")), "job {i} missing output: {text:?}");
         }
 
-        // Verify Lua methods (`status`, `read`, `tail`, `write`) still work on a retained finished job.
-        let first_job = retained.remove(0);
-        lua.globals().set("finished_job", lua.create_userdata(first_job).unwrap()).unwrap();
-        let (state_str, code, text, write_ok, write_err): (String, i32, String, bool, String) = lua
+        // Verify Lua methods (`status`, `read`, `read_at`, `tail`, `write`) still work on a retained finished job.
+        let first_done = retained.remove(1);
+        lua.globals().set("finished_job", lua.create_userdata(first_done).unwrap()).unwrap();
+        let (state_str, code, read_text, read_at_text, tail_text, write_ok, write_err): (
+            String,
+            i32,
+            String,
+            String,
+            String,
+            bool,
+            String,
+        ) = lua
             .load(
                 r#"
                 local st = finished_job:status()
+                local at = finished_job:read_at(0, { max_bytes = 1024 })
+                local tail = finished_job:tail(1024)
                 local r = finished_job:read({ max_bytes = 1024 })
                 local ok, err = pcall(function() return finished_job:write("late\n") end)
-                return st.state, st.code, r.text, ok, tostring(err)
+                return st.state, st.code, r.text, at.text, tail, ok, tostring(err)
             "#,
             )
             .eval_async()
@@ -1501,24 +1591,41 @@ mod tests {
             .unwrap();
         assert_eq!(state_str, "exited");
         assert_eq!(code, 0);
-        assert!(text.contains("done-0"), "{text:?}");
+        assert!(read_text.contains("done-0"), "{read_text:?}");
+        assert!(read_at_text.contains("done-0"), "{read_at_text:?}");
+        assert!(tail_text.contains("done-0"), "{tail_text:?}");
         assert!(!write_ok && write_err.contains("process has exited"), "{write_err}");
 
-        #[cfg(target_os = "linux")]
-        {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
+        // Wait for writer threads and master/ConPTY handles to return to pre-spawn baseline while
+        // all completed Job records are still retained in `retained` and `finished_job`.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let active_writers = crate::pty::active_writer_count();
+            let active_terms = crate::pty::active_terminal_count();
+            #[cfg(target_os = "linux")]
+            let os_clean = {
                 let writers = count_proc_threads("mare-pty-writer");
                 let ptmx = count_ptmx_fds();
-                if writers <= base_writers && ptmx <= base_ptmx {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "retained finished PTY jobs leaked resources: mare-pty-writer threads {base_writers}->{writers}, /dev/ptmx fds {base_ptmx}->{ptmx}"
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                writers <= base_writers && ptmx <= base_ptmx
+            };
+            #[cfg(not(target_os = "linux"))]
+            let os_clean = true;
+            if active_writers <= base_active_writers && active_terms <= base_active_terms && os_clean {
+                break;
             }
+            #[cfg(target_os = "linux")]
+            assert!(
+                Instant::now() < deadline,
+                "retained finished PTY jobs leaked resources: active_writers {base_active_writers}->{active_writers}, active_terms {base_active_terms}->{active_terms}, mare-pty-writer threads {base_writers}->{}, ptmx fds {base_ptmx}->{}",
+                count_proc_threads("mare-pty-writer"),
+                count_ptmx_fds()
+            );
+            #[cfg(not(target_os = "linux"))]
+            assert!(
+                Instant::now() < deadline,
+                "retained finished PTY jobs leaked resources: active_writers {base_active_writers}->{active_writers}, active_terms {base_active_terms}->{active_terms}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
         drop(retained);

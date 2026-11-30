@@ -540,6 +540,17 @@ fn fs_checks_with(
     scan_errors: &[String],
     apply_mode: &mut impl FnMut(&std::path::Path, u32) -> std::io::Result<()>,
 ) -> Vec<(&'static str, String, bool)> {
+    fs_checks_with_metadata(fix, dirs, priv_paths, scan_errors, &mut |p| std::fs::metadata(p), apply_mode)
+}
+
+fn fs_checks_with_metadata(
+    fix: bool,
+    dirs: &[std::path::PathBuf],
+    priv_paths: &[(std::path::PathBuf, u32)],
+    scan_errors: &[String],
+    read_meta: &mut impl FnMut(&std::path::Path) -> std::io::Result<std::fs::Metadata>,
+    apply_mode: &mut impl FnMut(&std::path::Path, u32) -> std::io::Result<()>,
+) -> Vec<(&'static str, String, bool)> {
     let mut out = vec![];
     let mut missing = vec![];
     let mut loose = vec![];
@@ -568,7 +579,7 @@ fn fs_checks_with(
     ));
     {
         let mut check = |p: &std::path::Path, want: u32| {
-            let meta = match std::fs::metadata(p) {
+            let meta = match read_meta(p) {
                 Ok(meta) => meta,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
                 Err(e) => {
@@ -584,7 +595,7 @@ fn fs_checks_with(
                     loose.push(format!("{} ({e})", p.display()));
                     return;
                 }
-                match std::fs::metadata(p) {
+                match read_meta(p) {
                     Ok(after) if is_open(p, &after) => loose.push(p.display().to_string()),
                     Ok(_) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -772,20 +783,38 @@ mod tests {
     #[test]
     fn fs_checks_reports_non_not_found_metadata_errors_as_failures() {
         let dir = tempfile::tempdir().unwrap();
-        // 1) Initial metadata() error other than NotFound (ENOTDIR / NotADirectory via regular file parent).
         let blocker = dir.path().join("not_a_dir");
         std::fs::write(&blocker, b"x").unwrap();
-        let unstatable = blocker.join("auth.json");
 
-        let checks = fs_checks_with(false, &[], &[(unstatable.clone(), 0o600)], &[], &mut set_mode);
-        let perm = checks.iter().find(|c| c.0 == "permissions").unwrap();
-        assert!(!perm.2, "non-NotFound metadata error must fail permissions check, got: {perm:?}");
-        assert!(perm.1.contains("auth.json"), "detail should name the path: {perm:?}");
+        // 1) Initial metadata() error other than NotFound fails permissions check on all OSes.
+        let denied_path = dir.path().join("auth.json");
+        let checks_denied = fs_checks_with_metadata(
+            false,
+            &[],
+            &[(denied_path.clone(), 0o600)],
+            &[],
+            &mut |_| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")),
+            &mut set_mode,
+        );
+        let perm_denied = checks_denied.iter().find(|c| c.0 == "permissions").unwrap();
+        assert!(!perm_denied.2, "non-NotFound metadata error must fail permissions check, got: {perm_denied:?}");
+        assert!(
+            perm_denied.1.contains("auth.json") && perm_denied.1.contains("denied"),
+            "detail should name the path and error: {perm_denied:?}"
+        );
+
+        #[cfg(unix)]
+        {
+            // Real OS ENOTDIR from std::fs::metadata when parent is a regular file.
+            let unstatable = blocker.join("auth.json");
+            let checks = fs_checks_with(false, &[], &[(unstatable, 0o600)], &[], &mut set_mode);
+            let perm = checks.iter().find(|c| c.0 == "permissions").unwrap();
+            assert!(!perm.2, "real ENOTDIR metadata error must fail permissions check: {perm:?}");
+            assert!(perm.1.contains("auth.json"), "{perm:?}");
+        }
 
         // 2) Post-fix metadata() error other than NotFound must also fail permissions check.
-        let post_parent = dir.path().join("post_parent");
-        std::fs::create_dir_all(&post_parent).unwrap();
-        let post_file = post_parent.join("post.jsonl");
+        let post_file = dir.path().join("post.jsonl");
         std::fs::write(&post_file, "{}\n").unwrap();
         #[cfg(unix)]
         {
@@ -794,16 +823,25 @@ mod tests {
         }
         #[cfg(windows)]
         mare_shared::private::testing::open_to_everyone(&post_file);
-        let post_parent_swap = post_parent.clone();
-        let checks_post = fs_checks_with(true, &[], &[(post_file.clone(), 0o600)], &[], &mut |p, _| {
-            std::fs::remove_file(p)?;
-            std::fs::remove_dir(&post_parent_swap)?;
-            std::fs::write(&post_parent_swap, b"file")?;
-            Ok(())
-        });
+        let mut calls = 0usize;
+        let checks_post = fs_checks_with_metadata(
+            true,
+            &[],
+            &[(post_file.clone(), 0o600)],
+            &[],
+            &mut |p| {
+                calls += 1;
+                if calls == 1 {
+                    std::fs::metadata(p)
+                } else {
+                    Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "recheck denied"))
+                }
+            },
+            &mut |_, _| Ok(()),
+        );
         let perm_post = checks_post.iter().find(|c| c.0 == "permissions").unwrap();
         assert!(!perm_post.2, "post-fix non-NotFound metadata error must fail: {perm_post:?}");
-        assert!(perm_post.1.contains("post.jsonl"), "{perm_post:?}");
+        assert!(perm_post.1.contains("post.jsonl") && perm_post.1.contains("recheck denied"), "{perm_post:?}");
 
         // 3) visit_session_jsonl read_dir error other than NotFound fails permissions check.
         let mut visited = Vec::new();
@@ -826,7 +864,20 @@ mod tests {
         }
         #[cfg(windows)]
         mare_shared::private::testing::open_to_everyone(&loose_file);
-        let checks_both = fs_checks_with(false, &[], &[(loose_file, 0o600), (unstatable, 0o600)], &[], &mut set_mode);
+        let checks_both = fs_checks_with_metadata(
+            false,
+            &[],
+            &[(loose_file.clone(), 0o600), (denied_path.clone(), 0o600)],
+            &[],
+            &mut |p| {
+                if p == denied_path {
+                    Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"))
+                } else {
+                    std::fs::metadata(p)
+                }
+            },
+            &mut set_mode,
+        );
         let perm_both = checks_both.iter().find(|c| c.0 == "permissions").unwrap();
         assert!(!perm_both.2, "{perm_both:?}");
         assert!(
