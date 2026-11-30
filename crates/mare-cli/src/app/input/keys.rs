@@ -137,7 +137,11 @@ impl App {
                             return true;
                         }
                     } else {
+                        let pending = self.completion.is_pending();
                         self.completion.invalidate();
+                        if pending {
+                            return true;
+                        }
                     }
                 }
                 let act = self.ed().enter();
