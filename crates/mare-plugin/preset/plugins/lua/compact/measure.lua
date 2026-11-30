@@ -84,43 +84,73 @@ function M.create(ctx, cfg, S)
 		return m.overhead(model)
 	end
 
-	--- Return `(tokens, is_measured)` where `tokens` is the larger of the local estimate
-	--- (messages + system prompt + tool declarations) and current provider-reported usage.
-	function m.measure_with_basis(msgs)
+	--- Return `(tokens, is_measured)` where `tokens` is the authoritative count for the active
+	--- model and current context (provider usage only while active model, overhead, and message
+	--- list still match and `measured >= est`; otherwise local estimate including active overhead).
+	function m.measure_with_basis(msgs, opts)
 		local ag = ctx.agent
-		local est = estimate(msgs or (S.transaction and S.transaction.messages) or ag:messages()) + m.overhead()
-		if
-			not S.transaction
-			and S.svc.usage
+		local model = (S.prepared and S.prepared.model) or S.target_model or ctx.llm:current()
+		local active_ref = type(model) == "table" and model.ref or nil
+		local tools_svc = S.svc.tools or ctx:get("tools")
+		local tools_rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0
+		local cur_msgs = msgs or (S.transaction and S.transaction.messages) or ag:messages()
+		local measured = (S.svc.usage and not S.transaction) and (S.svc.usage:context_tokens() or 0) or 0
+		local usage_valid = not S.transaction
+			and measured > 0
 			and S.usage_version == S.version
 			and not S.context_estimated
-			and (not S.prepared or S.usage_model == S.prepared.model.ref)
-		then
-			local measured = S.svc.usage:context_tokens() or 0
-			if measured >= est and measured > 0 then
+			and (S.usage_model == active_ref)
+			and (not S.prepared or S.prepared.model.ref == active_ref)
+			and (S.usage_overhead_epoch == nil or S.usage_overhead_epoch == (S.overhead_epoch or 0))
+			and (S.usage_tools_rev == nil or S.usage_tools_rev == tools_rev)
+
+		local msg_tokens = #cur_msgs > 0 and estimate(cur_msgs) or 0
+		local oh = (opts and opts.cached_overhead) and m.overhead_cached(model) or m.overhead(model)
+		local est = msg_tokens + oh
+		if usage_valid then
+			if msgs == nil and S.usage_msg_count ~= nil and #cur_msgs < S.usage_msg_count then
+				return est, false
+			end
+			if measured >= est and (S.usage_msg_count == nil or #cur_msgs == S.usage_msg_count) then
 				return measured, true
+			end
+			if #cur_msgs > (S.usage_msg_count or #cur_msgs) then
+				return math.max(measured, est), false
 			end
 		end
 		return est, false
 	end
 
-	--- Cached basis read for live UI gauges: avoids re-counting messages/overhead when
-	--- `usage:context_tokens()` is already authoritative and caches static overhead while `used == 0`.
+	--- Cached basis read for live UI gauges: trusts authoritative provider usage for the active
+	--- model and unchanged context, and falls back to `est` (including active overhead) whenever
+	--- usage is absent, stale, or invalidated by model/context changes.
 	function m.measure_display_basis()
-		if
-			not S.transaction
-			and S.svc.usage
+		local ag = ctx.agent
+		local model = (S.prepared and S.prepared.model) or S.target_model or ctx.llm:current()
+		local active_ref = type(model) == "table" and model.ref or nil
+		local tools_svc = S.svc.tools or ctx:get("tools")
+		local tools_rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0
+		local cur_msgs = (S.transaction and S.transaction.messages) or ag:messages()
+		local measured = (S.svc.usage and not S.transaction) and (S.svc.usage:context_tokens() or 0) or 0
+		local usage_valid = not S.transaction
+			and measured > 0
 			and S.usage_version == S.version
-			and (not S.prepared or S.usage_model == S.prepared.model.ref)
-		then
-			local measured = S.svc.usage:context_tokens() or 0
-			if measured > 0 then
-				return measured, not S.context_estimated
-			end
+			and not S.context_estimated
+			and (S.usage_model == active_ref)
+			and (not S.prepared or S.prepared.model.ref == active_ref)
+			and (S.usage_overhead_epoch == nil or S.usage_overhead_epoch == (S.overhead_epoch or 0))
+			and (S.usage_tools_rev == nil or S.usage_tools_rev == tools_rev)
+
+		if usage_valid and (S.usage_msg_count == nil or #cur_msgs == S.usage_msg_count) then
+			return measured, true
 		end
-		local msgs = (S.transaction and S.transaction.messages) or ctx.agent:messages()
-		local msg_tokens = #msgs > 0 and estimate(msgs) or 0
-		return msg_tokens + m.overhead_cached(), false
+
+		local msg_tokens = #cur_msgs > 0 and estimate(cur_msgs) or 0
+		local est = msg_tokens + m.overhead_cached(model)
+		if usage_valid and S.usage_msg_count ~= nil and #cur_msgs > S.usage_msg_count then
+			return math.max(measured, est), false
+		end
+		return est, false
 	end
 
 	--- usage = the larger of the provider-reported usage (only while it belongs to the current
@@ -162,6 +192,10 @@ function M.create(ctx, cfg, S)
 	function m.changed(new, prepared_overhead, notify)
 		S.version = S.version + 1 -- older usage is void until a request reports on this context
 		S.context_estimated = true
+		S.usage_model = nil
+		S.usage_overhead_epoch = nil
+		S.usage_tools_rev = nil
+		S.usage_msg_count = nil
 		if S.prepared then
 			S.prepared.history = mare_lib.copy_deep(new)
 		end

@@ -2872,6 +2872,7 @@ function M.usage_context_tokens(u)
 		+ (tonumber(u.output) or 0)
 end
 
+<<<<<<< HEAD
 --- Validate an encoded JSON request body against a declared `max_request_body_bytes` endpoint or
 --- model ceiling. Returns a preflight `payload_too_large` error descriptor if exceeded, else `nil`.
 function M.check_request_body_limit(req, endpoint, wire, fallback_cfg)
@@ -2912,24 +2913,19 @@ function M.check_request_body_limit(req, endpoint, wire, fallback_cfg)
 	}
 end
 
---- Resolve `(used_tokens, is_estimated)` for user-visible context gauges, falling back to
---- `compact:measure({ basis = true })` before the first request when overhead is already known.
+--- Resolve `(used_tokens, is_estimated)` for user-visible context gauges from
+--- `compact:measure({ basis = true })` as the single source of truth, falling back to
+--- `usage:context_tokens()` only when `compact` is unavailable.
 function M.context_display_usage(ctx, usage_service, compact_service)
-	local used = usage_service and usage_service:context_tokens() or 0
-	local estimated = false
 	local compact_svc = compact_service or (ctx and ctx:get("compact"))
 	if compact_svc and compact_svc.measure then
 		local ok_b, basis = pcall(compact_svc.measure, compact_svc, { basis = true })
-		if ok_b and type(basis) == "table" then
-			if used == 0 and (basis.tokens or 0) > 0 then
-				used = basis.tokens
-				estimated = basis.estimated ~= false
-			elseif used > 0 and basis.usage_estimated then
-				estimated = true
-			end
+		if ok_b and type(basis) == "table" and type(basis.tokens) == "number" then
+			return basis.tokens, basis.estimated ~= false, compact_svc
 		end
 	end
-	return used, estimated, compact_svc
+	local used = usage_service and usage_service:context_tokens() or 0
+	return used, false, compact_svc
 end
 
 return M

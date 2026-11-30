@@ -610,7 +610,9 @@ Context compaction completed (succeeded, cancelled, failed, or stalled).
 | `stalled` | `boolean \| null` |  |  |
 | `status` | `"completed" \| "cancelled" \| "failed" \| "stalled"` | yes |  |
 | `tokens_after` | `number` | yes |  |
+| `tokens_after_measured` | `boolean \| null` |  |  |
 | `tokens_before` | `number` | yes |  |
+| `tokens_before_measured` | `boolean \| null` |  |  |
 
 **Example**
 

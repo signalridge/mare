@@ -134,7 +134,7 @@
 |---|---|
 | `ctx.compact:busy()` | Whether compaction or a branch summary is currently running. |
 | `ctx.compact:cancel()` | Stop a running compaction. |
-| `ctx.compact:measure(opts)` | Current usage: the larger of the local estimate and provider-reported usage (or a per-source breakdown table when `{ by_source = true }`). |
+| `ctx.compact:measure(opts)` | Current usage: the larger of the local estimate and provider-reported usage, a per-source breakdown table when `{ by_source = true }`, or a basis summary `{ tokens, estimated, includes_overhead, usage_estimated }` when `{ basis = true }`. |
 | `ctx.compact:offload_images(opts)` | The offload stage on its own, for a provider's image_limit error. |
 | `ctx.compact:prepare_request(request, history)` | Measure a prepared request and compact its uniquely mapped session history when needed. The budget uses the protocol-independent request and the output cap from its resolved parameter mappings; later `provider/request` changes to the output cap are not included. |
 | `ctx.compact:register_stage(name, fn, opts)` | Add a stage or replace a built-in one; order comes from the `stages` option. Withdrawn when the caller is disposed or the returned disposer is called. |

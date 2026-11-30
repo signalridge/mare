@@ -2713,3 +2713,129 @@ async fn repro_220_context_gauge_and_tree_distinguish_estimated_and_measured_cou
     })
     .await
 }
+
+#[tokio::test]
+async fn context_basis_invalidates_measured_usage_on_model_switch_and_restores_on_next_response() {
+    local(async {
+        let long_reply = format!("first measured reply {}", "work ".repeat(400));
+        let mut t = Term::with(
+            json!([
+                { "text": long_reply },
+                { "text": "second model measured reply" },
+                { "text": "## Summary\nCompacted summary." },
+                { "text": "post-compact measured reply" }
+            ]),
+            json!({
+                "plugins": {
+                    "compact": { "auto": false, "keep_recent_tokens": 50, "recent_user_tokens": 0 }
+                }
+            }),
+            140,
+            24,
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        global(&t.vt.host, "LLM", t.vt.host.service_table("llm").unwrap());
+        global(&t.vt.host, "COMPACT", t.vt.host.service_table("compact").unwrap());
+
+        exec(
+            &t.vt.host,
+            r#"
+            local echo2 = assert(LLM:resolve("faux/echo2"))
+            echo2.context_window = 200000
+            local p = assert(LLM:provider("faux"))
+            local orig_stream = p.stream
+            PROVIDER_CALL = 0
+            p.stream = function(req, sink)
+                PROVIDER_CALL = PROVIDER_CALL + 1
+                local res = orig_stream(req, sink)
+                if type(res) == "table" and res.role == "assistant" then
+                    if PROVIDER_CALL == 1 then
+                        res.usage = { input = 12000, output = 400, cache_read = 0, cache_write = 0 }
+                    elseif PROVIDER_CALL == 2 then
+                        res.usage = { input = 18000, output = 300, cache_read = 0, cache_write = 0 }
+                    elseif PROVIDER_CALL == 4 then
+                        res.usage = { input = 9000, output = 200, cache_read = 0, cache_write = 0 }
+                    end
+                end
+                return res
+            end
+            "#,
+        )
+        .await;
+
+        // 1. Complete turn 1 with real provider usage on faux/echo -> measured (no ~).
+        let long_prompt = format!("turn one prompt {}", "detail ".repeat(400));
+        t.submit(&long_prompt).await;
+        t.idle().await;
+        let (b1_tokens, b1_est, b1_usage_est): (i64, bool, bool) = eval(
+            &t.vt.host,
+            "local b = COMPACT:measure({ basis = true }); return b.tokens, b.estimated, b.usage_estimated",
+        )
+        .await;
+        assert_eq!(b1_tokens, 12400);
+        assert!(!b1_est && !b1_usage_est, "provider usage on active model must be marked measured");
+        t.until("measured gauge", |s| s.contains("12k/100k") && !s.contains("~12k/100k")).await;
+        t.submit("/status").await;
+        t.until("status shows measured", |s| s.contains("12.4k / 100.0k") && s.contains("measured")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("status closed", |s| !s.contains("Logins")).await;
+
+        // 2. Switch to faux/echo2 before sending a request -> stale usage from faux/echo must NOT stay measured.
+        exec(&t.vt.host, r#"assert(LLM:set_model("faux/echo2"))"#).await;
+        t.until("switch shows estimated on new window", |s| s.contains("/200k") && s.contains("~")).await;
+        let (b2_tokens, b2_est, b2_usage_est): (i64, bool, bool) = eval(
+            &t.vt.host,
+            "local b = COMPACT:measure({ basis = true }); return b.tokens, b.estimated, b.usage_estimated",
+        )
+        .await;
+        assert!(b2_est && b2_usage_est, "model switch must invalidate prior model's measured usage");
+        assert!(b2_tokens < 12400, "model switch must use active model estimate ({b2_tokens}), not stale 12400");
+        let switched_screen = t.screen();
+        assert!(
+            !switched_screen.contains("12k/200k"),
+            "statusline must not carry stale 12k count onto new model:\n{switched_screen}"
+        );
+        t.submit("/status").await;
+        t.until("status shows estimated after model switch", |s| s.contains("est., incl. system/tools")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("status closed after switch", |s| !s.contains("Logins")).await;
+
+        // 3. Complete provider response on faux/echo2 -> measured restored.
+        t.submit("turn on new model").await;
+        t.idle().await;
+        let (b3_tokens, b3_est, b3_usage_est): (i64, bool, bool) = eval(
+            &t.vt.host,
+            "local b = COMPACT:measure({ basis = true }); return b.tokens, b.estimated, b.usage_estimated",
+        )
+        .await;
+        assert_eq!(b3_tokens, 18300);
+        assert!(!b3_est && !b3_usage_est, "new provider response must restore measured basis");
+        t.until("restored measured gauge", |s| s.contains("18k/200k") && !s.contains("~18k/200k")).await;
+
+        // 4. Compact -> post-compaction count is marked estimated (~).
+        t.submit("/compact").await;
+        t.until_vt("compaction settled", |t| !t.vt.busy() && t.history().contains("Compacted")).await;
+        let (b4_est, b4_usage_est): (bool, bool) =
+            eval(&t.vt.host, "local b = COMPACT:measure({ basis = true }); return b.estimated, b.usage_estimated")
+                .await;
+        assert!(b4_est && b4_usage_est, "post-compaction count must stay estimated");
+        let compacted_screen = t.screen();
+        assert!(compacted_screen.contains("~"), "post-compaction gauge must show ~:\n{compacted_screen}");
+
+        // 5. Next provider response after compaction restores measured basis.
+        t.submit("after compaction prompt").await;
+        t.idle().await;
+        let (b5_tokens, b5_est, b5_usage_est): (i64, bool, bool) = eval(
+            &t.vt.host,
+            "local b = COMPACT:measure({ basis = true }); return b.tokens, b.estimated, b.usage_estimated",
+        )
+        .await;
+        assert_eq!(b5_tokens, 9200);
+        assert!(!b5_est && !b5_usage_est, "post-compaction response must restore measured basis");
+        t.until("post-compaction measured gauge", |s| s.contains("9k/200k") && !s.contains("~9k/200k")).await;
+    })
+    .await
+}

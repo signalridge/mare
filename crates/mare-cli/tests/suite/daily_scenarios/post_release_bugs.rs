@@ -418,7 +418,11 @@ async fn scenario_issue_39_new_clears_screen_and_restores_welcome_banner() {
         t.until("old reply rendered", |s| s.contains("OLD_TURN_REPLY_39")).await;
 
         t.submit("/new").await;
-        t.until_vt("welcome banner restored on /new", |t| invariants::has_welcome_banner(&t.screen())).await;
+        t.until_vt("welcome banner restored on /new", |t| {
+            let screen = t.screen();
+            !screen.contains("OLD_TURN_REPLY_39") && invariants::has_welcome_banner(&screen)
+        })
+        .await;
 
         let screen = t.screen();
         assert!(!screen.contains("OLD_TURN_REPLY_39"), "old conversation must be cleared:\n{screen}");

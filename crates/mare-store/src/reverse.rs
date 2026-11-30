@@ -13,13 +13,30 @@ use serde_json::Value;
 
 const CHUNK: usize = 64 * 1024;
 
+/// Error returned by [`ReverseLines`] when `max_scan_bytes` is reached before completing a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanLimitExceeded {
+    pub limit: u64,
+}
+
+impl std::fmt::Display for ScanLimitExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "reverse line scan exceeded {} byte limit", self.limit)
+    }
+}
+
+impl std::error::Error for ScanLimitExceeded {}
+
 /// Yields complete lines from the end of a file towards the start.
 pub struct ReverseLines {
     file: File,
     pos: u64,
+    start_pos: u64,
+    file_len: u64,
+    max_scan_bytes: Option<u64>,
     /// Segments of a line that started before the current chunk, stored tail-first.
     carry_segments: Vec<Vec<u8>>,
-    pending: Vec<Vec<u8>>,
+    pending: Vec<(u64, Vec<u8>)>,
     done: bool,
 }
 
@@ -52,9 +69,43 @@ impl ReverseLines {
         Self::from_file(File::open(path)?)
     }
 
+    pub fn open_at(path: &Path, end_offset: u64) -> Result<Self> {
+        Self::from_file_at(File::open(path)?, Some(end_offset))
+    }
+
     fn from_file(file: File) -> Result<Self> {
-        let pos = file.metadata()?.len();
-        Ok(Self { file, pos, carry_segments: Vec::new(), pending: Vec::new(), done: false })
+        Self::from_file_at(file, None)
+    }
+
+    fn from_file_at(file: File, end_offset: Option<u64>) -> Result<Self> {
+        let file_len = file.metadata()?.len();
+        let pos = end_offset.map_or(file_len, |end| end.min(file_len));
+        Ok(Self {
+            file,
+            pos,
+            start_pos: pos,
+            file_len,
+            max_scan_bytes: None,
+            carry_segments: Vec::new(),
+            pending: Vec::new(),
+            done: false,
+        })
+    }
+
+    /// Stop reading additional chunks once `bytes_read()` reaches `max_bytes`.
+    pub fn with_max_scan_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_scan_bytes = Some(max_bytes);
+        self
+    }
+
+    /// Total length of the opened file when scanning began.
+    pub fn file_len(&self) -> u64 {
+        self.file_len
+    }
+
+    /// Total bytes read backwards from the initial offset so far.
+    pub fn bytes_read(&self) -> u64 {
+        self.start_pos.saturating_sub(self.pos)
     }
 
     /// Byte offset of the start of the region not yet returned.
@@ -67,9 +118,14 @@ impl ReverseLines {
             if self.pos == 0 {
                 self.done = true;
                 if let Some(line) = assemble_carried_line(&[], &mut self.carry_segments) {
-                    self.pending.push(line);
+                    self.pending.push((0, line));
                 }
                 break;
+            }
+            if let Some(limit) = self.max_scan_bytes
+                && self.bytes_read() >= limit
+            {
+                return Err(ScanLimitExceeded { limit }.into());
             }
             let start = self.pos.saturating_sub(CHUNK as u64);
             let len = (self.pos - start) as usize;
@@ -85,20 +141,35 @@ impl ReverseLines {
             };
             let last_nl = buf.iter().rposition(|&b| b == b'\n').unwrap_or(first_nl);
             if last_nl > first_nl {
+                let mut rel = first_nl + 1;
                 for p in buf[first_nl + 1..last_nl].split(|&b| b == b'\n') {
+                    let line_start = start + rel as u64;
+                    rel += p.len() + 1;
                     if !p.is_empty() {
-                        self.pending.push(p.to_vec());
+                        self.pending.push((line_start, p.to_vec()));
                     }
                 }
             }
             if let Some(line) = assemble_carried_line(&buf[last_nl + 1..], &mut self.carry_segments) {
-                self.pending.push(line);
+                self.pending.push((start + last_nl as u64 + 1, line));
             }
             if first_nl > 0 {
                 self.carry_segments.push(buf[..first_nl].to_vec());
             }
         }
         Ok(())
+    }
+
+    /// Return the next line backwards along with its starting byte offset in the file.
+    pub fn next_with_offset(&mut self) -> Option<Result<(u64, Vec<u8>)>> {
+        if self.pending.is_empty()
+            && let Err(e) = self.fill()
+        {
+            self.done = true;
+            self.pending.clear();
+            return Some(Err(e));
+        }
+        self.pending.pop().map(Ok)
     }
 }
 
@@ -108,14 +179,7 @@ impl ReverseLines {
 impl Iterator for ReverseLines {
     type Item = Result<Vec<u8>>;
     fn next(&mut self) -> Option<Result<Vec<u8>>> {
-        if self.pending.is_empty()
-            && let Err(e) = self.fill()
-        {
-            self.done = true;
-            self.pending.clear();
-            return Some(Err(e));
-        }
-        self.pending.pop().map(Ok)
+        self.next_with_offset().map(|r| r.map(|(_, line)| line))
     }
 }
 
@@ -446,5 +510,37 @@ mod tests {
         }
         let err = read_from_compaction(&p).err().expect("corrupt multi-chunk line must fail");
         assert!(err.to_string().contains(crate::CORRUPT), "{err}");
+    }
+
+    #[test]
+    fn open_at_and_scan_limit_report_exact_offsets_and_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("offsets.jsonl");
+        let lines = vec!["first-line".to_string(), "b".repeat(80 * 1024), "last-line".to_string()];
+        {
+            let mut f = std::io::BufWriter::new(File::create(&p).unwrap());
+            for line in &lines {
+                writeln!(f, "{line}").unwrap();
+            }
+        }
+
+        let mut reader = ReverseLines::open(&p).unwrap();
+        let (off3, l3) = reader.next_with_offset().unwrap().unwrap();
+        assert_eq!(String::from_utf8(l3).unwrap(), lines[2]);
+        let (off2, l2) = reader.next_with_offset().unwrap().unwrap();
+        assert_eq!(String::from_utf8(l2).unwrap(), lines[1]);
+
+        let mut paged = ReverseLines::open_at(&p, off2).unwrap();
+        let (off1, l1) = paged.next_with_offset().unwrap().unwrap();
+        assert_eq!(off1, 0);
+        assert_eq!(String::from_utf8(l1).unwrap(), lines[0]);
+        assert!(paged.next_with_offset().is_none());
+        assert!(off3 > off2);
+
+        let mut limited = ReverseLines::open(&p).unwrap().with_max_scan_bytes(64 * 1024);
+        let first = limited.next_with_offset().unwrap().unwrap();
+        assert_eq!(String::from_utf8(first.1).unwrap(), lines[2]);
+        let second = limited.next_with_offset().unwrap().expect_err("80 KiB record should hit 64 KiB scan limit");
+        assert!(second.downcast_ref::<ScanLimitExceeded>().is_some(), "{second}");
     }
 }

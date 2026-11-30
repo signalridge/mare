@@ -189,7 +189,9 @@
 ---@field stalled? boolean|nil
 ---@field status "completed"|"cancelled"|"failed"|"stalled"
 ---@field tokens_after number
+---@field tokens_after_measured? boolean|nil
 ---@field tokens_before number
+---@field tokens_before_measured? boolean|nil
 
 --- Compaction became idle after clearing or settling state.
 --- `compact/idle` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)

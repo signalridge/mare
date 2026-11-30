@@ -1,6 +1,10 @@
 //! Prompt history: the history file, Ctrl+R search, a cleared draft kept.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+
+use mare_store::reverse::{ReverseLines, ScanLimitExceeded};
+use sha2::{Digest, Sha256};
 
 use crate::app::*;
 
@@ -15,7 +19,8 @@ const MAX_PERSISTED_ENTRIES: usize = 2000;
 const COMPACT_THRESHOLD_LINES: usize = 4000;
 const COMPACT_MIN_CHECK_BYTES: u64 = 16 * 1024;
 const COMPACT_MAX_BYTES: u64 = 2 * 1024 * 1024;
-const COMPACT_READ_CAP_BYTES: usize = 2 * 1024 * 1024;
+const COMPACT_READ_CAP_BYTES: usize = 4 * 1024 * 1024;
+const LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[cfg(unix)]
 type FileIdentity = (u64, u64);
@@ -34,6 +39,47 @@ fn file_identity(meta: &std::fs::Metadata) -> FileIdentity {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct PageAnchor {
+    file_id: FileIdentity,
+    offset: u64,
+    line_len: usize,
+    sha256: [u8; 32],
+}
+
+fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher.finalize().into()
+}
+
+fn make_anchor(file_id: FileIdentity, offset: u64, line_bytes: &[u8]) -> PageAnchor {
+    PageAnchor { file_id, offset, line_len: line_bytes.len(), sha256: sha256_bytes(line_bytes) }
+}
+
+fn anchor_matches(path: &std::path::Path, anchor: &PageAnchor) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if file_identity(&meta) != anchor.file_id {
+        return false;
+    }
+    let Some(end) = anchor.offset.checked_add(anchor.line_len as u64) else {
+        return false;
+    };
+    if meta.len() < end {
+        return false;
+    }
+    let mut buf = vec![0u8; anchor.line_len];
+    if file.seek(SeekFrom::Start(anchor.offset)).is_err() || file.read_exact(&mut buf).is_err() {
+        return false;
+    }
+    sha256_bytes(&buf) == anchor.sha256
+}
+
 fn history_path() -> std::path::PathBuf {
     mare_shared::paths::state_dir().join("history.jsonl")
 }
@@ -43,117 +89,121 @@ fn history_lock_path(path: &std::path::Path) -> std::path::PathBuf {
     path.with_file_name(format!("{name}.lock"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TailOutcome {
+    Complete,
+    BudgetReached,
+    ReadError,
+}
+
 struct TailPage {
     entries: Vec<String>,
     older_end_offset: u64,
-    file_id: Option<FileIdentity>,
+    anchor: Option<PageAnchor>,
     bytes_scanned: usize,
+    outcome: TailOutcome,
+}
+
+fn parse_jsonl_entry(raw: &[u8]) -> Option<String> {
+    let trimmed = raw.strip_suffix(b"\r").unwrap_or(raw);
+    if trimmed.iter().all(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
+    serde_json::from_slice::<String>(trimmed).ok()
 }
 
 /// Read up to `max_entries` newest JSONL prompt entries ending at `end_offset` (or EOF when
-/// `None`) without scanning earlier bytes of the file.
+/// `None`) using `mare_store::reverse::ReverseLines`.
 fn read_tail_page(
     path: &std::path::Path,
     end_offset: Option<u64>,
-    expected_id: Option<FileIdentity>,
     max_entries: usize,
     max_bytes: usize,
+    scan_cap_bytes: usize,
 ) -> TailPage {
-    let empty = TailPage { entries: Vec::new(), older_end_offset: 0, file_id: None, bytes_scanned: 0 };
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return empty;
+    let err_page = |outcome: TailOutcome| TailPage {
+        entries: Vec::new(),
+        older_end_offset: 0,
+        anchor: None,
+        bytes_scanned: 0,
+        outcome,
+    };
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return err_page(TailOutcome::Complete),
+        Err(_) => return err_page(TailOutcome::ReadError),
     };
     let Ok(meta) = file.metadata() else {
-        return empty;
+        return err_page(TailOutcome::ReadError);
     };
-    let id = file_identity(&meta);
-    if let Some(prev_id) = expected_id
-        && prev_id != id
-    {
-        return empty;
-    }
+    let file_id = file_identity(&meta);
     let file_len = meta.len();
-    let mut cursor_end = match end_offset {
-        Some(end) if end <= file_len => end,
-        Some(_) => return empty,
-        None => file_len,
-    };
-    if cursor_end == 0 {
-        return TailPage { entries: Vec::new(), older_end_offset: 0, file_id: Some(id), bytes_scanned: 0 };
+    drop(file);
+
+    let mut lines = match end_offset {
+        Some(end) if end <= file_len => match ReverseLines::open_at(path, end) {
+            Ok(r) => r,
+            Err(_) => return err_page(TailOutcome::ReadError),
+        },
+        Some(_) => return err_page(TailOutcome::ReadError),
+        None => match ReverseLines::open(path) {
+            Ok(r) => r,
+            Err(_) => return err_page(TailOutcome::ReadError),
+        },
     }
+    .with_max_scan_bytes(scan_cap_bytes.max(max_bytes) as u64);
 
-    let mut total_scanned = 0usize;
-    while cursor_end > 0 && total_scanned < SEARCH_SCAN_BYTES.max(max_bytes) {
-        let mut window = max_bytes.min(cursor_end as usize);
-        let mut start = cursor_end - window as u64;
-        let mut buf = Vec::new();
-        loop {
-            buf.resize(window, 0);
-            if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut buf).is_err() {
-                return empty;
-            }
-            if start == 0 || buf.contains(&b'\n') || window >= MAX_SINGLE_ENTRY_SCAN {
-                break;
-            }
-            let next_window = (window.saturating_mul(2)).min(MAX_SINGLE_ENTRY_SCAN).min(cursor_end as usize);
-            if next_window == window {
-                break;
-            }
-            window = next_window;
-            start = cursor_end - window as u64;
-        }
-        total_scanned = total_scanned.saturating_add(buf.len());
+    let mut entries_rev: Vec<String> = Vec::with_capacity(max_entries.min(256));
+    let mut oldest_kept: Option<(u64, Vec<u8>)> = None;
+    let mut consumed_bytes = 0usize;
+    let mut outcome = TailOutcome::Complete;
 
-        let first_complete = if start == 0 {
-            0
-        } else {
-            match buf.iter().position(|&b| b == b'\n') {
-                Some(nl) => nl + 1,
-                None => {
-                    cursor_end = start;
-                    continue;
+    while let Some(item) = lines.next_with_offset() {
+        match item {
+            Ok((line_start, raw)) => {
+                if let Some(text) = parse_jsonl_entry(&raw) {
+                    if !entries_rev.is_empty() && (entries_rev.len() >= max_entries || consumed_bytes >= max_bytes) {
+                        outcome = TailOutcome::BudgetReached;
+                        break;
+                    }
+                    consumed_bytes = consumed_bytes.saturating_add(raw.len() + 1);
+                    oldest_kept = Some((line_start, raw));
+                    entries_rev.push(text);
+                    if entries_rev.len() >= max_entries && line_start > 0 {
+                        outcome = TailOutcome::BudgetReached;
+                        break;
+                    }
                 }
             }
-        };
-
-        let mut parsed: Vec<(u64, String)> = Vec::new();
-        let mut rel = first_complete;
-        for raw_line in buf[first_complete..].split(|&b| b == b'\n') {
-            let line_start = start + rel as u64;
-            rel += raw_line.len() + 1;
-            let trimmed = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-            if trimmed.is_empty() {
-                continue;
+            Err(e) => {
+                outcome = if e.downcast_ref::<ScanLimitExceeded>().is_some() {
+                    TailOutcome::BudgetReached
+                } else {
+                    TailOutcome::ReadError
+                };
+                break;
             }
-            if let Ok(text) = serde_json::from_slice::<String>(trimmed) {
-                parsed.push((line_start, text));
-            }
-        }
-
-        if !parsed.is_empty() {
-            let older_end = if parsed.len() > max_entries {
-                let drop_n = parsed.len() - max_entries;
-                let cut_off = parsed[drop_n].0;
-                parsed.drain(..drop_n);
-                cut_off
-            } else {
-                start + first_complete as u64
-            };
-            return TailPage {
-                entries: parsed.into_iter().map(|(_, s)| s).collect(),
-                older_end_offset: older_end,
-                file_id: Some(id),
-                bytes_scanned: total_scanned,
-            };
-        }
-
-        cursor_end = start + first_complete as u64;
-        if start == 0 {
-            break;
         }
     }
 
-    TailPage { entries: Vec::new(), older_end_offset: 0, file_id: Some(id), bytes_scanned: total_scanned }
+    if outcome == TailOutcome::ReadError {
+        return TailPage {
+            entries: Vec::new(),
+            older_end_offset: 0,
+            anchor: None,
+            bytes_scanned: lines.bytes_read() as usize,
+            outcome,
+        };
+    }
+
+    let (older_end_offset, anchor) = match (outcome, oldest_kept) {
+        (TailOutcome::Complete, _) => (0, None),
+        (TailOutcome::BudgetReached, Some((offset, raw))) => (offset, Some(make_anchor(file_id, offset, &raw))),
+        (TailOutcome::BudgetReached, None) => (0, None),
+        (TailOutcome::ReadError, _) => unreachable!(),
+    };
+    entries_rev.reverse();
+    TailPage { entries: entries_rev, older_end_offset, anchor, bytes_scanned: lines.bytes_read() as usize, outcome }
 }
 
 fn count_lines_and_bytes(path: &std::path::Path) -> std::io::Result<(usize, u64)> {
@@ -179,10 +229,19 @@ fn compact_history_locked(path: &std::path::Path) {
     if lines <= COMPACT_THRESHOLD_LINES && len <= COMPACT_MAX_BYTES {
         return;
     }
-    // Bound the compaction read on pathologically large files while retaining the newest unique entries.
-    let page =
-        read_tail_page(path, None, None, COMPACT_THRESHOLD_LINES.max(MAX_PERSISTED_ENTRIES), COMPACT_READ_CAP_BYTES);
-    let mut seen = std::collections::HashSet::new();
+    // Bound the compaction scan while preserving newest unique entries; never overwrite on read error
+    // or when the scan budget yields no valid entries for a non-empty file.
+    let page = read_tail_page(
+        path,
+        None,
+        COMPACT_THRESHOLD_LINES.max(MAX_PERSISTED_ENTRIES),
+        COMPACT_READ_CAP_BYTES,
+        COMPACT_READ_CAP_BYTES.max(MAX_SINGLE_ENTRY_SCAN),
+    );
+    if page.outcome == TailOutcome::ReadError || page.entries.is_empty() {
+        return;
+    }
+    let mut seen = HashSet::new();
     let mut kept_rev = Vec::with_capacity(page.entries.len().min(MAX_PERSISTED_ENTRIES));
     for entry in page.entries.into_iter().rev() {
         if seen.insert(entry.clone()) {
@@ -191,6 +250,9 @@ fn compact_history_locked(path: &std::path::Path) {
                 break;
             }
         }
+    }
+    if kept_rev.is_empty() {
+        return;
     }
     kept_rev.reverse();
 
@@ -204,27 +266,34 @@ fn compact_history_locked(path: &std::path::Path) {
     let _ = mare_shared::paths::write_atomic(path, out.as_bytes(), mare_shared::paths::WriteMode::Private);
 }
 
-fn append_history_at(path: &std::path::Path, s: &str) {
+fn append_history_at_with_timeout(path: &std::path::Path, s: &str, timeout: Duration) -> bool {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
         && mare_shared::private::create_dir_all(dir).is_err()
     {
-        return;
+        return false;
     }
     let lock_path = history_lock_path(path);
-    let _guard = mare_shared::private::lock_file_blocking(
-        &lock_path,
-        Some(Duration::from_secs(2)),
-        Duration::from_millis(5),
-        true,
-        None,
-    )
-    .ok();
-    if let Ok(mut f) = mare_shared::private::open(std::fs::OpenOptions::new().create(true).append(true), path) {
-        let _ = writeln!(f, "{}", serde_json::to_string(s).unwrap_or_default());
+    let Ok(_guard) =
+        mare_shared::private::lock_file_blocking(&lock_path, Some(timeout), Duration::from_millis(5), true, None)
+    else {
+        tracing::warn!("prompt history: failed to acquire lock on {}, skipping append", lock_path.display());
+        return false;
+    };
+    let Ok(mut f) = mare_shared::private::open(std::fs::OpenOptions::new().create(true).append(true), path) else {
+        return false;
+    };
+    let Ok(encoded) = serde_json::to_string(s) else {
+        return false;
+    };
+    if writeln!(f, "{encoded}").is_err() {
+        return false;
     }
-    if _guard.is_some() {
-        compact_history_locked(path);
-    }
+    compact_history_locked(path);
+    true
+}
+
+fn append_history_at(path: &std::path::Path, s: &str) {
+    let _ = append_history_at_with_timeout(path, s, LOCK_WAIT_TIMEOUT);
 }
 
 #[cfg(all(test, unix))]
@@ -327,14 +396,180 @@ mod tests {
         let content = std::fs::read_to_string(&path).unwrap();
         let entries: Vec<String> =
             content.lines().map(|l| serde_json::from_str::<String>(l).expect("valid JSONL line")).collect();
-        assert!(entries.len() <= MAX_PERSISTED_ENTRIES + 400, "file stayed bounded: {}", entries.len());
+        assert!(
+            entries.len() <= MAX_PERSISTED_ENTRIES + 400 && entries.len() <= COMPACT_THRESHOLD_LINES,
+            "file stayed bounded: {}",
+            entries.len()
+        );
+        let entry_set: HashSet<&str> = entries.iter().map(String::as_str).collect();
         for worker in 0..4 {
-            assert!(
-                entries.iter().any(|e| e == &format!("worker-{worker}-msg-99")),
-                "final entry from worker {worker} must survive concurrent compaction"
-            );
+            for i in 0..100 {
+                let expected = format!("worker-{worker}-msg-{i}");
+                assert!(
+                    entry_set.contains(expected.as_str()),
+                    "appended entry {expected} must survive concurrent compaction"
+                );
+            }
         }
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn prompt_history_handles_over_64kib_records_and_never_wipes_on_oversized_tail() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("history.jsonl");
+        let huge_tail = format!("tail-{}", "x".repeat(80 * 1024));
+        let huge_mid = format!("mid-{}", "y".repeat(72 * 1024));
+        use std::fmt::Write as _;
+        let mut raw = String::new();
+        let _ = writeln!(raw, "\"oldest-1\"");
+        let _ = writeln!(raw, "{}", serde_json::to_string(&huge_mid).unwrap());
+        for i in 1..=20 {
+            let _ = writeln!(raw, "\"small-{i:02}\"");
+        }
+        let _ = writeln!(raw, "{}", serde_json::to_string(&huge_tail).unwrap());
+        std::fs::write(&path, raw).unwrap();
+
+        // Startup must cross the 64 KiB boundary cleanly to return the >64 KiB newest record
+        // instead of stalling and returning empty history.
+        let mut h = PromptHistory::load_from(path.clone());
+        assert_eq!(h.entries.last(), Some(&huge_tail));
+        let mut recalled = Vec::new();
+        for _ in 0..30 {
+            if let Some(item) = h.prev(String::new) {
+                recalled.push(item);
+            }
+        }
+        assert_eq!(recalled.first(), Some(&huge_tail));
+        assert!(recalled.contains(&huge_mid), "80 KiB / 72 KiB records must both page cleanly");
+        assert_eq!(recalled.last().map(String::as_str), Some("oldest-1"));
+
+        // A >4 MiB trailing un-completable record hits ScanLimitExceeded during compaction:
+        // compaction must abort without overwriting existing history on disk.
+        let path_corrupt = root.path().join("oversized-tail.jsonl");
+        let mut raw2 = String::new();
+        for i in 1..=COMPACT_THRESHOLD_LINES + 5 {
+            let _ = writeln!(raw2, "\"seed-{i:04}\"");
+        }
+        let giant_unterminated = format!("\"{}", "z".repeat(5 * 1024 * 1024));
+        raw2.push_str(&giant_unterminated);
+        std::fs::write(&path_corrupt, &raw2).unwrap();
+        let before_len = std::fs::metadata(&path_corrupt).unwrap().len();
+        compact_history_locked(&path_corrupt);
+        assert_eq!(
+            std::fs::metadata(&path_corrupt).unwrap().len(),
+            before_len,
+            "compaction must never truncate/wipe history when tail scan hits scan limit without entries"
+        );
+    }
+
+    #[test]
+    fn prompt_history_lock_timeout_refuses_to_bypass_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("history.jsonl");
+        let lock_path = history_lock_path(&path);
+        std::fs::write(&path, "\"existing\"\n").unwrap();
+
+        let _held = mare_shared::private::lock_file_blocking(
+            &lock_path,
+            Some(Duration::from_secs(1)),
+            Duration::from_millis(5),
+            true,
+            None,
+        )
+        .unwrap();
+        let wrote = append_history_at_with_timeout(&path, "should-not-bypass", Duration::from_millis(40));
+        assert!(!wrote, "appender must not write while file lock acquisition times out");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "\"existing\"\n");
+    }
+
+    #[test]
+    fn prompt_history_reanchors_pagination_after_same_instance_and_concurrent_compaction() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("history.jsonl");
+        use std::fmt::Write as _;
+        let mut raw = String::new();
+        for i in 1..=5000 {
+            let _ = writeln!(raw, "\"prompt-{i:04}\"");
+        }
+        std::fs::write(&path, raw).unwrap();
+
+        // 1. Same-instance compaction before browsing older history:
+        let mut h = PromptHistory::load_from(path.clone());
+        assert_eq!(h.entries.len(), STARTUP_PAGE_ENTRIES);
+        h.record("prompt-5001");
+        let mut recalled = Vec::new();
+        let mut draft_kept = false;
+        for step in 0..2000 {
+            if let Some(item) = h.prev(|| {
+                draft_kept = true;
+                "my-draft".to_string()
+            }) {
+                recalled.push(item);
+                if step == 400 {
+                    assert_eq!(h.draft, "my-draft");
+                }
+            }
+        }
+        assert!(draft_kept);
+        assert_eq!(recalled.first().map(String::as_str), Some("prompt-5001"));
+        // Entries older than the initial 256-entry startup page kept by compaction (3002..4744) must be reachable.
+        assert!(recalled.contains(&"prompt-4700".to_string()), "older kept history must remain browsable");
+        assert_eq!(recalled.last().map(String::as_str), Some("prompt-3002"));
+        // Navigating forward with Down restores the draft.
+        for _ in 0..recalled.len().saturating_sub(1) {
+            assert!(matches!(h.next(), HistNav::Recall(_)));
+        }
+        assert!(matches!(h.next(), HistNav::Draft(d) if d == "my-draft"));
+
+        // 2. Concurrent instance appends and compacts while this instance holds an earlier cursor:
+        let mut inst_a = PromptHistory::load_from(path.clone());
+        let expected_a_oldest = inst_a.entries.first().unwrap().clone();
+        assert_eq!(inst_a.prev(|| "draft-a".into()).as_deref(), Some("prompt-5001"));
+
+        let mut concurrent_file = String::new();
+        for i in 1..=3500 {
+            let _ = writeln!(concurrent_file, "\"prompt-{i:04}\"");
+        }
+        for i in 3501..=5001 {
+            let _ = writeln!(concurrent_file, "\"prompt-{i:04}\"");
+        }
+        mare_shared::paths::write_atomic(&path, concurrent_file.as_bytes(), mare_shared::paths::WriteMode::Private)
+            .unwrap();
+        // Trigger real lock-guarded compaction from a concurrent appender:
+        append_history_at(&path, "concurrent-final");
+
+        // Instance A pages all the way past expected_a_oldest into pre-startup compacted history!
+        let mut a_recalled = Vec::new();
+        for _ in 0..2000 {
+            if let Some(item) = inst_a.prev(String::new) {
+                a_recalled.push(item);
+            }
+        }
+        assert!(a_recalled.contains(&expected_a_oldest));
+        assert!(a_recalled.contains(&"prompt-4000".to_string()), "concurrent compaction must not break older browsing");
+        assert_eq!(a_recalled.last().map(String::as_str), Some("prompt-3003"));
+
+        // 3. Same-inode in-place rewrite (covers platforms without inode identity like Windows):
+        let mut inst_win = PromptHistory::load_from(path.clone());
+        let win_oldest = inst_win.entries.first().unwrap().clone();
+        assert!(inst_win.anchor.is_some());
+        let mut truncated = String::new();
+        for i in 4500..=5001 {
+            let _ = writeln!(truncated, "\"prompt-{i:04}\"");
+        }
+        truncated.push_str("\"concurrent-final\"\n");
+        let mut in_place = std::fs::OpenOptions::new().write(true).truncate(true).open(&path).unwrap();
+        in_place.write_all(truncated.as_bytes()).unwrap();
+        drop(in_place);
+        let mut win_recalled = Vec::new();
+        for _ in 0..700 {
+            if let Some(item) = inst_win.prev(String::new) {
+                win_recalled.push(item);
+            }
+        }
+        assert!(win_recalled.contains(&win_oldest));
+        assert_eq!(win_recalled.last().map(String::as_str), Some("prompt-4500"));
     }
 }
 
@@ -353,7 +588,7 @@ pub(in crate::app) struct PromptHistory {
     path: std::path::PathBuf,
     entries: Vec<String>,
     older_end_offset: u64,
-    file_id: Option<FileIdentity>,
+    anchor: Option<PageAnchor>,
     /// the entry shown while browsing (↑)
     cursor: Option<usize>,
     /// the input as it was before browsing started, put back by ↓ past the newest entry
@@ -367,28 +602,136 @@ impl PromptHistory {
     }
 
     fn load_from(path: std::path::PathBuf) -> Self {
-        let page = read_tail_page(&path, None, None, STARTUP_PAGE_ENTRIES, STARTUP_PAGE_BYTES);
+        let page = read_tail_page(&path, None, STARTUP_PAGE_ENTRIES, STARTUP_PAGE_BYTES, MAX_SINGLE_ENTRY_SCAN);
         Self {
             path,
             entries: page.entries,
             older_end_offset: page.older_end_offset,
-            file_id: page.file_id,
+            anchor: page.anchor,
             cursor: None,
             draft: String::new(),
         }
+    }
+
+    fn reanchor_older_page(&mut self, max_entries: usize, max_bytes: usize) -> (usize, usize) {
+        if self.entries.is_empty() {
+            self.older_end_offset = 0;
+            self.anchor = None;
+            return (0, 0);
+        }
+        let Ok(file) = std::fs::File::open(&self.path) else {
+            self.older_end_offset = 0;
+            self.anchor = None;
+            return (0, 0);
+        };
+        let Ok(meta) = file.metadata() else {
+            return (0, 0);
+        };
+        let file_id = file_identity(&meta);
+        drop(file);
+
+        let Ok(lines) = ReverseLines::open(&self.path) else {
+            return (0, 0);
+        };
+        let mut lines = lines.with_max_scan_bytes(COMPACT_READ_CAP_BYTES.max(MAX_SINGLE_ENTRY_SCAN) as u64);
+        let known: HashSet<String> = self.entries.iter().cloned().collect();
+        let mut matched_overlap = false;
+        let mut phase2 = false;
+        let mut older_rev: Vec<(u64, Vec<u8>, String)> = Vec::new();
+        let mut older_bytes = 0usize;
+        let mut outcome = TailOutcome::Complete;
+
+        while let Some(item) = lines.next_with_offset() {
+            match item {
+                Ok((line_start, raw)) => {
+                    let Some(text) = parse_jsonl_entry(&raw) else {
+                        continue;
+                    };
+                    if !phase2 {
+                        if known.contains(&text) {
+                            matched_overlap = true;
+                            continue;
+                        }
+                        if !matched_overlap {
+                            continue;
+                        }
+                        phase2 = true;
+                    }
+                    if !older_rev.is_empty() && (older_rev.len() >= max_entries || older_bytes >= max_bytes) {
+                        outcome = TailOutcome::BudgetReached;
+                        break;
+                    }
+                    older_bytes = older_bytes.saturating_add(raw.len() + 1);
+                    older_rev.push((line_start, raw, text));
+                    if older_rev.len() >= max_entries && line_start > 0 {
+                        outcome = TailOutcome::BudgetReached;
+                        break;
+                    }
+                }
+                Err(e) => {
+                    outcome = if e.downcast_ref::<ScanLimitExceeded>().is_some() {
+                        TailOutcome::BudgetReached
+                    } else {
+                        TailOutcome::ReadError
+                    };
+                    break;
+                }
+            }
+        }
+
+        let bytes_scanned = lines.bytes_read() as usize;
+        if outcome == TailOutcome::ReadError {
+            return (0, bytes_scanned);
+        }
+        if !matched_overlap || older_rev.is_empty() {
+            self.older_end_offset = 0;
+            self.anchor = None;
+            return (0, bytes_scanned);
+        }
+
+        let (oldest_offset, oldest_raw) = {
+            let last = older_rev.last().expect("older_rev is non-empty");
+            (last.0, last.1.clone())
+        };
+        if outcome == TailOutcome::Complete {
+            self.older_end_offset = 0;
+            self.anchor = None;
+        } else {
+            self.older_end_offset = oldest_offset;
+            self.anchor = Some(make_anchor(file_id, oldest_offset, &oldest_raw));
+        }
+
+        older_rev.reverse();
+        let added = older_rev.len();
+        self.entries.splice(0..0, older_rev.into_iter().map(|(_, _, s)| s));
+        if let Some(c) = self.cursor.as_mut() {
+            *c += added;
+        }
+        (added, bytes_scanned)
     }
 
     fn load_older_page(&mut self, max_entries: usize, max_bytes: usize) -> (usize, usize) {
         if self.older_end_offset == 0 {
             return (0, 0);
         }
-        let page = read_tail_page(&self.path, Some(self.older_end_offset), self.file_id, max_entries, max_bytes);
+        if let Some(anchor) = &self.anchor
+            && !anchor_matches(&self.path, anchor)
+        {
+            return self.reanchor_older_page(max_entries, max_bytes);
+        }
+        let page =
+            read_tail_page(&self.path, Some(self.older_end_offset), max_entries, max_bytes, MAX_SINGLE_ENTRY_SCAN);
+        if page.outcome == TailOutcome::ReadError {
+            return self.reanchor_older_page(max_entries, max_bytes);
+        }
         if page.entries.is_empty() {
             self.older_end_offset = 0;
+            self.anchor = None;
             return (0, page.bytes_scanned);
         }
         let added = page.entries.len();
         self.older_end_offset = page.older_end_offset;
+        self.anchor = page.anchor;
         self.entries.splice(0..0, page.entries);
         if let Some(c) = self.cursor.as_mut() {
             *c += added;

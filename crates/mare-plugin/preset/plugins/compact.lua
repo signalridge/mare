@@ -125,6 +125,9 @@ return {
 			version = 0, -- context version: bumped whenever compaction changes the context
 			usage_version = -1, -- the version the provider-reported usage belongs to
 			context_estimated = false, -- true when usage:context_tokens() holds a local estimate rather than provider usage
+			usage_overhead_epoch = nil,
+			usage_tools_rev = nil,
+			usage_msg_count = nil,
 			overhead_epoch = 0,
 			overhead_cache = nil,
 			warned_near = false,
@@ -211,6 +214,22 @@ return {
 			end
 		end
 
+		local function record_provider_usage(model_ref, msgs)
+			S.usage_version = S.version
+			S.context_estimated = false
+			S.usage_model = model_ref
+			S.usage_overhead_epoch = S.overhead_epoch
+			local tools_svc = S.svc.tools
+			S.usage_tools_rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0
+			S.usage_msg_count = #(msgs or ctx.agent:messages())
+		end
+		local function clear_provider_usage()
+			S.usage_model = nil
+			S.usage_overhead_epoch = nil
+			S.usage_tools_rev = nil
+			S.usage_msg_count = nil
+		end
+
 		ctx:on("turn/started", function(ev)
 			S.active_turn_id = type(ev) == "table" and ev.turn_id or nil
 		end)
@@ -220,20 +239,32 @@ return {
 		ctx:on("item/completed", function(ev)
 			local m = ev and ev.item and ev.item.message
 			if m and m.role == "assistant" and mare_lib.has_usage_counts(m.usage) then
-				S.usage_version = S.version
-				S.context_estimated = false
-				S.usage_model = type(m.provider_id) == "string"
-						and type(m.model_id) == "string"
+				local cur = ctx.llm:current()
+				local model_ref = (type(m.provider_id) == "string" and type(m.model_id) == "string")
 						and (m.provider_id .. "/" .. m.model_id)
-					or nil
+					or (type(cur) == "table" and cur.ref or nil)
+				record_provider_usage(model_ref)
+			end
+		end)
+		ctx:on("llm/usage", function(ev)
+			if
+				type(ev) == "table"
+				and (ev.purpose == nil or ev.purpose == "chat" or ev.purpose == "agent")
+				and mare_lib.has_usage_counts(ev.usage)
+			then
+				local cur = ctx.llm:current()
+				local model_ref = (type(ev.provider_id) == "string" and type(ev.model_id) == "string")
+						and (ev.provider_id .. "/" .. ev.model_id)
+					or (type(cur) == "table" and cur.ref or nil)
+				record_provider_usage(model_ref)
 			end
 		end)
 		ctx:on("session/new", function()
 			S.warned_near = false
 			S.version = S.version + 1
 			S.context_estimated = false
-			S.usage_model = nil
-			S.invalidate_overhead()
+			S.prepared = nil
+			clear_provider_usage()
 			S.reset_compaction_guard()
 		end)
 		ctx:on("session/loaded", function(ev)
@@ -242,7 +273,8 @@ return {
 			-- A CLI override or a compaction/projection in the session log after the last
 			-- assistant usage invalidates old provider usage so it must not become current again
 			-- when session restoration completes.
-			S.usage_model = nil
+			S.prepared = nil
+			clear_provider_usage()
 			if mare_lib.session_usage_stale(S.svc.session, ev) then
 				S.usage_version = -1
 				S.context_estimated = true
@@ -254,17 +286,23 @@ return {
 					S.svc.usage:set_context(m.estimate(msgs) + (ok and oh or 0))
 				end
 			else
-				S.usage_version = S.version
-				S.context_estimated = false
 				local msgs = (ev and ev.messages) or ctx.agent:messages()
+				local found = false
 				for i = #msgs, 1, -1 do
 					local m = msgs[i] --[[@as table<string, any>]]
 					if m.role == "assistant" and mare_lib.has_usage_counts(m.usage) then
-						if type(m.provider_id) == "string" and type(m.model_id) == "string" then
-							S.usage_model = m.provider_id .. "/" .. m.model_id
-						end
+						local cur = ctx.llm:current()
+						local model_ref = (type(m.provider_id) == "string" and type(m.model_id) == "string")
+								and (m.provider_id .. "/" .. m.model_id)
+							or (type(cur) == "table" and cur.ref or nil)
+						record_provider_usage(model_ref, msgs)
+						found = true
 						break
 					end
+				end
+				if not found then
+					S.usage_version = S.version
+					S.context_estimated = false
 				end
 			end
 		end)
@@ -272,12 +310,17 @@ return {
 			if not (type(ev) == "table" and ev.params_only) then
 				S.invalidate_overhead()
 				S.reset_compaction_guard()
+				S.prepared = nil
+				local next_ref = type(ev) == "table" and type(ev.model) == "table" and ev.model.ref or nil
+				if S.usage_model and next_ref and S.usage_model ~= next_ref then
+					S.usage_version = -1
+					S.context_estimated = true
+				end
 				check_model_budget(ev and ev.model)
 			end
 		end)
 		for _, ev_name in ipairs({
 			"workspace/changed",
-			"session/changed",
 			"approval/changed",
 			"permission/changed",
 			"sandbox/changed",

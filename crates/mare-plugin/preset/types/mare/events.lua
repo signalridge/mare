@@ -117,7 +117,7 @@
 --   tokens_after},
 --   compact/summary-error (waterfall {error, kind, messages} → return {summary = "..."} to
 --   substitute), compact/approaching {tokens, threshold}, compact/started {reason, messages?},
---   compact/completed {reason, changed, stalled?, pruned_count?, offloaded_count?, summary?, tokens_before, tokens_after, error?, split?, mid_turn?, cancelled?}, ui/resize,
+--   compact/completed {reason, changed, stalled?, pruned_count?, offloaded_count?, summary?, tokens_before, tokens_after, tokens_before_measured?, tokens_after_measured?, error?, split?, mid_turn?, cancelled?}, ui/resize,
 -- trust/resolve (waterfall {cwd, resources = {category = count}, saved = true|false|nil,
 --   default = "ask"|"trust"|"distrust"} → set `decision = true|false` and return the table to
 --   decide this folder's project trust for the session; the first listener that decides owns it

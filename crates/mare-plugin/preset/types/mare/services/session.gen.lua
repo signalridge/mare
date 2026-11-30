@@ -22,7 +22,7 @@ function M:add_workspace_dirs(dirs) end
 ---@param first_kept_msg? mare.Message
 ---@param tokens_before integer
 ---@param details? table<string, any>
----@param extra? {method?: string, range?: mare.Message[], tokens_after?: integer, preserved?: table[], remote?: table, projections?: table<mare.Message, any>, model?: mare.Model, validate?: (fun(): boolean), publish?: fun(new: mare.Message[])}
+---@param extra? {method?: string, range?: mare.Message[], tokens_after?: integer, token_basis?: "context_estimated"|"context_measured_before"|string, preserved?: table[], remote?: table, projections?: table<mare.Message, any>, model?: mare.Model, validate?: (fun(): boolean), publish?: fun(new: mare.Message[])}
 ---@return mare.Message[]|nil
 ---@return string?
 function M:append_compaction(summary, first_kept_msg, tokens_before, details, extra) end

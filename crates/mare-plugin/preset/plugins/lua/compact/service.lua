@@ -138,12 +138,29 @@ function M.create(ctx, cfg, S, metrics)
 			return breakdown_mod().breakdown()
 		end
 		if type(opts) == "table" and opts.basis then
+			local external_used = (
+				not S.transaction
+				and S.usage_version == -1
+				and not S.context_estimated
+				and S.usage_model == nil
+				and S.svc.usage
+			)
+					and (S.svc.usage:context_tokens() or 0)
+				or 0
+			if external_used > 0 then
+				return {
+					tokens = external_used,
+					estimated = false,
+					includes_overhead = false,
+					usage_estimated = false,
+				}
+			end
 			local used, measured = metrics.measure_display_basis()
 			return {
 				tokens = used,
 				estimated = not measured,
 				includes_overhead = true,
-				usage_estimated = S.context_estimated == true,
+				usage_estimated = not measured,
 			}
 		end
 		return metrics.measure()

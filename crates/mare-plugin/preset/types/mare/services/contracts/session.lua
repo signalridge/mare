@@ -1109,7 +1109,7 @@ return {
 				}, { "summary", "tokens_before" }),
 				lua = {
 					first_kept_msg = "mare.Message?",
-					extra = "{method?: string, range?: mare.Message[], tokens_after?: integer, preserved?: table[], remote?: table, projections?: table<mare.Message, any>, model?: mare.Model, validate?: (fun(): boolean), publish?: fun(new: mare.Message[])}?",
+					extra = '{method?: string, range?: mare.Message[], tokens_after?: integer, token_basis?: "context_estimated"|"context_measured_before"|string, preserved?: table[], remote?: table, projections?: table<mare.Message, any>, model?: mare.Model, validate?: (fun(): boolean), publish?: fun(new: mare.Message[])}?',
 				},
 				order = { "summary", "first_kept_msg", "tokens_before", "details", "extra" },
 				result = {
