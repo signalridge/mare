@@ -315,6 +315,10 @@ local function effort_options(model)
     return ""
 end
 local kimi_efforts = effort_options(kimi)
+assert(LLM:clamp_effort(kimi, "off") == "low", "removed off must retain its lowest rank")
+local explicit = table.copy(kimi)
+explicit.params = { effort = { options = { "off" } } }
+assert(effort_options(explicit) == "off,low,high,max", "explicit model rules must override the provider removal")
 mare.config.param_rules = {
     { match = "kimi-code/k3-256k", define = { effort = { options = { "off" } } } },
 }
@@ -1017,4 +1021,37 @@ return tostring(terra_src.name),
         h.shutdown().await;
     })
     .await
+}
+
+#[tokio::test]
+async fn custom_static_model_inherits_provider_defaults_without_models_dev() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": { "llm": { "models_dev": false } },
+                "providers": { "gateway": {
+                    "wire": "openai-chat", "base_url": format!("{}/compat", server.base),
+                    "no_key": true, "list_models": false, "default_context": 64000,
+                    "default_max_output": 8192, "default_reasoning": true,
+                    "models": [{ "model_id": "local-model" }]
+                } }
+            }),
+        )
+        .await;
+        let defaults: (String, i64, i64, bool) = eval(
+            &h,
+            r#"
+local m = assert(LLM:resolve("gateway/local-model"))
+return m.name, m.context_window, m.max_output, m.reasoning
+"#,
+        )
+        .await;
+        assert_eq!(defaults, ("local-model".into(), 64000, 8192, true));
+        h.shutdown().await;
+    })
+    .await;
 }

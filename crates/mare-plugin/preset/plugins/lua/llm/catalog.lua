@@ -1182,7 +1182,8 @@ return function(D)
 			end
 			pending_catalog[name] = nil
 			active_scopes[name] = scope
-			local static_md_changed = type(md) == "table"
+			local static_md_changed = p._builtin_seeds ~= false
+					and type(md) == "table"
 					and rehydrate_static_from_models_dev(name, p, md, not md_fresh)
 				or false
 			local added, removed, changed = add_listed(p, list, true, md)
@@ -1288,10 +1289,13 @@ return function(D)
 	end
 
 	rehydrate_static_from_models_dev = function(pname, cur_p, md_table, require_match)
-		if not cur_p or cur_p._builtin_seeds == false then
+		if not cur_p then
 			return false
 		end
-		if type(md_table) ~= "table" or type(md_table.providers) ~= "table" then
+		if
+			require_match
+			and (cur_p._builtin_seeds == false or type(md_table) ~= "table" or type(md_table.providers) ~= "table")
+		then
 			return false
 		end
 		local pid = models_dev_id(cur_p, pname)
@@ -1434,7 +1438,7 @@ return function(D)
 		for _, pname in ipairs(targets) do
 			local p = providers[pname]
 			if p then
-				rehydrate_static_from_models_dev(pname, p, md, true)
+				rehydrate_static_from_models_dev(pname, p, md, false)
 			end
 		end
 	end

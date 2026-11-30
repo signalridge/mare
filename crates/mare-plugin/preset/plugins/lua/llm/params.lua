@@ -214,7 +214,8 @@ return function(D)
 	-- the model layer: what the catalogue says (reasoning, efforts, effort_map, verbosity), then
 	-- `mare.model{ params = }` (definitions, or plain values = that model's defaults)
 	local function model_rules(model)
-		local derived = { layer = "model", where = "model " .. tostring(model.ref), spec = 4, seq = 0, define = {} }
+		local derived =
+			{ derived = true, layer = "model", where = "model " .. tostring(model.ref), spec = 4, seq = 0, define = {} }
 		if not model.reasoning then
 			derived.remove = { "effort" }
 		else
@@ -308,9 +309,10 @@ return function(D)
 		local cur = def.index[o.value]
 		-- Model-derived options cannot reopen a value a provider explicitly removed; later
 		-- user/project/agent/session/request rules can still add it back.
-		if rule.layer ~= "model" then
-			def.gone[o.value] = nil
+		if rule.derived and def.gone[o.value] then
+			return
 		end
+		def.gone[o.value] = nil
 		if not cur then
 			cur = { value = o.value, wire = {} }
 			def.index[o.value] = cur
@@ -340,11 +342,12 @@ return function(D)
 				return
 			end
 			for _, v in ipairs(type(vals) == "table" and vals or { vals }) do
-				d.index[v] = nil
 				d.gone[v] = true
 				for i = #d.options, 1, -1 do
 					if d.options[i].value == v then
-						table.remove(d.options, i)
+						local removed = { value = v, wire = {} }
+						d.options[i] = removed
+						d.index[v] = removed
 					end
 				end
 			end
@@ -477,6 +480,14 @@ return function(D)
 				d.rank = {}
 				for i, o in ipairs(d.options) do
 					d.rank[o.value] = i
+				end
+				-- Retain removed slots only until the rank is recorded.
+				for i = #d.options, 1, -1 do
+					local value = d.options[i].value
+					if d.gone[value] then
+						d.index[value] = nil
+						table.remove(d.options, i)
+					end
 				end
 				if d.type == "bool" then
 					d.list = { true, false }
