@@ -230,6 +230,16 @@ impl ProtectionMonitor {
 }
 
 impl Prepared {
+    /// The actionable diagnostic when a Windows default-tier launch is handed a Store/MSIX
+    /// PowerShell alias and no unpackaged replacement is installed — the launch would fail before
+    /// the command starts. `Ok(())` when no replacement is needed.
+    pub(crate) fn confined_program_error(&self, program: &str) -> Result<(), String> {
+        if self.backend != Backend::WinAcl {
+            return Ok(());
+        }
+        crate::shell::confined_powershell_program(Path::new(program), &crate::shell::Env::system()).map(|_| ())
+    }
+
     /// Parse the `sandbox` option; `None` = run unconfined. Errors with `SANDBOX_UNAVAILABLE`
     /// when no backend can enforce the level, `SANDBOX_INVALID_ROOT` for a bad extra root.
     pub fn new(lua: &Lua, v: &Value, cwd: &Path) -> mlua::Result<Option<Self>> {
@@ -615,7 +625,18 @@ impl Prepared {
                     env.push(("TEMP".into(), t.clone()));
                     env.push(("TMP".into(), t));
                 }
-                let mut argv = vec![cmd.to_string()];
+                // A Store/MSIX PowerShell alias cannot start under the default tier's restricted
+                // token; run an unpackaged PowerShell instead (as the confined shell selection does).
+                // Preflight (`confined_program_error`) already reported the no-replacement case.
+                let cmd = if self.backend == Backend::WinAcl {
+                    match crate::shell::confined_powershell_program(Path::new(cmd), &crate::shell::Env::system()) {
+                        Ok(Some(replacement)) => replacement,
+                        _ => cmd.to_string(),
+                    }
+                } else {
+                    cmd.to_string()
+                };
+                let mut argv = vec![cmd];
                 argv.extend(args.iter().cloned());
                 let ra = crate::winsandbox::RunnerArgs {
                     mode: if self.policy.level == Level::ReadOnly { "read-only" } else { "workspace-write" }.into(),

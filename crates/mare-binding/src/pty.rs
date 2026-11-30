@@ -631,6 +631,7 @@ fn spawn_bridged(
     owner: Option<super::trees::Owner>,
 ) -> mlua::Result<(Inner, super::trees::Tree)> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    p.confined_program_error(&s.cmd).map_err(rt_err)?;
     let w = p.wrap_with(&s.cmd, &s.args, Some((s.cols, s.rows)));
     let mut cmd = tokio::process::Command::new(&w.prog);
     cmd.args(&w.args).current_dir(&s.cwd).env_clear();
