@@ -214,14 +214,14 @@ return {
 			end
 		end
 
-		local function record_provider_usage(model_ref, msgs)
+		local function record_provider_usage(model_ref, msg_count)
 			S.usage_version = S.version
 			S.context_estimated = false
 			S.usage_model = model_ref
 			S.usage_overhead_epoch = S.overhead_epoch
 			local tools_svc = S.svc.tools
 			S.usage_tools_rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0
-			S.usage_msg_count = #(msgs or ctx.agent:messages())
+			S.usage_msg_count = msg_count
 		end
 		local function clear_provider_usage()
 			S.usage_model = nil
@@ -243,7 +243,16 @@ return {
 				local model_ref = (type(m.provider_id) == "string" and type(m.model_id) == "string")
 						and (m.provider_id .. "/" .. m.model_id)
 					or (type(cur) == "table" and cur.ref or nil)
-				record_provider_usage(model_ref)
+				local msgs = ctx.agent:messages()
+				local idx = #msgs
+				local item_id = ev and ev.item and ev.item.id or nil
+				for i = #msgs, 1, -1 do
+					if msgs[i] == m or (item_id ~= nil and msgs[i].id == item_id) then
+						idx = i
+						break
+					end
+				end
+				record_provider_usage(model_ref, idx)
 			end
 		end)
 		ctx:on("llm/usage", function(ev)
@@ -256,12 +265,13 @@ return {
 				local model_ref = (type(ev.provider_id) == "string" and type(ev.model_id) == "string")
 						and (ev.provider_id .. "/" .. ev.model_id)
 					or (type(cur) == "table" and cur.ref or nil)
-				record_provider_usage(model_ref)
+				record_provider_usage(model_ref, #ctx.agent:messages())
 			end
 		end)
 		ctx:on("session/new", function()
 			S.warned_near = false
 			S.version = S.version + 1
+			S.usage_version = -1
 			S.context_estimated = false
 			S.prepared = nil
 			clear_provider_usage()
@@ -295,14 +305,14 @@ return {
 						local model_ref = (type(m.provider_id) == "string" and type(m.model_id) == "string")
 								and (m.provider_id .. "/" .. m.model_id)
 							or (type(cur) == "table" and cur.ref or nil)
-						record_provider_usage(model_ref, msgs)
+						record_provider_usage(model_ref, i)
 						found = true
 						break
 					end
 				end
 				if not found then
-					S.usage_version = S.version
-					S.context_estimated = false
+					S.usage_version = -1
+					S.context_estimated = #msgs > 0
 				end
 			end
 		end)

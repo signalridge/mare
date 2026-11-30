@@ -23,6 +23,16 @@ local measure_basis = object({
 	includes_overhead = boolean,
 	usage_estimated = boolean,
 }, { "tokens", "estimated", "includes_overhead", "usage_estimated" })
+local measure_by_source = object({
+	system = integer,
+	instructions = integer,
+	skills = integer,
+	tools = integer,
+	messages = integer,
+	tool_results = integer,
+	images = integer,
+	total = integer,
+}, { "system", "instructions", "skills", "tools", "messages", "tool_results", "images", "total" })
 return {
 	["compact"] = {
 		doc = "Context compaction: the staged pipeline, its measurement and its stages.",
@@ -87,8 +97,7 @@ return {
 				lua_unchecked = true,
 				params = object({ by_source = boolean, basis = boolean }, nil, true),
 				order = { "..." },
-				result = { oneOf = { integer, measure_basis, { type = "object", additionalProperties = true } } },
-				lua_result = "integer|{tokens: integer, estimated: boolean, includes_overhead: boolean, usage_estimated: boolean}|table",
+				result = { oneOf = { integer, measure_basis, measure_by_source } },
 			},
 			cancel = {
 				doc = "Stop a running compaction.",

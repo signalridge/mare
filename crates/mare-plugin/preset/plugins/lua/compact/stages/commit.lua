@@ -122,7 +122,6 @@ return function(D)
 			and not st.pruned_count
 			and not st.offloaded
 			and type(st.initial_before) == "number"
-			and st.initial_before > total_before
 		then
 			total_before = st.initial_before
 			basis = "context_measured_before"

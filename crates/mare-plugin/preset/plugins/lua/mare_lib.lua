@@ -2872,7 +2872,6 @@ function M.usage_context_tokens(u)
 		+ (tonumber(u.output) or 0)
 end
 
-<<<<<<< HEAD
 --- Validate an encoded JSON request body against a declared `max_request_body_bytes` endpoint or
 --- model ceiling. Returns a preflight `payload_too_large` error descriptor if exceeded, else `nil`.
 function M.check_request_body_limit(req, endpoint, wire, fallback_cfg)

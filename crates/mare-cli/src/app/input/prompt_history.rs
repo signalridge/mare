@@ -571,6 +571,48 @@ mod tests {
         assert!(win_recalled.contains(&win_oldest));
         assert_eq!(win_recalled.last().map(String::as_str), Some("prompt-4500"));
     }
+
+    #[test]
+    fn prompt_history_interleaved_two_instances_and_compaction_preserve_order_without_duplicates() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("history.jsonl");
+        use std::fmt::Write as _;
+        let mut raw = String::new();
+        for i in 1..=3999 {
+            let _ = writeln!(raw, "\"prompt-{i:04}\"");
+        }
+        std::fs::write(&path, raw).unwrap();
+
+        let mut inst_a = PromptHistory::load_from(path.clone());
+        let mut inst_b = PromptHistory::load_from(path.clone());
+        assert_eq!(inst_a.entries.len(), STARTUP_PAGE_ENTRIES);
+
+        // Interleaved submits: B appends before A triggers compaction (4002 > 4000 lines).
+        inst_b.record("B-new");
+        inst_a.record("A-new");
+        inst_b.record("B-after-compact");
+        inst_a.record("A-after-compact");
+
+        let mut recalled = Vec::new();
+        for _ in 0..3000 {
+            if inst_a.cursor == Some(0) && inst_a.older_end_offset == 0 {
+                break;
+            }
+            if let Some(item) = inst_a.prev(String::new) {
+                recalled.push(item);
+            }
+        }
+
+        // Exact expected order in A: its own newest appends, its loaded startup window (3999..3744),
+        // and pre-startup compacted history (3743..2002) with zero B-interleaved entries and zero duplicates.
+        let mut expected = vec!["A-after-compact".to_string(), "A-new".to_string()];
+        for i in (2002..=3999).rev() {
+            expected.push(format!("prompt-{i:04}"));
+        }
+        let unique: std::collections::HashSet<&str> = recalled.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), recalled.len(), "older pagination must produce zero duplicates");
+        assert_eq!(recalled, expected);
+    }
 }
 
 /// Where ↓ goes while browsing the history.
@@ -587,6 +629,9 @@ pub(super) enum HistNav {
 pub(in crate::app) struct PromptHistory {
     path: std::path::PathBuf,
     entries: Vec<String>,
+    /// Number of entries at the front of `entries` loaded from `self.path` (never includes
+    /// appends via `record` in this process), so re-anchoring ignores later interleaved writes.
+    loaded_len: usize,
     older_end_offset: u64,
     anchor: Option<PageAnchor>,
     /// the entry shown while browsing (↑)
@@ -603,9 +648,11 @@ impl PromptHistory {
 
     fn load_from(path: std::path::PathBuf) -> Self {
         let page = read_tail_page(&path, None, STARTUP_PAGE_ENTRIES, STARTUP_PAGE_BYTES, MAX_SINGLE_ENTRY_SCAN);
+        let loaded_len = page.entries.len();
         Self {
             path,
             entries: page.entries,
+            loaded_len,
             older_end_offset: page.older_end_offset,
             anchor: page.anchor,
             cursor: None,
@@ -614,31 +661,23 @@ impl PromptHistory {
     }
 
     fn reanchor_older_page(&mut self, max_entries: usize, max_bytes: usize) -> (usize, usize) {
-        if self.entries.is_empty() {
+        if self.loaded_len == 0 {
             self.older_end_offset = 0;
             self.anchor = None;
             return (0, 0);
         }
-        let Ok(file) = std::fs::File::open(&self.path) else {
+        let Ok(lines) = ReverseLines::open(&self.path) else {
             self.older_end_offset = 0;
             self.anchor = None;
             return (0, 0);
         };
-        let Ok(meta) = file.metadata() else {
-            return (0, 0);
-        };
-        let file_id = file_identity(&meta);
-        drop(file);
-
-        let Ok(lines) = ReverseLines::open(&self.path) else {
-            return (0, 0);
-        };
         let mut lines = lines.with_max_scan_bytes(COMPACT_READ_CAP_BYTES.max(MAX_SINGLE_ENTRY_SCAN) as u64);
-        let known: HashSet<String> = self.entries.iter().cloned().collect();
-        let mut matched_overlap = false;
-        let mut phase2 = false;
-        let mut older_rev: Vec<(u64, Vec<u8>, String)> = Vec::new();
-        let mut older_bytes = 0usize;
+        let loaded_set: HashSet<&str> = self.entries[..self.loaded_len].iter().map(String::as_str).collect();
+        let min_run = self.loaded_len.min(2);
+        let mut cur_run_len = 0usize;
+        let mut cur_run_oldest_offset = 0u64;
+        let mut earliest_qualifying_offset: Option<u64> = None;
+        let mut earliest_any_offset: Option<u64> = None;
         let mut outcome = TailOutcome::Complete;
 
         while let Some(item) = lines.next_with_offset() {
@@ -647,25 +686,15 @@ impl PromptHistory {
                     let Some(text) = parse_jsonl_entry(&raw) else {
                         continue;
                     };
-                    if !phase2 {
-                        if known.contains(&text) {
-                            matched_overlap = true;
-                            continue;
+                    if loaded_set.contains(text.as_str()) {
+                        cur_run_len += 1;
+                        cur_run_oldest_offset = line_start;
+                        earliest_any_offset = Some(line_start);
+                    } else {
+                        if cur_run_len >= min_run {
+                            earliest_qualifying_offset = Some(cur_run_oldest_offset);
                         }
-                        if !matched_overlap {
-                            continue;
-                        }
-                        phase2 = true;
-                    }
-                    if !older_rev.is_empty() && (older_rev.len() >= max_entries || older_bytes >= max_bytes) {
-                        outcome = TailOutcome::BudgetReached;
-                        break;
-                    }
-                    older_bytes = older_bytes.saturating_add(raw.len() + 1);
-                    older_rev.push((line_start, raw, text));
-                    if older_rev.len() >= max_entries && line_start > 0 {
-                        outcome = TailOutcome::BudgetReached;
-                        break;
+                        cur_run_len = 0;
                     }
                 }
                 Err(e) => {
@@ -678,36 +707,44 @@ impl PromptHistory {
                 }
             }
         }
+        if cur_run_len >= min_run {
+            earliest_qualifying_offset = Some(cur_run_oldest_offset);
+        }
 
         let bytes_scanned = lines.bytes_read() as usize;
         if outcome == TailOutcome::ReadError {
             return (0, bytes_scanned);
         }
-        if !matched_overlap || older_rev.is_empty() {
+        let Some(cut_end_offset) = earliest_qualifying_offset.or(earliest_any_offset) else {
+            self.older_end_offset = 0;
+            self.anchor = None;
+            return (0, bytes_scanned);
+        };
+        if cut_end_offset == 0 {
             self.older_end_offset = 0;
             self.anchor = None;
             return (0, bytes_scanned);
         }
 
-        let (oldest_offset, oldest_raw) = {
-            let last = older_rev.last().expect("older_rev is non-empty");
-            (last.0, last.1.clone())
-        };
-        if outcome == TailOutcome::Complete {
+        let page = read_tail_page(&self.path, Some(cut_end_offset), max_entries, max_bytes, MAX_SINGLE_ENTRY_SCAN);
+        let total_scanned = bytes_scanned.saturating_add(page.bytes_scanned);
+        if page.outcome == TailOutcome::ReadError {
+            return (0, total_scanned);
+        }
+        if page.entries.is_empty() {
             self.older_end_offset = 0;
             self.anchor = None;
-        } else {
-            self.older_end_offset = oldest_offset;
-            self.anchor = Some(make_anchor(file_id, oldest_offset, &oldest_raw));
+            return (0, total_scanned);
         }
-
-        older_rev.reverse();
-        let added = older_rev.len();
-        self.entries.splice(0..0, older_rev.into_iter().map(|(_, _, s)| s));
+        let added = page.entries.len();
+        self.older_end_offset = page.older_end_offset;
+        self.anchor = page.anchor;
+        self.entries.splice(0..0, page.entries);
+        self.loaded_len += added;
         if let Some(c) = self.cursor.as_mut() {
             *c += added;
         }
-        (added, bytes_scanned)
+        (added, total_scanned)
     }
 
     fn load_older_page(&mut self, max_entries: usize, max_bytes: usize) -> (usize, usize) {
@@ -733,6 +770,7 @@ impl PromptHistory {
         self.older_end_offset = page.older_end_offset;
         self.anchor = page.anchor;
         self.entries.splice(0..0, page.entries);
+        self.loaded_len += added;
         if let Some(c) = self.cursor.as_mut() {
             *c += added;
         }

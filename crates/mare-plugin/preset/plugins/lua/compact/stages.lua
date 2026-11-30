@@ -193,7 +193,7 @@ return function(D)
 		if not limit then
 			return nil, cerr
 		end
-		local before, before_measured = measure_with_basis()
+		local before, before_measured, est_before = measure_with_basis()
 		local compact_id = mare.crypto.random_hex(8)
 		local item_turn_id = S.active_turn_id
 		local handled = ctx.bus:bail("compact/before", { reason = reason, tokens = before, threshold = limit })
@@ -215,7 +215,7 @@ return function(D)
 		local st = {
 			reason = reason,
 			instructions = instructions,
-			over = before > limit,
+			over = math.max(before, est_before) > limit,
 			force_prune = reason == "overflow",
 			before_measured = before_measured,
 			initial_before = before,

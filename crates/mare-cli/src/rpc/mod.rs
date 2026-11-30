@@ -2623,4 +2623,43 @@ mod contract_schema_tests {
         // the full catalog builds: no contract method collides with a protocol method
         super::schema_text().unwrap();
     }
+
+    #[test]
+    fn compact_measure_result_schema_validates_all_return_shapes() {
+        let lua = mlua::Lua::new();
+        let val: mlua::Value = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+        let json = mare_shared::lua::lua_to_json(&lua, val).unwrap();
+        let result_schema = json["compact"]["methods"]["measure"]["result"].clone();
+        let wrapper = serde_json::json!({
+            "type": "object",
+            "properties": { "value": result_schema },
+            "required": ["value"],
+            "additionalProperties": false
+        });
+        let schema = mare_shared::schema::Schema::compile_contract(wrapper).unwrap();
+
+        for valid in [
+            serde_json::json!(1200),
+            serde_json::json!({
+                "tokens": 1200,
+                "estimated": true,
+                "includes_overhead": true,
+                "usage_estimated": true
+            }),
+            serde_json::json!({
+                "system": 100,
+                "instructions": 0,
+                "skills": 0,
+                "tools": 50,
+                "messages": 200,
+                "tool_results": 0,
+                "images": 0,
+                "total": 350
+            }),
+        ] {
+            schema
+                .validate(&serde_json::json!({ "value": valid }))
+                .unwrap_or_else(|e| panic!("expected valid compact.measure result {valid}: {e}"));
+        }
+    }
 }

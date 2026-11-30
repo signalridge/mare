@@ -2839,3 +2839,200 @@ async fn context_basis_invalidates_measured_usage_on_model_switch_and_restores_o
     })
     .await
 }
+
+#[tokio::test]
+async fn session_resume_marks_trailing_empty_usage_turn_as_estimated() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+
+        exec(
+            &h,
+            r#"
+            CALLS = 0
+            L:register_provider({
+                provider = "empty-resume",
+                is_configured = function() return true end,
+                models = { { model_id = "m", name = "EmptyResume", context_window = 100000, max_output = 4096 } },
+                stream = function()
+                    CALLS = CALLS + 1
+                    if CALLS == 1 then
+                        return {
+                            role = "assistant",
+                            stop_reason = "stop",
+                            content = { { type = "text", text = "measured first turn" } },
+                            usage = { input = 1200, output = 80, cache_read = 0, cache_write = 0 },
+                        }
+                    end
+                    return {
+                        role = "assistant",
+                        stop_reason = "stop",
+                        content = { { type = "text", text = string.rep("unmeasured trailing reply ", 20) } },
+                        usage = {},
+                    }
+                end,
+            })
+            assert(L:set_model("empty-resume/m"))
+            "#,
+        )
+        .await;
+
+        h.prompt("first turn", json!({})).await.unwrap();
+        let (t1, e1): (i64, bool) = eval(&h, "local b = K:measure({ basis = true }); return b.tokens, b.estimated").await;
+        assert_eq!((t1, e1), (1280, false));
+
+        h.prompt("second turn without usage", json!({})).await.unwrap();
+        let (t2, e2): (i64, bool) = eval(&h, "local b = K:measure({ basis = true }); return b.tokens, b.estimated").await;
+        assert!(e2, "live empty-usage reply must mark trailing turn as estimated");
+        assert!(t2 > 1280, "live estimate must include trailing unmeasured messages: {t2}");
+        h.shutdown().await;
+
+        // Resume in TUI (with the same provider registered in a fresh Host):
+        let mut opts = env
+            .host()
+            .builtins(&["agents", "compact", "usage", "statusline", "commands"])
+            .faux(json!([]))
+            .args(json!({ "continue": true }))
+            .opts;
+        opts.mode = Mode::Tui;
+        let vt = OwnedVt::new(env, opts, 120, 24).await;
+        let mut t = Term::from_vt(vt, vt100::Parser::new(nz(24), nz(120), 2000));
+        expose(&t.vt.host);
+        global(&t.vt.host, "L", t.vt.host.service_table("llm").unwrap());
+        global(&t.vt.host, "K", t.vt.host.service_table("compact").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            L:register_provider({
+                provider = "empty-resume",
+                is_configured = function() return true end,
+                models = { { model_id = "m", name = "EmptyResume", context_window = 100000, max_output = 4096 } },
+                stream = function()
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "ok" } }, usage = {} }
+                end,
+            })
+            L:set_model("empty-resume/m")
+            C.cordis:get("bus"):emit("usage/changed", {})
+            "#,
+        )
+        .await;
+        t.until("resumed history shown", |s| s.contains("unmeasured trailing reply")).await;
+
+        let (tr, er, uer): (i64, bool, bool) = eval(
+            &t.vt.host,
+            "local b = K:measure({ basis = true }); return b.tokens, b.estimated, b.usage_estimated",
+        )
+        .await;
+        assert!(er && uer, "resumed session with trailing empty-usage turn must mark context estimated");
+        assert!(tr > 1280, "resumed estimate must include trailing unmeasured messages: {tr}");
+        t.until("resumed gauge shows ~ estimated", |s| s.contains("~")).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn smaller_provider_usage_stays_measured_across_statusline_and_compact() {
+    local(async {
+        let mut t = Term::with(
+            json!([]),
+            json!({ "plugins": { "compact": { "keep_recent_tokens": 50, "recent_user_tokens": 0 } } }),
+            120,
+            24,
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "L", t.vt.host.service_table("llm").unwrap());
+        global(&t.vt.host, "K", t.vt.host.service_table("compact").unwrap());
+        global(&t.vt.host, "S", t.vt.host.service_table("session").unwrap());
+
+        // Provider reports usage (80 tokens) smaller than local heuristic (messages + overhead > 140).
+        exec(
+            &t.vt.host,
+            r#"
+            L:register_provider({
+                provider = "small-u",
+                is_configured = function() return true end,
+                models = { { model_id = "m", name = "SmallU", context_window = 100000, max_output = 4096 } },
+                stream = function()
+                    return {
+                        role = "assistant",
+                        stop_reason = "stop",
+                        content = { { type = "text", text = "small reply" } },
+                        usage = { input = 60, output = 20, cache_read = 0, cache_write = 0 },
+                    }
+                end,
+            })
+            assert(L:set_model("small-u/m"))
+            "#,
+        )
+        .await;
+
+        let long_prompt = format!("first question {}", "detail ".repeat(400));
+        t.submit(&long_prompt).await;
+        t.idle().await;
+        let (b_tok, b_est): (i64, bool) =
+            eval(&t.vt.host, "local b = K:measure({ basis = true }); return b.tokens, b.estimated").await;
+        assert_eq!((b_tok, b_est), (80, false), "statusline/measure basis must report 80 measured");
+        t.until("measured gauge", |s| s.contains("80/100k") && !s.contains("~80/100k")).await;
+
+        // Also verify real K:measure returns validate against compact.measure.result contract schema.
+        let (raw_num, raw_basis, raw_by_source): (i64, String, String) = eval(
+            &t.vt.host,
+            "return K:measure(), mare.json.encode(K:measure({ basis = true })), mare.json.encode(K:measure({ by_source = true }))",
+        )
+        .await;
+        {
+            let lua = mlua::Lua::new();
+            let val: mlua::Value = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+            let contracts = mare_shared::lua::lua_to_json(&lua, val).unwrap();
+            let result_schema = contracts["compact"]["methods"]["measure"]["result"].clone();
+            let wrapper = json!({
+                "type": "object",
+                "properties": { "value": result_schema },
+                "required": ["value"],
+                "additionalProperties": false
+            });
+            let schema = mare_shared::schema::Schema::compile_contract(wrapper).unwrap();
+            for v in [
+                json!(raw_num),
+                serde_json::from_str::<serde_json::Value>(&raw_basis).unwrap(),
+                serde_json::from_str::<serde_json::Value>(&raw_by_source).unwrap(),
+            ] {
+                schema.validate(&json!({ "value": v })).unwrap_or_else(|e| panic!("invalid {v}: {e}"));
+            }
+        }
+
+        // Trigger manual compaction across two turns so compaction commits.
+        t.submit("second").await;
+        t.idle().await;
+        let (b2_tok, b2_est): (i64, bool) =
+            eval(&t.vt.host, "local b = K:measure({ basis = true }); return b.tokens, b.estimated").await;
+        assert_eq!((b2_tok, b2_est), (80, false));
+
+        exec(
+            &t.vt.host,
+            r#"
+            COMPACT_EV = nil
+            C.cordis:on("compact/completed", function(ev) COMPACT_EV = ev end)
+            "#,
+        )
+        .await;
+        t.submit("/compact").await;
+        t.until_vt("compaction settled", |t| !t.vt.busy() && t.history().contains("Compacted")).await;
+        let (tb, tbm, basis, hist): (i64, bool, String, String) = (
+            eval(&t.vt.host, "local ents = S:entries(); for i = #ents, 1, -1 do if ents[i].type == 'compaction' then return ents[i].tokens_before or -1 end end; return -1").await,
+            eval(&t.vt.host, "return COMPACT_EV ~= nil and COMPACT_EV.tokens_before_measured == true").await,
+            eval(&t.vt.host, "local ents = S:entries(); for i = #ents, 1, -1 do if ents[i].type == 'compaction' then return tostring(ents[i].token_basis) end end; return 'missing'").await,
+            t.history(),
+        );
+        assert_eq!(tb, 80, "compaction before-count must share the same measured source (80), not heuristic");
+        assert!(tbm, "compact/completed must mark tokens_before_measured = true when provider usage was valid");
+        assert_eq!(basis, "context_measured_before");
+        assert!(hist.contains("80 → ~") && !hist.contains("~80 →"), "compaction notice must show measured 80 before -> ~estimated after:\n{hist}");
+    })
+    .await
+}
