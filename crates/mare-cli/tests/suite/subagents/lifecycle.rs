@@ -1416,7 +1416,6 @@ async fn sync_subagent_and_wait_tool_content_signals_output_truncation() {
                 ])
             } else {
                 json!([
-                    {"tool_calls": [{"name": "subagent", "arguments": {"prompt": "async work", "name": "worker"}}]},
                     {"tool_calls": [{"name": "subagent_wait", "arguments": {"id": "worker"}}]},
                     {"text": "parent done"}
                 ])
@@ -1430,17 +1429,34 @@ async fn sync_subagent_and_wait_tool_content_signals_output_truncation() {
                 .await;
             expose(&h);
             global(&h, "CHILD_SCRIPT", json!([child_reply]).to_string());
-            exec(
-                &h,
-                r#"
-                local orig_start = mare.subagent.start
-                mare.subagent.start = function(opts)
-                    opts.config = { plugins = { ["provider-faux"] = { script_json = CHILD_SCRIPT } } }
-                    return orig_start(opts)
-                end
-                "#,
-            )
-            .await;
+            if inline_wait {
+                exec(
+                    &h,
+                    r#"
+                    local orig_start = mare.subagent.start
+                    mare.subagent.start = function(opts)
+                        opts.config = { plugins = { ["provider-faux"] = { script_json = CHILD_SCRIPT } } }
+                        return orig_start(opts)
+                    end
+                    "#,
+                )
+                .await;
+            } else {
+                // Start the child directly (like `model_subagent_tool_list_steer_and_cancel`) so
+                // `subagent_wait` is tested without a competing background `notify_completion` wake.
+                exec(
+                    &h,
+                    r#"
+                    mare.subagent.start({
+                        prompt = "async work",
+                        name = "worker",
+                        no_session = true,
+                        config = { plugins = { ["provider-faux"] = { script_json = CHILD_SCRIPT } } },
+                    })
+                    "#,
+                )
+                .await;
+            }
             let turn = within("parent prompt", h.prompt("run child", json!({}))).await.unwrap();
             assert_eq!(turn["text"], "parent done", "{turn}");
             let tool_name = if inline_wait { "subagent" } else { "subagent_wait" };
