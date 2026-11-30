@@ -2063,3 +2063,145 @@ async fn ordinary_paste_waits_for_earlier_clipboard_paste_on_same_target() {
     })
     .await
 }
+
+#[tokio::test]
+async fn composed_characters_and_super_shortcuts_reach_editor_and_filters() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        exec(
+            &t.vt.host,
+            r#"
+            GLOBAL_SUPER_K = 0
+            mare.keymap.set("global", "<D-k>", function()
+                GLOBAL_SUPER_K = GLOBAL_SUPER_K + 1
+            end, { desc = "test global super+k" })
+            "#,
+        )
+        .await;
+
+        // Terminal-composed Option characters arrive as ordinary text. Windows AltGr is the
+        // exception: the platform reports Ctrl+Alt+Char for its composed character.
+        t.vt.type_str("hi");
+        if cfg!(windows) {
+            t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        } else {
+            t.vt.key(KeyEvent::new(KeyCode::Char('['), Modifiers::CONTROL | Modifiers::ALT));
+            t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::ALT));
+            t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::NONE));
+        }
+        t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::NONE));
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::SUPER));
+        t.vt.key(KeyEvent::new(KeyCode::Char('k'), Modifiers::SUPER));
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "hi@ø", "editor must accept composed characters and reject Super shortcuts");
+        let super_hits: i64 = eval(&t.vt.host, "return GLOBAL_SUPER_K").await;
+        assert_eq!(super_hits, 1, "global Super+k binding must fire when editor is focused");
+
+        // Modal Select uses the same rule for search filters.
+        exec(
+            &t.vt.host,
+            r#"
+            PICKED_360 = nil
+            mare.task.spawn(function()
+                PICKED_360 = mare.ui.select({
+                    title = "Pick Composed",
+                    items = { { label = "plain-one" }, { label = "tag@ø-match" } },
+                })
+            end)
+            "#,
+        )
+        .await;
+        t.until("select modal opens", |s| s.contains("Pick Composed")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::CONTROL));
+        if cfg!(windows) {
+            t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        } else {
+            t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::NONE));
+        }
+        t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::NONE));
+        t.until("composed text filters select", |s| s.contains("tag@ø-match") && !s.contains("plain-one")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("select picked composed match", |t| {
+            futures_util::FutureExt::now_or_never(eval::<Option<i64>>(&t.vt.host, "return PICKED_360"))
+                .flatten()
+                .is_some()
+        })
+        .await;
+        let picked: i64 = eval(&t.vt.host, "return PICKED_360").await;
+        assert_eq!(picked, 2, "Select filter must match composed @ø without stray '['");
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_altgr_bindings_precede_editor_and_global_text_fallbacks() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            ALTGR_EDITOR_HITS = 0
+            ALTGR_GLOBAL_HITS = 0
+            ALTGR_EDITOR_BINDING = mare.keymap.set("editor", "<C-M-@>", function()
+                ALTGR_EDITOR_HITS = ALTGR_EDITOR_HITS + 1
+            end)
+            mare.keymap.set("global", "<C-M-@>", function()
+                ALTGR_GLOBAL_HITS = ALTGR_GLOBAL_HITS + 1
+            end)
+            "#,
+        )
+        .await;
+
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_EDITOR_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_GLOBAL_HITS").await, 0);
+        assert_eq!(t.vt.editor_text(), "", "editor binding must precede AltGr insertion and global bindings");
+
+        exec(&t.vt.host, "mare.keymap.remove(ALTGR_EDITOR_BINDING)").await;
+        t.step().await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_GLOBAL_HITS").await, 1);
+        assert_eq!(t.vt.editor_text(), "", "matched global binding must not insert AltGr text");
+
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "€", "unbound AltGr input must remain text");
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_altgr_help_binding_precedes_filter_text() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            HELP_ALTGR_HITS = 0
+            mare.keymap.set("help", "<C-M-@>", function()
+                HELP_ALTGR_HITS = HELP_ALTGR_HITS + 1
+            end)
+            "#,
+        )
+        .await;
+
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help modal opens", |s| s.contains("─ Keys ─")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return HELP_ALTGR_HITS").await, 1);
+        assert!(!t.screen().contains("/ @"), "matched Help binding must not enter the filter:\n{}", t.screen());
+
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
+        t.until("unbound AltGr text enters Help filter", |s| s.contains("/ €")).await;
+    })
+    .await
+}

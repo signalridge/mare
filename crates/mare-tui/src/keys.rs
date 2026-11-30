@@ -30,10 +30,18 @@ pub fn is_ctrl_c(ev: &KeyEvent) -> bool {
     ev.code == KeyCode::Char('c') || base_layout_fallback(ev).is_some_and(|b| b.eq_ignore_ascii_case(&'c'))
 }
 
-/// Printable character without Control or Alt modifiers (`Shift` and `Super` are preserved).
+/// Printable character without shortcut modifiers, preserving Windows AltGr as text input.
 pub fn printable_char(ev: &KeyEvent) -> Option<char> {
+    if ev.modifiers.contains(Modifiers::SUPER) {
+        return None;
+    }
+    let has_ctrl_or_alt = ev.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT);
+    #[cfg(windows)]
+    let is_altgr = ev.modifiers.contains(Modifiers::CONTROL | Modifiers::ALT);
+    #[cfg(not(windows))]
+    let is_altgr = false;
     match ev.code {
-        KeyCode::Char(c) if !ev.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) => Some(c),
+        KeyCode::Char(c) if !has_ctrl_or_alt || is_altgr => Some(c),
         _ => None,
     }
 }
@@ -251,12 +259,29 @@ mod tests {
     }
 
     #[test]
-    fn printable_char_keeps_turkish_capital_i_and_rejects_ctrl_alt() {
+    fn printable_char_keeps_composed_characters_and_rejects_shortcuts() {
         assert_eq!(printable_char(&k(KeyCode::Char('İ'), Modifiers::NONE)), Some('İ'));
         assert_eq!(printable_char(&k(KeyCode::Char('İ'), Modifiers::SHIFT)), Some('İ'));
-        assert_eq!(printable_char(&k(KeyCode::Char('a'), Modifiers::SUPER)), Some('a'));
+        assert_eq!(printable_char(&k(KeyCode::Char('ø'), Modifiers::NONE)), Some('ø'));
+        assert_eq!(printable_char(&k(KeyCode::Char('€'), Modifiers::NONE)), Some('€'));
+        assert_eq!(printable_char(&k(KeyCode::Char('a'), Modifiers::SUPER)), None);
         assert_eq!(printable_char(&k(KeyCode::Char('a'), Modifiers::CONTROL)), None);
         assert_eq!(printable_char(&k(KeyCode::Char('a'), Modifiers::ALT)), None);
+        assert_eq!(printable_char(&k(KeyCode::Char('k'), Modifiers::SUPER | Modifiers::CONTROL)), None);
+        #[cfg(not(windows))]
+        assert_eq!(printable_char(&k(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT)), None);
+        #[cfg(windows)]
+        assert_eq!(printable_char(&k(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT)), Some('@'));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_altgr_char_remains_text() {
+        assert_eq!(printable_char(&k(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT)), Some('@'));
+        assert_eq!(
+            printable_char(&k(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT)),
+            Some('@')
+        );
     }
 
     #[test]

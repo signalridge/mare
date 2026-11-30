@@ -80,14 +80,18 @@ impl App {
     }
 
     fn handle_help_key(&mut self, key: KeyEvent) {
-        if let Some(c) = mare_tui::keys::printable_char(&key) {
+        let ks = key_to_string(&key);
+        let altgr = super::keys::altgr_char(&key);
+        if altgr.is_some() && self.dispatch_bindings_stops(&["help"], &ks, false) {
+            return;
+        }
+        if let Some(c) = altgr.or_else(|| mare_tui::keys::printable_char(&key)) {
             if let Some(Modal::Help { filter, selected, .. }) = &mut self.modal {
                 filter.push(c);
                 *selected = 0;
             }
             return;
         }
-        let ks = key_to_string(&key);
         if self.dispatch_bindings_stops(&["help"], &ks, false) {
             return;
         }

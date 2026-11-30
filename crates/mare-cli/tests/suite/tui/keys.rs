@@ -2,6 +2,17 @@
 
 use super::*;
 
+fn kitty_left_control_modifier_events() -> [KeyEvent; 2] {
+    let events = mare_tui::term_input::decode_events(b"\x1b[57442;1u\x1b[57442;1:3u");
+    let [mare_tui::tty::Event::Key(press), mare_tui::tty::Event::Key(release)] = events.as_slice() else {
+        panic!("expected Kitty modifier press and release, got {events:?}");
+    };
+    assert!(matches!(press.code, KeyCode::Modifier(_)));
+    assert!(matches!(release.code, KeyCode::Modifier(_)));
+    assert_eq!(release.kind, mare_tui::tty::KeyEventKind::Release);
+    [*press, *release]
+}
+
 #[tokio::test]
 async fn idle_interrupt_offers_a_transient_undo_hint_with_the_bound_key() {
     local(async {
@@ -1256,6 +1267,11 @@ async fn transcript_sequences_and_typed_search() {
         t.key(KeyCode::Char('g'), Modifiers::NONE);
         t.until("which-key popup shows pending continuation", |s| s.contains("row 40") && s.contains("go to the top"))
             .await;
+        for key in kitty_left_control_modifier_events() {
+            t.vt.key(key);
+        }
+        t.step().await;
+        assert!(t.screen().contains("go to the top"), "standalone modifier events must not cancel a key prefix");
         t.key(KeyCode::Char('g'), Modifiers::NONE);
         t.until("g g jumps to top", |s| s.contains("Transcript (expanded)") && !s.contains("go to the top")).await;
         t.key(KeyCode::Char('/'), Modifiers::NONE);
@@ -1265,6 +1281,31 @@ async fn transcript_sequences_and_typed_search() {
         assert_eq!(eval::<Option<bool>>(&t.vt.host, "return _G.F6").await, None);
         t.vt.type_str("q");
         t.until("typing q goes into search query", |s| s.contains("/q") && s.contains("Transcript (expanded)")).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn kitty_modifier_events_do_not_disarm_double_ctrl_c_quit() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.ctrl('c');
+        t.until("first Ctrl+C arms exit", |s| s.contains("again to exit")).await;
+        t.vt.key(KeyEvent {
+            kind: mare_tui::tty::KeyEventKind::Release,
+            ..KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL)
+        });
+        for key in kitty_left_control_modifier_events() {
+            t.vt.key(key);
+        }
+        t.step().await;
+        t.ctrl('c');
+        t.step().await;
+
+        assert!(t.vt.quit_requested(), "Ctrl+C, release, Ctrl+C must quit after modifier reports");
     })
     .await
 }

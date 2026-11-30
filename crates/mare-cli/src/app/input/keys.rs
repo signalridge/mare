@@ -3,6 +3,10 @@
 use super::prompt_history::HistNav;
 use crate::app::*;
 
+pub(super) fn altgr_char(key: &KeyEvent) -> Option<char> {
+    if key.modifiers.contains(Modifiers::CONTROL | Modifiers::ALT) { mare_tui::keys::printable_char(key) } else { None }
+}
+
 impl App {
     /// Whether the first active binding of a key is the requested core action.
     pub(super) fn key_selects_action(&self, chain: &[&str], key: &str, action: &str) -> bool {
@@ -273,7 +277,7 @@ impl App {
     }
 
     fn handle_key_inner(&mut self, key: KeyEvent, at: Instant) {
-        if key.kind == KeyEventKind::Release {
+        if key.kind == KeyEventKind::Release || matches!(key.code, KeyCode::Modifier(_)) {
             return;
         }
         if mare_tui::keys::is_ctrl_c(&key) {
@@ -327,14 +331,16 @@ impl App {
             _ => (&chain_refs[..], false),
         };
         let prev_rev = self.ed().text_revision();
-        let printable =
-            mare_tui::keys::printable_char(&key).is_some() || mare_shared::bindings::is_printable_key_name(&ks);
+        let altgr = altgr_char(&key);
+        let printable = altgr.is_some()
+            || mare_tui::keys::printable_char(&key).is_some()
+            || mare_shared::bindings::is_printable_key_name(&ks);
         let mut handled_in_editor = false;
         if self.dispatch_editor_bindings_stops(before_global, &ks) {
             handled_in_editor = true;
         } else if printable && self.keymap.should_swallow_printable(before_global) {
             handled_in_editor = true;
-        } else if self.handle_editor_key(key) {
+        } else if altgr.is_none() && self.handle_editor_key(key) {
             handled_in_editor = true;
         }
         let is_enter = ks == "enter" || ks.ends_with("+enter");
@@ -344,8 +350,14 @@ impl App {
         if handled_in_editor {
             return;
         }
-        if has_global && !mare_shared::bindings::is_printable_key_name(&ks) {
-            self.run_bindings(&["global"], &ks, false);
+        if has_global
+            && !mare_shared::bindings::is_printable_key_name(&ks)
+            && self.dispatch_bindings_stops(&["global"], &ks, false)
+        {
+            return;
+        }
+        if altgr.is_some() {
+            self.handle_editor_key(key);
         }
     }
 
