@@ -42,7 +42,7 @@ use event_loop::handle_event;
 pub(crate) use event_loop::resume_hint;
 pub use event_loop::run;
 use input::completion::{CompletionItem, CompletionState};
-use input::paste::{ClipboardPaste, PasteTarget};
+use input::paste::{ClipboardPaste, PasteTarget, PendingClipboardPaste};
 use input::prompt_history::PromptHistory;
 use mare_shared::ui::EditorBridge;
 use startup::gate::StartupGate;
@@ -86,6 +86,8 @@ enum AppMsg {
     },
     /// Clipboard image/text read completed on a blocking worker thread.
     ClipboardPasteReady {
+        /// start order of the clipboard read, so results are delivered in paste order
+        sequence: u64,
         target: PasteTarget,
         report_error: bool,
         result: std::result::Result<Option<ClipboardPaste>, String>,
@@ -187,6 +189,12 @@ struct App {
     modal_generation: u64,
     /// Monotonic generation bumped whenever the main editor draft resets (submit, steer/follow-up, clear, replace).
     draft_generation: u64,
+    /// Next start-order sequence handed to a clipboard paste read.
+    paste_sequence: u64,
+    /// Start-order sequence of the next clipboard result to deliver.
+    paste_delivery_sequence: u64,
+    /// Clipboard reads that finished before an earlier paste, keyed by start order.
+    paste_pending: BTreeMap<u64, PendingClipboardPaste>,
     /// Deferred OSC 2 window title requested while the terminal was handed off
     deferred_title: Option<String>,
     /// In-flight in-band Cursor Position Report (`CSI 6n`) used to re-anchor `renderer.top`

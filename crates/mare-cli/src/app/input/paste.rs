@@ -16,6 +16,13 @@ pub(in crate::app) enum PasteTarget {
     Ignored,
 }
 
+/// A finished clipboard read waiting for earlier pastes to be delivered first.
+pub(in crate::app) struct PendingClipboardPaste {
+    pub(in crate::app) target: PasteTarget,
+    pub(in crate::app) report_error: bool,
+    pub(in crate::app) result: std::result::Result<Option<ClipboardPaste>, String>,
+}
+
 fn choose_clipboard_paste(
     image: impl FnOnce() -> anyhow::Result<Option<mare_binding::image::Encoded>>,
     text: impl FnOnce() -> anyhow::Result<Option<String>>,
@@ -27,7 +34,7 @@ fn choose_clipboard_paste(
 }
 
 impl App {
-    fn capture_paste_target(&self) -> PasteTarget {
+    pub(in crate::app) fn capture_paste_target(&self) -> PasteTarget {
         match &self.modal {
             None => PasteTarget::MainEditor { draft_generation: self.draft_generation },
             Some(Modal::Input { .. }) => PasteTarget::ModalInput { modal_generation: self.modal_generation },
@@ -41,9 +48,9 @@ impl App {
 
     fn paste_target_matches(&self, target: PasteTarget) -> bool {
         match target {
-            PasteTarget::MainEditor { draft_generation } => {
-                self.modal.is_none() && self.draft_generation == draft_generation
-            }
+            // A modal opening is a transient focus change: the main editor draft is still the
+            // originating draft unless it was actually reset/replaced.
+            PasteTarget::MainEditor { draft_generation } => self.draft_generation == draft_generation,
             PasteTarget::ModalInput { modal_generation } => {
                 self.modal_generation == modal_generation && matches!(self.modal, Some(Modal::Input { .. }))
             }
@@ -61,8 +68,16 @@ impl App {
         }
     }
 
+    /// Reserve the start order for a clipboard read; results are delivered in this order.
+    pub(in crate::app) fn reserve_paste_sequence(&mut self) -> u64 {
+        let sequence = self.paste_sequence;
+        self.paste_sequence += 1;
+        sequence
+    }
+
     pub(super) fn paste_clipboard(&mut self) -> bool {
         let target = self.capture_paste_target();
+        let sequence = self.reserve_paste_sequence();
         let app_tx = self.app_tx.clone();
         tokio::task::spawn_blocking(move || {
             let result = choose_clipboard_paste(
@@ -70,9 +85,29 @@ impl App {
                 mare_binding::clipboard::read_text,
             )
             .map_err(|e| e.to_string());
-            let _ = app_tx.send(AppMsg::ClipboardPasteReady { target, report_error: true, result });
+            let _ = app_tx.send(AppMsg::ClipboardPasteReady { sequence, target, report_error: true, result });
         });
         true
+    }
+
+    /// Buffer a completed clipboard read until every earlier paste has been delivered, then
+    /// deliver the ready prefix. Two pastes into the same draft keep their original order even
+    /// when the later (smaller) encode finishes first.
+    pub(in crate::app) fn handle_clipboard_paste_ready(
+        &mut self,
+        sequence: u64,
+        target: PasteTarget,
+        report_error: bool,
+        result: std::result::Result<Option<ClipboardPaste>, String>,
+    ) {
+        if sequence < self.paste_delivery_sequence {
+            return;
+        }
+        self.paste_pending.insert(sequence, PendingClipboardPaste { target, report_error, result });
+        while let Some(pending) = self.paste_pending.remove(&self.paste_delivery_sequence) {
+            self.paste_delivery_sequence += 1;
+            self.handle_clipboard_paste_result(pending.target, pending.report_error, pending.result);
+        }
     }
 
     pub(in crate::app) fn handle_clipboard_paste_result(
@@ -81,16 +116,38 @@ impl App {
         report_error: bool,
         result: std::result::Result<Option<ClipboardPaste>, String>,
     ) {
+        // The external editor owns (and replaces) the draft: hold the result until the handoff
+        // finishes instead of writing to the hidden TUI editor where the returned text would
+        // overwrite it. The replacement bumps the draft generation, so a result for the old
+        // draft is then dropped rather than landing in the replaced one.
+        if let Some(session) = self.external_editor.as_mut() {
+            session.pending_pastes.push(PendingClipboardPaste { target, report_error, result });
+            return;
+        }
         match result {
             Ok(Some(ClipboardPaste::Image(img))) => {
                 if matches!(target, PasteTarget::MainEditor { .. }) && self.paste_target_matches(target) {
-                    self.record_editor_activity(app_now());
+                    if self.modal.is_none() {
+                        self.record_editor_activity(app_now());
+                    }
                     self.attach(img);
                 }
             }
             Ok(Some(ClipboardPaste::Text(text))) => {
                 if !text.is_empty() && self.paste_target_matches(target) {
-                    self.handle_paste(&text);
+                    match target {
+                        // A modal may have opened after the paste started: deliver to the still
+                        // valid main editor instead of the active modal.
+                        PasteTarget::MainEditor { .. } => {
+                            self.paste_guard.pasted(app_now());
+                            if self.modal.is_none() {
+                                self.record_editor_activity(app_now());
+                            }
+                            let clean = mare_shared::ansi::sanitize(&text, false);
+                            self.paste_into_main_editor(&clean);
+                        }
+                        _ => self.handle_paste(&text),
+                    }
                 }
             }
             Ok(None) => {}
@@ -218,12 +275,13 @@ impl App {
         // text sanitization (an ANSI-only paste is not a genuine empty paste).
         if self.modal.is_none() && text.is_empty() {
             let target = self.capture_paste_target();
+            let sequence = self.reserve_paste_sequence();
             let app_tx = self.app_tx.clone();
             tokio::task::spawn_blocking(move || {
                 let result = mare_binding::image::from_clipboard(2000)
                     .map(|img| img.map(ClipboardPaste::Image))
                     .map_err(|e| e.to_string());
-                let _ = app_tx.send(AppMsg::ClipboardPasteReady { target, report_error: false, result });
+                let _ = app_tx.send(AppMsg::ClipboardPasteReady { sequence, target, report_error: false, result });
             });
             return;
         }
@@ -252,42 +310,46 @@ impl App {
                 }
             }
             Some(Modal::Info { .. }) => {}
-            None => {
-                if clean.is_empty() {
-                    return;
-                }
-                // terminals paste dropped files as (quoted / backslash-escaped / file://) paths,
-                // several at once separated by spaces: when every one is an image file, each
-                // becomes an `[Image #N]` attachment; anything else is pasted text
-                let paths = mare_tui::paste::dropped_paths(&clean);
-                let images = !paths.is_empty()
-                    && paths.iter().all(|p| {
-                        let p = std::path::Path::new(p);
-                        mare_binding::image::is_image_path(p) && p.is_file()
-                    });
-                if images {
-                    let mut loaded = vec![];
-                    for p in &paths {
-                        match mare_binding::image::load_path(std::path::Path::new(p), 2000) {
-                            Ok(img) => loaded.push(img),
-                            Err(e) => {
-                                self.push_notice((format!("image: {e}"), "warning".into(), Instant::now()));
-                                self.finish_editor_text_paste(&clean);
-                                return;
-                            }
-                        }
-                    }
-                    for (i, img) in loaded.into_iter().enumerate() {
-                        if i > 0 {
-                            self.ed().insert_str(" ");
-                        }
-                        self.attach(img);
-                    }
-                    return;
-                }
-                self.finish_editor_text_paste(&clean);
-            }
+            None => self.paste_into_main_editor(&clean),
         }
+    }
+
+    /// Paste already-sanitized text into the main editor, independent of any modal that may be
+    /// active (an async clipboard result can outlive the modal that opened after it started).
+    fn paste_into_main_editor(&mut self, clean: &str) {
+        if clean.is_empty() {
+            return;
+        }
+        // terminals paste dropped files as (quoted / backslash-escaped / file://) paths,
+        // several at once separated by spaces: when every one is an image file, each
+        // becomes an `[Image #N]` attachment; anything else is pasted text
+        let paths = mare_tui::paste::dropped_paths(clean);
+        let images = !paths.is_empty()
+            && paths.iter().all(|p| {
+                let p = std::path::Path::new(p);
+                mare_binding::image::is_image_path(p) && p.is_file()
+            });
+        if images {
+            let mut loaded = vec![];
+            for p in &paths {
+                match mare_binding::image::load_path(std::path::Path::new(p), 2000) {
+                    Ok(img) => loaded.push(img),
+                    Err(e) => {
+                        self.push_notice((format!("image: {e}"), "warning".into(), Instant::now()));
+                        self.finish_editor_text_paste(clean);
+                        return;
+                    }
+                }
+            }
+            for (i, img) in loaded.into_iter().enumerate() {
+                if i > 0 {
+                    self.ed().insert_str(" ");
+                }
+                self.attach(img);
+            }
+            return;
+        }
+        self.finish_editor_text_paste(clean);
     }
 
     /// Shared post-edit handling for every main-editor text paste path (regular bracketed paste,
@@ -531,6 +593,104 @@ mod clipboard_tests {
         app.handle_clipboard_paste_result(target, true, Ok(Some(ClipboardPaste::Text("late clipboard text".into()))));
         assert_eq!(app.ed().text(), expected, "late text paste changed the navigated draft");
         assert!(app.attachments.is_empty(), "late image paste attached to the navigated draft");
+    }
+
+    async fn paste_test_app() -> (tempfile::TempDir, std::sync::Arc<mare_host::Host>, App) {
+        let tmp = tempfile::tempdir().unwrap();
+        let opts = mare_host::HostOptions {
+            cwd: tmp.path().to_path_buf(),
+            mode: mare_shared::ui::Mode::Tui,
+            config: serde_json::json!({}),
+            load_init: false,
+            project_trusted: false,
+            args: serde_json::json!({ "no_session": true }),
+            no_user_plugins: true,
+        };
+        let ui = UiShared::new();
+        let host = mare_host::Host::with_ui(opts, ui.clone()).await.unwrap();
+        let (app_tx, _app_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(host.clone(), ui, app_tx, 80, 24);
+        app.startup.starting = false;
+        (tmp, host, app)
+    }
+
+    #[tokio::test]
+    async fn async_main_editor_paste_survives_transient_modal_open() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app) = paste_test_app().await;
+                let target = app.capture_paste_target();
+                let image_sequence = app.reserve_paste_sequence();
+
+                // A modal opens while the main-editor image is still encoding.
+                let (reply, _rx) = oneshot::channel();
+                app.set_modal(Some(Modal::Input {
+                    title: "Approval".into(),
+                    editor: Editor::new(),
+                    secret: false,
+                    placeholder: String::new(),
+                    reply: Some(reply),
+                    modal_id: 1,
+                }));
+
+                app.handle_clipboard_paste_ready(
+                    image_sequence,
+                    target,
+                    true,
+                    Ok(Some(ClipboardPaste::Image(mare_binding::image::Encoded {
+                        mime: "image/png",
+                        data: "AAAA".into(),
+                        width: 1,
+                        height: 1,
+                    }))),
+                );
+                assert!(
+                    app.ed().text().contains("[Image #1]"),
+                    "image paste must reach the still-valid main editor: {:?}",
+                    app.ed().text()
+                );
+                assert_eq!(app.attachments.len(), 1);
+
+                let text_sequence = app.reserve_paste_sequence();
+                app.handle_clipboard_paste_ready(
+                    text_sequence,
+                    target,
+                    true,
+                    Ok(Some(ClipboardPaste::Text("main-text".into()))),
+                );
+                assert!(app.ed().text().contains("main-text"), "text paste must reach the main editor");
+                let modal_text = match &app.modal {
+                    Some(Modal::Input { editor, .. }) => editor.text(),
+                    _ => panic!("expected the opened Modal::Input"),
+                };
+                assert_eq!(modal_text, "", "paste for the main editor must not be diverted into the opened modal");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn async_clipboard_pastes_deliver_in_start_order_when_later_finishes_first() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app) = paste_test_app().await;
+                let target = app.capture_paste_target();
+                let first = app.reserve_paste_sequence();
+                let second = app.reserve_paste_sequence();
+
+                // The smaller second paste finishes first but must wait for the first paste.
+                app.handle_clipboard_paste_ready(second, target, true, Ok(Some(ClipboardPaste::Text("B".into()))));
+                assert_eq!(app.ed().text(), "", "the later paste must not overtake the earlier one");
+
+                app.handle_clipboard_paste_ready(first, target, true, Ok(Some(ClipboardPaste::Text("A".into()))));
+                assert_eq!(app.ed().text(), "AB", "pastes into the same draft must keep their start order");
+
+                host.shutdown().await;
+            })
+            .await;
     }
 
     #[tokio::test]

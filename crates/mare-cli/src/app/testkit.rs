@@ -12,6 +12,8 @@ pub struct Vt {
     turns_ended: usize,
     loop_state: Option<Box<super::event_loop::LoopState>>,
     event_tx: Option<mpsc::Sender<tty::TimedEvent>>,
+    /// paste target captured for a later injected clipboard result
+    paste_target: Option<PasteTarget>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -54,6 +56,7 @@ impl Vt {
             turns_ended: 0,
             loop_state: None,
             event_tx: None,
+            paste_target: None,
             _lock: lock,
         })
     }
@@ -437,6 +440,23 @@ impl Vt {
     /// Queue an `AppMsg::SetEditor` (same path used by non-typing sources like Ctrl+R history).
     pub fn send_set_editor_msg(&mut self, text: &str) {
         let _ = self.app.app_tx.send(AppMsg::SetEditor(text.to_string()));
+    }
+
+    /// Capture the current paste target, e.g. before a modal or external editor opens.
+    pub fn capture_clipboard_target(&mut self) {
+        self.paste_target = Some(self.app.capture_paste_target());
+    }
+
+    /// Queue a clipboard text result through the same `AppMsg` path as a background read.
+    pub fn send_clipboard_text_msg(&mut self, text: &str) {
+        let target = self.paste_target.unwrap_or_else(|| self.app.capture_paste_target());
+        let sequence = self.app.reserve_paste_sequence();
+        let _ = self.app.app_tx.send(AppMsg::ClipboardPasteReady {
+            sequence,
+            target,
+            report_error: true,
+            result: Ok(Some(ClipboardPaste::Text(text.to_string()))),
+        });
     }
 
     /// Current active image-hold deadline (if any committable front block is waiting on an image).
