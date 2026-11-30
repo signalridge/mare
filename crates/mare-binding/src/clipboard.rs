@@ -711,44 +711,49 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    /// Serialize process-global env mutations across parallel `cargo test` threads.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// RAII guard restoring modified environment variables on drop (even on panic).
-    struct EnvGuard {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    /// Re-exec the test binary in an isolated child process with explicit env overrides so tests
+    /// never mutate process-global environment variables in parallel `cargo test` runs.
+    #[cfg(unix)]
+    fn run_in_isolated_child(test_name: &str, child_marker: &str, set: &[(&str, &str)], remove: &[&str]) {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", test_name, "--nocapture"]).env(child_marker, "1");
+        for &k in remove {
+            cmd.env_remove(k);
+        }
+        for &(k, v) in set {
+            cmd.env(k, v);
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "isolated child test {test_name} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "isolated child test {test_name} did not execute"
+        );
     }
 
-    impl EnvGuard {
-        fn new(keys: &[&'static str]) -> Self {
-            let lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-            let saved = keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
-            Self { _lock: lock, saved }
-        }
+    #[cfg(unix)]
+    struct TmuxServerGuard(String);
 
-        fn set(&self, key: &str, val: &str) {
-            // SAFETY: Protected by `ENV_LOCK` and restored by `Drop`.
-            unsafe { std::env::set_var(key, val) };
-        }
-
-        fn remove(&self, key: &str) {
-            // SAFETY: Protected by `ENV_LOCK` and restored by `Drop`.
-            unsafe { std::env::remove_var(key) };
-        }
-    }
-
-    impl Drop for EnvGuard {
+    #[cfg(unix)]
+    impl Drop for TmuxServerGuard {
         fn drop(&mut self) {
-            for (k, orig) in self.saved.iter().rev() {
-                // SAFETY: Protected by `ENV_LOCK` for the lifetime of `EnvGuard`.
-                unsafe {
-                    match orig {
-                        Some(v) => std::env::set_var(k, v),
-                        None => std::env::remove_var(k),
-                    }
-                }
-            }
+            let _ = std::process::Command::new("tmux").args(["-L", &self.0, "kill-server"]).status();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    struct ChildGuard(std::process::Child);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
         }
     }
 
@@ -813,24 +818,15 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn open_nonblocking_pty() -> (std::fs::File, String) {
-        use std::ffi::CStr;
-        use std::os::fd::FromRawFd;
-        // SAFETY: Standard POSIX PTY allocation sequence; checked for errors before use.
-        let (master, name) = unsafe {
-            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-            assert!(master >= 0, "posix_openpt failed");
-            assert_eq!(libc::grantpt(master), 0, "grantpt failed");
-            assert_eq!(libc::unlockpt(master), 0, "unlockpt failed");
-            let name_ptr = libc::ptsname(master);
-            assert!(!name_ptr.is_null(), "ptsname failed");
-            let name = CStr::from_ptr(name_ptr).to_string_lossy().into_owned();
-            let flags = libc::fcntl(master, libc::F_GETFL);
-            assert!(flags >= 0 && libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0);
-            (master, name)
-        };
-        // SAFETY: `master` is an owned, valid file descriptor returned by `posix_openpt`.
-        (unsafe { std::fs::File::from_raw_fd(master) }, name)
+    fn open_nonblocking_pty() -> (std::fs::File, std::fs::File) {
+        use std::os::fd::AsRawFd;
+        let (master, slave) = crate::platform::open_pty(80, 24).expect("open_pty failed");
+        // SAFETY: `master` is a valid owned FD returned by `crate::platform::open_pty`.
+        unsafe {
+            let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
+            assert!(flags >= 0 && libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) == 0);
+        }
+        (master, slave)
     }
 
     #[cfg(target_os = "linux")]
@@ -959,39 +955,55 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn wsl_copy_reaches_windows_backend_when_x11_display_stalls() {
-        let env_guard = EnvGuard::new(&["WAYLAND_DISPLAY", "DISPLAY"]);
+        const CHILD: &str = "MARE_TEST_CLIP_WSL_X11_STALL";
+        if std::env::var_os(CHILD).is_some() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let wsl = |_: &str| -> Result<(), String> { Ok(()) };
+                let tmux = |_: &str| -> Result<(), String> { Err("no tmux".into()) };
+                let osc52 = |_: &str| -> Result<(), String> { Err("no osc52".into()) };
+                let env = CopyEnvironment { ssh: false, wsl: true, tmux: false };
+                let res = copy_with(
+                    "hello",
+                    env,
+                    &Backends { native: &wsl_native_copy, wsl: &wsl, tmux: &tmux, osc52: &osc52 },
+                );
+                let _ = tx.send(res);
+            });
+            let result = rx.recv_timeout(Duration::from_secs(2));
+            let _ = worker.join();
+            assert_eq!(result, Ok(Ok(Method::Wsl)), "WSL copy stalled on unresponsive X11 DISPLAY");
+            return;
+        }
         let server = StalledX11Server::start();
-        env_guard.remove("WAYLAND_DISPLAY");
-        env_guard.set("DISPLAY", &server.display());
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let wsl = |_: &str| -> Result<(), String> { Ok(()) };
-            let tmux = |_: &str| -> Result<(), String> { Err("no tmux".into()) };
-            let osc52 = |_: &str| -> Result<(), String> { Err("no osc52".into()) };
-            let env = CopyEnvironment { ssh: false, wsl: true, tmux: false };
-            let res =
-                copy_with("hello", env, &Backends { native: &wsl_native_copy, wsl: &wsl, tmux: &tmux, osc52: &osc52 });
-            let _ = tx.send(res);
-        });
-
-        let result = rx.recv_timeout(Duration::from_secs(2));
+        let display = server.display();
+        run_in_isolated_child(
+            "clipboard::tests::wsl_copy_reaches_windows_backend_when_x11_display_stalls",
+            CHILD,
+            &[("DISPLAY", &display)],
+            &["WAYLAND_DISPLAY"],
+        );
         server.shutdown();
-        let _ = worker.join();
-        assert_eq!(result, Ok(Ok(Method::Wsl)), "WSL copy stalled on unresponsive X11 DISPLAY");
     }
 
     #[cfg(unix)]
     #[test]
     fn ssh_reattach_to_tmux_routes_clipboard_away_from_host_native() {
+        const CHILD: &str = "MARE_TEST_CLIP_SSH_REATTACH";
+        if std::env::var_os(CHILD).is_some() {
+            let detected = CopyEnvironment::detect();
+            let (method, calls) = run(detected, &["native", "tmux", "osc52"]);
+            assert!(detected.tmux, "should detect tmux: {detected:?}");
+            assert!(detected.ssh, "should detect SSH from live tmux session env: {detected:?}");
+            assert_eq!(method, Ok(Method::Tmux), "should route to tmux instead of host native: calls={calls:?}");
+            assert!(!calls.contains(&"native"), "must not touch host native clipboard: calls={calls:?}");
+            return;
+        }
         if which::which("tmux").is_err() {
             return;
         }
-        let env_guard = EnvGuard::new(&["SSH_TTY", "SSH_CONNECTION", "TMUX", "TMUX_PANE"]);
         let sock = format!("mare-clip-repro-{}", std::process::id());
-        let cleanup = || {
-            let _ = std::process::Command::new("tmux").args(["-L", &sock, "kill-server"]).status();
-        };
+        let _server = TmuxServerGuard(sock.clone());
         let status = std::process::Command::new("tmux")
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
@@ -1017,44 +1029,46 @@ mod tests {
             .unwrap();
         assert!(upd.success());
 
-        env_guard.remove("SSH_TTY");
-        env_guard.remove("SSH_CONNECTION");
-        env_guard.set("TMUX", tmux_env);
-        env_guard.set("TMUX_PANE", pane_id);
-
-        let detected = CopyEnvironment::detect();
-        let (method, calls) = run(detected, &["native", "tmux", "osc52"]);
-        cleanup();
-
-        assert!(detected.tmux, "should detect tmux: {detected:?}");
-        assert!(detected.ssh, "should detect SSH from live tmux session env: {detected:?}");
-        assert_eq!(method, Ok(Method::Tmux), "should route to tmux instead of host native: calls={calls:?}");
-        assert!(!calls.contains(&"native"), "must not touch host native clipboard: calls={calls:?}");
+        run_in_isolated_child(
+            "clipboard::tests::ssh_reattach_to_tmux_routes_clipboard_away_from_host_native",
+            CHILD,
+            &[("TMUX", tmux_env), ("TMUX_PANE", pane_id)],
+            &["SSH_TTY", "SSH_CONNECTION"],
+        );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn wsl_copy_falls_back_to_terminal_when_wsl_fails_and_x11_stalls() {
-        let env_guard = EnvGuard::new(&["WAYLAND_DISPLAY", "DISPLAY"]);
+        const CHILD: &str = "MARE_TEST_CLIP_WSL_FALLBACK_X11_STALL";
+        if std::env::var_os(CHILD).is_some() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let wsl = |_: &str| -> Result<(), String> { Err("powershell unavailable".into()) };
+                let tmux = |_: &str| -> Result<(), String> { Err("no tmux".into()) };
+                let osc52 = |_: &str| -> Result<(), String> { Ok(()) };
+                let env = CopyEnvironment { ssh: false, wsl: true, tmux: false };
+                let res = copy_with(
+                    "hello",
+                    env,
+                    &Backends { native: &wsl_native_copy, wsl: &wsl, tmux: &tmux, osc52: &osc52 },
+                );
+                let _ = tx.send(res);
+            });
+            let result = rx.recv_timeout(Duration::from_secs(3));
+            let _ = worker.join();
+            assert_eq!(result, Ok(Ok(Method::Osc52)), "WSL native init timeout should allow OSC 52 fallback");
+            return;
+        }
         let server = StalledX11Server::start();
-        env_guard.remove("WAYLAND_DISPLAY");
-        env_guard.set("DISPLAY", &server.display());
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let wsl = |_: &str| -> Result<(), String> { Err("powershell unavailable".into()) };
-            let tmux = |_: &str| -> Result<(), String> { Err("no tmux".into()) };
-            let osc52 = |_: &str| -> Result<(), String> { Ok(()) };
-            let env = CopyEnvironment { ssh: false, wsl: true, tmux: false };
-            let res =
-                copy_with("hello", env, &Backends { native: &wsl_native_copy, wsl: &wsl, tmux: &tmux, osc52: &osc52 });
-            let _ = tx.send(res);
-        });
-
-        let result = rx.recv_timeout(Duration::from_secs(3));
+        let display = server.display();
+        run_in_isolated_child(
+            "clipboard::tests::wsl_copy_falls_back_to_terminal_when_wsl_fails_and_x11_stalls",
+            CHILD,
+            &[("DISPLAY", &display)],
+            &["WAYLAND_DISPLAY"],
+        );
         server.shutdown();
-        let _ = worker.join();
-        assert_eq!(result, Ok(Ok(Method::Osc52)), "WSL native init timeout should allow OSC 52 fallback");
     }
 
     #[test]
@@ -1130,16 +1144,19 @@ mod tests {
     fn tmux_copy_targets_attached_client_in_current_session() {
         use base64::Engine;
 
+        const CHILD: &str = "MARE_TEST_CLIP_TMUX_SINGLE_CLIENT";
+        const PAYLOAD: &str = "copied-via-ssh";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(tmux_copy(PAYLOAD), Ok(()), "tmux_copy should succeed targeting the attached client");
+            return;
+        }
         if which::which("tmux").is_err() {
             return;
         }
-        let env_guard = EnvGuard::new(&["TMUX", "TMUX_PANE"]);
         let sock = format!("mare-clip-client-{}", std::process::id());
-        let cleanup = || {
-            let _ = std::process::Command::new("tmux").args(["-L", &sock, "kill-server"]).status();
-        };
+        let _server = TmuxServerGuard(sock.clone());
 
-        let (mut master_file, slave_path) = open_nonblocking_pty();
+        let (mut master_file, slave_file) = open_nonblocking_pty();
 
         let status = std::process::Command::new("tmux")
             .env_remove("TMUX")
@@ -1149,19 +1166,18 @@ mod tests {
             .unwrap();
         assert!(status.success(), "failed to start isolated tmux server");
 
-        let slave_in = std::fs::OpenOptions::new().read(true).write(true).open(&slave_path).unwrap();
-        let slave_out = slave_in.try_clone().unwrap();
-        let slave_err = slave_in.try_clone().unwrap();
-        let mut client_proc = std::process::Command::new("tmux")
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env("TERM", "xterm-256color")
-            .args(["-L", &sock, "attach-session", "-t", "s"])
-            .stdin(slave_in)
-            .stdout(slave_out)
-            .stderr(slave_err)
-            .spawn()
-            .unwrap();
+        let _client_proc = ChildGuard(
+            std::process::Command::new("tmux")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env("TERM", "xterm-256color")
+                .args(["-L", &sock, "attach-session", "-t", "s"])
+                .stdin(slave_file.try_clone().unwrap())
+                .stdout(slave_file.try_clone().unwrap())
+                .stderr(slave_file)
+                .spawn()
+                .unwrap(),
+        );
 
         let mut attached = false;
         for _ in 0..30 {
@@ -1184,20 +1200,18 @@ mod tests {
         let info = String::from_utf8(info_out.stdout).unwrap();
         let (tmux_env, pane_id) = info.trim().split_once(' ').expect("socket and pane id");
 
-        env_guard.set("TMUX", tmux_env);
-        env_guard.set("TMUX_PANE", pane_id);
+        run_in_isolated_child(
+            "clipboard::tests::tmux_copy_targets_attached_client_in_current_session",
+            CHILD,
+            &[("TMUX", tmux_env), ("TMUX_PANE", pane_id)],
+            &[],
+        );
 
-        let payload = "copied-via-ssh";
-        let copy_res = tmux_copy(payload);
         let pty_bytes = drain_pty(&mut master_file, 250);
         let buf_out = std::process::Command::new("tmux").args(["-L", &sock, "show-buffer"]).output().unwrap();
-        let _ = client_proc.kill();
-        let _ = client_proc.wait();
-        cleanup();
 
-        assert_eq!(copy_res, Ok(()), "tmux_copy should succeed targeting the attached client");
-        assert_eq!(String::from_utf8_lossy(&buf_out.stdout), payload);
-        let want_b64 = base64::engine::general_purpose::STANDARD.encode(payload.as_bytes());
+        assert_eq!(String::from_utf8_lossy(&buf_out.stdout), PAYLOAD);
+        let want_b64 = base64::engine::general_purpose::STANDARD.encode(PAYLOAD.as_bytes());
         let want_seq = format!("\x1b]52;;{want_b64}\x07");
         let pty_text = String::from_utf8_lossy(&pty_bytes);
         assert!(
@@ -1211,14 +1225,27 @@ mod tests {
     fn multi_client_tmux_forwards_to_active_ssh_client_even_after_local_reattach() {
         use base64::Engine;
 
+        const CHILD: &str = "MARE_TEST_CLIP_TMUX_MULTI_CLIENT";
+        const PAYLOAD: &str = "multi-client-copy";
+        if std::env::var_os(CHILD).is_some() {
+            let detected = CopyEnvironment::detect();
+            assert!(detected.tmux && !detected.ssh, "local reattach cleared session SSH env: {detected:?}");
+            let ok_native = |_: &str| -> Result<(), String> { Ok(()) };
+            let fail_wsl = |_: &str| -> Result<(), String> { Err("no wsl".into()) };
+            let fail_osc = |_: &str| -> Result<(), String> { Err("no osc52".into()) };
+            let res = copy_with(
+                PAYLOAD,
+                detected,
+                &Backends { native: &ok_native, wsl: &fail_wsl, tmux: &tmux_copy, osc52: &fail_osc },
+            );
+            assert_eq!(res, Ok(Method::Native));
+            return;
+        }
         if which::which("tmux").is_err() {
             return;
         }
-        let env_guard = EnvGuard::new(&["SSH_TTY", "SSH_CONNECTION", "TMUX", "TMUX_PANE"]);
         let sock = format!("mare-clip-multi-{}", std::process::id());
-        let cleanup = || {
-            let _ = std::process::Command::new("tmux").args(["-L", &sock, "kill-server"]).status();
-        };
+        let _server = TmuxServerGuard(sock.clone());
 
         let status = std::process::Command::new("tmux")
             .env_remove("TMUX")
@@ -1230,52 +1257,104 @@ mod tests {
             .unwrap();
         assert!(status.success(), "failed to start isolated tmux server");
 
-        let (mut ssh_master, ssh_slave_path) = open_nonblocking_pty();
-        let ssh_slave = std::fs::OpenOptions::new().read(true).write(true).open(&ssh_slave_path).unwrap();
-        let mut ssh_client = std::process::Command::new("tmux")
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env("TERM", "xterm-256color")
-            .env("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22")
-            .args(["-L", &sock, "attach-session", "-t", "s"])
-            .stdin(ssh_slave.try_clone().unwrap())
-            .stdout(ssh_slave.try_clone().unwrap())
-            .stderr(ssh_slave)
-            .spawn()
-            .unwrap();
+        let list_clients = || -> String {
+            let out = std::process::Command::new("tmux")
+                .args([
+                    "-L",
+                    &sock,
+                    "list-clients",
+                    "-t",
+                    "s",
+                    "-F",
+                    "#{client_activity}\t#{client_flags}\t#{client_name}",
+                ])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "list-clients failed: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
 
-        let (mut local_master, local_slave_path) = open_nonblocking_pty();
-        let local_slave = std::fs::OpenOptions::new().read(true).write(true).open(&local_slave_path).unwrap();
-        let mut local_client = std::process::Command::new("tmux")
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env_remove("SSH_TTY")
-            .env_remove("SSH_CONNECTION")
-            .env("TERM", "xterm-256color")
-            .args(["-L", &sock, "attach-session", "-t", "s"])
-            .stdin(local_slave.try_clone().unwrap())
-            .stdout(local_slave.try_clone().unwrap())
-            .stderr(local_slave)
-            .spawn()
-            .unwrap();
+        let (mut ssh_master, ssh_slave) = open_nonblocking_pty();
+        let _ssh_client = ChildGuard(
+            std::process::Command::new("tmux")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env("TERM", "xterm-256color")
+                .env("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22")
+                .args(["-L", &sock, "attach-session", "-t", "s"])
+                .stdin(ssh_slave.try_clone().unwrap())
+                .stdout(ssh_slave.try_clone().unwrap())
+                .stderr(ssh_slave)
+                .spawn()
+                .unwrap(),
+        );
 
+        let mut ssh_client_name = None;
         for _ in 0..40 {
-            let out =
-                std::process::Command::new("tmux").args(["-L", &sock, "list-clients", "-t", "s"]).output().unwrap();
-            if String::from_utf8_lossy(&out.stdout).lines().count() >= 2 {
+            let clients = list_clients();
+            if let Ok(name) = select_tmux_client(&clients) {
+                ssh_client_name = Some(name);
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        let ssh_client_name = ssh_client_name.expect("SSH tmux client did not attach in time");
+
+        let (mut local_master, local_slave) = open_nonblocking_pty();
+        let _local_client = ChildGuard(
+            std::process::Command::new("tmux")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("SSH_TTY")
+                .env_remove("SSH_CONNECTION")
+                .env("TERM", "xterm-256color")
+                .args(["-L", &sock, "attach-session", "-t", "s"])
+                .stdin(local_slave.try_clone().unwrap())
+                .stdout(local_slave.try_clone().unwrap())
+                .stderr(local_slave)
+                .spawn()
+                .unwrap(),
+        );
+
+        let mut both_attached = false;
+        for _ in 0..40 {
+            let clients = list_clients();
+            if clients.lines().count() == 2 {
+                both_attached = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(both_attached, "both SSH and local tmux clients must be attached: {}", list_clients());
 
         // Simulate local reattach clearing session SSH_CONNECTION while SSH client stays attached
-        // and becomes the active client (newer activity > 1s after local attach).
-        let _ = std::process::Command::new("tmux")
+        // and becomes the active target client (verified explicitly via `select_tmux_client`).
+        let clear = std::process::Command::new("tmux")
             .args(["-L", &sock, "set-environment", "-t", "s", "-r", "SSH_CONNECTION"])
-            .status();
-        std::thread::sleep(Duration::from_millis(1100));
-        let _ = ssh_master.write_all(b"\x1b[I");
-        let _ = ssh_master.flush();
+            .status()
+            .unwrap();
+        assert!(clear.success());
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut active_selected = Err("not yet checked".to_string());
+        while Instant::now() < deadline {
+            let _ = ssh_master.write_all(b"\x1b[I");
+            let _ = ssh_master.flush();
+            let clients = list_clients();
+            let selected = select_tmux_client(&clients);
+            if selected.as_deref() == Ok(ssh_client_name.as_str()) {
+                active_selected = selected;
+                break;
+            }
+            active_selected = selected;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(
+            active_selected.as_deref(),
+            Ok(ssh_client_name.as_str()),
+            "SSH client ({ssh_client_name}) must be selected as active target before copying; clients={}",
+            list_clients()
+        );
         let _ = drain_pty(&mut ssh_master, 150);
         let _ = drain_pty(&mut local_master, 150);
 
@@ -1283,36 +1362,21 @@ mod tests {
             .args(["-L", &sock, "display-message", "-p", "-t", "s", "#{socket_path},#{pid},0 #{pane_id}"])
             .output()
             .unwrap();
+        assert!(info_out.status.success());
         let info = String::from_utf8(info_out.stdout).unwrap();
         let (tmux_env, pane_id) = info.trim().split_once(' ').expect("socket and pane id");
 
-        env_guard.remove("SSH_TTY");
-        env_guard.remove("SSH_CONNECTION");
-        env_guard.set("TMUX", tmux_env);
-        env_guard.set("TMUX_PANE", pane_id);
-
-        let detected = CopyEnvironment::detect();
-        let ok_native = |_: &str| -> Result<(), String> { Ok(()) };
-        let fail_wsl = |_: &str| -> Result<(), String> { Err("no wsl".into()) };
-        let fail_osc = |_: &str| -> Result<(), String> { Err("no osc52".into()) };
-        let payload = "multi-client-copy";
-        let res = copy_with(
-            payload,
-            detected,
-            &Backends { native: &ok_native, wsl: &fail_wsl, tmux: &tmux_copy, osc52: &fail_osc },
+        run_in_isolated_child(
+            "clipboard::tests::multi_client_tmux_forwards_to_active_ssh_client_even_after_local_reattach",
+            CHILD,
+            &[("TMUX", tmux_env), ("TMUX_PANE", pane_id)],
+            &["SSH_TTY", "SSH_CONNECTION"],
         );
 
         let ssh_bytes = drain_pty(&mut ssh_master, 250);
         let local_bytes = drain_pty(&mut local_master, 150);
-        let _ = ssh_client.kill();
-        let _ = ssh_client.wait();
-        let _ = local_client.kill();
-        let _ = local_client.wait();
-        cleanup();
 
-        assert!(detected.tmux && !detected.ssh, "local reattach cleared session SSH env: {detected:?}");
-        assert_eq!(res, Ok(Method::Native));
-        let want_b64 = base64::engine::general_purpose::STANDARD.encode(payload.as_bytes());
+        let want_b64 = base64::engine::general_purpose::STANDARD.encode(PAYLOAD.as_bytes());
         let want_seq = format!("\x1b]52;;{want_b64}\x07");
         let ssh_text = String::from_utf8_lossy(&ssh_bytes);
         let local_text = String::from_utf8_lossy(&local_bytes);

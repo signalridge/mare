@@ -38,6 +38,8 @@ pub use notify::notify_native;
 pub use process::{adopt_std, exit, isolate_std, signal_tree, spawn, tree_alive};
 #[cfg(target_os = "linux")]
 pub(crate) use session_tree::alive as session_alive;
+#[cfg(all(test, unix))]
+pub(crate) use term::open_pty;
 
 /// Error text for a capability a platform backend doesn't provide yet.
 pub fn not_implemented(what: &str) -> io::Error {
