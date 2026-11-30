@@ -952,7 +952,7 @@ jobs:
     continue-on-error: true
     permissions:
       contents: read
-    container: archlinux:base-devel@sha256:b21289eb1954872de0dc9f88976627e38611b1817be75e50946c83ab7b9c474d
+    container: archlinux:base-devel@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
     steps:
       - name: Build and install published mare-bin as non-root
         shell: bash
