@@ -22,13 +22,6 @@ return function(D)
 		["full-access"] = "no sandbox, never asks",
 	}
 
-	local function copy_table(t)
-		local out = {}
-		for k, v in pairs(t) do
-			out[k] = v
-		end
-		return out
-	end
 	local function same_policy(a, b)
 		if a == false then
 			a = nil
