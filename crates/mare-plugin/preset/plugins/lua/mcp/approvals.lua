@@ -78,6 +78,9 @@ return function(D)
 		}
 		return e.name .. "|" .. mare.crypto.sha256(mare.json.encode(identity)):sub(1, 16)
 	end
+	local function source_id(e)
+		return "mcp:" .. approval_key(e)
+	end
 	local function needs_approval(e)
 		return e.source == "project" or e.source == "env"
 	end
@@ -138,5 +141,11 @@ return function(D)
 		end)
 	end
 
-	return { approved = approved, approve = approve, enabled = enabled, set_enabled = set_enabled }
+	return {
+		approved = approved,
+		approve = approve,
+		enabled = enabled,
+		set_enabled = set_enabled,
+		source_id = source_id,
+	}
 end

@@ -8,16 +8,23 @@ return function(D)
 	local resolve_tier = D.exposure.resolve_tier
 	local connect = D.connection.connect
 
+	local function server_has_tier(e, tier)
+		if resolve_tier(e.tier) == tier then
+			return true
+		end
+		for _, tool_tier in pairs(type(e.srv.tools) == "table" and e.srv.tools or {}) do
+			if resolve_tier(tool_tier) == tier then
+				return true
+			end
+		end
+		return false
+	end
+
 	local function has_tier(tier)
 		for _, e in pairs(servers) do
 			if not e.rejected and enabled(e) and e.tier ~= "hidden" then
-				if resolve_tier(e.tier) == tier then
+				if server_has_tier(e, tier) then
 					return true
-				end
-				for _, t in pairs(type(e.srv.tools) == "table" and e.srv.tools or {}) do
-					if resolve_tier(t) == tier then
-						return true
-					end
 				end
 			end
 		end
@@ -28,19 +35,8 @@ return function(D)
 		local out = {}
 		for _, n in ipairs(order) do
 			local e = servers[n]
-			if e and not e.rejected and enabled(e) and e.tier ~= "hidden" and not blocked(e) then
-				local has_def = resolve_tier(e.tier) == "deferred"
-				if not has_def then
-					for _, t in pairs(type(e.srv.tools) == "table" and e.srv.tools or {}) do
-						if resolve_tier(t) == "deferred" then
-							has_def = true
-							break
-						end
-					end
-				end
-				if has_def then
-					out[#out + 1] = "mcp:" .. n
-				end
+			if e and not blocked(e) and server_has_tier(e, "deferred") then
+				out[#out + 1] = D.approvals.source_id(e)
 			end
 		end
 		return out

@@ -31,7 +31,9 @@ pub struct ChildEvents(pub mpsc::UnboundedSender<ChildEvent>);
 struct ToolCeiling {
     names: Option<std::collections::HashSet<String>>,
     sources: std::collections::HashSet<String>,
+    discovery_names: Option<std::collections::HashSet<String>>,
     denied: std::collections::HashSet<String>,
+    discovered: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, String)>>>,
 }
 
 impl ToolCeiling {
@@ -42,16 +44,49 @@ impl ToolCeiling {
         if self.denied.contains(name) {
             return false;
         }
+        match self.discovered.lock() {
+            Ok(tools) => {
+                if let Some((_, allowed_source)) = tools.iter().find(|(allowed, _)| allowed == name) {
+                    return source.is_none_or(|src| src == allowed_source);
+                }
+            }
+            Err(_) => return false,
+        }
+        if self.discovery_names.as_ref().is_some_and(|allowed| allowed.contains(name)) {
+            return match source.filter(|src| !src.is_empty()) {
+                Some(src) => self.sources.contains(src),
+                None => !self.sources.is_empty(),
+            };
+        }
         if names.contains(name) {
             return true;
         }
-        source.is_some_and(|src| !src.is_empty() && self.sources.contains(src))
+        match source.filter(|src| !src.is_empty()) {
+            Some(src) => self.discovery_names.is_none() && self.sources.contains(src),
+            None => self.discovery_names.is_none() && !self.sources.is_empty(),
+        }
     }
 
     fn allows_discovered(&self, name: &str, source: Option<&str>) -> bool {
-        self.names.is_some()
-            && !self.denied.contains(name)
-            && source.is_some_and(|src| !src.is_empty() && self.sources.contains(src))
+        let Some(source) = source.filter(|src| !src.is_empty()) else {
+            return false;
+        };
+        if self.names.is_none() || self.denied.contains(name) || !self.sources.contains(source) {
+            return false;
+        }
+        if !self.names.as_ref().is_some_and(|names| names.contains(name))
+            && self.discovery_names.as_ref().is_some_and(|names| !names.contains(name))
+        {
+            return false;
+        }
+        let Ok(mut tools) = self.discovered.lock() else {
+            return false;
+        };
+        if let Some((_, allowed_source)) = tools.iter().find(|(allowed, _)| allowed == name) {
+            return allowed_source == source;
+        }
+        tools.insert((name.to_owned(), source.to_owned()));
+        true
     }
 
     fn allows_source(&self, source: &str) -> bool {
@@ -62,6 +97,20 @@ impl ToolCeiling {
             return true;
         }
         self.sources.contains(source)
+    }
+
+    fn allowed_names(&self) -> Vec<String> {
+        let mut names = self.names.clone().unwrap_or_default();
+        if let Some(discovery_names) = &self.discovery_names {
+            names.extend(discovery_names.iter().cloned());
+        }
+        if let Ok(discovered) = self.discovered.lock() {
+            names.extend(discovered.iter().map(|(name, _)| name.clone()));
+        }
+        names.retain(|name| !self.denied.contains(name));
+        let mut names: Vec<_> = names.into_iter().collect();
+        names.sort();
+        names
     }
 }
 struct SessionScopeState {
@@ -372,6 +421,7 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
     if !spec.is_object() {
         return Err(StartError::coded("invalid_arguments", "start requires an options table"));
     }
+    spec.as_object_mut().expect("validated object").remove("tool_ceiling_discovered");
     if let Some(src) = peer_caller_source(lua) {
         if let Some(obj) = spec.as_object_mut() {
             obj.insert("source".into(), serde_json::Value::String(src));
@@ -383,11 +433,9 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
     match spec.get(crate::frontend::TOOLS) {
         None | Some(serde_json::Value::Null) => {
             if let Some(ceiling) = &inherited_ceiling
-                && let Some(inherited) = &ceiling.names
+                && ceiling.names.is_some()
             {
-                let mut names: Vec<_> = inherited.iter().cloned().collect();
-                names.sort();
-                spec[crate::frontend::TOOLS] = serde_json::json!(names);
+                spec[crate::frontend::TOOLS] = serde_json::json!(ceiling.allowed_names());
             }
         }
         Some(serde_json::Value::Array(values)) => {
@@ -433,6 +481,34 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
             return Err(StartError::coded("invalid_arguments", "tool_discovery_sources must be an array"));
         }
     }
+    match spec.get("tool_discovery_names") {
+        None | Some(serde_json::Value::Null) => {
+            if let Some(ceiling) = &inherited_ceiling
+                && let Some(inherited) = &ceiling.discovery_names
+            {
+                let mut names: Vec<_> = inherited.iter().filter(|name| ceiling.allows(name, None)).cloned().collect();
+                names.sort();
+                spec["tool_discovery_names"] = serde_json::json!(names);
+            }
+        }
+        Some(serde_json::Value::Array(values)) => {
+            let mut names = values
+                .iter()
+                .map(|value| {
+                    value.as_str().filter(|name| !name.is_empty()).map(str::to_owned).ok_or_else(|| {
+                        StartError::coded("invalid_arguments", "tool_discovery_names must contain nonempty strings")
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Some(ceiling) = &inherited_ceiling {
+                names.retain(|name| ceiling.allows(name, None));
+            }
+            names.sort();
+            names.dedup();
+            spec["tool_discovery_names"] = serde_json::json!(names);
+        }
+        Some(_) => return Err(StartError::coded("invalid_arguments", "tool_discovery_names must be an array")),
+    }
     match spec.get("tool_ceiling_denied") {
         None | Some(serde_json::Value::Null) => {
             if let Some(ceiling) = &inherited_ceiling
@@ -460,6 +536,37 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
             spec["tool_ceiling_denied"] = serde_json::json!(denied);
         }
         Some(_) => return Err(StartError::coded("invalid_arguments", "tool_ceiling_denied must be an array")),
+    }
+    if let Some(ceiling) = &inherited_ceiling {
+        let allowed: std::collections::HashSet<_> = spec
+            .get(crate::frontend::TOOLS)
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        let denied: std::collections::HashSet<_> = spec
+            .get("tool_ceiling_denied")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        if let Ok(discovered) = ceiling.discovered.lock() {
+            let mut pairs: Vec<_> = discovered
+                .iter()
+                .filter(|(name, _)| allowed.contains(name.as_str()) && !denied.contains(name.as_str()))
+                .map(|(name, source)| serde_json::json!({ "name": name, "source": source }))
+                .collect();
+            pairs.sort_by(|a, b| {
+                a.get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .cmp(&b.get("name").and_then(serde_json::Value::as_str))
+            });
+            if !pairs.is_empty() {
+                spec["tool_ceiling_discovered"] = serde_json::Value::Array(pairs);
+            }
+        }
     }
     let prompt = spec
         .get("prompt")
@@ -775,6 +882,28 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         .into_iter()
         .filter(|source| !source.is_empty())
         .collect();
+    let tool_discovery_names = args_table
+        .as_ref()
+        .map(|args| args.get::<Option<Vec<String>>>("tool_discovery_names"))
+        .transpose()?
+        .flatten()
+        .map(|names| names.into_iter().collect());
+    let tool_ceiling_discovered: std::collections::HashSet<_> = args_table
+        .as_ref()
+        .map(|args| args.get::<Option<Vec<Table>>>("tool_ceiling_discovered"))
+        .transpose()?
+        .flatten()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| {
+            let name = entry.get::<String>("name")?;
+            let source = entry.get::<String>("source")?;
+            if name.is_empty() || source.is_empty() {
+                return Err(mlua::Error::RuntimeError("invalid inherited discovered tool".into()));
+            }
+            Ok((name, source))
+        })
+        .collect::<mlua::Result<_>>()?;
     let tool_ceiling_denied = args_table
         .as_ref()
         .map(|args| args.get::<Option<Vec<String>>>("tool_ceiling_denied"))
@@ -786,7 +915,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     lua.set_app_data(ToolCeiling {
         names: tool_ceiling.map(|names| names.into_iter().collect()),
         sources: tool_discovery_sources,
+        discovery_names: tool_discovery_names,
         denied: tool_ceiling_denied,
+        discovered: std::sync::Arc::new(std::sync::Mutex::new(tool_ceiling_discovered)),
     });
     let root = lua.app_data_ref::<crate::agent_tree::Scope>().ok_or_else(|| rt_err("agent tree unavailable"))?.clone();
     lua.set_app_data(SessionScope(std::sync::Arc::new(std::sync::Mutex::new(SessionScopeState {
@@ -921,6 +1052,43 @@ mod tests {
         future::Future,
         task::{Context, Poll, Waker},
     };
+
+    #[test]
+    fn discovered_tool_authorization_is_exact_source_bound_and_cloned_for_nested_agents() {
+        let source = "mcp:cold|approved-config".to_owned();
+        let other_source = "mcp:cold|different-config".to_owned();
+        let name = "mcp__cold__echo";
+        let ceiling = ToolCeiling {
+            names: Some(std::collections::HashSet::from(["tool_search".to_owned()])),
+            sources: std::collections::HashSet::from([source.clone()]),
+            discovery_names: Some(std::collections::HashSet::from([name.to_owned()])),
+            denied: Default::default(),
+            discovered: std::sync::Arc::default(),
+        };
+
+        assert!(ceiling.allows_discovered(name, Some(&source)));
+        assert!(!ceiling.allows_discovered(name, Some(&other_source)));
+        assert!(!ceiling.allows_discovered("mcp__cold__other", Some(&source)));
+
+        let nested = ceiling.clone();
+        assert!(nested.allows(name, None));
+        assert!(nested.allows(name, Some(&source)));
+        assert!(!nested.allows(name, Some(&other_source)));
+        assert!(!nested.allows("mcp__cold__other", Some(&source)));
+
+        let rehydrated = ToolCeiling {
+            names: Some(std::collections::HashSet::from(["tool_search".to_owned(), name.to_owned()])),
+            sources: std::collections::HashSet::from([source.clone(), other_source.clone()]),
+            discovery_names: None,
+            denied: Default::default(),
+            discovered: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::from([(
+                name.to_owned(),
+                source.clone(),
+            )]))),
+        };
+        assert!(rehydrated.allows(name, Some(&source)));
+        assert!(!rehydrated.allows(name, Some(&other_source)));
+    }
 
     fn assert_pending(future: std::pin::Pin<&mut impl Future>) {
         assert!(matches!(future.poll(&mut Context::from_waker(Waker::noop())), Poll::Pending));

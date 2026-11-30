@@ -558,15 +558,11 @@ return {
 				end
 			end
 			resolved.tools = allow
-			-- Eligible children with `tool_search` and no closed static tool allowlist can
-			-- lazily discover uncached deferred tools from registered search sources within
-			-- their advertised source identities, still subject to explicit denials, parent
-			-- runtime tool constraints, and `--exclude-tools`.
+			-- `tool_search` can discover cold MCP names that are not in the registry yet. An
+			-- explicit child allowlist may grant those exact names, but it must not turn the
+			-- source scope into permission for every tool from that source.
 			if
 				table.find(allow, "tool_search")
-				and wanted == nil
-				and def.tools == nil
-				and (not parent_type or parent_type.tools == nil)
 				and type(mare.config.tools_enabled) ~= "table"
 				and ctx.tools.discovery_sources
 			then
@@ -576,6 +572,28 @@ return {
 					local allow_set = {}
 					for _, name in ipairs(allow) do
 						allow_set[name] = true
+					end
+					local candidates = wanted or def.tools or (parent_type and parent_type.tools)
+					if candidates then
+						local discovery_names = mare.json.array()
+						for _, name in ipairs(candidates) do
+							if
+								type(name) == "string"
+								and name:match("^mcp__")
+								and not denied[name]
+								and (wanted == nil or table.find(wanted, name))
+								and (def.tools == nil or table.find(def.tools, name))
+								and (not parent_type or parent_type.tools == nil or table.find(parent_type.tools, name))
+							then
+								discovery_names[#discovery_names + 1] = name
+								if not allow_set[name] then
+									allow[#allow + 1] = name
+									allow_set[name] = true
+								end
+							end
+						end
+						resolved.tools = allow
+						resolved.tool_discovery_names = discovery_names
 					end
 					for _, td in ipairs(ctx.tools:list()) do
 						local td_name = td.name

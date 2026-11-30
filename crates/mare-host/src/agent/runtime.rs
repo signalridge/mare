@@ -375,8 +375,14 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
     if let Some(sources) = args.spec.get("tool_discovery_sources").filter(|v| !v.is_null()) {
         child_args.insert("tool_discovery_sources".into(), sources.clone());
     }
+    if let Some(names) = args.spec.get("tool_discovery_names").filter(|v| !v.is_null()) {
+        child_args.insert("tool_discovery_names".into(), names.clone());
+    }
     if let Some(denied) = args.spec.get("tool_ceiling_denied").filter(|v| !v.is_null()) {
         child_args.insert("tool_ceiling_denied".into(), denied.clone());
+    }
+    if let Some(discovered) = args.spec.get("tool_ceiling_discovered").filter(|v| !v.is_null()) {
+        child_args.insert("tool_ceiling_discovered".into(), discovered.clone());
     }
     child_args.insert("no_session".into(), serde_json::Value::Bool(args.transcript.is_none()));
     if let Some(trust) = args.trust.trust_arg {
