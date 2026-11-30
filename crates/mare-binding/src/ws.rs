@@ -8,6 +8,7 @@
 //! connection is refused: WebSockets don't go through the shared authorization layer.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -104,6 +105,8 @@ async fn connect(url: &str, headers: Vec<(String, String)>, timeout: Duration) -
     }
 }
 
+static PING_SEQ: AtomicU64 = AtomicU64::new(1);
+
 /// One connection; methods serialize on the inner lock (one request stream at a time).
 pub struct Ws {
     inner: Arc<AsyncMutex<Option<Stream>>>,
@@ -170,6 +173,102 @@ impl UserData for Ws {
                     None => {
                         *g = None;
                         return Ok((None, Some("closed".to_string())));
+                    }
+                }
+            }
+        });
+        // ping({timeout_ms?, cancel?}) -> alive, reason: bounded liveness probe using a
+        // payload-correlated WebSocket Ping/Pong. Raises "aborted" on cancel; returns (false, why)
+        // and closes the connection on timeout, close, unexpected frame, or I/O error.
+        m.add_async_method("ping", |lua, this, opts: Option<Table>| async move {
+            crate::exec_gate::check_unpoisoned(&lua)?;
+            let timeout = Duration::from_millis(
+                opts.as_ref()
+                    .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
+                    .filter(|ms| ms.is_finite() && *ms >= 0.0)
+                    .map_or(1_500, |ms| ms as u64),
+            );
+            let tok: Option<CancellationToken> = opt_token(&opts);
+            if tok.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                return Err(rt_err("aborted"));
+            }
+            let mut g = this.inner.lock().await;
+            let Some(s) = g.as_mut() else {
+                return Ok((false, Some("websocket is closed".to_string())));
+            };
+            crate::exec_gate::check_unpoisoned(&lua)?;
+            let payload = format!("mare-ping-{}", PING_SEQ.fetch_add(1, Ordering::Relaxed)).into_bytes();
+            let deadline = tokio::time::Instant::now() + timeout;
+            let send_res = tokio::select! {
+                biased;
+                _ = mare_shared::cancel::cancel_or_pending(tok.as_ref()) => {
+                    *g = None;
+                    return Err(rt_err("aborted"));
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    *g = None;
+                    return Ok((false, Some(format!("ping timed out after {} ms", timeout.as_millis()))));
+                }
+                r = s.send(Message::Ping(payload.clone().into())) => r,
+            };
+            if let Err(e) = send_res {
+                *g = None;
+                return Ok((false, Some(redact_str(&format!("ping send: {e}")))));
+            }
+            loop {
+                let msg = tokio::select! {
+                    biased;
+                    _ = mare_shared::cancel::cancel_or_pending(tok.as_ref()) => {
+                        *g = None;
+                        return Err(rt_err("aborted"));
+                    }
+                    _ = tokio::time::sleep_until(deadline) => {
+                        *g = None;
+                        return Ok((false, Some(format!("pong timed out after {} ms", timeout.as_millis()))));
+                    }
+                    m = s.next() => m,
+                };
+                match msg {
+                    Some(Ok(Message::Pong(p))) if p.as_ref() == payload.as_slice() => {
+                        return Ok((true, None));
+                    }
+                    Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Ping(p))) => {
+                        let pong_res = tokio::select! {
+                            biased;
+                            _ = mare_shared::cancel::cancel_or_pending(tok.as_ref()) => {
+                                *g = None;
+                                return Err(rt_err("aborted"));
+                            }
+                            _ = tokio::time::sleep_until(deadline) => {
+                                *g = None;
+                                return Ok((false, Some(format!("pong reply timed out after {} ms", timeout.as_millis()))));
+                            }
+                            r = s.send(Message::Pong(p)) => r,
+                        };
+                        if let Err(e) = pong_res {
+                            *g = None;
+                            return Ok((false, Some(redact_str(&format!("pong reply: {e}")))));
+                        }
+                    }
+                    Some(Ok(Message::Close(frame))) => {
+                        *g = None;
+                        let why = frame
+                            .map(|f| redact_str(&format!("closed ({}: {})", u16::from(f.code), f.reason)))
+                            .unwrap_or_else(|| "closed".to_string());
+                        return Ok((false, Some(why)));
+                    }
+                    Some(Ok(_)) => {
+                        *g = None;
+                        return Ok((false, Some("unexpected frame during ping".to_string())));
+                    }
+                    Some(Err(e)) => {
+                        *g = None;
+                        return Ok((false, Some(redact_str(&format!("ping recv: {e}")))));
+                    }
+                    None => {
+                        *g = None;
+                        return Ok((false, Some("closed".to_string())));
                     }
                 }
             }
@@ -272,5 +371,107 @@ mod tests {
         let reply = client.next().await.unwrap().unwrap();
         assert_eq!(reply.into_text().unwrap(), "ping");
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn ws_ping_correlates_pong_handles_server_ping_and_detects_dead_and_cancelled() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = Lua::new();
+                let mare = lua.create_table().unwrap();
+                let http = lua.create_table().unwrap();
+                crate::task::install(&lua, &mare).unwrap();
+                install(&lua, &http).unwrap();
+                mare.set("http", http).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                // Server 1: sends stale Pong + server Ping before answering client Ping with matching Pong.
+                let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let p1 = l1.local_addr().unwrap().port();
+                let s1 = tokio::spawn(async move {
+                    let (tcp, _) = l1.accept().await.unwrap();
+                    let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    if let Some(Ok(Message::Ping(payload))) = ws.next().await {
+                        ws.send(Message::Pong(b"stale-pong".to_vec().into())).await.unwrap();
+                        ws.send(Message::Ping(b"srv-ping".to_vec().into())).await.unwrap();
+                        let srv_pong = ws.next().await.unwrap().unwrap();
+                        assert_eq!(srv_pong, Message::Pong(b"srv-ping".to_vec().into()));
+                        ws.send(Message::Pong(payload)).await.unwrap();
+                    }
+                    // Second ping: server sends an unexpected text frame -> must fail and close.
+                    if let Some(Ok(Message::Ping(_))) = ws.next().await {
+                        ws.send(Message::Text("trailing-stale-frame".into())).await.unwrap();
+                    }
+                });
+
+                let (alive1, reason1, alive2, reason2, closed2): (bool, Option<String>, bool, Option<String>, bool) =
+                    lua.load(format!(
+                        r#"
+                        local c = mare.http.websocket({{ url = "ws://127.0.0.1:{p1}/" }})
+                        local a1, r1 = c:ping({{ timeout_ms = 1000 }})
+                        local a2, r2 = c:ping({{ timeout_ms = 1000 }})
+                        return a1, r1, a2, r2, c:is_closed()
+                        "#
+                    ))
+                    .eval_async()
+                    .await
+                    .unwrap();
+                assert!(alive1 && reason1.is_none(), "correlated pong must succeed: alive={alive1} reason={reason1:?}");
+                assert!(!alive2 && closed2, "unexpected frame must fail and close: alive={alive2} closed={closed2}");
+                assert!(reason2.as_deref().unwrap_or("").contains("unexpected frame"), "{reason2:?}");
+                s1.abort();
+
+                // Server 2: blackholes socket after handshake (no Pong, no Close) -> times out cleanly.
+                let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let p2 = l2.local_addr().unwrap().port();
+                let s2 = tokio::spawn(async move {
+                    while let Ok((tcp, _)) = l2.accept().await {
+                        tokio::spawn(async move {
+                            let Ok(_ws) = tokio_tungstenite::accept_async(tcp).await else { return };
+                            std::future::pending::<()>().await;
+                        });
+                    }
+                });
+
+                let (alive_dead, reason_dead, closed_dead): (bool, Option<String>, bool) = lua
+                    .load(format!(
+                        r#"
+                        local c = mare.http.websocket({{ url = "ws://127.0.0.1:{p2}/" }})
+                        local ok, why = c:ping({{ timeout_ms = 80 }})
+                        return ok, why, c:is_closed()
+                        "#
+                    ))
+                    .eval_async()
+                    .await
+                    .unwrap();
+                assert!(!alive_dead && closed_dead, "blackholed socket must time out and close");
+                assert!(reason_dead.as_deref().unwrap_or("").contains("timed out"), "{reason_dead:?}");
+
+                // Server 2 again: cancellation aborts promptly before timeout.
+                let (pcall_ok, err_str, closed_cancel): (bool, String, bool) = lua
+                    .load(format!(
+                        r#"
+                        local c = mare.http.websocket({{ url = "ws://127.0.0.1:{p2}/" }})
+                        local tok = mare.task.token()
+                        local t = mare.task.spawn(function()
+                            mare.task.sleep(30)
+                            tok:cancel()
+                        end)
+                        local ok, err = pcall(c.ping, c, {{ timeout_ms = 5000, cancel = tok }})
+                        t:wait()
+                        return ok, tostring(err), c:is_closed()
+                        "#
+                    ))
+                    .eval_async()
+                    .await
+                    .unwrap();
+                assert!(
+                    !pcall_ok && err_str.contains("aborted"),
+                    "cancel must raise aborted: ok={pcall_ok} err={err_str}"
+                );
+                assert!(closed_cancel, "cancelled mid-ping must drop socket");
+                s2.abort();
+            })
+            .await;
     }
 }

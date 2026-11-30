@@ -242,7 +242,7 @@
 ---@field cache_retention? "none"|"short"|"long" Prompt cache retention tier: "none" | "short" | "long" (nil = global/short).
 ---@field callback_ports? integer[] Local ports tried for the browser login callback (default 1455, 1457).
 ---@field codex_base_url? string ChatGPT (Codex) endpoint root.
----@field compact_timeout_ms? integer Timeout for /responses/compact requests (ms).
+---@field compact_timeout_ms? integer Timeout for /responses/compact requests in ms (default 300000).
 ---@field device_code_timeout_ms? integer How long the device-code login waits (default 15 minutes).
 ---@field headers? table<string, any> Extra request headers, merged over the computed ones (e.g. a proxy's auth header).
 ---@field originator? string Originator reported to the API.

@@ -1057,11 +1057,18 @@ return function(D)
 		return "server"
 	end
 
+	local DEFAULT_COMPACT_TIMEOUT_MS = 300000
+
 	local function compact(req)
 		local pc = llm:provider_config("openai") or {}
 		local ep, wire, model, codex, tkey, tgen = build_compact_wire(req)
 		local ok, resp
 		for attempt = 1, 2 do
+			local header_timeout_ms = wire.header_timeout_ms or req.header_timeout_ms
+			local timeout_ms = wire.timeout_ms or req.timeout_ms or cfg.compact_timeout_ms
+			if timeout_ms == nil and header_timeout_ms == nil then
+				timeout_ms = DEFAULT_COMPACT_TIMEOUT_MS
+			end
 			ok, resp = pcall(mare.http.request, {
 				method = "POST",
 				url = wire.url,
@@ -1071,9 +1078,9 @@ return function(D)
 				fresh = req.fresh_connection,
 				proxy = wire.proxy or ep.proxy or pc.proxy,
 				connect_timeout_ms = wire.connect_timeout_ms or pc.connect_timeout_ms,
-				timeout_ms = wire.timeout_ms or cfg.compact_timeout_ms,
+				timeout_ms = timeout_ms,
 				idle_timeout_ms = req.idle_timeout_ms or ep.idle_timeout_ms or cfg.stream_idle_timeout_ms,
-				header_timeout_ms = req.header_timeout_ms,
+				header_timeout_ms = header_timeout_ms,
 				redirect = "same-origin",
 			})
 			if not ok then

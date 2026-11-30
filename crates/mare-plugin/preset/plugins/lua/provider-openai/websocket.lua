@@ -329,8 +329,44 @@ return function(D)
 			entry.busy = true
 			active_entries[entry] = true
 			setup_entry = entry
+			-- Run a bounded Ping/Pong liveness check on idle pooled connections before sending
+			-- `response.create` so a half-open socket is evicted promptly instead of stalling for
+			-- the full stream idle deadline.
+			local idle_for = mare.task.clock() - (entry.last_activity_ms or 0)
+			local hc_idle_ms = M.WS_HEALTHCHECK_IDLE_MS or 15000
+			if idle_for >= hc_idle_ms then
+				local hc_timeout_ms = M.WS_HEALTHCHECK_TIMEOUT_MS or 1500
+				local stream_idle = ev.idle_timeout_ms or cfg.stream_idle_timeout_ms
+				if type(stream_idle) == "number" and stream_idle > 0 and stream_idle < hc_timeout_ms then
+					hc_timeout_ms = stream_idle
+				end
+				local pok, alive, why = pcall(entry.conn.ping, entry.conn, {
+					timeout_ms = hc_timeout_ms,
+					cancel = cancel,
+				})
+				local retired_now = disposed
+					or entry.retired
+					or current_gen(key) ~= gen_at_start
+					or (cancel and cancel:is_cancelled())
+				if retired_now then
+					setup_entry = nil
+					evict_conn(key, entry, true)
+					return nil, { aborted = true, message = "websocket scope retired during healthcheck" }
+				end
+				if not pok or not alive then
+					setup_entry = nil
+					evict_conn(key, entry, true)
+					entry = nil
+					mare.log(
+						"debug",
+						"openai websocket idle liveness check failed, reconnecting: " .. tostring(pok and why or alive)
+					)
+				else
+					entry.last_activity_ms = mare.task.clock()
+				end
+			end
 			-- a connection the server dropped between turns: reconnect once (unless retired)
-			if not pcall(entry.conn.send, entry.conn, text) then
+			if entry and not pcall(entry.conn.send, entry.conn, text) then
 				local retired_now = disposed
 					or entry.retired
 					or current_gen(key) ~= gen_at_start
@@ -388,6 +424,7 @@ return function(D)
 				gen = gen_at_start,
 				busy = true,
 				pooled = can_pool,
+				last_activity_ms = mare.task.clock(),
 			}
 			active_entries[entry] = true
 			setup_entry = entry
@@ -460,6 +497,7 @@ return function(D)
 				mare.log("debug", "openai websocket closed: " .. tostring(why))
 				return nil
 			end
+			entry.last_activity_ms = mare.task.clock()
 			local j = mare.json.decode(msg)
 			if type(j) == "table" then
 				-- An error event ends the stream; invalidate and close the cached connection even

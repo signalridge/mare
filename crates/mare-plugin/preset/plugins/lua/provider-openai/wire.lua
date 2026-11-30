@@ -121,6 +121,44 @@ local function remote_items_valid(remote, model_id, provider)
 	return has_compaction and enc_bytes <= 9500000
 end
 
+local non_whitespace_re
+local function has_non_whitespace(s)
+	if type(s) ~= "string" or s == "" then
+		return false
+	end
+	if non_whitespace_re == nil then
+		non_whitespace_re = (mare and mare.text and mare.text.regex and mare.text.regex("\\S")) or false
+	end
+	if non_whitespace_re then
+		return non_whitespace_re:is_match(s)
+	end
+	return s:match("%S") ~= nil
+end
+
+local function is_empty_assistant_message(it)
+	if it.type ~= "message" or it.role ~= "assistant" then
+		return false
+	end
+	local content = it.content
+	if type(content) == "string" then
+		return not has_non_whitespace(content)
+	end
+	if type(content) ~= "table" then
+		return true
+	end
+	for _, part in ipairs(content) do
+		if type(part) == "table" then
+			if part.type == "output_text" and has_non_whitespace(part.text) then
+				return false
+			end
+			if part.type == "refusal" and has_non_whitespace(part.refusal) then
+				return false
+			end
+		end
+	end
+	return true
+end
+
 function M.convert_messages(messages, model_id, provider, opts)
 	opts = opts or {}
 	local placeholder_reasoning = opts.placeholder_reasoning == true
@@ -238,12 +276,11 @@ function M.convert_messages(messages, model_id, provider, opts)
 		elseif m.role == "assistant" then
 			local same_provider = (m.provider_id == nil or m.provider_id == (provider or "openai"))
 				and (model_id == nil or m.model_id == nil or m.model_id == model_id)
-			local turn_items, has_reasoning, has_call = {}, false, false
+			local turn_items, has_call = {}, false
 			for _, b in ipairs(m.content) do
 				local nr = same_provider and native_of(b, WIRE) or nil
 				if b.type == "reasoning" then
 					if nr and type(nr.item) == "table" then
-						has_reasoning = true
 						local r_item = table.copy(nr.item)
 						if healer_mod then
 							r_item = healer_mod.clean_responses_item(heal_pattern, r_item)
@@ -321,14 +358,45 @@ function M.convert_messages(messages, model_id, provider, opts)
 					end
 				end
 			end
-			if placeholder_reasoning and not has_reasoning and (has_call or opts.has_tools) then
+			-- Omit whitespace-only assistant messages and orphaned reasoning items (a reasoning-only
+			-- turn, empty/whitespace-only reply, or trailing reasoning with no following meaningful
+			-- output item in this turn).
+			local kept_turn_items, pending_reasoning = {}, {}
+			local has_reasoning, removed_empty_message = false, false
+			for _, it in ipairs(turn_items) do
+				if it.type == "reasoning" then
+					if removed_empty_message then
+						pending_reasoning = {}
+					end
+					removed_empty_message = false
+					pending_reasoning[#pending_reasoning + 1] = it
+				elseif is_empty_assistant_message(it) then
+					removed_empty_message = true
+				else
+					if #pending_reasoning > 0 then
+						has_reasoning = true
+						for _, r in ipairs(pending_reasoning) do
+							kept_turn_items[#kept_turn_items + 1] = r
+						end
+						pending_reasoning = {}
+					end
+					removed_empty_message = false
+					kept_turn_items[#kept_turn_items + 1] = it
+				end
+			end
+			if
+				#kept_turn_items > 0
+				and placeholder_reasoning
+				and not has_reasoning
+				and (has_call or opts.has_tools)
+			then
 				input[#input + 1] = {
 					type = "reasoning",
 					summary = mare.json.array(),
 					content = { { type = "reasoning_text", text = " " } },
 				}
 			end
-			for _, it in ipairs(turn_items) do
+			for _, it in ipairs(kept_turn_items) do
 				input[#input + 1] = it
 			end
 		elseif m.role == "tool_result" then
@@ -404,7 +472,21 @@ function M.normalize(items)
 			end
 		end
 	end
-	local out = {}
+	local out, pending_reasoning = {}, {}
+	local removed_empty_message = false
+	local function is_client_boundary(it)
+		local t = it.type
+		if OUTPUT_TYPES[t] or t == "compaction" or t == "compaction_summary" or t == "context_compaction" then
+			return true
+		end
+		return it.role == "user" or it.role == "developer" or it.role == "system"
+	end
+	local function flush_reasoning()
+		for _, r in ipairs(pending_reasoning) do
+			out[#out + 1] = r
+		end
+		pending_reasoning = {}
+	end
 	for _, it in ipairs(items) do
 		if it.id ~= nil then
 			local keep = false
@@ -419,7 +501,17 @@ function M.normalize(items)
 				it.id = nil
 			end
 		end
-		if OUTPUT_TYPES[it.type] and it.execution ~= "server" then
+		if it.type == "reasoning" then
+			if removed_empty_message then
+				pending_reasoning = {}
+			end
+			removed_empty_message = false
+			pending_reasoning[#pending_reasoning + 1] = it
+		elseif is_empty_assistant_message(it) then
+			removed_empty_message = true
+		elseif OUTPUT_TYPES[it.type] and it.execution ~= "server" then
+			pending_reasoning = {}
+			removed_empty_message = false
 			local cid = type(it.call_id) == "string" and it.call_id ~= "" and it.call_id or nil
 			local kind = cid and calls[cid] or nil
 			if kind == "tool_search_call" then
@@ -444,6 +536,12 @@ function M.normalize(items)
 				out[#out + 1] = it
 			end -- orphan output: dropped
 		else
+			if is_client_boundary(it) then
+				pending_reasoning = {}
+			else
+				flush_reasoning()
+			end
+			removed_empty_message = false
 			out[#out + 1] = it
 			local cid = type(it.call_id) == "string" and it.call_id ~= "" and it.call_id or nil
 			if cid and CALL_TYPES[it.type] and it.execution ~= "server" and not outputs[cid] then

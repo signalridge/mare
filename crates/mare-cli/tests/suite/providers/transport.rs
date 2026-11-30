@@ -1861,3 +1861,203 @@ async fn openai_websocket_recovers_after_transient_connect_failure_and_cooldown(
     })
     .await
 }
+
+/// Issue #306: a real half-open pooled Responses WebSocket (TCP silently blackholed while idle,
+/// no FIN/RST) must be detected by a bounded liveness check well before `stream_idle_timeout_ms`
+/// and routed through reconnection / HTTP fallback, while a healthy slow response continues.
+#[tokio::test]
+async fn openai_websocket_idle_liveness_evicts_half_open_and_preserves_slow_healthy() {
+    use futures_util::{SinkExt, StreamExt};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    local(async {
+        // Real backend WS server: responds to every Ping with Pong (via tungstenite's poll_next)
+        // and optionally delays response events by `response_delay_ms` to test healthy slow turns.
+        let backend_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_port = backend_listener.local_addr().unwrap().port();
+        let backend_conns = Arc::new(AtomicUsize::new(0));
+        let backend_turns = Arc::new(AtomicUsize::new(0));
+        let response_delay_ms = Arc::new(AtomicU64::new(0));
+        let bc = backend_conns.clone();
+        let bt = backend_turns.clone();
+        let delay = response_delay_ms.clone();
+        let events: Vec<String> = fixture("openai-responses.sse")
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: ").map(str::to_string))
+            .collect();
+        let backend_srv = tokio::spawn(async move {
+            while let Ok((sock, _)) = backend_listener.accept().await {
+                let bc = bc.clone();
+                let bt = bt.clone();
+                let delay = delay.clone();
+                let events = events.clone();
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(sock).await else { return };
+                    bc.fetch_add(1, Ordering::SeqCst);
+                    while let Some(Ok(msg)) = ws.next().await {
+                        let Message::Text(_) = msg else { continue };
+                        bt.fetch_add(1, Ordering::SeqCst);
+                        let ms = delay.load(Ordering::SeqCst);
+                        if ms > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                        }
+                        for e in &events {
+                            if ws.send(Message::Text(e.clone().into())).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        // TCP proxy between client and backend WS server: can silently blackhole an established
+        // TCP connection (simulating NAT/firewall silent drop — no FIN, no RST) or reject new WS
+        // upgrades with HTTP 503 while still forwarding HTTP requests to MockServer.
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let blackhole_current = Arc::new(tokio::sync::Notify::new());
+        let blackholed_ack = Arc::new(tokio::sync::Notify::new());
+        let reject_ws_upgrades = Arc::new(AtomicBool::new(false));
+        let http_server = MockServer::start().await;
+        http_server.route("/openai/responses", vec![Resp::sse(fixture("openai-responses.sse"))]);
+        let http_port = url::Url::parse(&http_server.base).unwrap().port().unwrap();
+        let bh_notify = blackhole_current.clone();
+        let bh_ack = blackholed_ack.clone();
+        let reject_ws = reject_ws_upgrades.clone();
+        let held_half_open = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let held_srv = held_half_open.clone();
+        let proxy_srv = tokio::spawn(async move {
+            while let Ok((mut client, _)) = proxy_listener.accept().await {
+                let bh = bh_notify.clone();
+                let bh_ack = bh_ack.clone();
+                let reject_ws = reject_ws.clone();
+                let held_srv = held_srv.clone();
+                tokio::spawn(async move {
+                    // Read full HTTP request headers before inspecting Upgrade header.
+                    let mut first = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    loop {
+                        let Ok(n) = client.read(&mut chunk).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        first.extend_from_slice(&chunk[..n]);
+                        if first.windows(4).any(|w| w == b"\r\n\r\n") || first.len() >= 65536 {
+                            break;
+                        }
+                    }
+                    let req_head = String::from_utf8_lossy(&first).to_ascii_lowercase();
+                    let is_ws = req_head.contains("upgrade: websocket");
+                    if is_ws && reject_ws.load(Ordering::SeqCst) {
+                        let _ = client
+                            .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                    let target_port = if is_ws { backend_port } else { http_port };
+                    let Ok(mut upstream) = tokio::net::TcpStream::connect(("127.0.0.1", target_port)).await else {
+                        return;
+                    };
+                    if upstream.write_all(&first).await.is_err() {
+                        return;
+                    }
+                    if !is_ws {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                        return;
+                    }
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut client, &mut upstream) => {}
+                        _ = bh.notified() => {
+                            // Drop upstream cleanly, keep client TCP socket alive without reading
+                            // or writing — a genuine half-open TCP connection (no FIN/RST).
+                            drop(upstream);
+                            held_srv.lock().await.push(client);
+                            bh_ack.notify_one();
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut env = TestEnv::new().await;
+        let h = provider_host(
+            &mut env,
+            &http_server,
+            json!({ "plugins": {
+                "llm": { "stream_idle_timeout_ms": 3000, "retries": 0 },
+                "provider-openai": {
+                    "base_url": format!("http://127.0.0.1:{proxy_port}/openai"),
+                    "transport": "websocket"
+                }
+            } }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            local ws_wire = require("provider-openai.wire")
+            ws_wire.WS_HEALTHCHECK_IDLE_MS = 10
+            ws_wire.WS_HEALTHCHECK_TIMEOUT_MS = 200
+            "#,
+        )
+        .await;
+
+        // Turn 1: establishes pooled WS connection #1.
+        let t1 = openai_call(&h).await.unwrap();
+        assert!(!t1["content"].as_array().unwrap().is_empty(), "{t1}");
+        assert_eq!(backend_conns.load(Ordering::SeqCst), 1);
+
+        // Silently break the pooled TCP connection (half-open) while idle.
+        blackhole_current.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(2), blackholed_ack.notified())
+            .await
+            .expect("proxy acknowledged half-open socket");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        // Turn 2: bounded liveness check must evict the half-open socket well before 3000ms
+        // and reconnect cleanly through the existing reconnection path.
+        let started = std::time::Instant::now();
+        let t2 = openai_call(&h).await;
+        let elapsed = started.elapsed();
+        assert!(
+            t2.is_ok(),
+            "half-open pooled WS must be evicted and reconnected instead of failing after full idle timeout: {t2:?} (elapsed={elapsed:?})"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "half-open pooled WS waited too long ({elapsed:?} vs stream_idle_timeout_ms=3000ms)"
+        );
+        assert_eq!(backend_conns.load(Ordering::SeqCst), 2, "must have opened a fresh WS connection");
+
+        // Turn 3: healthy slow response (server answers Ping promptly, then delays 450ms > 200ms
+        // healthcheck timeout before emitting response events) must continue on the SAME pooled socket.
+        response_delay_ms.store(450, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let t3 = openai_call(&h).await.expect("healthy slow response must continue on reused pooled WS");
+        assert!(!t3["content"].as_array().unwrap().is_empty(), "{t3}");
+        assert_eq!(backend_conns.load(Ordering::SeqCst), 2, "healthy slow turn must reuse pooled socket without reconnecting");
+        response_delay_ms.store(0, Ordering::SeqCst);
+
+        // Turn 4: half-open pooled socket + WS upgrade rejected -> falls back to HTTP.
+        blackhole_current.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(2), blackholed_ack.notified())
+            .await
+            .expect("proxy acknowledged half-open socket");
+        reject_ws_upgrades.store(true, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let started = std::time::Instant::now();
+        let t4 = openai_call(&h).await.expect("failed reconnect after half-open eviction must fall back to HTTP");
+        assert!(!t4["content"].as_array().unwrap().is_empty(), "{t4}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(1500), "fallback must happen promptly");
+        assert_eq!(http_server.count("/openai/responses"), 1, "turn 4 must have fallen back to HTTP");
+
+        proxy_srv.abort();
+        backend_srv.abort();
+        h.shutdown().await;
+    })
+    .await
+}

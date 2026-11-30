@@ -472,3 +472,244 @@ async fn remote_compaction_only_falls_back_on_allowlisted_error_kinds() {
     })
     .await
 }
+
+/// Issue #307: `/responses/compact` must have a finite default timeout, bound stalled response
+/// headers so local compaction fallback runs, and preserve explicit overrides and cancellation.
+#[tokio::test]
+async fn remote_compaction_bounds_stalled_headers_and_falls_back_preserving_overrides_and_cancel() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncReadExt;
+
+    local(async {
+        // Local TCP listener that reads the HTTP request and holds the connection open without
+        // ever sending response headers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stalled_port = listener.local_addr().unwrap().port();
+        let stalled_hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = stalled_hits.clone();
+        let held = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let held_srv = held.clone();
+        let srv_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let held_srv = held_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    held_srv.lock().await.push(sock);
+                });
+            }
+        });
+
+        // Part A: default config (no explicit compact_timeout_ms) must pass a finite timeout_ms.
+        {
+            let mut env = TestEnv::new().await;
+            env.set_var("OPENAI_API_KEY", "test-openai");
+            let server = MockServer::start().await;
+            let h = openai_host(&mut env, &server).await;
+            global(&h, "L", h.service_table("llm").unwrap());
+            let (seen_timeout, seen_header_timeout): (Option<i64>, Option<i64>) = eval(
+                &h,
+                r#"
+                local orig = mare.http.request
+                local got_t, got_h
+                mare.http.request = function(opts)
+                    got_t, got_h = opts.timeout_ms, opts.header_timeout_ms
+                    error("probe_stop")
+                end
+                local ok, err = pcall(function()
+                    L:compact_remote({
+                        model = L:current(),
+                        system = "",
+                        messages = A:list_messages().data,
+                        tools = {},
+                    })
+                end)
+                mare.http.request = orig
+                return got_t, got_h
+                "#,
+            )
+            .await;
+            assert!(
+                seen_timeout.is_some_and(|ms| ms > 0) || seen_header_timeout.is_some_and(|ms| ms > 0),
+                "default /responses/compact must pass a finite timeout_ms or header_timeout_ms, got timeout_ms={seen_timeout:?}, header_timeout_ms={seen_header_timeout:?}"
+            );
+
+            // An explicit longer header_timeout_ms (without explicit timeout_ms or compact_timeout_ms)
+            // must NOT be cut short by the 300000ms default total timeout.
+            let (long_t, long_h): (Option<i64>, Option<i64>) = eval(
+                &h,
+                r#"
+                local orig = mare.http.request
+                local got_t, got_h
+                mare.http.request = function(opts)
+                    got_t, got_h = opts.timeout_ms, opts.header_timeout_ms
+                    error("probe_stop")
+                end
+                pcall(function()
+                    L:compact_remote({
+                        model = L:current(),
+                        system = "",
+                        messages = A:list_messages().data,
+                        tools = {},
+                        header_timeout_ms = 600000,
+                    })
+                end)
+                mare.http.request = orig
+                return got_t, got_h
+                "#,
+            )
+            .await;
+            assert_eq!(long_h, Some(600000), "explicit header_timeout_ms must be preserved");
+            assert!(
+                long_t.is_none() || long_t.is_some_and(|ms| ms >= 600000),
+                "default total timeout must not cut off explicit longer header_timeout_ms=600000: timeout_ms={long_t:?}"
+            );
+            h.shutdown().await;
+        }
+
+        // Part B: stalled response headers hit the bounded timeout and fall back to local summary.
+        {
+            let mut env = TestEnv::new().await;
+            env.set_var("OPENAI_API_KEY", "test-openai");
+            let server = MockServer::start().await;
+            server.route("/openai/responses", vec![Resp::sse(TEXT_SSE), Resp::sse(TEXT_SSE)]);
+            let h = env
+                .host()
+                .builtins(&["compact", "usage"])
+                .config(json!({ "model": "openai/gpt-6.1-terra", "plugins": {
+                    "provider-openai": {
+                        "base_url": format!("{}/openai", server.base),
+                        "compact_timeout_ms": 120
+                    },
+                    "llm": { "retry_base_ms": 1, "retries": 0 },
+                    "compact": { "keep_recent_tokens": 1 } } }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            exec(&h, compact_history()).await;
+            global(&h, "K", h.service_table("compact").unwrap());
+            global(&h, "STALLED_COMPACT_URL", format!("http://127.0.0.1:{stalled_port}/openai/responses/compact"));
+            exec(
+                &h,
+                r#"
+                C.cordis:on("provider/request", function(w, ev)
+                    if w.compact then w.url = STALLED_COMPACT_URL end
+                    return ev.next()
+                end)
+                "#,
+            )
+            .await;
+            let started = std::time::Instant::now();
+            let (ok, method, msgs): (bool, String, String) = eval(
+                &h,
+                "local r = K:run(); local m = A:list_messages().data; return r.status == 'compacted', tostring(m[1].method), mare.json.encode(m)",
+            )
+            .await;
+            let elapsed = started.elapsed();
+            assert!(ok, "stalled remote compaction must fall back to local summary");
+            assert_ne!(method, "remote");
+            assert!(msgs.contains("LOCAL-FALLBACK"), "{msgs}");
+            assert!(elapsed < std::time::Duration::from_secs(3), "expected bounded timeout, took {elapsed:?}");
+            assert_eq!(stalled_hits.load(Ordering::SeqCst), 1);
+            h.shutdown().await;
+        }
+
+        // Part C: explicit wire.timeout_ms and req.header_timeout_ms overrides + cancellation work.
+        {
+            let mut env = TestEnv::new().await;
+            env.set_var("OPENAI_API_KEY", "test-openai");
+            let server = MockServer::start().await;
+            let h = env
+                .host()
+                .builtins(&["compact", "usage"])
+                .config(json!({ "model": "openai/gpt-6.1-terra", "plugins": {
+                    "provider-openai": {
+                        "base_url": format!("{}/openai", server.base),
+                        "compact_timeout_ms": 60000
+                    },
+                    "llm": { "retry_base_ms": 1, "retries": 0 },
+                    "compact": { "keep_recent_tokens": 1 } } }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            exec(&h, compact_history()).await;
+            global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "STALLED_COMPACT_URL", format!("http://127.0.0.1:{stalled_port}/openai/responses/compact"));
+            exec(
+                &h,
+                r#"
+                HOOK_TIMEOUT = 90
+                C.cordis:on("provider/request", function(w, ev)
+                    if w.compact then
+                        w.url = STALLED_COMPACT_URL
+                        if HOOK_TIMEOUT then w.timeout_ms = HOOK_TIMEOUT end
+                    end
+                    return ev.next()
+                end)
+                "#,
+            )
+            .await;
+            // Override via wire.timeout_ms beats the 60s config value.
+            let started = std::time::Instant::now();
+            let (is_nil, kind): (bool, String) = eval(
+                &h,
+                r#"
+                local res, _, kind = L:compact_remote({
+                    model = L:current(), system = "", messages = A:list_messages().data, tools = {},
+                })
+                return res == nil, tostring(kind)
+                "#,
+            )
+            .await;
+            assert!(is_nil && kind == "transport", "expected transport timeout, got kind={kind}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+            // Explicit req.header_timeout_ms override also beats the 60s config value.
+            let started = std::time::Instant::now();
+            let (is_nil_hdr, kind_hdr): (bool, String) = eval(
+                &h,
+                r#"
+                HOOK_TIMEOUT = nil
+                local res, _, kind = L:compact_remote({
+                    model = L:current(), system = "", messages = A:list_messages().data, tools = {},
+                    header_timeout_ms = 80,
+                })
+                return res == nil, tostring(kind)
+                "#,
+            )
+            .await;
+            assert!(is_nil_hdr && kind_hdr == "transport", "expected header timeout transport error, got kind={kind_hdr}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+            // Cancellation stops promptly even with a 60s timeout.
+            let started = std::time::Instant::now();
+            let (is_nil, kind): (bool, String) = eval(
+                &h,
+                r#"
+                HOOK_TIMEOUT = nil
+                local tok = mare.task.token()
+                local c = mare.task.spawn(function()
+                    mare.task.sleep(60)
+                    tok:cancel()
+                end)
+                local res, _, kind = L:compact_remote({
+                    model = L:current(), system = "", messages = A:list_messages().data, tools = {}, cancel = tok,
+                })
+                c:wait()
+                return res == nil, tostring(kind)
+                "#,
+            )
+            .await;
+            assert!(is_nil && kind == "cancelled", "expected cancelled, got kind={kind}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+            h.shutdown().await;
+        }
+
+        srv_task.abort();
+    })
+    .await
+}

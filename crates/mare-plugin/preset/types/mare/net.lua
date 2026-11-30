@@ -222,6 +222,10 @@ function WebSocket:send(text) end
 ---@return string|nil text, string|nil reason
 function WebSocket:recv(opts) end
 ---@async
+---@param opts? {timeout_ms?: number, cancel?: mare.Token}
+---@return boolean alive, string|nil reason
+function WebSocket:ping(opts) end
+---@async
 function WebSocket:close() end
 ---@async
 ---@return boolean

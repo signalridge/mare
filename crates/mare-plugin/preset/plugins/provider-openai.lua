@@ -46,7 +46,10 @@ return {
 			desc = '"auto", "websocket", "http" or a transport plugin\'s name (`provider/transport`).',
 		},
 		websocket_connect_timeout_ms = { type = "integer", default = 15000, desc = "WebSocket connect timeout." },
-		compact_timeout_ms = { type = "integer", desc = "Timeout for /responses/compact requests (ms)." },
+		compact_timeout_ms = {
+			type = "integer",
+			desc = "Timeout for /responses/compact requests in ms (default 300000).",
+		},
 		callback_ports = {
 			type = "list",
 			items = { type = "integer" },
