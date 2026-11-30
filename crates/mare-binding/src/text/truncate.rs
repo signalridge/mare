@@ -519,7 +519,10 @@ mod tests {
                         }},
                     }},
                     approval = {{ policy_version = function() return "1" end }},
-                    shell_env = {{ shell_config = function() return {{ path = "/bin/sh", args = {{ "-c" }} }} end }},
+                    shell_env = {{
+                        shell_config = function() return {{ path = "/bin/sh", args = {{ "-c" }} }} end,
+                        prelude = function(cmd) return cmd end,
+                    }},
                     bash_output = bash_output,
                 }}, {{
                     sandbox_report = function() return nil end,
