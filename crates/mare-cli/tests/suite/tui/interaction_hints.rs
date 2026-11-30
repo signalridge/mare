@@ -229,22 +229,25 @@ async fn long_tool_command_uses_the_current_expand_binding() {
             local D = { ctx = C, cfg = { preview_lines = 1 }, U = mare.ui,
               service = { service = { get_keymap = function(_, _, context) return UI_SERVICE:get_keymap(context) end } } }
             local nodes = require('ui.tool_nodes')(D)
-            function MAKE_TOOL_HINT()
-              local node = nodes.bash_node({ arguments = { command = 'echo first\necho second' } }, nil, false)
+            function MAKE_TOOL_HINT(tag)
+              local node = nodes.bash_node({ arguments = { command = 'echo ' .. (tag or 'first') .. '\necho second' } }, nil, false)
               mare.ui.push('tool', { node = node })
             end
-            MAKE_TOOL_HINT()
+            MAKE_TOOL_HINT('one')
         "#).await;
         t.until("long tool command", |s| s.contains("more line")).await;
         let screen = t.screen();
         assert!(screen.contains("Ctrl+X to expand") && !screen.contains("Ctrl+O to expand"), "{screen}");
-        exec(&t.vt.host, "mare.keymap.set('editor', '<C-x>', false); mare.keymap.set('editor', '<M-z>', 'toggle-expand'); MAKE_TOOL_HINT()").await;
+        exec(&t.vt.host, "mare.keymap.set('editor', '<C-x>', false); mare.keymap.set('editor', '<M-z>', 'toggle-expand'); MAKE_TOOL_HINT('two')").await;
         t.until("new tool hint", |s| s.contains("Alt+Z to expand")).await;
-        exec(&t.vt.host, "mare.keymap.set('editor', '<M-z>', false); MAKE_TOOL_HINT()").await;
+        exec(&t.vt.host, "mare.keymap.set('editor', '<M-z>', false); MAKE_TOOL_HINT('three')").await;
         t.until("unbound tool hint", |s| s.matches("more line").count() >= 3).await;
         let screen = t.screen();
         let newest = screen.lines().rfind(|line| line.contains("more line")).unwrap();
         assert!(!newest.contains("to expand"), "unbound action should have no key hint: {screen}");
+
+        exec(&t.vt.host, "mare.o.icons = 'ascii'; mare.keymap.set('editor', '<C-x>', 'toggle-expand'); MAKE_TOOL_HINT('four')").await;
+        t.until("ascii tool hint", |s| s.contains("... 1 more line (Ctrl+X to expand)")).await;
     }).await
 }
 

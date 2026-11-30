@@ -91,19 +91,20 @@ fn is_diff_node(node: &Node) -> bool {
 }
 
 fn clip_hints(clipped: usize, omitted: usize, expand_key: Option<&str>, theme: &Theme) -> Vec<Line> {
+    let ellipsis = if theme.icons == "ascii" { "..." } else { "…" };
     let key = expand_key.filter(|k| !k.is_empty());
     let mut hints = Vec::with_capacity(2);
     if clipped > 0 {
         let suffix = key.map(|k| format!(" ({k} to expand)")).unwrap_or_default();
         hints.push(Line::styled(
-            format!("… {clipped} more line{}{suffix}", if clipped == 1 { "" } else { "s" }),
+            format!("{ellipsis} {clipped} more line{}{suffix}", if clipped == 1 { "" } else { "s" }),
             theme.fg("dim"),
         ));
     }
     if omitted > 0 {
         let suffix = key.map(|k| format!(" ({k} for details)")).unwrap_or_default();
         hints.push(Line::styled(
-            format!("… {omitted} output line{} omitted{suffix}", if omitted == 1 { "" } else { "s" }),
+            format!("{ellipsis} {omitted} output line{} omitted{suffix}", if omitted == 1 { "" } else { "s" }),
             theme.fg("dim"),
         ));
     }
@@ -342,7 +343,7 @@ fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_k
                     out
                 }
             };
-            match cache::node_key_with_expand_key(node, width, expand_key) {
+            match cache::node_preview_key(node, width, expand_key, &theme.icons) {
                 Some(k) => cache::PREVIEW.get_or_insert(k, clip),
                 None => clip(),
             }
@@ -365,7 +366,7 @@ fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_k
                 out.extend(clip_hints(clipped, 0, expand_key, theme));
                 out
             };
-            match cache::node_key_with_expand_key(node, width, expand_key) {
+            match cache::node_preview_key(node, width, expand_key, &theme.icons) {
                 Some(k) => cache::PREVIEW.get_or_insert(k, fold),
                 None => fold(),
             }
@@ -491,12 +492,17 @@ pub mod cache {
     }
 
     pub fn node_key_with_expand_key(node: &Node, width: usize, expand_key: Option<&str>) -> Option<u64> {
+        node_preview_key(node, width, expand_key, "")
+    }
+
+    pub(super) fn node_preview_key(node: &Node, width: usize, expand_key: Option<&str>, icons: &str) -> Option<u64> {
         let mut h = hasher();
         hash_node(node, &mut h)?;
         width.hash(&mut h);
         theme_gen().hash(&mut h);
         crate::image::generation().hash(&mut h);
         expand_key.hash(&mut h);
+        (icons == "ascii").hash(&mut h);
         Some(h.finish())
     }
 
@@ -684,6 +690,17 @@ mod tests {
         ));
         assert_eq!(unbound[2], "… 3 more lines");
         assert_eq!(unbound[3], "… 95 output lines omitted");
+
+        let ascii_theme = Theme { icons: "ascii".into(), ..Theme::default() };
+        let ascii = text(&render_node_with_expand_key(
+            &Node::Clip { max: 2, tail: false, omitted: 95, child: rows(5) },
+            40,
+            &ascii_theme,
+            0,
+            Some("Ctrl+X"),
+        ));
+        assert_eq!(ascii[2], "... 3 more lines (Ctrl+X to expand)");
+        assert_eq!(ascii[3], "... 95 output lines omitted (Ctrl+X for details)");
     }
 
     #[test]
