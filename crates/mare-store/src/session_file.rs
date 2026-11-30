@@ -364,17 +364,21 @@ impl SessionFile {
         Ok(())
     }
 
+    fn sync_file_data(&self) -> std::io::Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        if FAIL_NEXT_SYNC.with(|f| f.replace(false)) {
+            return Err(std::io::Error::other("injected fsync failure"));
+        }
+        self.file.sync_data()
+    }
+
     fn sync(&mut self, committed_len: u64) -> std::io::Result<()> {
         self.ensure_live_identity()?;
         #[cfg(test)]
         if let Some(hook) = BEFORE_DURABLE_SYNC.with(|h| h.borrow_mut().take()) {
             hook();
         }
-        #[cfg(any(test, feature = "test-support"))]
-        if FAIL_NEXT_SYNC.with(|f| f.replace(false)) {
-            return Err(std::io::Error::other("injected fsync failure"));
-        }
-        self.file.sync_data()?;
+        self.sync_file_data()?;
         self.durable_syncs += 1;
         self.ensure_live_identity()?;
         // JSONL is authoritative. If this rebuildable projection cannot advance, retain the last
@@ -525,8 +529,10 @@ impl SessionFile {
         if durable_rollback_recorded || matches!(self.path_binding(&self.path), Ok(false)) {
             return;
         }
-        if self.file.metadata().ok().is_some_and(|m| m.len() > target) && self.file.set_len(target).is_ok() {
-            let _ = self.file.sync_data();
+        if self.file.metadata().ok().is_some_and(|m| m.len() > target)
+            && self.file.set_len(target).is_ok()
+            && self.sync_file_data().is_ok()
+        {
             let _ = crate::lock::write_committed_prefix(&self.path, &self.file, target);
         }
     }
@@ -891,6 +897,42 @@ mod independent_snapshot_tests {
         drop(reopened);
         let fork_entries = crate::read_fork_snapshot(&path, Some("s")).unwrap();
         assert_eq!(fork_entries.len(), 1, "fork snapshot leaked uncommitted line: {fork_entries:?}");
+    }
+
+    #[test]
+    fn drop_fallback_does_not_advance_committed_prefix_when_sync_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drop-sync-fail-commit.jsonl");
+        let mut writer = SessionFile::create_new(&path).unwrap();
+        writer.append(&serde_json::json!({"type":"session", "version":3, "session_id":"s"}), true).unwrap();
+        let durable_len = crate::lock::read_committed_prefix(&path).unwrap().unwrap().len;
+
+        // Write an unsynced entry (committed prefix remains at durable_len).
+        writer.append(&serde_json::json!({"type":"custom", "kind":"test/unsynced", "data":{}}), false).unwrap();
+        let unsynced_len = std::fs::metadata(&path).unwrap().len();
+        assert!(unsynced_len > durable_len);
+        assert_eq!(crate::lock::read_committed_prefix(&path).unwrap().unwrap().len, durable_len);
+
+        // Fail sync + marker creation on the next synced append, then keep both failing during Drop.
+        crate::lock::FAIL_WRITE_ROLLBACK_MARKER.with(|fail| fail.set(2));
+        FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+        let err = writer
+            .append(&serde_json::json!({"type":"custom", "kind":"test/uncommitted", "data":{}}), true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("rollback could not be recorded"), "{err}");
+
+        FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+        drop(writer);
+
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), unsynced_len);
+        assert_eq!(
+            crate::lock::read_committed_prefix(&path).unwrap().unwrap().len,
+            durable_len,
+            "failed Drop sync must preserve the prior committed prefix"
+        );
+        let fork_entries = crate::read_fork_snapshot(&path, Some("s")).unwrap();
+        assert_eq!(fork_entries.len(), 1, "unsynced entry must not become forkable: {fork_entries:?}");
     }
 
     #[test]
