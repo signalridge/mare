@@ -3,7 +3,6 @@
 -- part of the `tools` plugin (plugins/tools.lua), loaded at the start of its apply.
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
-	local result_codes = require("tools.result_codes")
 	local tool_allowed = mare.subagent and mare.subagent.tool_allowed
 
 	-- name -> stack of definitions: a later registration shadows an earlier one and, when
@@ -777,7 +776,7 @@ return function(D)
 	end
 
 	function tools.result_codes(_, _)
-		return result_codes.table()
+		return require("tools.result_codes").table()
 	end
 
 	return {
