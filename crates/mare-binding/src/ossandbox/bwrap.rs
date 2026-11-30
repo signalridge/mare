@@ -475,6 +475,32 @@ fn stage_openssh_file(staging_dir: &Path, dest: &Path, require_uid: Option<u32>)
 }
 
 #[cfg(target_os = "linux")]
+fn resolve_openssh_bind_target(policy: &Policy, dest: &Path, visible_roots: Option<&[PathBuf]>) -> Option<PathBuf> {
+    if !openssh_system_config_allowed(policy, dest, visible_roots) {
+        return None;
+    }
+    // `bwrap --ro-bind SRC DEST` calls `ensure_file(DEST)` before `pivot_root`. When `DEST` is a
+    // symlink (e.g. Ubuntu 24.04's `/etc/ssh/ssh_config.d/20-systemd-ssh-proxy.conf -> /usr/...`),
+    // `ensure_file` fails with ENOENT (`Can't create file at ...`). Bind onto the canonical target
+    // instead so the symlink inside the sandbox resolves directly to the user-owned staged file.
+    let resolved = dunce::canonicalize(dest).ok()?;
+    let meta = std::fs::symlink_metadata(&resolved).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    if resolved.starts_with("/proc") || resolved.starts_with("/dev") {
+        return None;
+    }
+    if policy.level == Level::WorkspaceWrite && !policy.exclude_slash_tmp && resolved.starts_with("/tmp") {
+        return None;
+    }
+    if !openssh_system_config_allowed(policy, &resolved, visible_roots) {
+        return None;
+    }
+    Some(resolved)
+}
+
+#[cfg(target_os = "linux")]
 fn openssh_userns_mounts(policy: &Policy, writable_binds: &[PathBuf]) -> (Vec<(PathBuf, PathBuf)>, Option<PathBuf>) {
     if !bwrap_uses_userns() || matches!(&policy.network, Network::Proxy(n) if n.is_deny_all()) {
         return (Vec::new(), None);
@@ -487,11 +513,13 @@ fn openssh_userns_mounts(policy: &Policy, writable_binds: &[PathBuf]) -> (Vec<(P
     let visible_roots = crate::read_mask::visible(policy);
     let files: Vec<&Path> = OPENSSH_SYSTEM_CONFIG_FILES.iter().map(Path::new).collect();
     let dirs: Vec<&Path> = OPENSSH_SYSTEM_CONFIG_DIRS.iter().map(Path::new).collect();
+    let mut seen = std::collections::HashSet::new();
     let candidates: Vec<PathBuf> = collect_openssh_system_configs(&files, &dirs)
         .into_iter()
-        .filter(|dest| {
-            openssh_system_config_allowed(policy, dest, visible_roots.as_deref())
-                && std::fs::metadata(dest).is_ok_and(|m| is_stageable_openssh_file(&m, Some(0)))
+        .filter_map(|dest| resolve_openssh_bind_target(policy, &dest, visible_roots.as_deref()))
+        .filter(|target| {
+            seen.insert(target.clone())
+                && std::fs::metadata(target).is_ok_and(|m| is_stageable_openssh_file(&m, Some(0)))
         })
         .collect();
     if candidates.is_empty() {
@@ -509,13 +537,13 @@ fn openssh_userns_mounts(policy: &Policy, writable_binds: &[PathBuf]) -> (Vec<(P
         }
     };
     let mut mounts = Vec::new();
-    for dest in candidates {
-        match stage_openssh_file(&staging_dir, &dest, Some(0)) {
-            Ok(Some(staged)) => mounts.push((staged, dest)),
+    for target in candidates {
+        match stage_openssh_file(&staging_dir, &target, Some(0)) {
+            Ok(Some(staged)) => mounts.push((staged, target)),
             Ok(None) => {}
             Err(e) => {
                 tracing::warn!(
-                    path = %dest.display(),
+                    path = %target.display(),
                     error = %e,
                     "bwrap: failed to stage user-owned OpenSSH system config copy; \
                      ssh inside user namespace may reject root-owned includes as unmapped UID 65534"
@@ -784,14 +812,14 @@ mod bwrap_helper_tests {
             .unwrap();
         assert!(host_out.status.success(), "host ssh -G should succeed: {}", String::from_utf8_lossy(&host_out.stderr));
 
+        let sys_cfg_target = dunce::canonicalize(sys_cfg).unwrap();
+        let sys_cfg_target_s = sys_cfg_target.to_string_lossy().into_owned();
         let policy = Policy::build(Level::WorkspaceWrite, &cwd, None, &mlua::Value::Boolean(true)).unwrap();
         let base_args = policy.bwrap_args(&cwd);
         assert!(base_args.contains(&"--unshare-user".to_string()), "expected --unshare-user in {base_args:?}");
         assert!(
-            base_args
-                .windows(3)
-                .any(|w| { w[0] == "--ro-bind" && w[1].contains("bwrap-ssh") && w[2] == "/etc/ssh/ssh_config" }),
-            "expected staged --ro-bind for /etc/ssh/ssh_config in {base_args:?}"
+            base_args.windows(3).any(|w| w[0] == "--ro-bind" && w[1].contains("bwrap-ssh") && w[2] == sys_cfg_target_s),
+            "expected staged --ro-bind for {sys_cfg_target_s} in {base_args:?}"
         );
 
         let mut args = base_args.clone();
@@ -817,7 +845,7 @@ mod bwrap_helper_tests {
         // 1. `/proc/self/uid_map` maps only the current non-root UID (length 1; UID 0 unmapped),
         // 2. an unstaged host root-owned file (`/etc/passwd`) appears as unmapped overflowuid,
         // 3. `/etc/ssh/ssh_config` is owned by the current UID (staged user-owned bind),
-        // 4. `/proc/self/mountinfo` mounts `/etc/ssh/ssh_config` with read-only (`ro`) mount options,
+        // 4. `/proc/self/mountinfo` mounts the target with read-only (`ro`) mount options,
         // 5. opening `/etc/ssh/ssh_config` for append fails with EROFS ("Read-only file system")
         //    even though the staged file itself is mode 0600 owned by the current user.
         let mut inspect_args = base_args;
@@ -826,12 +854,14 @@ mod bwrap_helper_tests {
             "sh".into(),
             "-c".into(),
             "echo UID=$(id -u); \
-             echo FILE_UID=$(stat -c %u /etc/ssh/ssh_config); \
+             echo FILE_UID=$(stat -L -c %u /etc/ssh/ssh_config); \
              echo ROOT_FILE_UID=$(stat -c %u /etc/passwd); \
              echo UID_MAP=$(tr -s ' ' < /proc/self/uid_map); \
-             awk '$5 == \"/etc/ssh/ssh_config\" { print \"MOUNT_OPTS=\" $6 }' /proc/self/mountinfo; \
+             awk -v target=\"$1\" '$5 == target { print \"MOUNT_OPTS=\" $6 }' /proc/self/mountinfo; \
              (exec 3>>/etc/ssh/ssh_config) 2>&1 || true"
                 .into(),
+            "sh".into(),
+            sys_cfg_target_s,
         ]);
         let inspect = std::process::Command::new(bwrap_exec()).args(&inspect_args).output().unwrap();
         assert!(inspect.status.success(), "inspect script failed: {}", String::from_utf8_lossy(&inspect.stderr));
@@ -937,5 +967,124 @@ mod bwrap_helper_tests {
         assert_eq!(stage_openssh_file(&staging, &group_writable, Some(euid)).unwrap(), None);
         assert_eq!(stage_openssh_file(&staging, &world_writable, Some(euid)).unwrap(), None);
         assert_eq!(stage_openssh_file(&staging, &safe_inc, Some(euid.wrapping_add(1))).unwrap(), None);
+    }
+
+    #[test]
+    fn openssh_staging_resolves_symlinked_config_d_target_and_skips_dangling() {
+        if !bwrap_base_args().contains(&"--unshare-user") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let staging = root.join("staging");
+        mare_shared::private::create_dir_all(&staging).unwrap();
+
+        let target_dir = root.join("usr_lib_systemd");
+        let cfg_d = root.join("etc_ssh/ssh_config.d");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::create_dir_all(&cfg_d).unwrap();
+
+        let real_target = target_dir.join("20-systemd-ssh-proxy.conf");
+        std::fs::write(&real_target, "Host proxy-test\n  User proxyuser\n").unwrap();
+        std::fs::set_permissions(&real_target, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let symlink_entry = cfg_d.join("20-systemd-ssh-proxy.conf");
+        std::os::unix::fs::symlink(&real_target, &symlink_entry).unwrap();
+
+        let dangling_entry = cfg_d.join("99-dangling.conf");
+        std::os::unix::fs::symlink(root.join("missing/target.conf"), &dangling_entry).unwrap();
+
+        // Collect skips dangling symlinks and keeps valid symlinked config entries.
+        let collected = collect_openssh_system_configs(&[], &[&cfg_d]);
+        assert_eq!(collected, vec![symlink_entry.clone()]);
+
+        let mut policy = Policy::build(Level::WorkspaceWrite, &root, None, &mlua::Value::Boolean(true)).unwrap();
+        policy.exclude_slash_tmp = true;
+
+        // Resolving produces the canonical physical target (never the symlink path itself).
+        let resolved = resolve_openssh_bind_target(&policy, &symlink_entry, None);
+        assert_eq!(resolved.as_deref(), Some(real_target.as_path()));
+        assert_eq!(resolve_openssh_bind_target(&policy, &dangling_entry, None), None);
+
+        // Explicit deny_read on either the symlink or its target prevents staging.
+        let lua = mlua::Lua::new();
+        lua.globals().set("DENY_LINK", symlink_entry.to_string_lossy().to_string()).unwrap();
+        let spec: mlua::Value =
+            lua.load(r#"{ level = "workspace-write", network = true, deny_read = { DENY_LINK } }"#).eval().unwrap();
+        let denied_policy = Policy::from_lua(&lua, &spec, &root).unwrap().unwrap();
+        assert_eq!(resolve_openssh_bind_target(&denied_policy, &symlink_entry, None), None);
+
+        // SAFETY: `geteuid` has no preconditions.
+        let euid = unsafe { libc::geteuid() };
+        let staged = stage_openssh_file(&staging, &real_target, Some(euid)).unwrap().unwrap();
+
+        // Reproduce why Ubuntu 24.04 failed: binding onto the symlink path fails in bwrap.
+        let mut bad_args: Vec<String> = bwrap_base_args().iter().map(|s| (*s).to_string()).collect();
+        bad_args.extend([
+            "--ro-bind".into(),
+            staged.to_string_lossy().into_owned(),
+            symlink_entry.to_string_lossy().into_owned(),
+            "--".into(),
+            "true".into(),
+        ]);
+        let bad_out = std::process::Command::new(bwrap_exec()).args(&bad_args).output().unwrap();
+        assert!(!bad_out.status.success(), "binding directly onto an absolute symlink path in bwrap should fail");
+        let bad_err = String::from_utf8_lossy(&bad_out.stderr);
+        assert!(
+            bad_err.contains("Can't create file at") && bad_err.contains("No such file or directory"),
+            "unexpected bwrap symlink error: {bad_err}"
+        );
+
+        // Binding onto the canonical target succeeds in bwrap, and following the symlink inside
+        // the sandbox exposes the staged user-owned file cleanly to OpenSSH.
+        let user_cfg = root.join("user_ssh_config");
+        std::fs::write(&user_cfg, format!("Include {}/*.conf\n", cfg_d.display())).unwrap();
+        std::fs::set_permissions(&user_cfg, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let mut good_args: Vec<String> = bwrap_base_args().iter().map(|s| (*s).to_string()).collect();
+        good_args.extend([
+            "--ro-bind".into(),
+            staged.to_string_lossy().into_owned(),
+            real_target.to_string_lossy().into_owned(),
+            "--".into(),
+            "sh".into(),
+            "-c".into(),
+            "echo FILE_UID=$(stat -L -c %u \"$1\") && echo UID=$(id -u)".into(),
+            "sh".into(),
+            symlink_entry.to_string_lossy().into_owned(),
+        ]);
+        let good_out = std::process::Command::new(bwrap_exec()).args(&good_args).output().unwrap();
+        assert!(
+            good_out.status.success(),
+            "binding onto canonical symlink target failed: {}",
+            String::from_utf8_lossy(&good_out.stderr)
+        );
+        let report = String::from_utf8_lossy(&good_out.stdout);
+        let uid = report.lines().find_map(|l| l.strip_prefix("UID=")).expect("UID");
+        let file_uid = report.lines().find_map(|l| l.strip_prefix("FILE_UID=")).expect("FILE_UID");
+        assert_eq!(file_uid, uid, "symlink should resolve to user-owned staged file: {report}");
+
+        if which::which("ssh").is_ok() {
+            let mut ssh_args: Vec<String> = bwrap_base_args().iter().map(|s| (*s).to_string()).collect();
+            ssh_args.extend([
+                "--ro-bind".into(),
+                staged.to_string_lossy().into_owned(),
+                real_target.to_string_lossy().into_owned(),
+                "--".into(),
+                "ssh".into(),
+                "-F".into(),
+                user_cfg.to_string_lossy().into_owned(),
+                "-G".into(),
+                "proxy-test".into(),
+            ]);
+            let ssh_out = std::process::Command::new(bwrap_exec()).args(&ssh_args).output().unwrap();
+            assert!(
+                ssh_out.status.success(),
+                "ssh -G through symlinked ssh_config.d entry failed: {}",
+                String::from_utf8_lossy(&ssh_out.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&ssh_out.stdout);
+            assert!(stdout.lines().any(|l| l == "user proxyuser"), "expected resolved user proxyuser: {stdout}");
+        }
     }
 }
