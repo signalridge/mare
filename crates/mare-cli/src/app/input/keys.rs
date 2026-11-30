@@ -3,7 +3,7 @@
 use super::prompt_history::HistNav;
 use crate::app::*;
 
-pub(super) fn altgr_char(key: &KeyEvent) -> Option<char> {
+pub(in crate::app) fn altgr_char(key: &KeyEvent) -> Option<char> {
     if key.modifiers.contains(Modifiers::CONTROL | Modifiers::ALT) { mare_tui::keys::printable_char(key) } else { None }
 }
 
@@ -351,7 +351,7 @@ impl App {
             return;
         }
         if has_global
-            && !mare_shared::bindings::is_printable_key_name(&ks)
+            && (altgr.is_some() || !mare_shared::bindings::is_printable_key_name(&ks))
             && self.dispatch_bindings_stops(&["global"], &ks, false)
         {
             return;
@@ -433,7 +433,7 @@ impl App {
     /// newline, not a submit; the Enter Windows Terminal sends right after
     /// a bracketed paste is dropped. Timed by arrival timestamp (`now`), not processing time.
     fn handle_paste_burst_key(&mut self, key: KeyEvent, now: Instant) -> bool {
-        let plain = !key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT);
+        let printable = mare_tui::keys::printable_char(&key).is_some();
         let is_approval = self.is_approval_modal();
         match key.code {
             KeyCode::Enter if key.modifiers.is_empty() => {
@@ -450,7 +450,7 @@ impl App {
                     return true;
                 }
             }
-            KeyCode::Char(_) if plain => {
+            KeyCode::Char(_) if printable => {
                 self.burst.on_char(now);
                 self.paste_guard.clear();
                 if self.burst_enabled && is_approval && self.burst.in_burst_sequence(now) {

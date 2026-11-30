@@ -681,6 +681,35 @@ fn late_terminal_probe_replies_after_timeout_are_applied_in_band() {
     p.wait_exit(15);
 }
 
+/// UTF-8 characters and Super shortcuts are decoded through the real PTY input path; Super is
+/// dispatched to its binding and never appended to the editor text.
+#[cfg(unix)]
+#[test]
+fn terminal_decoder_keeps_utf8_text_and_routes_super_shortcut() {
+    let init_tail = "mare.keymap.set('global', '<D-z>', function() mare.ui.print('PTY_SUPER_Z') end, { desc = 'PTY Super test' })\n";
+    let mut p = MareCmd::new().faux(json!([])).init_tail(init_tail).pty(100, 30);
+    p.wait_text("terminal capability probe query", |s| s.contains("\x1b[c"));
+    p.send(b"\x1b[?1u\x1b[1;1R\x1b[?62;4c");
+    p.wait_text("main UI with Kitty keyboard enabled", |s| s.contains("Ask mare anything") && s.contains("\x1b[>5u"));
+
+    p.send("ø".as_bytes());
+    p.wait_text("ordinary UTF-8 reaches the editor", |s| screen(s).contains('ø'));
+    p.send(b"\x1b[122;9u"); // Kitty CSI-u: `z` with Super
+    p.wait_text("UTF-8 text and the Super binding", |s| {
+        let current = screen(s);
+        current.contains('ø') && current.contains("PTY_SUPER_Z")
+    });
+    let current = screen(&p.text());
+    assert!(current.contains('ø'), "ordinary UTF-8 must reach the editor: {current:?}");
+    assert!(current.contains("PTY_SUPER_Z"), "decoded Super+z binding must run: {current:?}");
+    assert!(!current.contains("øz"), "Super+z must not be inserted as text: {current:?}");
+
+    p.send(b"\x03");
+    p.wait_text("editor cleared", |s| !screen(s).contains('ø'));
+    p.send(b"\x04");
+    p.wait_exit(15);
+}
+
 /// Pressing Ctrl+G must pause `mare-input` before handing off the tty so the external editor
 /// receives every byte typed (including Enter) without mare stealing keystrokes or submitting the
 /// edited prompt on return.

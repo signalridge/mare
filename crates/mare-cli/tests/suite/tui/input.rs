@@ -395,17 +395,48 @@ async fn an_unbracketed_paste_keeps_its_newlines() {
         let mut t = Term::new(json!([{ "text": "got it" }]), 80, 20).await;
         t.vt.set_paste_burst(true);
         t.ended = t.vt.turns_ended();
+        exec(
+            &t.vt.host,
+            r#"
+            PASTE_SUPER_HITS = 0
+            mare.keymap.set("global", "<D-z>", function()
+                PASTE_SUPER_HITS = PASTE_SUPER_HITS + 1
+            end, { desc = "paste burst super test", when = "!paste_burst" })
+            "#,
+        )
+        .await;
         // one key event after another, as fast as a terminal delivers a paste
         t.vt.type_str("first line\nsecond line\nthird");
         t.step().await;
         assert_eq!(t.vt.editor_text(), "first line\nsecond line\nthird", "a pasted Enter submitted");
         assert!(!t.vt.busy());
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return PASTE_SUPER_HITS").await, 1);
+        assert_eq!(t.vt.editor_text(), "first line\nsecond line\nthird", "Super shortcut must not enter paste text");
         // a person's Enter, after the burst window (120 ms) closed
         tokio::time::sleep(Duration::from_millis(250)).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
         t.until("the answer", |s| s.contains("got it")).await;
         assert!(t.history().contains("third"), "{}", t.history());
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_altgr_paste_burst_char_keeps_enter_as_newline() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 20).await;
+        t.vt.set_paste_burst(true);
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str("first");
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "first@\n", "AltGr is text inside an unbracketed paste burst");
+        assert_eq!(t.vt.turns_ended(), 0, "Enter inside the burst must not submit");
     })
     .await
 }
@@ -2074,16 +2105,20 @@ async fn composed_characters_and_super_shortcuts_reach_editor_and_filters() {
             &t.vt.host,
             r#"
             GLOBAL_SUPER_K = 0
+            GLOBAL_Q_HITS = 0
             mare.keymap.set("global", "<D-k>", function()
                 GLOBAL_SUPER_K = GLOBAL_SUPER_K + 1
             end, { desc = "test global super+k" })
+            mare.keymap.set("global", "q", function()
+                GLOBAL_Q_HITS = GLOBAL_Q_HITS + 1
+            end, { desc = "unmodified q stays text" })
             "#,
         )
         .await;
 
         // Terminal-composed Option characters arrive as ordinary text. Windows AltGr is the
         // exception: the platform reports Ctrl+Alt+Char for its composed character.
-        t.vt.type_str("hi");
+        t.vt.type_str("hiq");
         if cfg!(windows) {
             t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
         } else {
@@ -2095,7 +2130,8 @@ async fn composed_characters_and_super_shortcuts_reach_editor_and_filters() {
         t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::SUPER));
         t.vt.key(KeyEvent::new(KeyCode::Char('k'), Modifiers::SUPER));
         t.step().await;
-        assert_eq!(t.vt.editor_text(), "hi@ø", "editor must accept composed characters and reject Super shortcuts");
+        assert_eq!(t.vt.editor_text(), "hiq@ø", "editor must accept composed characters and reject Super shortcuts");
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_Q_HITS").await, 0, "global must not steal unmodified text");
         let super_hits: i64 = eval(&t.vt.host, "return GLOBAL_SUPER_K").await;
         assert_eq!(super_hits, 1, "global Super+k binding must fire when editor is focused");
 
@@ -2104,11 +2140,14 @@ async fn composed_characters_and_super_shortcuts_reach_editor_and_filters() {
             &t.vt.host,
             r#"
             PICKED_360 = nil
+            PICKED_FILTER_360 = nil
             mare.task.spawn(function()
-                PICKED_360 = mare.ui.select({
+                local index, _, _, filter = mare.ui.select({
                     title = "Pick Composed",
                     items = { { label = "plain-one" }, { label = "tag@ø-match" } },
                 })
+                PICKED_360 = index
+                PICKED_FILTER_360 = filter
             end)
             "#,
         )
@@ -2121,6 +2160,7 @@ async fn composed_characters_and_super_shortcuts_reach_editor_and_filters() {
             t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::NONE));
         }
         t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::NONE));
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
         t.until("composed text filters select", |s| s.contains("tag@ø-match") && !s.contains("plain-one")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until_vt("select picked composed match", |t| {
@@ -2131,6 +2171,8 @@ async fn composed_characters_and_super_shortcuts_reach_editor_and_filters() {
         .await;
         let picked: i64 = eval(&t.vt.host, "return PICKED_360").await;
         assert_eq!(picked, 2, "Select filter must match composed @ø without stray '['");
+        let filter: String = eval(&t.vt.host, "return PICKED_FILTER_360").await;
+        assert_eq!(filter, "@ø", "Select must preserve the exact composed filter and ignore unbound Super chords");
     })
     .await
 }
@@ -2148,10 +2190,10 @@ async fn windows_altgr_bindings_precede_editor_and_global_text_fallbacks() {
             ALTGR_GLOBAL_HITS = 0
             ALTGR_EDITOR_BINDING = mare.keymap.set("editor", "<C-M-@>", function()
                 ALTGR_EDITOR_HITS = ALTGR_EDITOR_HITS + 1
-            end)
+            end, { desc = "editor AltGr binding" })
             mare.keymap.set("global", "<C-M-@>", function()
                 ALTGR_GLOBAL_HITS = ALTGR_GLOBAL_HITS + 1
-            end)
+            end, { desc = "global AltGr binding" })
             "#,
         )
         .await;
@@ -2178,6 +2220,180 @@ async fn windows_altgr_bindings_precede_editor_and_global_text_fallbacks() {
 
 #[cfg(windows)]
 #[tokio::test]
+async fn windows_altgr_global_bindings_precede_transcript_and_select_search_text() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "needle in transcript history" }]), 80, 24).await;
+        t.submit("make history").await;
+        t.idle().await;
+        exec(
+            &t.vt.host,
+            r#"
+            GLOBAL_ALTGR_HITS = 0
+            TRANSCRIPT_ALTGR_HITS = 0
+            SELECT_ALTGR_HITS = 0
+            TRANSCRIPT_ALTGR_BINDING = mare.keymap.set("transcript.search", "<C-M-@>", function()
+                TRANSCRIPT_ALTGR_HITS = TRANSCRIPT_ALTGR_HITS + 1
+            end, { desc = "transcript AltGr binding" })
+            SELECT_ALTGR_BINDING = mare.keymap.set("select.search", "<C-M-@>", function()
+                SELECT_ALTGR_HITS = SELECT_ALTGR_HITS + 1
+            end, { desc = "select AltGr binding" })
+            mare.keymap.set("global", "<C-M-@>", function()
+                GLOBAL_ALTGR_HITS = GLOBAL_ALTGR_HITS + 1
+            end, { desc = "global AltGr search shortcut" })
+            "#,
+        )
+        .await;
+
+        t.ctrl('t');
+        t.until("transcript open", |s| s.contains("Transcript (expanded)")).await;
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return TRANSCRIPT_ALTGR_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 0);
+        assert!(!t.screen().contains("/ @"), "transcript binding must precede search text:\n{}", t.screen());
+
+        exec(&t.vt.host, "mare.keymap.remove(TRANSCRIPT_ALTGR_BINDING)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 1);
+        assert!(!t.screen().contains("/ @"), "global binding must precede transcript search text:\n{}", t.screen());
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
+        t.until("unbound transcript AltGr text", |s| s.contains("/ €")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.ctrl('c');
+        t.until("transcript closed", |s| !s.contains("Transcript (expanded)")).await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            PICKED_ALTGR_FILTER = nil
+            mare.task.spawn(function()
+                local _, _, _, filter = mare.ui.select({
+                    title = "Select AltGr",
+                    items = { { label = "plain-one" }, { label = "tag€-match" } },
+                })
+                PICKED_ALTGR_FILTER = filter
+            end)
+            "#,
+        )
+        .await;
+        t.until("select modal opens", |s| s.contains("Select AltGr")).await;
+        t.ctrl('x');
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return SELECT_ALTGR_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 1);
+
+        exec(&t.vt.host, "mare.keymap.remove(SELECT_ALTGR_BINDING)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 2);
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.until("unbound composed text filters select", |s| s.contains("tag€-match") && !s.contains("plain-one")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("select result has returned", |t| {
+            futures_util::FutureExt::now_or_never(eval::<Option<String>>(&t.vt.host, "return PICKED_ALTGR_FILTER"))
+                .flatten()
+                .is_some()
+        })
+        .await;
+        let filter: String = eval(&t.vt.host, "return PICKED_ALTGR_FILTER").await;
+        assert_eq!(filter, "€", "Select must preserve unbound AltGr text and ignore Super+z");
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_altgr_global_bindings_precede_transcript_and_select_search_text() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "needle in the transcript" }]), 80, 24).await;
+        t.submit("add transcript history").await;
+        t.idle().await;
+        exec(
+            &t.vt.host,
+            r#"
+            GLOBAL_ALTGR_HITS = 0
+            TRANSCRIPT_ALTGR_HITS = 0
+            SELECT_ALTGR_HITS = 0
+            TRANSCRIPT_ALTGR_BINDING = mare.keymap.set("transcript.search", "<C-M-@>", function()
+                TRANSCRIPT_ALTGR_HITS = TRANSCRIPT_ALTGR_HITS + 1
+            end)
+            SELECT_ALTGR_BINDING = mare.keymap.set("select.search", "<C-M-@>", function()
+                SELECT_ALTGR_HITS = SELECT_ALTGR_HITS + 1
+            end)
+            mare.keymap.set("global", "<C-M-@>", function()
+                GLOBAL_ALTGR_HITS = GLOBAL_ALTGR_HITS + 1
+            end)
+            "#,
+        )
+        .await;
+
+        t.ctrl('t');
+        t.until("transcript open", |s| s.contains("Transcript (expanded)")).await;
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return TRANSCRIPT_ALTGR_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 0);
+        assert!(!t.screen().contains("/ @"), "transcript binding must precede filter text:\n{}", t.screen());
+
+        exec(&t.vt.host, "mare.keymap.remove(TRANSCRIPT_ALTGR_BINDING)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 1);
+        assert!(!t.screen().contains("/ @"), "global binding must precede transcript filter text:\n{}", t.screen());
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
+        t.until("unbound transcript AltGr text", |s| s.contains("/ €")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.ctrl('c');
+        t.until("transcript closed", |s| !s.contains("Transcript (expanded)")).await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            PICKED_ALTGR_FILTER = nil
+            mare.task.spawn(function()
+                local _, _, _, filter = mare.ui.select({
+                    title = "Select AltGr",
+                    items = { { label = "plain-one" }, { label = "tag€-match" } },
+                })
+                PICKED_ALTGR_FILTER = filter
+            end)
+            "#,
+        )
+        .await;
+        t.until("select modal opens", |s| s.contains("Select AltGr")).await;
+        t.ctrl('x');
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return SELECT_ALTGR_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 1);
+
+        exec(&t.vt.host, "mare.keymap.remove(SELECT_ALTGR_BINDING)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 2);
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.until("unbound composed text filters select", |s| s.contains("tag€-match") && !s.contains("plain-one")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("select result has returned", |t| {
+            futures_util::FutureExt::now_or_never(eval::<Option<String>>(&t.vt.host, "return PICKED_ALTGR_FILTER"))
+                .flatten()
+                .is_some()
+        })
+        .await;
+        let filter: String = eval(&t.vt.host, "return PICKED_ALTGR_FILTER").await;
+        assert_eq!(filter, "€", "Select must preserve the unbound AltGr text and ignore Super+z");
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
 async fn windows_altgr_help_binding_precedes_filter_text() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
@@ -2186,9 +2402,13 @@ async fn windows_altgr_help_binding_precedes_filter_text() {
             &t.vt.host,
             r#"
             HELP_ALTGR_HITS = 0
-            mare.keymap.set("help", "<C-M-@>", function()
+            HELP_GLOBAL_ALTGR_HITS = 0
+            HELP_ALTGR_BINDING = mare.keymap.set("help", "<C-M-@>", function()
                 HELP_ALTGR_HITS = HELP_ALTGR_HITS + 1
-            end)
+            end, { desc = "help AltGr binding" })
+            mare.keymap.set("global", "<C-M-@>", function()
+                HELP_GLOBAL_ALTGR_HITS = HELP_GLOBAL_ALTGR_HITS + 1
+            end, { desc = "global AltGr shortcut" })
             "#,
         )
         .await;
@@ -2198,7 +2418,14 @@ async fn windows_altgr_help_binding_precedes_filter_text() {
         t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
         t.step().await;
         assert_eq!(eval::<i64>(&t.vt.host, "return HELP_ALTGR_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return HELP_GLOBAL_ALTGR_HITS").await, 0);
         assert!(!t.screen().contains("/ @"), "matched Help binding must not enter the filter:\n{}", t.screen());
+
+        exec(&t.vt.host, "mare.keymap.remove(HELP_ALTGR_BINDING)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return HELP_GLOBAL_ALTGR_HITS").await, 1);
+        assert!(!t.screen().contains("/ @"), "global Help binding must precede filter text:\n{}", t.screen());
 
         t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
         t.until("unbound AltGr text enters Help filter", |s| s.contains("/ €")).await;

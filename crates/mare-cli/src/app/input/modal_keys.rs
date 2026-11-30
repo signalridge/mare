@@ -82,7 +82,10 @@ impl App {
     fn handle_help_key(&mut self, key: KeyEvent) {
         let ks = key_to_string(&key);
         let altgr = super::keys::altgr_char(&key);
-        if altgr.is_some() && self.dispatch_bindings_stops(&["help"], &ks, false) {
+        if altgr.is_some()
+            && (self.dispatch_bindings_stops(&["help"], &ks, false)
+                || self.dispatch_bindings_stops(&["global"], &ks, false))
+        {
             return;
         }
         if let Some(c) = altgr.or_else(|| mare_tui::keys::printable_char(&key)) {
@@ -233,10 +236,18 @@ impl App {
 
         if searching {
             if self.try_prefix(&["select.search"], &ks, KeyFocus::Select)
-                || self.run_bindings(&["select.search"], &ks, false)
+                || self.dispatch_bindings_stops(&["select.search"], &ks, false)
             {
                 self.finish_select_key(prev_selected, prev_tab, false);
                 return;
+            }
+            if super::keys::altgr_char(&key).is_some() {
+                let parent = ["select", "global"];
+                if self.try_prefix(&parent, &ks, KeyFocus::Select) || self.dispatch_bindings_stops(&parent, &ks, false)
+                {
+                    self.finish_select_key(prev_selected, prev_tab, false);
+                    return;
+                }
             }
             if let Some(c) = mare_tui::keys::printable_char(&key) {
                 if let Some(Modal::Select { filter, searching, selected, .. }) = &mut self.modal {

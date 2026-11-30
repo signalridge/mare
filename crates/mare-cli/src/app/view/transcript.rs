@@ -425,6 +425,19 @@ impl App {
             if self.dispatch_bindings_stops(&["transcript.search"], &ks, false) {
                 return;
             }
+            if crate::app::input::altgr_char(&k).is_some() {
+                let tail: Vec<String> = self
+                    .keymap
+                    .chain_for("transcript")
+                    .map(|c| c.into_iter().map(str::to_owned).collect())
+                    .unwrap_or_default();
+                let tail_refs: Vec<&str> = tail.iter().map(String::as_str).collect();
+                if self.try_prefix(&tail_refs, &ks, KeyFocus::Transcript)
+                    || self.dispatch_bindings_stops(&tail_refs, &ks, false)
+                {
+                    return;
+                }
+            }
             if let Some(c) = mare_tui::keys::printable_char(&k) {
                 if let Some(se) = self.transcript.search.as_mut() {
                     se.query.push(c);
