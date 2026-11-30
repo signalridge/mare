@@ -22,11 +22,11 @@ def write_jsonl(path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
-def write_fake_binary(directory, name, machine, arch, revision, version):
+def write_fake_binary(directory, name, machine, arch, revision, version, date="2026-11-22"):
     header = bytearray(64)
     header[:6] = b"\x7fELF\x02\x01"
     header[18:20] = machine.to_bytes(2, "little")
-    body = bytes(header) + f"{version}\ncommit: {revision[:12]}\ndate: 2026-11-22\ntarget: {arch}-unknown-linux-musl".encode()
+    body = bytes(header) + f"{version}\ncommit: {revision[:12]}\ndate: {date}\ntarget: {arch}-unknown-linux-musl".encode()
     (directory / name).write_bytes(body)
     return body
 

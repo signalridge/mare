@@ -586,14 +586,7 @@ class AbRunnerAndRescoreTests(unittest.TestCase):
                 self.assertIn(str(linked_git_dir), safe_values)
 
             for name, (machine, arch) in run.BINARIES.items():
-                header = bytearray(64)
-                header[:6] = b"\x7fELF\x02\x01"
-                header[18:20] = machine.to_bytes(2, "little")
-                body = (
-                    bytes(header)
-                    + f"1.0.0\ncommit: {resolved_commit}\ndate: {resolved_date}\ntarget: {arch}-unknown-linux-musl".encode()
-                )
-                (out_host / name).write_bytes(body)
+                write_fake_binary(out_host, name, machine, arch, resolved_commit, "1.0.0", date=resolved_date)
 
         with mock.patch.object(ab.eval_run, "sh", side_effect=fake_docker_sh):
             bin_dir, manifest = ab.ensure_baseline_binaries("v1.0.0", repo=repo, cache_root=cache_root)
