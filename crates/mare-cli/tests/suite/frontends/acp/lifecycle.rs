@@ -515,6 +515,8 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
         let command = new_cmds.iter().find(|c| c["name"] == name).unwrap();
         assert_eq!(command["input"]["hint"], hint);
     }
+    let add_dir = new_cmds.iter().find(|c| c["name"] == "add-dir").unwrap();
+    assert_eq!(add_dir["description"], "Add a directory to the workspace (/add-dir <path>)");
     let ping_def = new_cmds.iter().find(|c| c["name"] == "ping").unwrap();
     assert_eq!(ping_def["input"]["hint"], "<msg>");
 

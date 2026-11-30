@@ -4,6 +4,22 @@ use super::*;
 
 /// Codex textarea.rs:3560-3573: shifted delete keys retain normal character deletion.
 #[tokio::test]
+async fn web_command_completion_still_executes_on_first_enter() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 100, 30, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        t.vt.type_str("/web");
+        t.until("web command hint", |screen| screen.contains("mode|search|fetch")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "", "selecting /web must execute on the first Enter");
+        assert_eq!(t.vt.turns_ended(), 0, "the command must not reach the model");
+    })
+    .await
+}
+
+#[tokio::test]
 async fn shifted_delete_keys_reach_the_editor() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;

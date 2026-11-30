@@ -305,7 +305,7 @@ local function register_ops(ctx, commands)
 
 	reg("add-dir", {
 		acp_args = "<path>",
-		description = "Add a directory to the workspace (/add-dir <path>; no arg lists them)",
+		description = "Add a directory to the workspace (/add-dir <path>)",
 		run = function(args)
 			return require("commands.add_dir")(ctx, args)
 		end,

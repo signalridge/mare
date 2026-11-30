@@ -6,7 +6,7 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 
 | Command | Description | Aliases |
 |---|---|---|
-| `/add-dir` | Add a directory to the workspace (/add-dir &lt;path&gt;; no arg lists them) |  |
+| `/add-dir` | Add a directory to the workspace (/add-dir &lt;path&gt;) |  |
 | `/agents` | Sub-agents, workflow members, jobs and other sessions |  |
 | `/approval` | Independent approval policy: ask / never / untrusted |  |
 | `/archive` | Archive this session and start a new one |  |
