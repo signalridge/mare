@@ -374,6 +374,15 @@ return {
 					result_pipeline = integer,
 				}, { "result_pipeline" }, true),
 			},
+			result_codes = {
+				doc = "Return the tool-result error code constants owned by the `tools` service.",
+				expose = "lua",
+				optional = true,
+				poisoned = "allow",
+				params = object({}),
+				order = {},
+				result = { type = "object", additionalProperties = string },
+			},
 			env_policy = {
 				doc = "Return the `{env_include, env_exclude}` filter for child processes.",
 				optional = true,

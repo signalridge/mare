@@ -25,6 +25,14 @@ function M.is_owned(code)
 	return type(code) == "string" and OWNED[code] == true
 end
 
+function M.table()
+	local copy = {}
+	for key, code in pairs(ENTRIES) do
+		copy[key] = code
+	end
+	return copy
+end
+
 function M.qualify(code)
 	if type(code) ~= "string" then
 		return nil

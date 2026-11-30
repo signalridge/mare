@@ -961,7 +961,7 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
             plugins_dir.join("meta-probe.lua"),
             r#"return {
                 name = "meta-probe",
-                inject = { "tools" },
+                inject = { "tools", "bus" },
                 apply = function(ctx)
                     _G.KEEP_META_SECRET_LEASE = mare.projection.register("META_SECRET_TOKEN_99")
                     ctx.tools:register("probe_tool", {
@@ -982,6 +982,8 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
                                 return { content = "persist err", is_error = true, error_code = "persist_failed" }
                             elseif args.mode == "domain_result_code" then
                                 return { content = "domain err", is_error = true, error_code = "probe.bad_input" }
+                            elseif args.mode == "non_utf8_result" then
+                                return { content = "raw bytes", is_error = true }
                             elseif args.mode == "bad_exec_error" then
                                 error(mare.error("RAW_LEAK/bad", "RAW_ERR_MSG_SECRET"), 0)
                             elseif args.mode == "valid_exec_error" then
@@ -997,13 +999,24 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
                         idempotent = true,
                         execute = function() return { content = "ok" } end,
                     })
+                    ctx:on("tool/after", function(data, ev)
+                        if data.call.name == "probe_tool"
+                            and type(data.call.arguments) == "table"
+                            and data.call.arguments.mode == "non_utf8_result"
+                        then
+                            data.result.details = { raw = "prefix\228\184suffix" }
+                            data.result.error_code = "raw\228\184code"
+                        end
+                        return ev.next(data)
+                    end)
                 end,
             }"#,
         )
         .unwrap();
-        let h = env.host().user_plugins().no_session().build().await;
+        let h = env.host().builtins(&["tools-apply-patch"]).user_plugins().no_session().build().await;
         expose(&h);
         std::fs::write(h.cwd().join("blob.bin"), b"\x89PNG\r\n\x1a\n\x00\x01\x02\x03").unwrap();
+        std::fs::write(h.cwd().join("guard.txt"), "before\n").unwrap();
 
         let buf = BufWriter::default();
         let sub = tracing_subscriber::fmt()
@@ -1013,7 +1026,7 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
             .finish();
         {
             let _guard = tracing::subscriber::set_default(sub);
-            let (count, bin_code): (usize, String) = h
+            let (count, bin_code, patch_code): (usize, String, String) = h
                 .lua()
                 .load(
                     r#"
@@ -1032,11 +1045,31 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
                         local r = tools:execute(c, { on_state = function() return true end })
                         results[#results + 1] = { id = c.id, is_error = r.is_error == true, error_code = r.error_code }
                     end
+                    local non_utf8_res = tools:execute(
+                        { id = "call_non_utf8_res", name = "probe_tool", arguments = { mode = "non_utf8_result" } },
+                        { on_state = function() return true end }
+                    )
+                    assert(non_utf8_res.is_error == true, "non-UTF-8 probe must return error result")
+                    assert(
+                        type(non_utf8_res.details) == "table" and non_utf8_res.details.raw == "prefix\239\191\189suffix",
+                        "active projection must lossily sanitize non-UTF-8 bytes in details"
+                    )
                     local bin_res = tools:execute(
                         { id = "call_binary_read", name = "read", arguments = { path = "blob.bin" } },
                         { on_state = function() return true end }
                     )
                     assert(bin_res.is_error == true, "binary read must return error result")
+                    local patch_res = tools:execute(
+                        {
+                            id = "call_apply_patch_guard",
+                            name = "apply_patch",
+                            arguments = {
+                                input = "*** Begin Patch\n*** Update File: guard.txt\n@@\n-before\n+after\n*** End Patch",
+                            },
+                        },
+                        { on_state = function() return true end }
+                    )
+                    assert(patch_res.is_error == true, "unread apply_patch target must return error result")
                     local ok_bad = pcall(mare.exec.run, {
                         tool = "bad/tool",
                         tool_call_id = "call_bad_exec",
@@ -1059,7 +1092,7 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
                         error(mare.error("denied", "DENIED_MSG_SECRET"), 0)
                     end)
                     assert(not ok_valid)
-                    return #results, tostring(bin_res.error_code)
+                    return #results, tostring(bin_res.error_code), tostring(patch_res.error_code)
                 "#,
                 )
                 .eval_async()
@@ -1067,6 +1100,7 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
                 .unwrap();
             assert_eq!(count, 7);
             assert_eq!(bin_code, "binary_file", "caller-visible binary read code must stay unqualified");
+            assert_eq!(patch_code, "fs_guard", "caller-visible apply_patch guard code must stay unqualified");
         }
 
         let log = buf.contents();
@@ -1097,30 +1131,36 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
             "expected allowlist-normalized tool='-' and tool_call_id='-':\n{log}"
         );
 
-        // Real binary read keeps caller-visible `binary_file` while trace qualifies it as `tools.binary_file`.
-        assert_eq!(
-            exec_records
-                .iter()
-                .filter(|r| {
-                    r.raw.contains("tool execution finished")
-                        && r.has(&[
-                            ("phase", "finish"),
-                            ("tool", "read"),
-                            ("tool_call_id", "call_binary_read"),
-                            ("outcome", "error"),
-                            ("error_code", "tools.binary_file"),
-                        ])
-                })
-                .count(),
-            1,
-            "expected 1 Lua finish record for binary read carrying tools.binary_file:\n{log}"
-        );
+        // Real binary read and apply_patch fs_guard keep caller-visible codes unqualified while trace qualifies them.
+        for (call_id, tool_name, expected_code) in [
+            ("call_binary_read", "read", "tools.binary_file"),
+            ("call_apply_patch_guard", "apply_patch", "tools.fs_guard"),
+        ] {
+            assert_eq!(
+                exec_records
+                    .iter()
+                    .filter(|r| {
+                        r.raw.contains("tool execution finished")
+                            && r.has(&[
+                                ("phase", "finish"),
+                                ("tool", tool_name),
+                                ("tool_call_id", call_id),
+                                ("outcome", "error"),
+                                ("error_code", expected_code),
+                            ])
+                    })
+                    .count(),
+                1,
+                "expected 1 Lua finish record for {call_id} carrying {expected_code}:\n{log}"
+            );
+        }
 
         // Result error_code allowlist & ossandbox normalizer.
         for (call_id, expected_code) in [
             ("call_bad_res", "-"),
             ("call_lower_unknown", "-"),
             ("call_sandbox_unknown", "-"),
+            ("call_non_utf8_res", "-"),
             ("call_sandbox_native", "sandbox.invalid_root"),
             ("call_valid_res", "persist_failed"),
             ("call_domain_res", "probe.bad_input"),
@@ -1167,6 +1207,93 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
             "expected Rust exec_ctx to retain valid mare.Error code 'denied':\n{log}"
         );
 
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn non_utf8_tool_result_preserves_raw_bytes_under_exec_debug_logging() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("raw-probe.lua"),
+            r#"return {
+                name = "raw-probe",
+                inject = { "tools", "bus" },
+                apply = function(ctx)
+                    ctx.tools:register("raw_probe_tool", {
+                        description = "raw probe",
+                        parameters = { type = "object", properties = {} },
+                        side_effect = "read",
+                        idempotent = true,
+                        execute = function() return { content = "ok", is_error = true } end,
+                    })
+                    ctx:on("tool/after", function(data, ev)
+                        if data.call.name == "raw_probe_tool" then
+                            data.result.details = { raw = "prefix\228\184suffix" }
+                            data.result.error_code = "raw\228\184code"
+                        end
+                        return ev.next(data)
+                    end)
+                end,
+            }"#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+
+        let buf = BufWriter::default();
+        let sub = tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::new("info,mare::exec=debug"))
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(sub);
+            h.lua()
+                .load(
+                    r#"
+                    assert(not mare.projection.active(), "test requires inactive projection")
+                    local tools = C.cordis:get("tools")
+                    local res = tools:execute(
+                        { id = "call_raw_inactive", name = "raw_probe_tool", arguments = {} },
+                        { on_state = function() return true end }
+                    )
+                    assert(res.is_error == true)
+                    assert(
+                        type(res.details) == "table" and res.details.raw == "prefix\228\184suffix",
+                        "expected raw non-UTF-8 bytes to survive when projection is inactive"
+                    )
+                "#,
+                )
+                .eval_async::<()>()
+                .await
+                .unwrap();
+        }
+
+        let log = buf.contents();
+        let records = parse_log_records(&log);
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| {
+                    r.target == "mare::exec"
+                        && r.raw.contains("tool execution finished")
+                        && r.has(&[
+                            ("phase", "finish"),
+                            ("tool", "raw_probe_tool"),
+                            ("tool_call_id", "call_raw_inactive"),
+                            ("outcome", "error"),
+                            ("error_code", "-"),
+                        ])
+                })
+                .count(),
+            1,
+            "expected clean mare::exec finish record with sanitized error_code='-':\n{log}"
+        );
         h.shutdown().await;
     })
     .await;

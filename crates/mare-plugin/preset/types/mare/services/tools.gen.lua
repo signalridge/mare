@@ -150,6 +150,10 @@ function M:register_executor(executor_id, definition) end
 ---@return fun() dispose releases this registration
 function M:register_search_source(definition) end
 
+--- Return the tool-result error code constants owned by the `tools` service.
+---@return table<string, string>
+function M:result_codes() end
+
 --- Monotonic tool registry revision counter.
 ---@return integer
 function M:revision() end

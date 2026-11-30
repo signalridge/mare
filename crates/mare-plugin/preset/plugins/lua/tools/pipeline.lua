@@ -518,18 +518,23 @@ return function(D)
 			end
 			final_result = out
 		end
-		local safe_result = mare.projection.project(final_result)
 		local outcome = "ok"
 		local err_code
-		if type(safe_result) == "table" then
-			err_code = type(safe_result.error_code) == "string" and safe_result.error_code or nil
-			if safe_result.refused then
+		if type(final_result) == "table" then
+			local raw_code = final_result.error_code
+			if type(raw_code) == "string" then
+				local ok_code, safe_code = pcall(mare.projection.project, raw_code)
+				if ok_code and type(safe_code) == "string" then
+					err_code = safe_code
+				end
+			end
+			if final_result.refused then
 				outcome = "refused"
-			elseif safe_result.cancelled then
+			elseif final_result.cancelled then
 				outcome = "cancelled"
 			elseif err_code == result_codes.TOOL_TIMEOUT then
 				outcome = "timeout"
-			elseif safe_result.is_error then
+			elseif final_result.is_error then
 				outcome = "error"
 			end
 		end

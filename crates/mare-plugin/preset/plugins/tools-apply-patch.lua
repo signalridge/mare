@@ -443,7 +443,7 @@ return {
 								table.concat(refusals, "\n- ")
 							),
 							is_error = true,
-							error_code = "fs_guard",
+							error_code = tools:result_codes().FS_GUARD,
 						}
 					end
 

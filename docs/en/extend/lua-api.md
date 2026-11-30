@@ -642,6 +642,7 @@ Defined in `types/mare/services/tools.gen.lua`.
 | `ctx.tools:register(name, opts)` | Register a tool owned by the caller; released on disposer/release or disconnect. Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`. |
 | `ctx.tools:register_executor(executor_id, definition)` | Register a named tool executor backend owned by the calling ctx. |
 | `ctx.tools:register_search_source(definition)` | Register a search source prepared before `tool_search` reads the deferred catalog. |
+| `ctx.tools:result_codes()` | Return the tool-result error code constants owned by the `tools` service. |
 | `ctx.tools:revision()` | Monotonic tool registry revision counter. |
 | `ctx.tools:send_output(channel, blocks, opts)` | Send structured output blocks over a channel returned by `output_channel`. |
 | `ctx.tools:shadow(name, def)` | Re-register a copy of a tool returned by `get`; revoked with its exact parent version. |

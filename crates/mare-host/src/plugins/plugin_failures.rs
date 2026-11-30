@@ -564,6 +564,7 @@ mod tests {
             Some(set(&[
                 "snippets",
                 "capabilities",
+                "result_codes",
                 "register",
                 "shadow",
                 "get",
