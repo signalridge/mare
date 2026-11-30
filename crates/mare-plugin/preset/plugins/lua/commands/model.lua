@@ -27,42 +27,6 @@ return function(ctx, args)
 		end
 		filter = args
 	end
-	if not (ui.connected and ui.connected()) then
-		local cur = llm:current()
-		local list = llm:models()
-		local usable = {}
-		for _, m in ipairs(list) do
-			if usable[m.provider] == nil then
-				local p = llm:provider(m.provider)
-				usable[m.provider] = not p or p.no_key == true or not p.is_configured or p.is_configured() == true
-			end
-		end
-		table.sort(list, function(a, b)
-			local ua, ub = usable[a.provider], usable[b.provider]
-			if ua ~= ub then
-				return ua
-			end
-			if a.provider ~= b.provider then
-				return a.provider < b.provider
-			end
-			return a.id < b.id
-		end)
-		local out = { "Current model: " .. (cur and cur.ref or "none") }
-		local shown = {}
-		for _, m in ipairs(list) do
-			if usable[m.provider] then
-				local mark = (cur and m.ref == cur.ref) and "* " or "  "
-				shown[#shown + 1] = mark .. m.ref
-			end
-		end
-		if #shown > 0 then
-			out[#out + 1] = "Available models:"
-			for _, line in ipairs(shown) do
-				out[#out + 1] = line
-			end
-		end
-		return table.concat(out, "\n")
-	end
 	-- opening /model refreshes stale lists of the providers with credentials, in the
 	-- background; the picker shows what is known now and updates in place on refresh
 	if llm.refresh_catalog then
@@ -72,7 +36,7 @@ return function(ctx, args)
 	end
 	-- only providers with credentials are offered; the rest are one group marked
 	-- "needs login"
-	local function build_picker_items(cur)
+	local function sorted_models()
 		local list = llm:models()
 		local usable = {}
 		local function can_use(prov)
@@ -96,6 +60,29 @@ return function(ctx, args)
 			end
 			return a.id < b.id
 		end)
+		return list, can_use
+	end
+	if not (ui.connected and ui.connected()) then
+		local cur = llm:current()
+		local list, can_use = sorted_models()
+		local out = { "Current model: " .. (cur and cur.ref or "none") }
+		local shown = {}
+		for _, m in ipairs(list) do
+			if can_use(m.provider) then
+				local mark = (cur and m.ref == cur.ref) and "* " or "  "
+				shown[#shown + 1] = mark .. m.ref
+			end
+		end
+		if #shown > 0 then
+			out[#out + 1] = "Available models:"
+			for _, line in ipairs(shown) do
+				out[#out + 1] = line
+			end
+		end
+		return table.concat(out, "\n")
+	end
+	local function build_picker_items(cur)
+		local list, can_use = sorted_models()
 		local items, sel = {}, 1
 		for i, m in ipairs(list) do
 			local parts = { m.name or m.id }

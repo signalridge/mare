@@ -60,7 +60,12 @@ local function register_core(ctx, commands, stacks, registry)
 		description = "Show commands and keyboard shortcuts",
 		run = function()
 			local connected = ui.connected and ui.connected()
-			local entries = commands:list(connected and nil or { available = true }).data
+			local entries
+			if connected then
+				entries = commands:list().data
+			else
+				entries = commands:list({ available = true }).data
+			end
 			local text_lines = { "Commands" }
 			---@type mare.Node[]
 			local lines = { ui.Line({ ui.Span("Commands"):hl("MareHeading") }) }
@@ -242,9 +247,8 @@ local function register_ops(ctx, commands)
 		description = "Check the installation, credentials, plugins and MCP servers",
 		acp_args = false,
 		run = function()
-			ctx:spawn(function()
-				require("commands.doctor")(ctx)
-			end)
+			local _, text = require("commands.doctor")(ctx)
+			return text
 		end,
 	})
 
@@ -254,9 +258,7 @@ local function register_ops(ctx, commands)
 		args = "[flavor]",
 		auto_execute = true,
 		run = function(args)
-			ctx:spawn(function()
-				require("commands.theme")(ctx, args)
-			end)
+			return require("commands.theme")(ctx, args)
 		end,
 	})
 

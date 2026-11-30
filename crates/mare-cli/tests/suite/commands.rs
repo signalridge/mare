@@ -1779,7 +1779,7 @@ async fn headless_rpc_commands_return_text_or_are_marked_tui_only() {
         std::fs::write(env.cwd.join("AGENTS.md"), "# Rules\n- prefer tests\n").unwrap();
         let mut b = env
             .host()
-            .builtins(&["ui", "copy", "statusline", "usage", "compact"])
+            .builtins(&["ui", "copy", "statusline", "usage", "compact", "theme", "theme-default", "lua-console"])
             .faux(json!([]))
             .no_session();
         b.opts.mode = mare_shared::ui::Mode::Rpc;
@@ -1787,16 +1787,7 @@ async fn headless_rpc_commands_return_text_or_are_marked_tui_only() {
         expose(&h);
         global(&h, "CM", h.service_table("commands").unwrap());
 
-        let (help, config, status, memory, memory_add, model, effort, avail_names): (
-            String,
-            String,
-            String,
-            String,
-            String,
-            String,
-            String,
-            Vec<String>,
-        ) = eval(
+        let raw: String = eval(
             &h,
             r#"
             local function run_text(line)
@@ -1807,21 +1798,54 @@ async fn headless_rpc_commands_return_text_or_are_marked_tui_only() {
             for _, d in ipairs(CM:list({ available = true }).data) do
                 avail[#avail + 1] = d.name
             end
-            return run_text("/help"),
-                run_text("/config"),
-                run_text("/status"),
-                run_text("/memory"),
-                run_text("/memory add keep it simple"),
-                run_text("/model"),
-                run_text("/effort"),
-                avail
+            local tlist = run_text("/theme")
+            local tset = run_text("/theme dark")
+            local tpref = C.cordis:get("theme"):get().preference
+            return mare.json.encode({
+                help = run_text("/help"),
+                config = run_text("/config"),
+                status = run_text("/status"),
+                memory = run_text("/memory"),
+                memory_add = run_text("/memory add keep it simple"),
+                model = run_text("/model"),
+                effort = run_text("/effort"),
+                debug = run_text("/debug"),
+                doctor = run_text("/doctor"),
+                theme_list = tlist,
+                theme_set = tset,
+                theme_pref = tostring(tpref),
+                avail = avail,
+            })
             "#,
         )
         .await;
+        let res: Value = serde_json::from_str(&raw).unwrap();
+        let field = |k: &str| res[k].as_str().unwrap_or("");
+        let (help, config, status, memory, memory_add, model, effort, debug, doctor, theme_list, theme_set, theme_pref) = (
+            field("help"),
+            field("config"),
+            field("status"),
+            field("memory"),
+            field("memory_add"),
+            field("model"),
+            field("effort"),
+            field("debug"),
+            field("doctor"),
+            field("theme_list"),
+            field("theme_set"),
+            field("theme_pref"),
+        );
+        let avail_names: Vec<String> =
+            res["avail"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
 
         assert!(help.contains("/help") && help.contains("/model"), "/help must return command list text: {help:?}");
+        assert!(!help.contains("/lua"), "headless /help must omit local_only /lua: {help:?}");
+        assert!(!help.contains("/hotkeys"), "headless /help must omit TUI-only /hotkeys: {help:?}");
         assert!(config.contains("option") && config.contains("source"), "/config must return options text: {config:?}");
-        assert!(status.contains("version") && status.contains("faux/echo"), "/status must return status text: {status:?}");
+        assert!(
+            status.contains("version") && status.contains("faux/echo"),
+            "/status must return status text: {status:?}"
+        );
         assert!(memory.contains("AGENTS.md"), "/memory without args must list instruction files: {memory:?}");
         assert!(memory_add.contains("AGENTS.md"), "/memory add must return confirmation text: {memory_add:?}");
         assert!(model.contains("faux/echo"), "/model without args must return current/available models: {model:?}");
@@ -1829,6 +1853,27 @@ async fn headless_rpc_commands_return_text_or_are_marked_tui_only() {
             effort.contains("low") && effort.contains("medium") && effort.contains("high"),
             "/effort without args must return current effort and available levels: {effort:?}"
         );
+        assert!(
+            debug.contains("log:") && debug.contains("crash reports"),
+            "/debug must return log/crash text: {debug:?}"
+        );
+        assert!(
+            doctor.contains("version") && doctor.contains("model") && doctor.contains("plugins"),
+            "/doctor must return check report text: {doctor:?}"
+        );
+        assert!(
+            theme_list.contains("Theme:") && theme_list.contains("Available:") && theme_list.contains("auto"),
+            "/theme without args must return current and available themes in headless RPC: {theme_list:?}"
+        );
+        assert_eq!(theme_set, "Theme: dark", "/theme <flavor> must return confirmation text");
+        assert_eq!(theme_pref, "dark", "/theme dark must persist the selected preference");
+
+        for text_cmd in ["help", "config", "status", "memory", "model", "effort", "debug", "doctor", "theme"] {
+            assert!(
+                avail_names.iter().any(|n| n == text_cmd),
+                "text-returning /{text_cmd} must be available in headless RPC: {avail_names:?}"
+            );
+        }
 
         for tui_only in ["hotkeys", "terminal-setup", "show-reasoning", "commands", "skills", "statusline", "copy"] {
             assert!(
@@ -1851,6 +1896,35 @@ async fn headless_rpc_commands_return_text_or_are_marked_tui_only() {
             !avail_names.iter().any(|n| n == "notifications"),
             "TUI-only /notifications must not be listed as available in headless RPC mode: {avail_names:?}"
         );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression: connected TUI `/help` must keep listing `local_only` commands such as `/lua`.
+#[tokio::test]
+async fn tui_help_includes_local_only_commands() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().builtins(&["lua-console"]).faux(json!([])).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+
+        let help_text: String = eval(
+            &h,
+            r#"
+            local out = CM:run("/help")
+            return type(out) == "table" and type(out.result) == "string" and out.result or ""
+            "#,
+        )
+        .await;
+        let overlay = last_overlay(&h).await;
+        assert!(overlay.contains("/lua"), "TUI /help overlay must include local_only /lua:\n{overlay}");
+        assert!(help_text.contains("/lua"), "TUI /help text must include local_only /lua:\n{help_text}");
+        assert!(overlay.contains("/hotkeys"), "TUI /help overlay must include TUI-only /hotkeys:\n{overlay}");
         h.shutdown().await;
     })
     .await

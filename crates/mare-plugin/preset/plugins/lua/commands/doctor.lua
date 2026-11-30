@@ -103,13 +103,14 @@ return function(ctx)
 				.. " · directory permissions and --fix: `mare doctor`"
 		):hl("MareHint"),
 	})
-	if ui.connected() then
-		ui.overlay("Doctor", ui.Lines(lines))
+	local node = ui.Lines(lines)
+	if ui.connected and ui.connected() then
+		ui.overlay("Doctor", node)
 	elseif mare.mode == "print" or mare.mode == "tui" then
 		-- Never print() plain text when stdout carries a protocol stream (rpc/acp/json/child).
 		for _, c in ipairs(checks) do
 			print(("%s %s: %s"):format(c.ok and "ok" or "FAIL", c.name, c.detail or ""))
 		end
 	end
-	return checks
+	return checks, ui.render_text(node, 120)
 end

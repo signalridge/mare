@@ -43,5 +43,9 @@ return function(ctx)
 	else
 		lines[#lines + 1] = ui.Line({ ui.Span("no crash reports (" .. mare.paths.crashes .. ")"):hl("MareDim") })
 	end
-	ui.overlay("Debug", ui.Lines(lines))
+	local node = ui.Lines(lines)
+	if ui.connected and ui.connected() then
+		ui.overlay("Debug", node)
+	end
+	return ui.render_text(node, 120)
 end
