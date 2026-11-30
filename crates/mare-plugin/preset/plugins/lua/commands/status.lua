@@ -90,22 +90,26 @@ return function(ctx)
 			)
 		)
 		lines[#lines + 1] = row("cost", usage.cost_text and usage:cost_text() or ("$%.4f"):format(t.cost))
-		local used = usage:context_tokens() or 0
+		local used, estimated = require("mare_lib").context_display_usage(ctx, usage, svc(ctx, "compact"))
+		local basis_note = estimated and "est., incl. system/tools" or "measured"
+		local est = estimated and "~" or ""
 		local window = m and m.context_window
 		if window and window > 0 then
 			local frac = used / window
 			lines[#lines + 1] = row(
 				"context",
-				("%s %s / %s (%d%%) · /context for the breakdown"):format(
+				("%s %s%s / %s (%d%%, %s) · /context for the breakdown"):format(
 					ui.Gauge(math.min(1, frac), 10),
+					est,
 					k(used),
 					k(window),
-					math.floor(frac * 100 + 0.5)
+					math.floor(frac * 100 + 0.5),
+					basis_note
 				),
 				frac >= 0.85 and "MareWarning" or nil
 			)
 		else
-			lines[#lines + 1] = row("context", k(used) .. " tokens")
+			lines[#lines + 1] = row("context", ("%s%s tokens (%s)"):format(est, k(used), basis_note))
 		end
 		-- subscription quota windows (rate-limit headers), when a provider reported them
 		local q = usage.quota_lines and usage:quota_lines() or {}

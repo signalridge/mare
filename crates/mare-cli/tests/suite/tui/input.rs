@@ -2934,3 +2934,48 @@ async fn repro_285_unbracketed_paste_burst_keeps_tab_and_suppresses_enter() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_239_tui_prompt_history_bounds_startup_and_pages_older() {
+    local(async {
+        let mut t = Term::build(json!([{ "text": "ok" }]), json!({}), json!({}), 80, 24, |env| {
+            let state = env.home.path().join("state");
+            std::fs::create_dir_all(&state).unwrap();
+            use std::fmt::Write as _;
+            let mut raw = String::new();
+            for i in 1..=5000 {
+                let _ = writeln!(raw, "\"prompt-{i:04}\"");
+            }
+            std::fs::write(state.join("history.jsonl"), raw).unwrap();
+        })
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "prompt-5000");
+
+        // Walk past the initial 256-entry startup page to verify on-demand paging reaches earlier entries.
+        for _ in 0..260 {
+            t.key(KeyCode::Up, Modifiers::NONE);
+        }
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "prompt-4740");
+
+        // Clear with End + Ctrl+U (without recording the recalled prompt) and submit a fresh prompt,
+        // which compacts the oversized history file.
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.ctrl('u');
+        t.step().await;
+        t.submit("prompt-5001").await;
+        t.idle().await;
+
+        let path = t._env.home.path().join("state/history.jsonl");
+        let after = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = after.lines().collect();
+        assert!(lines.len() <= 2000, "history.jsonl should compact to <= 2000 lines, got {}", lines.len());
+        assert_eq!(serde_json::from_str::<String>(lines.last().unwrap()).unwrap(), "prompt-5001");
+    })
+    .await
+}

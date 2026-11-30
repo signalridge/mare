@@ -675,4 +675,11 @@ function M.usage_context_tokens(u) end
 ---@return {kind: "payload_too_large", code: "payload_too_large", retryable: boolean, source: "preflight", message: string}|nil
 function M.check_request_body_limit(req, endpoint, wire, fallback_cfg) end
 
+--- Resolve `(used_tokens, is_estimated, compact_svc)` for user-visible context gauges.
+---@param ctx any
+---@param usage_service? table
+---@param compact_service? table
+---@return integer, boolean, table|nil
+function M.context_display_usage(ctx, usage_service, compact_service) end
+
 return M

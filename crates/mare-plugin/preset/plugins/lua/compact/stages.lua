@@ -11,6 +11,9 @@ return function(D)
 	local msg_tokens = D.msg_tokens
 	local estimate = D.estimate
 	local measure = D.measure
+	local measure_with_basis = D.measure_with_basis or function()
+		return measure(), false
+	end
 	local changed = D.changed
 	local budgets = D.budgets
 	local threshold = D.threshold
@@ -190,7 +193,7 @@ return function(D)
 		if not limit then
 			return nil, cerr
 		end
-		local before = measure()
+		local before, before_measured = measure_with_basis()
 		local compact_id = mare.crypto.random_hex(8)
 		local item_turn_id = S.active_turn_id
 		local handled = ctx.bus:bail("compact/before", { reason = reason, tokens = before, threshold = limit })
@@ -214,6 +217,8 @@ return function(D)
 			instructions = instructions,
 			over = before > limit,
 			force_prune = reason == "overflow",
+			before_measured = before_measured,
+			initial_before = before,
 		}
 		if S.prepared then
 			S.prepared.length_suppressed = nil
@@ -305,7 +310,7 @@ return function(D)
 			errs[#errs + 1] = tostring(perr)
 			other_errs = other_errs + 1
 		end
-		local after = measure()
+		local after, after_measured = measure_with_basis()
 		local local_after = estimate(messages())
 		local progressed = (did or S.version > version_before) and local_after < local_before
 		local success
@@ -409,6 +414,8 @@ return function(D)
 			summary = st.summary,
 			tokens_before = before,
 			tokens_after = after,
+			tokens_before_measured = before_measured,
+			tokens_after_measured = after_measured,
 			pruned_count = st.pruned_count,
 			offloaded_count = st.offloaded,
 			split = st.split,
@@ -442,6 +449,8 @@ return function(D)
 					reason = reason,
 					tokens_before = before,
 					tokens_after = after,
+					tokens_before_measured = before_measured,
+					tokens_after_measured = after_measured,
 					pruned_count = st.pruned_count,
 					offloaded_count = st.offloaded,
 					changed = changed_any,

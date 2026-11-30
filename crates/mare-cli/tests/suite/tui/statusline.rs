@@ -2633,3 +2633,83 @@ async fn repro_231_statusline_git_probe_avoids_optional_index_lock() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_220_context_gauge_and_tree_distinguish_estimated_and_measured_counts() {
+    local(async {
+        let long_reply = format!("reply {}", "work ".repeat(400));
+        let mut t = Term::with(
+            json!([
+                { "text": long_reply },
+                { "text": "second reply" },
+                { "text": "## Summary\nCompacted summary." }
+            ]),
+            json!({
+                "plugins": {
+                    "compact": { "keep_recent_tokens": 50, "recent_user_tokens": 0 }
+                }
+            }),
+            140,
+            24,
+        )
+        .await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "COMPACT", t.vt.host.service_table("compact").unwrap());
+        global(&t.vt.host, "USAGE", t.vt.host.service_table("usage").unwrap());
+        global(&t.vt.host, "SESS", t.vt.host.service_table("session").unwrap());
+
+        let initial_measure: i64 = eval(&t.vt.host, "return COMPACT:measure()").await;
+        let initial_usage: i64 = eval(&t.vt.host, "return USAGE:context_tokens()").await;
+        assert!(initial_measure > 100, "expected nonzero initial prompt/tool overhead, got {initial_measure}");
+        assert_eq!(initial_usage, 0, "usage:context_tokens() stays 0 before the first request");
+        let expected_est = format!("~{}k/100k", initial_measure / 1000);
+        t.until("initial estimated context gauge", |s| s.contains(&expected_est)).await;
+        let initial_screen = t.screen();
+        assert!(
+            !initial_screen.contains("0/100k 0%") && initial_screen.contains(&expected_est),
+            "initial context gauge must show estimated overhead ({expected_est}) instead of 0/100k 0%:\n{initial_screen}"
+        );
+
+        let long_prompt = format!("first question {}", "detail ".repeat(400));
+        t.submit(&long_prompt).await;
+        t.idle().await;
+        t.submit("second question").await;
+        t.idle().await;
+        t.submit("/compact").await;
+        t.until_vt("compaction settled", |t| !t.vt.busy() && t.history().contains("Compacted")).await;
+        let post_compact_screen = t.screen();
+        assert!(
+            post_compact_screen.contains("~"),
+            "post-compaction gauge must mark estimated context with ~:\n{post_compact_screen}"
+        );
+
+        t.submit("/tree").await;
+        t.until("tree overlay", |s| s.contains("compacted")).await;
+        let tree_screen = t.screen();
+        let history = t.history();
+        assert!(
+            history.contains("incl. system/tools"),
+            "compaction banner must label system/tools basis:\n{history}"
+        );
+        assert!(
+            tree_screen.contains("est. tokens, incl. system/tools") && !tree_screen.contains("tokens before)"),
+            "expected /tree to display explicit total-context basis matching banner:\nhistory:\n{history}\ntree:\n{tree_screen}"
+        );
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("tree closed", |s| !s.contains("est. tokens, incl. system/tools")).await;
+
+        // Verify older compaction records (missing `token_basis`) are labeled as message-only estimates.
+        let legacy_path = t._env.home.path().join("legacy-tree.jsonl");
+        let legacy_lines = [
+            json!({ "type": "session", "version": mare_store::CURRENT_VERSION, "session_id": "legacy-220", "created_at_ms": 1, "cwd": t._env.cwd }).to_string(),
+            json!({ "type": "message", "entry_id": "e1", "parent_entry_id": serde_json::Value::Null, "message": { "role": "user", "content": [{ "type": "text", "text": "old turn" }] } }).to_string(),
+            json!({ "type": "compaction", "entry_id": "c1", "parent_entry_id": "e1", "summary": "legacy", "first_kept_entry_id": "e1", "tokens_before": 4695 }).to_string(),
+        ].join("\n") + "\n";
+        std::fs::write(&legacy_path, legacy_lines).unwrap();
+        global(&t.vt.host, "LEGACY_PATH", legacy_path.display().to_string());
+        exec(&t.vt.host, "SESS:load({ path = LEGACY_PATH })").await;
+        t.submit("/tree").await;
+        t.until("legacy tree overlay", |s| s.contains("est. message tokens before")).await;
+    })
+    .await
+}

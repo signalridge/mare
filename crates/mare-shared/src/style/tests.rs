@@ -198,6 +198,34 @@ fn wrap_cjk() {
 }
 
 #[test]
+fn repro_251_mixed_cjk_uses_available_columns() {
+    let rows = wrap_line(&Line::raw("Hello 你好世界测试文本"), 16);
+    let plain: Vec<String> = rows.iter().map(Line::plain).collect();
+    assert!(rows.iter().all(|l| l.width() <= 16), "all rows must fit width 16: {plain:?}");
+    assert_eq!(plain, vec!["Hello 你好世界测", "试文本"]);
+
+    // Kinsoku / UAX #14 punctuation rules: closing punctuation stays attached to preceding CJK char.
+    let punct_rows = wrap_line(&Line::raw("Hello 你好，世界"), 10);
+    let punct_plain: Vec<String> = punct_rows.iter().map(Line::plain).collect();
+    assert_eq!(punct_plain, vec!["Hello 你", "好，世界"]);
+
+    // Styles across spans are preserved across Unicode break boundaries.
+    let s1 = Style::new().fg(Color::Ansi(1));
+    let s2 = Style::new().fg(Color::Ansi(2));
+    let styled = Line::new(vec![Span::styled("Hello ", s1), Span::styled("你好世界", s2)]);
+    let styled_rows = wrap_line(&styled, 10);
+    assert_eq!(styled_rows.len(), 2);
+    assert_eq!(styled_rows[0].spans, vec![Span::styled("Hello ", s1), Span::styled("你好", s2)]);
+    assert_eq!(styled_rows[1].spans, vec![Span::styled("世界", s2)]);
+
+    // Existing URL behavior stays intact even when mixed with CJK prose.
+    let url = "https://example.com/a/very/long/path";
+    let url_rows = wrap_line(&Line::raw(format!("参考 {url} 说明")), 16);
+    let url_plain: Vec<String> = url_rows.iter().map(Line::plain).collect();
+    assert_eq!(url_plain, vec!["参考", url, "说明"]);
+}
+
+#[test]
 fn wrap_words() {
     let l = Line::raw("hello world foo");
     let w = wrap_line(&l, 11);

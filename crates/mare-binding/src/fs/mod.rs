@@ -14,6 +14,7 @@ mod write;
 
 #[cfg(all(test, unix))]
 pub(crate) use dir::list_dir_entries;
+pub(crate) use dir::walk_builder;
 pub use lua_api::{install, resolve_policy_path};
 pub use no_follow::{normalize_lexical, open_dir_no_follow, open_no_follow, open_no_follow_beneath, opened_path};
 #[cfg(any(test, debug_assertions))]

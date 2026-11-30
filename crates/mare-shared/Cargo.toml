@@ -28,6 +28,7 @@ tokio-util.workspace = true
 unicode-width.workspace = true
 unicode-properties.workspace = true
 unicode-segmentation.workspace = true
+unicode-linebreak.workspace = true
 url.workspace = true
 dirs.workspace = true
 tracing.workspace = true

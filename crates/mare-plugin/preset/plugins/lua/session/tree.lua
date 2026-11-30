@@ -55,7 +55,28 @@ return function(D)
 			return (string.gsub(t or "", "%s+", " "))
 		end
 		if e.type == "compaction" then
-			return "▣ compacted" .. (e.tokens_before and (" (" .. e.tokens_before .. " tokens before)") or "")
+			if not e.tokens_before then
+				return "▣ compacted"
+			end
+			if e.token_basis == "context_estimated" then
+				if e.tokens_after then
+					return ("▣ compacted (~%d → ~%d est. tokens, incl. system/tools)"):format(
+						e.tokens_before,
+						e.tokens_after
+					)
+				end
+				return ("▣ compacted (~%d est. tokens before, incl. system/tools)"):format(e.tokens_before)
+			elseif e.token_basis == "context_measured_before" then
+				if e.tokens_after then
+					return ("▣ compacted (%d measured → ~%d est. tokens, incl. system/tools)"):format(
+						e.tokens_before,
+						e.tokens_after
+					)
+				end
+				return ("▣ compacted (%d measured tokens before, incl. system/tools)"):format(e.tokens_before)
+			end
+			-- Legacy compaction records without `token_basis` recorded a message-only estimate.
+			return ("▣ compacted (~%d est. message tokens before)"):format(e.tokens_before)
 		elseif e.type == "branch_summary" then
 			return "◇ branch summary: " .. one(e.summary)
 		elseif not m then

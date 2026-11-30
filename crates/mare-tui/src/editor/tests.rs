@@ -962,3 +962,48 @@ fn masked_render_preserves_cursor_and_scroll() {
     assert!(plain.contains("••••••••"), "mask bullets expected: {plain}");
     assert!(r.cursor.0 >= 1 && r.cursor.1 > 0);
 }
+
+#[test]
+fn repro_292_backspace_deletes_thai_nonspacing_mark_individually() {
+    let mut e = Editor::new();
+    e.insert_str("ที่");
+    assert_eq!(e.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "ที", "first Backspace after 'ที่' must delete only tone mark U+0E48");
+    assert_eq!(e.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "ท", "second Backspace must delete vowel mark U+0E35");
+    assert_eq!(e.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "", "third Backspace must delete base consonant U+0E17");
+
+    // Cursor navigation still steps over the entire grapheme cluster.
+    let mut nav = Editor::new();
+    nav.insert_str("ที่");
+    assert_eq!(nav.apply(TextOp::Left), EditorAction::None);
+    assert_eq!(nav.cursor(), (0, 0));
+
+    // Thai spacing vowel U+0E33 is not a nonspacing mark and follows mare's extended grapheme boundary.
+    let mut spacing = Editor::new();
+    spacing.insert_str("ซ้ำ");
+    assert_eq!(spacing.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(spacing.raw_text(), "");
+
+    // Non-Thai combining marks and ZWJ emoji clusters still delete as whole graphemes.
+    let mut latin = Editor::new();
+    latin.insert_str("e\u{301}");
+    assert_eq!(latin.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(latin.raw_text(), "");
+
+    let mut family = Editor::new();
+    family.insert_str("👨\u{200d}👩\u{200d}👧\u{200d}👦");
+    assert_eq!(family.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(family.raw_text(), "");
+
+    // Atomic attachment/paste tokens ending in Thai marks still delete atomically.
+    let mut tok = Editor::new();
+    tok.insert_str("before ");
+    tok.insert_token("ที่", "attachment-thai");
+    tok.insert_str(" after");
+    tok.set_cursor(0, "before ที่".len());
+    assert_eq!(tok.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(tok.raw_text(), "before  after");
+    assert_eq!(tok.text_with_elements().1.len(), 0);
+}

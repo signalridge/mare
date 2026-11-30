@@ -149,7 +149,7 @@ impl Editor {
 
     pub(super) fn backspace(&mut self) -> bool {
         if self.col > 0 {
-            let start = self.prev_boundary(self.row, self.col);
+            let start = self.prev_delete_boundary(self.row, self.col);
             self.delete_range(self.row, start..self.col);
             true
         } else if self.row > 0 {

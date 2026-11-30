@@ -112,14 +112,8 @@ impl Index {
     }
 
     fn walker(&self, from: &Path, depth: Option<usize>, policy: Option<&crate::ossandbox::Policy>) -> ignore::Walk {
-        let g = self.opts.gitignore;
-        let mut b = ignore::WalkBuilder::new(from);
         // parents(true) (the default): rules of the directories above `from` still apply
-        b.hidden(!self.opts.hidden).git_ignore(g).git_global(g).git_exclude(g).ignore(g);
-        b.max_depth(depth);
-        let pol = policy.cloned();
-        b.filter_entry(move |e| e.file_name() != ".git" && pol.as_ref().is_none_or(|p| p.can_read(e.path())));
-        b.build()
+        crate::fs::walk_builder(from, self.opts.hidden, self.opts.gitignore, depth, policy).build()
     }
 
     /// Walk `rel` (and everything below it) into `st`.
@@ -571,5 +565,46 @@ mod tests {
         // Normal past mtimes still honor the wall-clock RACY window.
         assert!(is_racy(Some(now), Some(now), Some(Instant::now())));
         assert!(!is_racy(Some(now - RACY - Duration::from_secs(1)), Some(now), Some(Instant::now())));
+    }
+
+    #[test]
+    fn repro_206_non_git_workspace_ignores_local_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(!root.join(".git").exists());
+        std::fs::write(root.join(".gitignore"), "generated/\n*.log\n").unwrap();
+        std::fs::create_dir_all(root.join("generated")).unwrap();
+        std::fs::write(root.join("generated/bundle.js"), "console.log(1);").unwrap();
+        std::fs::write(root.join("debug.log"), "trace").unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}").unwrap();
+        std::fs::write(root.join(".secret"), "token").unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/.gitignore"), "*.tmp\n").unwrap();
+        std::fs::write(root.join("sub/cache.tmp"), "tmp").unwrap();
+        std::fs::write(root.join("sub/keep.rs"), "").unwrap();
+        settle(root);
+
+        let idx = Index::new(root.to_path_buf(), opts());
+        idx.refresh(Duration::ZERO);
+        let files = sorted(idx.files());
+        assert_eq!(
+            files,
+            vec!["main.rs", "sub/", "sub/keep.rs"],
+            "non-Git workspace must honor local .gitignore rules while retaining hidden-file defaults: {files:?}"
+        );
+
+        // Opting into hidden files shows dotfiles while still honoring .gitignore.
+        let idx_hidden = Index::new(root.to_path_buf(), Opts { hidden: true, ..opts() });
+        idx_hidden.refresh(Duration::ZERO);
+        let hidden_files = sorted(idx_hidden.files());
+        assert!(hidden_files.contains(&".secret".to_string()), "{hidden_files:?}");
+        assert!(!hidden_files.iter().any(|f| f.ends_with(".log") || f.starts_with("generated/")), "{hidden_files:?}");
+
+        // Disabling gitignore disables local ignore filtering even outside Git repos.
+        let idx_no_ig = Index::new(root.to_path_buf(), Opts { gitignore: false, ..opts() });
+        idx_no_ig.refresh(Duration::ZERO);
+        let unignored = sorted(idx_no_ig.files());
+        assert!(unignored.contains(&"debug.log".to_string()), "{unignored:?}");
+        assert!(unignored.contains(&"generated/bundle.js".to_string()), "{unignored:?}");
     }
 }

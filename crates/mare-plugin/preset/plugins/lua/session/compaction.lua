@@ -49,6 +49,7 @@ return function(D)
 			first_kept_entry_id = first_kept_msg and S.ids[first_kept_msg],
 			tokens_before = tokens_before,
 			tokens_after = extra.tokens_after,
+			token_basis = extra.token_basis,
 			method = extra.method,
 			range = range,
 			preserved = extra.preserved,

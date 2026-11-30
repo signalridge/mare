@@ -13,12 +13,30 @@ pub(super) struct WalkOpts {
     pub(super) dirs: bool,
 }
 
-pub(super) fn walk(root: &Path, o: &WalkOpts, policy: Option<&crate::ossandbox::Policy>) -> Vec<String> {
+pub(crate) fn walk_builder(
+    root: &Path,
+    hidden: bool,
+    gitignore: bool,
+    max_depth: Option<usize>,
+    policy: Option<&crate::ossandbox::Policy>,
+) -> ignore::WalkBuilder {
     let mut b = ignore::WalkBuilder::new(root);
-    b.hidden(!o.hidden).git_ignore(o.gitignore).git_global(o.gitignore).git_exclude(o.gitignore).ignore(o.gitignore);
-    b.max_depth(o.max_depth);
+    // Honor local ignore rules (.gitignore, .ignore) even outside Git repositories while keeping
+    // the configured hidden-file default (`hidden(true)` skips dotfiles unless opted in).
+    b.hidden(!hidden)
+        .git_ignore(gitignore)
+        .git_global(gitignore)
+        .git_exclude(gitignore)
+        .ignore(gitignore)
+        .require_git(false)
+        .max_depth(max_depth);
     let pol = policy.cloned();
     b.filter_entry(move |e| e.file_name() != ".git" && pol.as_ref().is_none_or(|p| p.can_read(e.path())));
+    b
+}
+
+pub(super) fn walk(root: &Path, o: &WalkOpts, policy: Option<&crate::ossandbox::Policy>) -> Vec<String> {
+    let b = walk_builder(root, o.hidden, o.gitignore, o.max_depth, policy);
     let mut out = Vec::new();
     for e in b.build().flatten() {
         if e.depth() == 0 {
@@ -385,5 +403,25 @@ mod tests {
             None,
         );
         assert_eq!(limited.len(), 1);
+    }
+
+    #[test]
+    fn repro_206_walk_non_git_workspace_ignores_local_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(!root.join(".git").exists());
+        std::fs::write(root.join(".gitignore"), "generated/\n*.log\n").unwrap();
+        std::fs::create_dir_all(root.join("generated")).unwrap();
+        std::fs::write(root.join("generated/bundle.js"), "console.log(1);").unwrap();
+        std::fs::write(root.join("debug.log"), "trace").unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}").unwrap();
+
+        let mut got = walk(
+            root,
+            &WalkOpts { hidden: false, gitignore: true, max_depth: None, limit: 50, glob: None, dirs: true },
+            None,
+        );
+        got.sort();
+        assert_eq!(got, vec!["main.rs"], "walk in non-Git workspace must honor local .gitignore: {got:?}");
     }
 }

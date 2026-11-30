@@ -20,6 +20,12 @@ function M.create(ctx, cfg, S)
 	--- what every request carries besides the messages: the system prompt and the tool
 	--- declarations. Tool
 	--- declarations can change in place, so count the actual definitions on every measurement.
+	local function overhead_cache_key(model, tools_svc)
+		local ref = type(model) == "table" and model.ref or ""
+		local rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0
+		return ("%s|%s|%s"):format(tostring(ref), tostring(rev), tostring(S.overhead_epoch or 0))
+	end
+
 	function m.overhead(model)
 		if S.prepared and (not model or model.ref == S.prepared.model.ref) then
 			return S.prepared.overhead, S.prepared.breakdown
@@ -29,8 +35,9 @@ function M.create(ctx, cfg, S)
 		end
 		model = S.target_model or model
 		local system, defs = "", {}
-		if S.svc.context then
-			local sp, err = S.svc.context:system_prompt(model)
+		local context_svc = S.svc.context or ctx:get("context")
+		if context_svc then
+			local sp, err = context_svc:system_prompt(model)
 			if sp == nil and err ~= nil then
 				error(err)
 			end
@@ -39,8 +46,9 @@ function M.create(ctx, cfg, S)
 			end
 			system = sp
 		end
-		if S.svc.tools then
-			local d, err = S.svc.tools:definitions(model)
+		local tools_svc = S.svc.tools or ctx:get("tools")
+		if tools_svc then
+			local d, err = tools_svc:definitions(model)
 			if d == nil and err ~= nil then
 				error(err)
 			end
@@ -50,7 +58,69 @@ function M.create(ctx, cfg, S)
 			defs = d
 		end
 		local breakdown = { system = tokens(system), tools = #defs > 0 and tokens(defs) or 0 }
-		return breakdown.system + breakdown.tools, breakdown
+		local total = breakdown.system + breakdown.tools
+		S.overhead_cache = {
+			key = overhead_cache_key(model, tools_svc),
+			overhead = total,
+			breakdown = breakdown,
+		}
+		return total, breakdown
+	end
+
+	function m.overhead_cached(model)
+		if S.prepared and (not model or model.ref == S.prepared.model.ref) then
+			return S.prepared.overhead, S.prepared.breakdown
+		end
+		if not model then
+			model = ctx.llm:current()
+		end
+		model = S.target_model or model
+		local tools_svc = S.svc.tools or ctx:get("tools")
+		local key = overhead_cache_key(model, tools_svc)
+		local cached = S.overhead_cache
+		if cached and cached.key == key then
+			return cached.overhead, cached.breakdown
+		end
+		return m.overhead(model)
+	end
+
+	--- Return `(tokens, is_measured)` where `tokens` is the larger of the local estimate
+	--- (messages + system prompt + tool declarations) and current provider-reported usage.
+	function m.measure_with_basis(msgs)
+		local ag = ctx.agent
+		local est = estimate(msgs or (S.transaction and S.transaction.messages) or ag:messages()) + m.overhead()
+		if
+			not S.transaction
+			and S.svc.usage
+			and S.usage_version == S.version
+			and not S.context_estimated
+			and (not S.prepared or S.usage_model == S.prepared.model.ref)
+		then
+			local measured = S.svc.usage:context_tokens() or 0
+			if measured >= est and measured > 0 then
+				return measured, true
+			end
+		end
+		return est, false
+	end
+
+	--- Cached basis read for live UI gauges: avoids re-counting messages/overhead when
+	--- `usage:context_tokens()` is already authoritative and caches static overhead while `used == 0`.
+	function m.measure_display_basis()
+		if
+			not S.transaction
+			and S.svc.usage
+			and S.usage_version == S.version
+			and (not S.prepared or S.usage_model == S.prepared.model.ref)
+		then
+			local measured = S.svc.usage:context_tokens() or 0
+			if measured > 0 then
+				return measured, not S.context_estimated
+			end
+		end
+		local msgs = (S.transaction and S.transaction.messages) or ctx.agent:messages()
+		local msg_tokens = #msgs > 0 and estimate(msgs) or 0
+		return msg_tokens + m.overhead_cached(), false
 	end
 
 	--- usage = the larger of the provider-reported usage (only while it belongs to the current
@@ -58,16 +128,7 @@ function M.create(ctx, cfg, S)
 	--- tool declarations — after a compaction the provider's number is void, and the estimate
 	--- alone must not leave those out
 	function m.measure(msgs)
-		local ag = ctx.agent
-		local used = estimate(msgs or (S.transaction and S.transaction.messages) or ag:messages()) + m.overhead()
-		if
-			not S.transaction
-			and S.svc.usage
-			and S.usage_version == S.version
-			and (not S.prepared or S.usage_model == S.prepared.model.ref)
-		then
-			used = math.max(used, S.svc.usage:context_tokens() or 0)
-		end
+		local used = m.measure_with_basis(msgs)
 		return used
 	end
 
@@ -100,6 +161,7 @@ function M.create(ctx, cfg, S)
 
 	function m.changed(new, prepared_overhead, notify)
 		S.version = S.version + 1 -- older usage is void until a request reports on this context
+		S.context_estimated = true
 		if S.prepared then
 			S.prepared.history = mare_lib.copy_deep(new)
 		end

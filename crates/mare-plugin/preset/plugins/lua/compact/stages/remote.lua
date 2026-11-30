@@ -137,10 +137,12 @@ return function(D)
 		end
 		local files = track_files(msgs, prev_details)
 		local text = REMOTE_PLACEHOLDER .. recovery_footer(msgs[1], msgs[#msgs])
-		local new, cerr = commit(text, {}, tokens_before, files, {
+		local total_before, total_after, token_basis = D.commit.record_counts(st, tokens_before, size, model)
+		local new, cerr = commit(text, {}, total_before, files, {
 			method = "remote",
 			range = { msgs[1], msgs[#msgs] },
-			tokens_after = size,
+			tokens_after = total_after,
+			token_basis = token_basis,
 			remote = { provider_id = res.provider_id, model_id = res.model_id, items = res.items },
 		})
 		if not new then

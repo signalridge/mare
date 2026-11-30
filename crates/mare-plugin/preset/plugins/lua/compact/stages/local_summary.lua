@@ -1006,12 +1006,14 @@ return function(D)
 		end
 		local details = files
 		details.dropped = dropped_range
-		local new, cerr = commit(full, kept, tokens_before, details, {
+		local total_before, total_after, token_basis = D.commit.record_counts(st, tokens_before, candidate)
+		local new, cerr = commit(full, kept, total_before, details, {
 			method = "local",
 			range = { summarized[1] or prev, summarized[#summarized] or prev },
 			preserved = preserved,
 			dropped = dropped_range,
-			tokens_after = candidate,
+			tokens_after = total_after,
+			token_basis = token_basis,
 		})
 		if not new then
 			st.stop = cerr -- a persistence failure stops the compaction

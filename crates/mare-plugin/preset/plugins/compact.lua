@@ -124,6 +124,9 @@ return {
 			token = nil, -- cancellation for the running stage (Esc / abort)
 			version = 0, -- context version: bumped whenever compaction changes the context
 			usage_version = -1, -- the version the provider-reported usage belongs to
+			context_estimated = false, -- true when usage:context_tokens() holds a local estimate rather than provider usage
+			overhead_epoch = 0,
+			overhead_cache = nil,
 			warned_near = false,
 			last_compacted = nil, -- suppress another auto run until the context grows
 			stalled = false, -- circuit open until the context has room or is reset
@@ -131,6 +134,10 @@ return {
 			fail_backoff = nil,
 			retry_at = 0,
 		}
+		function S.invalidate_overhead()
+			S.overhead_epoch = S.overhead_epoch + 1
+			S.overhead_cache = nil
+		end
 		function S.reset_compaction_guard()
 			S.warned_near = false
 			S.last_compacted = nil
@@ -214,6 +221,7 @@ return {
 			local m = ev and ev.item and ev.item.message
 			if m and m.role == "assistant" and mare_lib.has_usage_counts(m.usage) then
 				S.usage_version = S.version
+				S.context_estimated = false
 				S.usage_model = type(m.provider_id) == "string"
 						and type(m.model_id) == "string"
 						and (m.provider_id .. "/" .. m.model_id)
@@ -223,10 +231,13 @@ return {
 		ctx:on("session/new", function()
 			S.warned_near = false
 			S.version = S.version + 1
+			S.context_estimated = false
 			S.usage_model = nil
+			S.invalidate_overhead()
 			S.reset_compaction_guard()
 		end)
 		ctx:on("session/loaded", function(ev)
+			S.invalidate_overhead()
 			S.reset_compaction_guard()
 			-- A CLI override or a compaction/projection in the session log after the last
 			-- assistant usage invalidates old provider usage so it must not become current again
@@ -234,6 +245,7 @@ return {
 			S.usage_model = nil
 			if mare_lib.session_usage_stale(S.svc.session, ev) then
 				S.usage_version = -1
+				S.context_estimated = true
 				if S.svc.usage then
 					local m = get_metrics()
 					local ag = ctx.agent
@@ -243,6 +255,7 @@ return {
 				end
 			else
 				S.usage_version = S.version
+				S.context_estimated = false
 				local msgs = (ev and ev.messages) or ctx.agent:messages()
 				for i = #msgs, 1, -1 do
 					local m = msgs[i] --[[@as table<string, any>]]
@@ -257,10 +270,24 @@ return {
 		end)
 		ctx:on("llm/model-changed", function(ev)
 			if not (type(ev) == "table" and ev.params_only) then
+				S.invalidate_overhead()
 				S.reset_compaction_guard()
 				check_model_budget(ev and ev.model)
 			end
 		end)
+		for _, ev_name in ipairs({
+			"workspace/changed",
+			"session/changed",
+			"approval/changed",
+			"permission/changed",
+			"sandbox/changed",
+			"mcp/changed",
+			"reload/completed",
+		}) do
+			ctx:on(ev_name, function()
+				S.invalidate_overhead()
+			end)
+		end
 		ctx:on("llm/login", function()
 			S.stalled = false
 			S.fail_backoff = nil

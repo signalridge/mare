@@ -29,18 +29,72 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
         return vec![line.clone()];
     }
     let indent_w: usize = indent.iter().map(Span::width).sum();
-    // Tokenize into (grapheme, style, is_space) and wrap greedily at word boundaries.
+    // Tokenize into graphemes, map Unicode line-break opportunities onto grapheme boundaries,
+    // and retain whole whitespace-delimited URL tokens when `!break_urls`.
     struct Tok<'a> {
         g: &'a str,
         st: Style,
         w: usize,
         space: bool,
+        byte_end: usize,
+        break_after: bool,
     }
+    let full_text: std::borrow::Cow<'_, str> = match line.spans.as_slice() {
+        [single] => std::borrow::Cow::Borrowed(single.text.as_str()),
+        _ => {
+            let mut s = String::with_capacity(line.spans.iter().map(|sp| sp.text.len()).sum());
+            for sp in &line.spans {
+                s.push_str(&sp.text);
+            }
+            std::borrow::Cow::Owned(s)
+        }
+    };
     let mut toks: Vec<Tok> = Vec::new();
+    let mut byte_pos = 0usize;
     for span in &line.spans {
         for g in span.text.graphemes(true) {
-            let w = grapheme_width(g);
-            toks.push(Tok { g, st: span.style, w, space: g == " " });
+            byte_pos += g.len();
+            toks.push(Tok {
+                g,
+                st: span.style,
+                w: grapheme_width(g),
+                space: g == " ",
+                byte_end: byte_pos,
+                break_after: false,
+            });
+        }
+    }
+    let mut lb = unicode_linebreak::linebreaks(&full_text).peekable();
+    for tok in &mut toks {
+        while let Some(&(brk, _hard)) = lb.peek() {
+            if brk < tok.byte_end {
+                lb.next();
+            } else {
+                if brk == tok.byte_end {
+                    tok.break_after = true;
+                    lb.next();
+                }
+                break;
+            }
+        }
+    }
+    let mut k = 0;
+    while k < toks.len() {
+        if toks[k].space {
+            k += 1;
+            continue;
+        }
+        let ws_start = k;
+        let byte_start = if ws_start == 0 { 0 } else { toks[ws_start - 1].byte_end };
+        while k < toks.len() && !toks[k].space {
+            k += 1;
+        }
+        let ws_end = k;
+        let byte_end = toks[ws_end - 1].byte_end;
+        if is_url_like(&full_text[byte_start..byte_end]) {
+            for t in &mut toks[ws_start..ws_end - 1] {
+                t.break_after = false;
+            }
         }
     }
     let mut lines: Vec<Line> = Vec::new();
@@ -50,17 +104,28 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
     let mut i = 0;
     while i < toks.len() {
         let avail = if first { width } else { width.saturating_sub(indent_w).max(1) };
-        // find word extent [i, j)
+        // find break-unit extent [i, j)
         let mut j = i;
         let mut word_w = 0;
+        let mut is_url = false;
         if toks[i].space {
             j = i + 1;
             word_w = toks[i].w;
         } else {
+            let byte_start = if i == 0 { 0 } else { toks[i - 1].byte_end };
             while j < toks.len() && !toks[j].space {
                 word_w += toks[j].w;
+                let end_here = toks[j].break_after;
                 j += 1;
+                if end_here {
+                    break;
+                }
             }
+            let byte_end = toks[j - 1].byte_end;
+            is_url = !break_urls
+                && (i == 0 || toks[i - 1].space)
+                && (j == toks.len() || toks[j].space)
+                && is_url_like(&full_text[byte_start..byte_end]);
         }
         if cur_w + word_w <= avail {
             for t in &toks[i..j] {
@@ -87,7 +152,7 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
         // a URL is never broken:
         // it gets a row of its own and may run past the width — scrollback commits write it
         // whole and the terminal soft-wraps it; the live area cuts it with `…`
-        if !break_urls && is_url_like(&toks[i..j].iter().map(|t| t.g).collect::<String>()) {
+        if is_url {
             if cur_w > 0 {
                 lines.push(std::mem::replace(&mut cur, Line { spans: vec![], fill_bg: line.fill_bg, raw: None }));
                 first = false;

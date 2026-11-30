@@ -56,9 +56,9 @@ impl StatusBatchGuard {
         Self(Some(lua.clone()))
     }
 
-    fn finish(mut self) {
+    async fn finish(mut self) {
         if let Some(lua) = self.0.take() {
-            mare_shared::lua::core::ui::end_status_batch(&lua);
+            mare_shared::lua::core::ui::end_status_batch_async(&lua).await;
         }
     }
 }
@@ -643,7 +643,7 @@ impl Host {
         } else {
             host.attach_single_orchestrator();
         }
-        status_batch.finish();
+        status_batch.finish().await;
         // The interactive TUI (and deferred RPC session loaders) emit app/ready themselves after
         // UI/capability hooks are ready, so session restore (-c / -r / ui.select / session/loaded)
         // sees live UI connectivity without delaying the input box.

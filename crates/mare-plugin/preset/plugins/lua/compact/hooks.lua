@@ -256,15 +256,21 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 			end
 			return
 		end
+		local function fmt_tok(n)
+			if n >= 1000 then
+				return ("%dk"):format(n // 1000)
+			end
+			return tostring(n)
+		end
+		local before_str = ev.tokens_before_measured and fmt_tok(ev.tokens_before) or ("~" .. fmt_tok(ev.tokens_before))
+		local after_str = ev.tokens_after_measured and fmt_tok(ev.tokens_after) or ("~" .. fmt_tok(ev.tokens_after))
 		local id = mare.ui.push("info", {
 			node = ui.Line({
 				ui.Span("◆ "):hl("MareMark"),
 				ui.Span(
-					("Compacted conversation (%dk → %dk tokens)"):format(
-						ev.tokens_before // 1000,
-						ev.tokens_after // 1000
-					)
-				):hl("MareMuted"),
+					("Compacted conversation (%s → %s tokens, incl. system/tools)"):format(before_str, after_str)
+				)
+					:hl("MareMuted"),
 			}),
 			expanded = ev.summary and ui.Markdown(ev.summary) or nil,
 		})

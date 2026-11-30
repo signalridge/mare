@@ -2912,4 +2912,24 @@ function M.check_request_body_limit(req, endpoint, wire, fallback_cfg)
 	}
 end
 
+--- Resolve `(used_tokens, is_estimated)` for user-visible context gauges, falling back to
+--- `compact:measure({ basis = true })` before the first request when overhead is already known.
+function M.context_display_usage(ctx, usage_service, compact_service)
+	local used = usage_service and usage_service:context_tokens() or 0
+	local estimated = false
+	local compact_svc = compact_service or (ctx and ctx:get("compact"))
+	if compact_svc and compact_svc.measure then
+		local ok_b, basis = pcall(compact_svc.measure, compact_svc, { basis = true })
+		if ok_b and type(basis) == "table" then
+			if used == 0 and (basis.tokens or 0) > 0 then
+				used = basis.tokens
+				estimated = basis.estimated ~= false
+			elseif used > 0 and basis.usage_estimated then
+				estimated = true
+			end
+		end
+	end
+	return used, estimated, compact_svc
+end
+
 return M
