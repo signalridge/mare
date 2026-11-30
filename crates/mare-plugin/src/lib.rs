@@ -2544,4 +2544,95 @@ mod tests {
         assert_eq!(plain, "{}");
         assert_eq!(empty, "");
     }
+
+    #[test]
+    fn review_split_files_preserves_quoted_git_paths() {
+        let lua = mlua::Lua::new();
+        let git_src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/review/git.lua"),
+        )
+        .unwrap();
+        let (count, plain, plain_adds, unicode, unicode_adds, unicode_text, tab, quote): (
+            usize,
+            String,
+            usize,
+            String,
+            usize,
+            String,
+            String,
+            String,
+        ) = lua
+            .load(format!(
+                r###"
+                local git = (function() {git_src} end)()
+                local diff = table.concat({{
+                    "diff --git a/plain.txt b/plain.txt",
+                    "--- a/plain.txt",
+                    "+++ b/plain.txt",
+                    "@@ -1 +1 @@",
+                    "-old",
+                    "+new",
+                    'diff --git "a/docs/\\344\\270\\255\\346\\226\\207.md" "b/docs/\\344\\270\\255\\346\\226\\207.md"',
+                    "@@ -0,0 +1,2 @@",
+                    "+新",
+                    "+line",
+                    'diff --git "a/tab\\tname.txt" "b/tab\\tname.txt"',
+                    "@@ -0,0 +1 @@",
+                    "+tab",
+                    'diff --git "a/say \\"hi\\".txt" "b/say \\"hi\\".txt"',
+                    "@@ -0,0 +1 @@",
+                    "+quote",
+                }}, "\n")
+                local files = git.split_files(diff)
+                local f1, f2, f3, f4 = files[1] or {{}}, files[2] or {{}}, files[3] or {{}}, files[4] or {{}}
+                return #files,
+                    f1.path or "", f1.adds or 0,
+                    f2.path or "", f2.adds or 0, f2.text or "",
+                    f3.path or "", f4.path or ""
+                "###
+            ))
+            .eval()
+            .unwrap();
+        assert_eq!(count, 4, "quoted diff headers must start new file entries");
+        assert_eq!(plain, "plain.txt");
+        assert_eq!(plain_adds, 1, "quoted hunks must not be attached to the previous file");
+        assert_eq!(unicode, "docs/中文.md");
+        assert_eq!(unicode_adds, 2);
+        assert!(unicode_text.contains("+新"), "hunks must stay with their own file: {unicode_text}");
+        assert_eq!(tab, "tab\tname.txt", "names git still quotes with core.quotePath=false must be decoded");
+        assert_eq!(quote, "say \"hi\".txt", "C-style escapes in a quoted path must be decoded");
+    }
+
+    #[test]
+    fn review_git_diff_and_show_disable_quote_path() {
+        let lua = mlua::Lua::new();
+        let git_src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/review/git.lua"),
+        )
+        .unwrap();
+        let calls: Vec<Vec<String>> = lua
+            .load(format!(
+                r###"
+                local calls = {{}}
+                mare = {{ proc = {{ run = function(opts)
+                    calls[#calls + 1] = opts.args
+                    return {{ code = 0, stdout = "", stderr = "" }}
+                end }} }}
+                local git = (function() {git_src} end)()
+                git.run({{ "diff", "--no-color" }})
+                git.run({{ "show", "--format=", "HEAD" }})
+                git.run({{ "status" }})
+                return calls
+                "###
+            ))
+            .eval()
+            .unwrap();
+        for (call, command) in [(&calls[0], "diff"), (&calls[1], "show")] {
+            let head: Vec<&str> = call[..3].iter().map(String::as_str).collect();
+            assert_eq!(head, ["-c", "core.quotePath=false", command], "non-ASCII paths must stay unquoted");
+            assert_eq!(call.iter().filter(|a| *a == "--no-color").count(), 1, "no duplicate diff option");
+        }
+        assert!(calls[1].iter().any(|a| a == "HEAD"));
+        assert_eq!(calls[2], ["status"], "only diff/show need the quotePath override");
+    }
 }

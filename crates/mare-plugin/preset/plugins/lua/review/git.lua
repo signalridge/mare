@@ -6,9 +6,17 @@ local M = {}
 -- (an external diff tool, mnemonic or no prefixes, color)
 local DIFF_OPTS = { "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/" }
 
+-- `quotePath=false` leaves non-ASCII names unquoted; split_files still decodes the
+-- C-style quoting git keeps for names with quotes, backslashes or control bytes.
+local DIFF_CONFIG = { "-c", "core.quotePath=false" }
+
 function M.run(args, ok_codes)
 	if args[1] == "diff" or args[1] == "show" then
-		local a2 = { args[1] }
+		local a2 = {}
+		for _, o in ipairs(DIFF_CONFIG) do
+			a2[#a2 + 1] = o
+		end
+		a2[#a2 + 1] = args[1]
 		for _, o in ipairs(DIFF_OPTS) do
 			a2[#a2 + 1] = o
 		end
@@ -32,13 +40,103 @@ function M.run(args, ok_codes)
 	return r.stdout
 end
 
+-- C escapes git's quote_c_style emits; bytes it cannot print verbatim come as `\NNN` octal.
+local C_ESCAPES = {
+	a = "\a",
+	b = "\b",
+	f = "\f",
+	n = "\n",
+	r = "\r",
+	t = "\t",
+	v = "\v",
+	["\\"] = "\\",
+	['"'] = '"',
+}
+
+--- Decode one C-style quoted path at `i`; returns the path and the index after the closing quote.
+local function read_quoted(s, i)
+	local out = {}
+	i = i + 1
+	while i <= #s do
+		local c = s:sub(i, i)
+		if c == '"' then
+			return table.concat(out), i + 1
+		elseif c == "\\" then
+			local oct = s:match("^[0-7][0-7][0-7]", i + 1)
+			if oct then
+				out[#out + 1] = string.char(tonumber(oct, 8))
+				i = i + 4
+			else
+				local e = s:sub(i + 1, i + 1)
+				out[#out + 1] = C_ESCAPES[e] or e
+				i = i + 2
+			end
+		else
+			out[#out + 1] = c
+			i = i + 1
+		end
+	end
+	return nil
+end
+
+--- Split an unquoted `a/… b/…` header. Names keep spaces verbatim, so prefer the split
+--- whose two sides name the same path; a rename has exactly one ` b/` separator.
+local function split_unquoted(rest)
+	local candidates, from = {}, 1
+	while true do
+		local sep = rest:find(" b/", from, true)
+		if not sep then
+			break
+		end
+		local right = rest:sub(sep + 1)
+		if #right > 2 then
+			candidates[#candidates + 1] = { rest:sub(1, sep - 1), right }
+		end
+		from = sep + 1
+	end
+	for _, c in ipairs(candidates) do
+		if c[1]:sub(3) == c[2]:sub(3) then
+			return c[2]
+		end
+	end
+	if #candidates == 1 then
+		return candidates[1][2]
+	end
+	return nil
+end
+
+--- The `b/…` side of a `diff --git` line, whether git quoted either side or not.
+local function header_path(line)
+	local rest = line:match("^diff %-%-git (.+)$")
+	if not rest then
+		return nil
+	end
+	if rest:sub(1, 1) == '"' then
+		local _, after = read_quoted(rest, 1)
+		if not after or rest:sub(after, after) ~= " " then
+			return nil
+		end
+		rest = rest:sub(after + 1)
+		if rest:sub(1, 1) == '"' then
+			return (read_quoted(rest, 1))
+		end
+		return rest
+	end
+	-- an unquoted first side has no `"`, so a quoted second side starts at its first `"`
+	local quoted = rest:match(' ("b/.*")$')
+	if quoted then
+		return (read_quoted(quoted, 1))
+	end
+	return split_unquoted(rest)
+end
+
 --- split `git diff` output per file: { {path, text, adds, dels} }
 function M.split_files(diff)
 	local files, cur = {}, nil
 	for line in string.gmatch(diff .. "\n", "(.-)\n") do
-		local p = string.match(line, "^diff %-%-git a/.- b/(.+)$")
-		if p then
-			cur = { path = p, lines = { line }, adds = 0, dels = 0 }
+		local p = header_path(line)
+		if p and p:sub(1, 2) == "b/" then
+			cur = { path = p:sub(3), lines = { line }, adds = 0, dels = 0 }
 			files[#files + 1] = cur
 		elseif cur then
 			cur.lines[#cur.lines + 1] = line
