@@ -1467,6 +1467,23 @@ fn issue244_windows_csi_u_base_layout_key_clears_the_draft() {
 }
 
 #[cfg(unix)]
+fn has_separate_rows(screen: &str, first: &str, second: &str) -> bool {
+    let mut first_row = None;
+    for (idx, row) in screen.lines().enumerate() {
+        if row.contains(first) && !row.contains(second) {
+            first_row = Some(idx);
+        } else if let Some(r1) = first_row
+            && idx > r1
+            && row.contains(second)
+            && !row.contains(first)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
 #[test]
 fn issue281_tmux_modify_other_keys_fallback_pty() {
     let mut p = MareCmd::new()
@@ -1488,10 +1505,14 @@ fn issue281_tmux_modify_other_keys_fallback_pty() {
     // xterm modifyOtherKeys Shift+Enter must insert a newline without submitting.
     p.send(b"\x1b[27;2;13~line2");
     p.wait_screen("second line after modifyOtherKeys Shift+Enter", |s| s.contains("line1") && s.contains("line2"));
+    let rendered = p.screen();
+    assert!(
+        has_separate_rows(&rendered, "line1", "line2") && !rendered.contains("line1line2"),
+        "Shift+Enter must place line1 and line2 on separate rows:\n{rendered}"
+    );
     assert!(
         !screen(&p.text()).contains("TMUX_ENTER_SUBMITTED"),
-        "Shift+Enter must insert newline, not submit:\n{}",
-        p.screen()
+        "Shift+Enter must insert newline, not submit:\n{rendered}"
     );
 
     // Ctrl+C clears the multiline draft.
@@ -1541,10 +1562,14 @@ fn issue281_real_tmux_extended_keys_shift_enter_pty() {
     // negotiates modifyOtherKeys (\x1b[>4;2m).
     p.send(b"\x1b[13;2utmx2");
     p.wait_screen("Shift+Enter newline forwarded by tmux", |s| s.contains("tmux1") && s.contains("tmx2"));
+    let rendered = p.screen();
     assert!(
-        !p.screen().contains("REAL_TMUX_SUBMITTED"),
-        "Shift+Enter in real tmux must insert newline, not submit:\n{}",
-        p.screen()
+        has_separate_rows(&rendered, "tmux1", "tmx2") && !rendered.contains("tmux1tmx2"),
+        "Shift+Enter in real tmux must place tmux1 and tmx2 on separate rows:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("REAL_TMUX_SUBMITTED"),
+        "Shift+Enter in real tmux must insert newline, not submit:\n{rendered}"
     );
 
     // Ctrl+C clears draft without killing mare, then plain Enter submits.

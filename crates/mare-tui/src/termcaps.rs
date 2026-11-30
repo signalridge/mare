@@ -124,11 +124,7 @@ pub fn width_method(var: &dyn Fn(&str) -> Option<String>, mode_2027_set: Option<
     if let Some(m) = var("MARE_WIDTH_METHOD").as_deref().and_then(WidthMethod::parse) {
         return m;
     }
-    let mux = {
-        let var = |k: &str| var(k).filter(|v| !v.is_empty());
-        let term = var("TERM").unwrap_or_default();
-        var("TMUX").is_some() || var("STY").is_some() || term.starts_with("tmux") || term.starts_with("screen")
-    };
+    let mux = is_tmux(var) || is_screen(var);
     if mode_2027_set == Some(true) && !mux {
         return WidthMethod::Unicode;
     }
@@ -145,17 +141,19 @@ pub fn is_tmux(var: &dyn Fn(&str) -> Option<String>) -> bool {
     var("TMUX").is_some() || var("TMUX_PANE").is_some() || term.starts_with("tmux")
 }
 
+fn is_screen(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    let var = |k: &str| var(k).filter(|v| !v.is_empty());
+    let term = var("TERM").unwrap_or_default();
+    var("STY").is_some() || term.starts_with("screen")
+}
+
 /// Cells kept free at the end of every row ( 字符宽度: "tmux 和 screen 有自己的宽度表，
 /// 行尾留余量"): a multiplexer measures characters with its own (often older) width table, so a
 /// row the renderer thinks fills the line exactly can wrap there and shift the live area. One
 /// cell absorbs a single disagreement (an emoji or an ambiguous-width glyph counted 1 by mare and
 /// 2 by tmux). Zero elsewhere.
 pub fn line_end_margin(var: &dyn Fn(&str) -> Option<String>) -> usize {
-    let var = |k: &str| var(k).filter(|v| !v.is_empty());
-    let term = var("TERM").unwrap_or_default();
-    let tmux = var("TMUX").is_some() || term.starts_with("tmux");
-    let screen = var("STY").is_some() || term.starts_with("screen");
-    usize::from(tmux || screen)
+    usize::from(is_tmux(var) || is_screen(var))
 }
 
 #[cfg(test)]

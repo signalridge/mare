@@ -228,14 +228,18 @@ mod tests {
         b.on_char(t0 + MS * 2);
         assert!(!b.tab_is_literal(t0 + MS * 3), "2 chars below MIN_CHARS must not swallow Tab");
 
-        // After >= MIN_CHARS fast chars, Tab is literal and keeps the burst window alive.
+        // After >= MIN_CHARS fast chars (last at t0 + 3ms -> original window_until = t0 + 123ms),
+        // Tab is literal and extends window_until from the Tab timestamp (t0 + 80ms -> t0 + 200ms).
         let mut b = PasteBurst::default();
         for i in 0..4 {
             b.on_char(t0 + MS * i);
         }
         assert!(b.tab_is_literal(t0 + MS * 5));
         assert!(b.active(t0 + MS * 6));
-        assert!(b.enter_is_newline(t0 + Duration::from_millis(120)), "Tab must refresh burst window");
+        assert!(b.tab_is_literal(t0 + Duration::from_millis(80)));
+        // At 150ms the pre-Tab burst window (125ms) has expired, so Enter is only treated as a
+        // newline if Tab actually extended the burst window to 200ms.
+        assert!(b.enter_is_newline(t0 + Duration::from_millis(150)), "Tab must refresh burst window");
         assert!(!b.tab_is_literal(t0 + Duration::from_millis(300)), "expired burst releases Tab");
     }
 
