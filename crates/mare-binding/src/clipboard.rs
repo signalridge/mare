@@ -70,7 +70,7 @@ impl CopyEnvironment {
     pub fn detect() -> Self {
         let var = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
         let pane_ssh = var("SSH_TTY") || var("SSH_CONNECTION");
-        let tmux = var("TMUX") || var("TMUX_PANE");
+        let tmux = mare_shared::ansi::has_tmux_session(|k| std::env::var(k).ok());
         let ssh = if tmux { detect_tmux_ssh(pane_ssh, TMUX_LOOKUP_TIMEOUT) } else { pane_ssh };
         Self { ssh, wsl: is_wsl(), tmux }
     }
@@ -521,6 +521,41 @@ pub fn tmux_clipboard_target(
     Ok(client)
 }
 
+fn parse_tmux_allow_passthrough(output: Result<String, String>) -> Result<(), String> {
+    match output {
+        Ok(val) => match val.trim() {
+            "on" | "all" => Ok(()),
+            "off" => Err("tmux allow-passthrough is disabled (set -g allow-passthrough on)".into()),
+            "" => Err("tmux allow-passthrough check returned empty output".into()),
+            other => Err(format!("tmux allow-passthrough is {other:?} (set -g allow-passthrough on)")),
+        },
+        // Pre-3.3 tmux has no `allow-passthrough` option and forwards `DCS tmux;` unconditionally.
+        Err(err)
+            if (err.contains("invalid option:") || err.contains("unknown option:"))
+                && err.contains("allow-passthrough") =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(format!("tmux allow-passthrough check failed ({err})")),
+    }
+}
+
+/// Check whether tmux allows `DCS tmux;` passthrough for the current pane (`on` or `all`).
+fn tmux_passthrough_ready() -> Result<(), String> {
+    let pane = std::env::var("TMUX_PANE").ok().filter(|v| !v.is_empty());
+    let out = match pane.as_deref() {
+        Some(pane) => command_output_with_timeout(
+            "tmux",
+            &["show-options", "-Apv", "-t", pane, "allow-passthrough"],
+            TMUX_LOOKUP_TIMEOUT,
+        ),
+        None => {
+            command_output_with_timeout("tmux", &["show-options", "-Apv", "allow-passthrough"], TMUX_LOOKUP_TIMEOUT)
+        }
+    };
+    parse_tmux_allow_passthrough(out)
+}
+
 /// `tmux load-buffer -w -t <client> -`: a tmux paste buffer plus the resolved attached client's
 /// outer terminal clipboard.
 pub fn tmux_copy(text: &str) -> Result<(), String> {
@@ -539,8 +574,8 @@ pub fn tmux_copy(text: &str) -> Result<(), String> {
     pipe_to("tmux", &["load-buffer", "-w", "-t", &client, "-"], text)
 }
 
-/// OSC 52 sequence, tmux-wrapped when asked; over the cap → error.
-pub fn osc52_sequence(text: &str, tmux: bool) -> Result<String, String> {
+/// OSC 52 sequence wrapped for `target`; over the cap → error.
+pub fn osc52_sequence_for(text: &str, target: mare_shared::ansi::MultiplexerPassthrough) -> Result<String, String> {
     use base64::Engine;
     if text.len() > OSC52_MAX_RAW_BYTES {
         return Err(format!(
@@ -549,12 +584,28 @@ pub fn osc52_sequence(text: &str, tmux: bool) -> Result<String, String> {
         ));
     }
     let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-    Ok(if tmux { format!("\x1bPtmux;\x1b\x1b]52;c;{b64}\x07\x1b\\") } else { format!("\x1b]52;c;{b64}\x07") })
+    Ok(mare_shared::ansi::passthrough_for(&format!("\x1b]52;c;{b64}\x07"), target))
+}
+
+/// OSC 52 sequence, tmux-wrapped when asked; over the cap → error.
+pub fn osc52_sequence(text: &str, tmux: bool) -> Result<String, String> {
+    osc52_sequence_for(
+        text,
+        if tmux {
+            mare_shared::ansi::MultiplexerPassthrough::Tmux
+        } else {
+            mare_shared::ansi::MultiplexerPassthrough::Direct
+        },
+    )
+}
+
+fn osc52_tty_sequence(text: &str) -> Result<String, String> {
+    osc52_sequence_for(text, mare_shared::ansi::MultiplexerPassthrough::detect())
 }
 
 /// OSC 52 without a TUI: to the controlling terminal only (never stdout).
 fn osc52_tty(text: &str) -> Result<(), String> {
-    let seq = osc52_sequence(text, std::env::var_os("TMUX").is_some())?;
+    let seq = osc52_tty_sequence(text)?;
     #[cfg(unix)]
     {
         let mut tty = std::fs::OpenOptions::new()
@@ -619,6 +670,21 @@ fn test_clipboard_mode() -> Option<String> {
     if cfg!(debug_assertions) { std::env::var("MARE_TEST_CLIPBOARD").ok() } else { None }
 }
 
+fn osc52_with_tmux_gate(
+    text: &str,
+    tmux: bool,
+    passthrough_check: impl FnOnce() -> Result<(), String>,
+    emit_osc52: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if text.len() > OSC52_MAX_RAW_BYTES {
+        return osc52_sequence(text, false).map(|_| ());
+    }
+    if tmux {
+        passthrough_check()?;
+    }
+    emit_osc52(text)
+}
+
 /// Copy with the real back ends; OSC 52 through `ui`'s write exit while the TUI is attached.
 pub fn copy(text: &str, ui: &UiShared) -> Result<Method, String> {
     let ui_osc = |t: &str| -> Result<(), String> {
@@ -639,17 +705,13 @@ pub fn copy(text: &str, ui: &UiShared) -> Result<Method, String> {
         osc52_tty(t)
     };
     // the write exit's own cap is 100 KiB's 100 000 bytes applies first
-    let osc = |t: &str| {
-        if t.len() > OSC52_MAX_RAW_BYTES {
-            return osc52_sequence(t, false).map(|_| ());
-        }
-        ui_osc(t)
-    };
+    let osc = |t: &str, tmux: bool| osc52_with_tmux_gate(t, tmux, tmux_passthrough_ready, ui_osc);
     let off = |_: &str| -> Result<(), String> { Err("skipped (MARE_TEST_CLIPBOARD)".into()) };
     if let Some(mode) = test_clipboard_mode() {
         if mode == "osc52" {
             let env = CopyEnvironment { ssh: true, wsl: false, tmux: false };
-            return copy_with(text, env, &Backends { native: &off, wsl: &off, tmux: &off, osc52: &osc });
+            let osc_direct = |t: &str| osc(t, false);
+            return copy_with(text, env, &Backends { native: &off, wsl: &off, tmux: &off, osc52: &osc_direct });
         }
         if let Some(ms) = mode.strip_prefix("slow:").and_then(|v| v.parse::<u64>().ok()) {
             const TEST_SLOW_UNIT: Duration = Duration::from_millis(1);
@@ -658,12 +720,14 @@ pub fn copy(text: &str, ui: &UiShared) -> Result<Method, String> {
                 Err(format!("slow clipboard backend timed out after {ms}ms"))
             };
             let env = CopyEnvironment { ssh: false, wsl: true, tmux: false };
-            return copy_with(text, env, &Backends { native: &off, wsl: &slow_wsl, tmux: &off, osc52: &osc });
+            let osc_direct = |t: &str| osc(t, false);
+            return copy_with(text, env, &Backends { native: &off, wsl: &slow_wsl, tmux: &off, osc52: &osc_direct });
         }
     }
     let env = CopyEnvironment::detect();
     let native: &dyn Fn(&str) -> Result<(), String> = if env.wsl { &wsl_native_copy } else { &native_copy };
-    copy_with(text, env, &Backends { native, wsl: &wsl_copy, tmux: &tmux_copy, osc52: &osc })
+    let osc_env = |t: &str| osc(t, env.tmux);
+    copy_with(text, env, &Backends { native, wsl: &wsl_copy, tmux: &tmux_copy, osc52: &osc_env })
 }
 
 pub fn install(lua: &Lua, mare: &Table, ui: Arc<UiShared>) -> mlua::Result<()> {
@@ -1397,5 +1461,555 @@ mod tests {
             !local_text.contains(&want_seq),
             "inactive local client PTY should not receive the SSH client's OSC 52: {local_text:?}"
         );
+    }
+
+    #[cfg(unix)]
+    fn write_tmux_shim(dir: &std::path::Path, allow_passthrough: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("tmux");
+        let script = format!(
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+               *\"#{{session_id}}\"*) printf '$0\\n'; exit 0 ;;\n\
+               *\"show-environment\"*) exit 0 ;;\n\
+               *\"set-clipboard\"*) printf 'off\\n'; exit 0 ;;\n\
+               *\"allow-passthrough\"*) printf '%s\\n' '{allow_passthrough}'; exit 0 ;;\n\
+               *) exit 1 ;;\n\
+             esac\n"
+        );
+        std::fs::write(&path, script).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    fn install_recording_osc52_hook(called: &'static std::sync::atomic::AtomicBool) -> Arc<UiShared> {
+        use std::sync::atomic::Ordering;
+        static HOOK_TARGET: std::sync::OnceLock<&'static std::sync::atomic::AtomicBool> = std::sync::OnceLock::new();
+        let _ = HOOK_TARGET.set(called);
+        fn fake_render(
+            _: &mare_shared::ui::Node,
+            _: usize,
+            _: &mare_shared::style::Theme,
+        ) -> Vec<mare_shared::style::Line> {
+            vec![]
+        }
+        fn fake_render_with_expand(
+            _: &mare_shared::ui::Node,
+            _: usize,
+            _: &mare_shared::style::Theme,
+            _: Option<&str>,
+        ) -> Vec<mare_shared::style::Line> {
+            vec![]
+        }
+        fn fake_norm(k: &str) -> String {
+            k.to_lowercase()
+        }
+        fn fake_osc52(_: &str) -> mare_shared::ui::Osc52Status {
+            if let Some(flag) = HOOK_TARGET.get() {
+                flag.store(true, Ordering::SeqCst);
+            }
+            mare_shared::ui::Osc52Status::Written
+        }
+        mare_shared::ui::install_hooks(mare_shared::ui::UiHooks {
+            render: fake_render,
+            render_with_expand_key: fake_render_with_expand,
+            normalize_key: fake_norm,
+            osc52: fake_osc52,
+        });
+        let ui = UiShared::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        ui
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repro_216_tmux_clipboard_fallback_errors_when_passthrough_unavailable() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static OSC52_HOOK_CALLED: AtomicBool = AtomicBool::new(false);
+
+        const CHILD_OFF: &str = "MARE_TEST_CLIP_216_REPRO_OFF";
+        const CHILD_ON: &str = "MARE_TEST_CLIP_216_REPRO_ON";
+        if std::env::var_os(CHILD_OFF).is_some() {
+            let detected = CopyEnvironment::detect();
+            assert!(detected.tmux && detected.ssh, "expected isolated tmux+ssh env: {detected:?}");
+            let ui = install_recording_osc52_hook(&OSC52_HOOK_CALLED);
+            let err = copy("secret-clip", &ui)
+                .expect_err("when tmux clipboard fails and allow-passthrough is off, copy must return Err");
+            assert!(
+                err.contains("set-clipboard") && err.contains("allow-passthrough is disabled"),
+                "error should explain why tmux clipboard and OSC 52 fallback were unavailable: {err}"
+            );
+            assert!(
+                !OSC52_HOOK_CALLED.load(Ordering::SeqCst),
+                "copy must not emit OSC 52 passthrough when allow-passthrough is off"
+            );
+            return;
+        }
+        if std::env::var_os(CHILD_ON).is_some() {
+            let detected = CopyEnvironment::detect();
+            assert!(detected.tmux && detected.ssh, "expected isolated tmux+ssh env: {detected:?}");
+            let ui = install_recording_osc52_hook(&OSC52_HOOK_CALLED);
+            let method = copy("secret-clip", &ui)
+                .expect("when tmux clipboard fails and allow-passthrough is on, copy must fall back to OSC 52");
+            assert_eq!(method, Method::Osc52);
+            assert!(OSC52_HOOK_CALLED.load(Ordering::SeqCst));
+            return;
+        }
+
+        // Exercise modern tmux `allow-passthrough off` and `on` end-to-end via PATH tmux subprocesses.
+        let shim_off_dir = tempfile::tempdir().unwrap();
+        write_tmux_shim(shim_off_dir.path(), "off");
+        let path_off = format!("{}:{}", shim_off_dir.path().display(), std::env::var("PATH").unwrap_or_default());
+        run_in_isolated_child(
+            "clipboard::tests::repro_216_tmux_clipboard_fallback_errors_when_passthrough_unavailable",
+            CHILD_OFF,
+            &[
+                ("PATH", &path_off),
+                ("TMUX", "/tmp/shim,1,0"),
+                ("TMUX_PANE", "%0"),
+                ("SSH_TTY", "/dev/pts/0"),
+                ("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22"),
+            ],
+            &["MARE_TEST_CLIPBOARD", "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE"],
+        );
+
+        let shim_on_dir = tempfile::tempdir().unwrap();
+        write_tmux_shim(shim_on_dir.path(), "on");
+        let path_on = format!("{}:{}", shim_on_dir.path().display(), std::env::var("PATH").unwrap_or_default());
+        run_in_isolated_child(
+            "clipboard::tests::repro_216_tmux_clipboard_fallback_errors_when_passthrough_unavailable",
+            CHILD_ON,
+            &[
+                ("PATH", &path_on),
+                ("TMUX", "/tmp/shim,1,0"),
+                ("TMUX_PANE", "%0"),
+                ("SSH_TTY", "/dev/pts/0"),
+                ("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22"),
+            ],
+            &["MARE_TEST_CLIPBOARD", "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE"],
+        );
+
+        // When the host tmux supports `allow-passthrough` (>= 3.3), also verify against real tmux.
+        if which::which("tmux").is_err() {
+            return;
+        }
+        let sock = format!("mare-clip-216-{}", std::process::id());
+        let _server = TmuxServerGuard(sock.clone());
+        let status = std::process::Command::new("tmux")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("XDG_SESSION_TYPE")
+            .env("SSH_TTY", "/dev/pts/0")
+            .env("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22")
+            .args(["-L", &sock, "-f", "/dev/null", "new-session", "-d", "-s", "s", "sleep 30"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to start isolated tmux server");
+        let supports_passthrough = std::process::Command::new("tmux")
+            .args(["-L", &sock, "set-option", "-g", "allow-passthrough", "off"])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !supports_passthrough {
+            return;
+        }
+        let off = std::process::Command::new("tmux")
+            .args(["-L", &sock, "set-option", "-g", "set-clipboard", "off"])
+            .status()
+            .unwrap();
+        assert!(off.success());
+        let set_ssh = std::process::Command::new("tmux")
+            .args(["-L", &sock, "set-environment", "-t", "s", "SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22"])
+            .status()
+            .unwrap();
+        assert!(set_ssh.success());
+
+        let info_out = std::process::Command::new("tmux")
+            .args(["-L", &sock, "display-message", "-p", "-t", "s", "#{socket_path},#{pid},0 #{pane_id}"])
+            .output()
+            .unwrap();
+        assert!(info_out.status.success());
+        let info = String::from_utf8(info_out.stdout).unwrap();
+        let (tmux_env, pane_id) = info.trim().split_once(' ').expect("socket and pane id");
+
+        run_in_isolated_child(
+            "clipboard::tests::repro_216_tmux_clipboard_fallback_errors_when_passthrough_unavailable",
+            CHILD_OFF,
+            &[
+                ("TMUX", tmux_env),
+                ("TMUX_PANE", pane_id),
+                ("SSH_TTY", "/dev/pts/0"),
+                ("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22"),
+            ],
+            &["MARE_TEST_CLIPBOARD", "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE"],
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn legacy_tmux_without_allow_passthrough_forwards_osc52_when_set_clipboard_off() {
+        use base64::Engine;
+
+        const CHILD: &str = "MARE_TEST_CLIP_216_LEGACY_TMUX";
+        const PAYLOAD: &str = "legacy-tmux-clip";
+        if std::env::var_os(CHILD).is_some() {
+            let detected = CopyEnvironment::detect();
+            assert!(detected.tmux && detected.ssh, "expected isolated tmux+ssh env: {detected:?}");
+            fn fake_render(
+                _: &mare_shared::ui::Node,
+                _: usize,
+                _: &mare_shared::style::Theme,
+            ) -> Vec<mare_shared::style::Line> {
+                vec![]
+            }
+            fn fake_render_with_expand(
+                _: &mare_shared::ui::Node,
+                _: usize,
+                _: &mare_shared::style::Theme,
+                _: Option<&str>,
+            ) -> Vec<mare_shared::style::Line> {
+                vec![]
+            }
+            fn fake_norm(k: &str) -> String {
+                k.to_lowercase()
+            }
+            fn pane_osc52(text: &str) -> mare_shared::ui::Osc52Status {
+                let pane_tty = std::env::var("MARE_TEST_PANE_TTY").unwrap();
+                let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+                let seq = mare_shared::ansi::passthrough(&format!("\x1b]52;c;{b64}\x07"));
+                std::fs::OpenOptions::new().write(true).open(pane_tty).unwrap().write_all(seq.as_bytes()).unwrap();
+                mare_shared::ui::Osc52Status::Written
+            }
+            mare_shared::ui::install_hooks(mare_shared::ui::UiHooks {
+                render: fake_render,
+                render_with_expand_key: fake_render_with_expand,
+                normalize_key: fake_norm,
+                osc52: pane_osc52,
+            });
+            let ui = UiShared::new();
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            *ui.tx.write().unwrap() = Some(tx);
+
+            assert_eq!(copy(PAYLOAD, &ui), Ok(Method::Osc52));
+            return;
+        }
+        if which::which("tmux").is_err() {
+            return;
+        }
+        let sock = format!("mare-clip-legacy-{}", std::process::id());
+        let _server = TmuxServerGuard(sock.clone());
+        let (mut master_file, slave_file) = open_nonblocking_pty();
+        let status = std::process::Command::new("tmux")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("XDG_SESSION_TYPE")
+            .env("SSH_TTY", "/dev/pts/0")
+            .env("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22")
+            .args(["-L", &sock, "-f", "/dev/null", "new-session", "-d", "-s", "s", "sleep 30"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to start isolated tmux server");
+        let off = std::process::Command::new("tmux")
+            .args(["-L", &sock, "set-option", "-g", "set-clipboard", "off"])
+            .status()
+            .unwrap();
+        assert!(off.success());
+        // If tmux >= 3.3 is installed, enable allow-passthrough so the forwarding check also passes there;
+        // on pre-3.3 tmux (`invalid option: allow-passthrough`), copy must allow passthrough automatically.
+        let _ = std::process::Command::new("tmux")
+            .args(["-L", &sock, "set-option", "-g", "allow-passthrough", "on"])
+            .status();
+
+        let _client_proc = ChildGuard(
+            std::process::Command::new("tmux")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("DISPLAY")
+                .env_remove("WAYLAND_DISPLAY")
+                .env_remove("XDG_SESSION_TYPE")
+                .env("SSH_TTY", "/dev/pts/0")
+                .env("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22")
+                .env("TERM", "xterm-256color")
+                .args(["-L", &sock, "attach-session", "-t", "s"])
+                .stdin(slave_file.try_clone().unwrap())
+                .stdout(slave_file.try_clone().unwrap())
+                .stderr(slave_file)
+                .spawn()
+                .unwrap(),
+        );
+        let mut attached = false;
+        for _ in 0..30 {
+            let out =
+                std::process::Command::new("tmux").args(["-L", &sock, "list-clients", "-t", "s"]).output().unwrap();
+            if !String::from_utf8_lossy(&out.stdout).trim().is_empty() {
+                attached = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(attached, "tmux client did not attach in time");
+        let _ = drain_pty(&mut master_file, 150);
+
+        // Pin SSH_CONNECTION on the tmux session explicitly so tmux update-environment never clears it.
+        let set_ssh = std::process::Command::new("tmux")
+            .args(["-L", &sock, "set-environment", "-t", "s", "SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22"])
+            .status()
+            .unwrap();
+        assert!(set_ssh.success());
+
+        let info_out = std::process::Command::new("tmux")
+            .args(["-L", &sock, "display-message", "-p", "-t", "s", "#{socket_path},#{pid},0 #{pane_id} #{pane_tty}"])
+            .output()
+            .unwrap();
+        assert!(info_out.status.success());
+        let info = String::from_utf8(info_out.stdout).unwrap();
+        let mut parts = info.trim().splitn(3, ' ');
+        let tmux_env = parts.next().unwrap();
+        let pane_id = parts.next().unwrap();
+        let pane_tty = parts.next().unwrap();
+
+        run_in_isolated_child(
+            "clipboard::tests::legacy_tmux_without_allow_passthrough_forwards_osc52_when_set_clipboard_off",
+            CHILD,
+            &[
+                ("TMUX", tmux_env),
+                ("TMUX_PANE", pane_id),
+                ("SSH_TTY", "/dev/pts/0"),
+                ("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22"),
+                ("MARE_TEST_PANE_TTY", pane_tty),
+            ],
+            &["MARE_TEST_CLIPBOARD", "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE"],
+        );
+
+        let pty_bytes = drain_pty(&mut master_file, 250);
+        let want_b64 = base64::engine::general_purpose::STANDARD.encode(PAYLOAD.as_bytes());
+        let want_seq = format!("\x1b]52;c;{want_b64}\x07");
+        let pty_text = String::from_utf8_lossy(&pty_bytes);
+        assert!(
+            pty_text.contains(&want_seq),
+            "attached client PTY did not receive forwarded OSC 52 ({want_seq:?}); got {pty_text:?}"
+        );
+    }
+
+    #[test]
+    fn parse_tmux_allow_passthrough_gates_off_and_allows_on_all_and_legacy_tmux() {
+        assert_eq!(parse_tmux_allow_passthrough(Ok("on\n".into())), Ok(()));
+        assert_eq!(parse_tmux_allow_passthrough(Ok("all\n".into())), Ok(()));
+        assert!(parse_tmux_allow_passthrough(Ok("off\n".into())).unwrap_err().contains("disabled"));
+        assert_eq!(
+            parse_tmux_allow_passthrough(Err("tmux failed: invalid option: allow-passthrough".into())),
+            Ok(()),
+            "pre-3.3 tmux without allow-passthrough option must remain allowed"
+        );
+        assert_eq!(parse_tmux_allow_passthrough(Err("tmux failed: unknown option: allow-passthrough".into())), Ok(()));
+        assert!(parse_tmux_allow_passthrough(Ok(String::new())).unwrap_err().contains("empty"));
+        assert!(
+            parse_tmux_allow_passthrough(Err("tmux failed: no server running".into())).unwrap_err().contains("failed")
+        );
+        assert!(
+            parse_tmux_allow_passthrough(Err("tmux timed out after 1000ms".into())).unwrap_err().contains("failed")
+        );
+
+        let env = CopyEnvironment { ssh: true, wsl: false, tmux: true };
+        let no_native = |_: &str| -> Result<(), String> { unreachable!() };
+        let tmux_off = |_: &str| -> Result<(), String> { Err("set-clipboard off".into()) };
+
+        // allow-passthrough off -> fallback fails without emitting OSC 52
+        let emitted = std::cell::Cell::new(false);
+        let osc_off = |t: &str| {
+            osc52_with_tmux_gate(
+                t,
+                true,
+                || parse_tmux_allow_passthrough(Ok("off\n".into())),
+                |_| {
+                    emitted.set(true);
+                    Ok(())
+                },
+            )
+        };
+        let err =
+            copy_with("hi", env, &Backends { native: &no_native, wsl: &no_native, tmux: &tmux_off, osc52: &osc_off })
+                .unwrap_err();
+        assert!(!emitted.get());
+        assert!(err.contains("set-clipboard off") && err.contains("allow-passthrough is disabled"), "{err}");
+
+        // query failure (e.g. dead server / timeout) -> fallback fails without emitting OSC 52
+        let emitted = std::cell::Cell::new(false);
+        let osc_err = |t: &str| {
+            osc52_with_tmux_gate(
+                t,
+                true,
+                || parse_tmux_allow_passthrough(Err("tmux failed: no server running".into())),
+                |_| {
+                    emitted.set(true);
+                    Ok(())
+                },
+            )
+        };
+        assert!(
+            copy_with("hi", env, &Backends { native: &no_native, wsl: &no_native, tmux: &tmux_off, osc52: &osc_err })
+                .is_err()
+        );
+        assert!(!emitted.get());
+
+        // allow-passthrough on -> fallback emits OSC 52 and returns Method::Osc52
+        let emitted = std::cell::Cell::new(false);
+        let osc_on = |t: &str| {
+            osc52_with_tmux_gate(
+                t,
+                true,
+                || parse_tmux_allow_passthrough(Ok("on\n".into())),
+                |_| {
+                    emitted.set(true);
+                    Ok(())
+                },
+            )
+        };
+        assert_eq!(
+            copy_with("hi", env, &Backends { native: &no_native, wsl: &no_native, tmux: &tmux_off, osc52: &osc_on }),
+            Ok(Method::Osc52)
+        );
+        assert!(emitted.get());
+
+        // legacy pre-3.3 tmux (invalid option: allow-passthrough) -> fallback emits OSC 52
+        let emitted = std::cell::Cell::new(false);
+        let osc_legacy = |t: &str| {
+            osc52_with_tmux_gate(
+                t,
+                true,
+                || parse_tmux_allow_passthrough(Err("tmux failed: invalid option: allow-passthrough".into())),
+                |_| {
+                    emitted.set(true);
+                    Ok(())
+                },
+            )
+        };
+        assert_eq!(
+            copy_with(
+                "hi",
+                env,
+                &Backends { native: &no_native, wsl: &no_native, tmux: &tmux_off, osc52: &osc_legacy }
+            ),
+            Ok(Method::Osc52)
+        );
+        assert!(emitted.get());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn osc52_tty_preserves_raw_sequence_when_only_term_tmux_is_set() {
+        const CHILD: &str = "MARE_TEST_CLIP_TERM_TMUX_ONLY";
+        if std::env::var_os(CHILD).is_some() {
+            let detected = CopyEnvironment::detect();
+            assert!(!detected.tmux, "bare TERM=tmux-256color without TMUX/TMUX_PANE must not set env.tmux");
+            let seq = osc52_tty_sequence("hi").unwrap();
+            assert_eq!(
+                seq, "\x1b]52;c;aGk=\x07",
+                "bare TERM=tmux-256color over SSH must emit raw OSC 52 without tmux DCS, got {seq:?}"
+            );
+            return;
+        }
+        run_in_isolated_child(
+            "clipboard::tests::osc52_tty_preserves_raw_sequence_when_only_term_tmux_is_set",
+            CHILD,
+            &[("TERM", "tmux-256color"), ("SSH_TTY", "/dev/pts/0")],
+            &["TMUX", "TMUX_PANE", "STY"],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn osc52_tty_prefers_sty_over_term_tmux() {
+        const CHILD: &str = "MARE_TEST_CLIP_STY_OVER_TERM_TMUX";
+        if std::env::var_os(CHILD).is_some() {
+            let seq = osc52_tty_sequence("hi").unwrap();
+            assert_eq!(
+                seq, "\x1bP\x1b]52;c;aGk=\x07\x1b\\",
+                "active STY session marker must take precedence over TERM=tmux-256color, got {seq:?}"
+            );
+            return;
+        }
+        run_in_isolated_child(
+            "clipboard::tests::osc52_tty_prefers_sty_over_term_tmux",
+            CHILD,
+            &[("STY", "12345.pts-0.host"), ("TERM", "tmux-256color")],
+            &["TMUX", "TMUX_PANE"],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn osc52_tty_preserves_raw_sequence_when_only_term_screen_is_set() {
+        const CHILD: &str = "MARE_TEST_CLIP_TERM_SCREEN_ONLY";
+        if std::env::var_os(CHILD).is_some() {
+            let detected = CopyEnvironment::detect();
+            assert!(!detected.tmux);
+            let seq = osc52_tty_sequence("hi").unwrap();
+            assert_eq!(
+                seq, "\x1b]52;c;aGk=\x07",
+                "bare TERM=screen-256color without STY (e.g. SSH from local tmux) must emit raw OSC 52, got {seq:?}"
+            );
+            return;
+        }
+        run_in_isolated_child(
+            "clipboard::tests::osc52_tty_preserves_raw_sequence_when_only_term_screen_is_set",
+            CHILD,
+            &[("TERM", "screen-256color"), ("SSH_TTY", "/dev/pts/0")],
+            &["TMUX", "TMUX_PANE", "STY"],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repro_296_osc52_tty_wraps_for_gnu_screen() {
+        const CHILD: &str = "MARE_TEST_CLIP_296_SCREEN";
+        if std::env::var_os(CHILD).is_some() {
+            let seq = osc52_tty_sequence("hi").unwrap();
+            assert_eq!(
+                seq, "\x1bP\x1b]52;c;aGk=\x07\x1b\\",
+                "expected GNU screen DCS passthrough sequence, got {seq:?}"
+            );
+            let long = osc52_tty_sequence(&"a".repeat(300)).unwrap();
+            let chunks: Vec<&str> = long
+                .split("\x1b\\")
+                .filter(|p| !p.is_empty())
+                .map(|p| p.strip_prefix("\x1bP").expect("screen DCS prefix"))
+                .collect();
+            assert!(chunks.len() >= 2, "expected chunked screen DCS blocks: {long:?}");
+            assert!(chunks.iter().all(|c| c.len() <= mare_shared::ansi::SCREEN_DCS_CHUNK));
+            return;
+        }
+        run_in_isolated_child(
+            "clipboard::tests::repro_296_osc52_tty_wraps_for_gnu_screen",
+            CHILD,
+            &[("STY", "12345.pts-0.host"), ("TERM", "xterm-256color")],
+            &["TMUX", "TMUX_PANE"],
+        );
+    }
+
+    #[test]
+    fn osc52_sequence_for_wraps_screen_chunks() {
+        let long = "a".repeat(300);
+        let wrapped = osc52_sequence_for(&long, mare_shared::ansi::MultiplexerPassthrough::Screen).unwrap();
+        let mut reassembled = String::new();
+        let mut chunks = 0usize;
+        for part in wrapped.split("\x1b\\") {
+            if part.is_empty() {
+                continue;
+            }
+            let body = part.strip_prefix("\x1bP").expect("screen DCS prefix");
+            assert!(body.len() <= mare_shared::ansi::SCREEN_DCS_CHUNK, "chunk len {}", body.len());
+            reassembled.push_str(body);
+            chunks += 1;
+        }
+        assert!(chunks >= 2);
+        assert_eq!(reassembled, osc52_sequence(&long, false).unwrap());
     }
 }

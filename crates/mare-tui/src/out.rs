@@ -634,9 +634,10 @@ pub fn notify_bytes(title: &str, body: &str, protocol: &str, bell: bool) -> Vec<
     if bell { format!("{seq}\x07") } else { seq }.into_bytes()
 }
 
-/// Copy to the system clipboard via OSC 52 — only on an explicit user copy.
+/// Queue an unverified OSC 52 clipboard write to the terminal — only on an explicit user copy.
 /// Distinguishes [`Osc52Status::Written`], [`Osc52Status::TooLarge`], and [`Osc52Status::HandedOff`]
-/// so callers never report a terminal clipboard write when the terminal was handed off.
+/// so callers never report a terminal clipboard write when the terminal was handed off; queuing
+/// (`Written`) only means bytes reached the write exit (the outer terminal may still ignore OSC 52).
 pub fn osc52(text: &str) -> mare_shared::ui::Osc52Status {
     if text.len() > OSC52_MAX {
         return mare_shared::ui::Osc52Status::TooLarge;
@@ -645,7 +646,7 @@ pub fn osc52(text: &str) -> mare_shared::ui::Osc52Status {
         return mare_shared::ui::Osc52Status::HandedOff;
     }
     let b64 = base64_encode(text.as_bytes());
-    write_own(passthrough(&format!("\x1b]52;c;{b64}\x07")).into_bytes());
+    write_own(mare_shared::ansi::passthrough(&format!("\x1b]52;c;{b64}\x07")).into_bytes());
     mare_shared::ui::Osc52Status::Written
 }
 
@@ -678,37 +679,17 @@ fn detect_notification_protocol() -> &'static str {
     }
 }
 
-const SCREEN_DCS_CHUNK: usize = 252;
+#[cfg(test)]
+use mare_shared::ansi::{SCREEN_DCS_CHUNK, screen_passthrough};
 
-/// Wrap `seq` for GNU `screen` DCS passthrough, replacing inner ST (`ESC \`) with BEL and
-/// splitting into `<= 252`-byte UTF-8-aligned DCS chunks.
-pub(crate) fn screen_passthrough(seq: &str) -> String {
-    if seq.is_empty() {
-        return String::new();
-    }
-    let sanitized = seq.replace("\x1b\\", "\x07");
-    let mut out = String::new();
-    let mut start = 0;
-    while start < sanitized.len() {
-        let mut end = (start + SCREEN_DCS_CHUNK).min(sanitized.len());
-        while end > start && !sanitized.is_char_boundary(end) {
-            end -= 1;
-        }
-        out.push_str("\x1bP");
-        out.push_str(&sanitized[start..end]);
-        out.push_str("\x1b\\");
-        start = end;
-    }
-    out
-}
-
-/// Wrap an escape sequence so tmux / screen forward it to the outer terminal.
+/// Wrap an escape sequence so tmux / screen forward it to the outer terminal (used by desktop
+/// notifications; OSC 52 uses `mare_shared::ansi::passthrough` with session-marker detection).
 pub fn passthrough(seq: &str) -> String {
     if std::env::var_os("TMUX").is_some() {
         // tmux: DCS tmux; <seq with every ESC doubled> ST (needs `allow-passthrough on`)
-        format!("\x1bPtmux;{}\x1b\\", seq.replace('\x1b', "\x1b\x1b"))
+        mare_shared::ansi::tmux_passthrough(seq)
     } else if std::env::var("TERM").is_ok_and(|t| t.starts_with("screen")) {
-        screen_passthrough(seq)
+        mare_shared::ansi::screen_passthrough(seq)
     } else {
         seq.to_string()
     }
@@ -963,5 +944,101 @@ mod tests {
             libc::close(rfd);
             libc::close(wfd);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repro_296_screen_passthrough_detects_sty_with_custom_term() {
+        const CHILD: &str = "MARE_TEST_OUT_296_SCREEN";
+        if std::env::var_os(CHILD).is_some() {
+            let _g = test_lock();
+            capture(true);
+            assert_eq!(osc52("hi"), mare_shared::ui::Osc52Status::Written);
+            let captured = String::from_utf8(capture(false)).unwrap();
+            assert_eq!(
+                captured, "\x1bP\x1b]52;c;aGk=\x07\x1b\\",
+                "osc52 must wrap for GNU screen when STY is set even with custom TERM, got {captured:?}"
+            );
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "out::tests::repro_296_screen_passthrough_detects_sty_with_custom_term", "--nocapture"])
+            .env(CHILD, "1")
+            .env("STY", "12345.pts-0.host")
+            .env("TERM", "xterm-256color")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "isolated child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn osc52_preserves_raw_sequence_when_only_term_tmux_is_set() {
+        const CHILD: &str = "MARE_TEST_OUT_TERM_TMUX";
+        if std::env::var_os(CHILD).is_some() {
+            let _g = test_lock();
+            capture(true);
+            assert_eq!(osc52("hi"), mare_shared::ui::Osc52Status::Written);
+            let captured = String::from_utf8(capture(false)).unwrap();
+            assert_eq!(
+                captured, "\x1b]52;c;aGk=\x07",
+                "bare TERM=tmux-256color without TMUX/TMUX_PANE must emit raw OSC 52, got {captured:?}"
+            );
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "out::tests::osc52_preserves_raw_sequence_when_only_term_tmux_is_set", "--nocapture"])
+            .env(CHILD, "1")
+            .env("TERM", "tmux-256color")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env_remove("STY")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "isolated child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn osc52_preserves_raw_sequence_when_only_term_screen_is_set() {
+        const CHILD: &str = "MARE_TEST_OUT_TERM_SCREEN";
+        if std::env::var_os(CHILD).is_some() {
+            let _g = test_lock();
+            capture(true);
+            assert_eq!(osc52("hi"), mare_shared::ui::Osc52Status::Written);
+            let captured = String::from_utf8(capture(false)).unwrap();
+            assert_eq!(
+                captured, "\x1b]52;c;aGk=\x07",
+                "bare TERM=screen-256color without STY must emit raw OSC 52, got {captured:?}"
+            );
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "out::tests::osc52_preserves_raw_sequence_when_only_term_screen_is_set", "--nocapture"])
+            .env(CHILD, "1")
+            .env("TERM", "screen-256color")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env_remove("STY")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "isolated child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

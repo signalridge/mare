@@ -136,15 +136,11 @@ pub fn width_method(var: &dyn Fn(&str) -> Option<String>, mode_2027_set: Option<
 
 /// True when running inside a tmux session (`TMUX` or `TMUX_PANE` non-empty, or `TERM` starts with `tmux`).
 pub fn is_tmux(var: &dyn Fn(&str) -> Option<String>) -> bool {
-    let var = |k: &str| var(k).filter(|v| !v.is_empty());
-    let term = var("TERM").unwrap_or_default();
-    var("TMUX").is_some() || var("TMUX_PANE").is_some() || term.starts_with("tmux")
+    mare_shared::ansi::has_tmux_session(var) || mare_shared::ansi::is_tmux_term(var)
 }
 
 fn is_screen(var: &dyn Fn(&str) -> Option<String>) -> bool {
-    let var = |k: &str| var(k).filter(|v| !v.is_empty());
-    let term = var("TERM").unwrap_or_default();
-    var("STY").is_some() || term.starts_with("screen")
+    mare_shared::ansi::has_screen_session(var) || mare_shared::ansi::is_screen_term(var)
 }
 
 /// Cells kept free at the end of every row ( 字符宽度: "tmux 和 screen 有自己的宽度表，

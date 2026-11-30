@@ -1919,3 +1919,225 @@ end)
         "fresh post-resume DEC 2031 Dark must govern conflicting OSC 11; log={final_log:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn issue216_tmux_clipboard_fallback_reports_unavailable_passthrough_pty() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct TmuxGuard(Option<String>);
+    impl Drop for TmuxGuard {
+        fn drop(&mut self) {
+            if let Some(sock) = &self.0 {
+                let _ = std::process::Command::new("tmux").args(["-L", sock, "kill-server"]).status();
+            }
+        }
+    }
+
+    let mut _guard = TmuxGuard(None);
+    let mut _shim_dir = None;
+    let mut path_override: Option<String> = None;
+    let mut tmux_env = String::new();
+    let mut pane_id = String::new();
+
+    let has_tmux = std::process::Command::new("tmux").arg("-V").output().map(|o| o.status.success()).unwrap_or(false);
+    let mut used_real_tmux = false;
+    if has_tmux {
+        let sock = format!("mare-pty-216-{}", std::process::id());
+        let started = std::process::Command::new("tmux")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("XDG_SESSION_TYPE")
+            .env("SSH_TTY", "/dev/pts/0")
+            .env("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22")
+            .args(["-L", &sock, "-f", "/dev/null", "new-session", "-d", "-s", "s", "sleep 120"])
+            .status()
+            .unwrap();
+        if started.success() {
+            _guard = TmuxGuard(Some(sock.clone()));
+            let supports_passthrough = std::process::Command::new("tmux")
+                .args(["-L", &sock, "set-option", "-g", "allow-passthrough", "off"])
+                .status()
+                .is_ok_and(|s| s.success());
+            if supports_passthrough {
+                let off = std::process::Command::new("tmux")
+                    .args(["-L", &sock, "set-option", "-g", "set-clipboard", "off"])
+                    .status()
+                    .unwrap();
+                assert!(off.success());
+                let set_ssh = std::process::Command::new("tmux")
+                    .args(["-L", &sock, "set-environment", "-t", "s", "SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22"])
+                    .status()
+                    .unwrap();
+                assert!(set_ssh.success());
+                let info_out = std::process::Command::new("tmux")
+                    .args(["-L", &sock, "display-message", "-p", "-t", "s", "#{socket_path},#{pid},0 #{pane_id}"])
+                    .output()
+                    .unwrap();
+                assert!(info_out.status.success());
+                let info = String::from_utf8(info_out.stdout).unwrap();
+                let (env_val, pane_val) = info.trim().split_once(' ').expect("socket and pane id");
+                tmux_env = env_val.to_string();
+                pane_id = pane_val.to_string();
+                used_real_tmux = true;
+            }
+        }
+    }
+    if !used_real_tmux {
+        // Host tmux is missing or pre-3.3 (no `allow-passthrough` option); exercise the real
+        // binary against an isolated tmux shim reporting `set-clipboard off` and `allow-passthrough off`.
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("tmux");
+        std::fs::write(
+            &shim,
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+               *\"#{session_id}\"*) printf '$0\\n'; exit 0 ;;\n\
+               *\"show-environment\"*) exit 0 ;;\n\
+               *\"set-clipboard\"*) printf 'off\\n'; exit 0 ;;\n\
+               *\"allow-passthrough\"*) printf 'off\\n'; exit 0 ;;\n\
+               *) exit 1 ;;\n\
+             esac\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&shim).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&shim, perms).unwrap();
+        path_override = Some(format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap_or_default()));
+        _shim_dir = Some(dir);
+        tmux_env = "/tmp/mare-pty-216-shim,1,0".to_string();
+        pane_id = "%0".to_string();
+    }
+
+    let mut cmd = MareCmd::new()
+        .faux(json!([{ "text": "PTY_216_REPLY" }]))
+        .no_term_probe()
+        .env("TMUX", &tmux_env)
+        .env("TMUX_PANE", &pane_id)
+        .env("SSH_TTY", "/dev/pts/0")
+        .env("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("XDG_SESSION_TYPE")
+        .env_remove("MARE_TEST_CLIPBOARD");
+    if let Some(ref p) = path_override {
+        cmd = cmd.env("PATH", p);
+    }
+    let mut p = cmd.pty(100, 30);
+    p.wait_screen("main UI", |s| s.contains("Ask mare anything"));
+    p.prompt("hello", "assistant reply", |s| s.contains("PTY_216_REPLY"));
+    p.wait_screen("turn settled", |s| s.contains("PTY_216_REPLY") && s.contains("Ask mare anything"));
+    p.send(b"/copy\r");
+    p.wait_screen("clipboard error notice", |s| s.contains("Could not copy"));
+
+    let screen = p.screen();
+    assert!(!screen.contains("Sent the response"), "must not claim OSC 52 succeeded:\n{screen}");
+    let raw = p.text();
+    assert!(!raw.contains("\x1bPtmux;"), "must not emit discarded tmux passthrough:\n{raw:?}");
+    assert!(!raw.contains("\x1b]52;"), "must not emit OSC 52 when tmux passthrough is unavailable:\n{raw:?}");
+
+    // Also verify the full error string returned by mare.clipboard.copy via /lua.
+    p.prompt(
+        r#"/lua local r = mare.clipboard.copy("clip"); print("CLIP_ERR=" .. tostring(r.ok) .. ":" .. tostring(r.error))"#,
+        "clipboard error printed",
+        |s| s.contains("CLIP_ERR=false:") && s.contains("allow-passthrough"),
+    );
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
+}
+
+#[cfg(unix)]
+#[test]
+fn issue296_gnu_screen_osc52_passthrough_pty() {
+    let mut p = MareCmd::new()
+        .faux(json!([{ "text": "PTY_296_REPLY" }]))
+        .no_term_probe()
+        .env("STY", "12345.pts-0.host")
+        .env("TERM", "xterm-256color")
+        .env("MARE_TEST_CLIPBOARD", "osc52")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .pty(100, 30);
+    p.wait_screen("main UI", |s| s.contains("Ask mare anything"));
+    p.prompt("hello", "assistant reply", |s| s.contains("PTY_296_REPLY"));
+    p.wait_screen("turn settled", |s| s.contains("PTY_296_REPLY") && s.contains("Ask mare anything"));
+    p.send(b"/copy\r");
+    p.wait_screen("unverified terminal clipboard notice", |s| {
+        s.contains("Sent the response") && s.contains("terminal clipboard")
+    });
+
+    // "PTY_296_REPLY" base64 = UFRZXzI5Nl9SRVBMWQ==
+    p.wait_text("GNU screen DCS-wrapped OSC 52", |t| t.contains("\x1bP\x1b]52;c;UFRZXzI5Nl9SRVBMWQ==\x07\x1b\\"));
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
+}
+
+#[cfg(unix)]
+#[test]
+fn issue216_ssh_with_term_tmux_only_emits_raw_osc52_pty() {
+    let mut p = MareCmd::new()
+        .faux(json!([{ "text": "PTY_SSH_TMUX_TERM" }]))
+        .no_term_probe()
+        .env("TERM", "tmux-256color")
+        .env("SSH_TTY", "/dev/pts/0")
+        .env("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("XDG_SESSION_TYPE")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env_remove("STY")
+        .env_remove("MARE_TEST_CLIPBOARD")
+        .pty(100, 30);
+    p.wait_screen("main UI", |s| s.contains("Ask mare anything"));
+    p.prompt("hello", "assistant reply", |s| s.contains("PTY_SSH_TMUX_TERM"));
+    p.wait_screen("turn settled", |s| s.contains("PTY_SSH_TMUX_TERM") && s.contains("Ask mare anything"));
+    p.send(b"/copy\r");
+    p.wait_screen("unverified terminal clipboard notice", |s| {
+        s.contains("Sent the response") && s.contains("terminal clipboard")
+    });
+
+    // "PTY_SSH_TMUX_TERM" base64 = UFRZX1NTSF9UTVVYX1RFUk0=
+    p.wait_text("raw OSC 52 without tmux DCS", |t| t.contains("\x1b]52;c;UFRZX1NTSF9UTVVYX1RFUk0=\x07"));
+    assert!(!p.text().contains("\x1bPtmux;"), "must not wrap raw OSC 52 in tmux DCS when TMUX/TMUX_PANE are unset");
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
+}
+
+#[cfg(unix)]
+#[test]
+fn issue296_ssh_with_term_screen_only_emits_raw_osc52_pty() {
+    let mut p = MareCmd::new()
+        .faux(json!([{ "text": "PTY_SSH_SCR_TERM" }]))
+        .no_term_probe()
+        .env("TERM", "screen-256color")
+        .env("SSH_TTY", "/dev/pts/0")
+        .env("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("XDG_SESSION_TYPE")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env_remove("STY")
+        .env_remove("MARE_TEST_CLIPBOARD")
+        .pty(100, 30);
+    p.wait_screen("main UI", |s| s.contains("Ask mare anything"));
+    p.prompt("hello", "assistant reply", |s| s.contains("PTY_SSH_SCR_TERM"));
+    p.wait_screen("turn settled", |s| s.contains("PTY_SSH_SCR_TERM") && s.contains("Ask mare anything"));
+    p.send(b"/copy\r");
+    p.wait_screen("unverified terminal clipboard notice", |s| {
+        s.contains("Sent the response") && s.contains("terminal clipboard")
+    });
+
+    // "PTY_SSH_SCR_TERM" base64 = UFRZX1NTSF9TQ1JfVEVSTQ==
+    p.wait_text("raw OSC 52 without screen DCS", |t| t.contains("\x1b]52;c;UFRZX1NTSF9TQ1JfVEVSTQ==\x07"));
+    assert!(!p.text().contains("\x1bP\x1b]52;"), "must not wrap raw OSC 52 in screen DCS when STY is unset");
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
+}

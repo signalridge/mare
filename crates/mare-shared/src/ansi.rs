@@ -365,6 +365,106 @@ fn apply_sgr(mut st: Style, base: Style, params: &str) -> Style {
     st
 }
 
+/// Maximum payload bytes per GNU `screen` DCS passthrough block (below screen's 256-byte cap).
+pub const SCREEN_DCS_CHUNK: usize = 252;
+
+fn non_empty_var(var: &impl Fn(&str) -> Option<String>, key: &str) -> Option<String> {
+    var(key).filter(|v| !v.is_empty())
+}
+
+/// True when active tmux session markers (`TMUX` or `TMUX_PANE`, non-empty) are present.
+pub fn has_tmux_session(var: impl Fn(&str) -> Option<String>) -> bool {
+    non_empty_var(&var, "TMUX").is_some() || non_empty_var(&var, "TMUX_PANE").is_some()
+}
+
+/// True when active GNU `screen` session marker (`STY`, non-empty) is present.
+pub fn has_screen_session(var: impl Fn(&str) -> Option<String>) -> bool {
+    non_empty_var(&var, "STY").is_some()
+}
+
+/// True when `TERM` starts with `tmux`.
+pub fn is_tmux_term(var: impl Fn(&str) -> Option<String>) -> bool {
+    non_empty_var(&var, "TERM").is_some_and(|t| t.starts_with("tmux"))
+}
+
+/// True when `TERM` starts with `screen`.
+pub fn is_screen_term(var: impl Fn(&str) -> Option<String>) -> bool {
+    non_empty_var(&var, "TERM").is_some_and(|t| t.starts_with("screen"))
+}
+
+/// Multiplexer passthrough wrapping target for OSC 52 clipboard escape sequences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MultiplexerPassthrough {
+    Direct,
+    Tmux,
+    Screen,
+}
+
+impl MultiplexerPassthrough {
+    /// Detect the active multiplexer passthrough layer from the current process environment.
+    pub fn detect() -> Self {
+        Self::detect_with(|k| std::env::var(k).ok())
+    }
+
+    /// Detect the active OSC 52 multiplexer passthrough target from an explicit env lookup.
+    ///
+    /// Uses actual session markers only (`TMUX`/`TMUX_PANE` for tmux, then `STY` for GNU
+    /// `screen`), matching Codex's `Osc52Target::detect`. Never infers passthrough from
+    /// `TERM=tmux*` or `TERM=screen*` alone so an SSH session launched from local tmux (including
+    /// the common `default-terminal=screen-256color`) preserves raw OSC 52 for the outer tmux's
+    /// `set-clipboard`. Empty variable values are treated as unset.
+    pub fn detect_with(var: impl Fn(&str) -> Option<String>) -> Self {
+        if has_tmux_session(&var) {
+            Self::Tmux
+        } else if has_screen_session(&var) {
+            Self::Screen
+        } else {
+            Self::Direct
+        }
+    }
+}
+
+/// Wrap `seq` for GNU `screen` DCS passthrough, replacing inner ST (`ESC \`) with BEL and
+/// splitting into `<= 252`-byte UTF-8-aligned DCS chunks.
+pub fn screen_passthrough(seq: &str) -> String {
+    if seq.is_empty() {
+        return String::new();
+    }
+    let sanitized = seq.replace("\x1b\\", "\x07");
+    let mut out = String::new();
+    let mut start = 0;
+    while start < sanitized.len() {
+        let mut end = (start + SCREEN_DCS_CHUNK).min(sanitized.len());
+        while end > start && !sanitized.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.push_str("\x1bP");
+        out.push_str(&sanitized[start..end]);
+        out.push_str("\x1b\\");
+        start = end;
+    }
+    out
+}
+
+/// Wrap `seq` for `tmux` DCS passthrough (`DCS tmux; ... ST`), doubling inner ESC bytes.
+pub fn tmux_passthrough(seq: &str) -> String {
+    format!("\x1bPtmux;{}\x1b\\", seq.replace('\x1b', "\x1b\x1b"))
+}
+
+/// Wrap an escape sequence for `target` so the multiplexer forwards it to the outer terminal.
+pub fn passthrough_for(seq: &str, target: MultiplexerPassthrough) -> String {
+    match target {
+        MultiplexerPassthrough::Direct => seq.to_string(),
+        MultiplexerPassthrough::Tmux => tmux_passthrough(seq),
+        MultiplexerPassthrough::Screen => screen_passthrough(seq),
+    }
+}
+
+/// Wrap an escape sequence for the detected multiplexer (tmux or GNU `screen`), or return it verbatim.
+pub fn passthrough(seq: &str) -> String {
+    passthrough_for(seq, MultiplexerPassthrough::detect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,5 +543,48 @@ mod tests {
         assert!(s[1].style.bold && s[1].style.fg == Some(Color::Ansi(1)));
         assert_eq!(s[2].style, Style::default());
         assert_eq!(s[3].style.fg, Some(Color::Rgb(1, 2, 3)));
+    }
+
+    #[test]
+    fn multiplexer_passthrough_detection_and_wrapping() {
+        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|&&(pk, _)| pk == k).map(|&(_, v)| v.to_string())
+        };
+        assert_eq!(
+            MultiplexerPassthrough::detect_with(lookup(&[("STY", "12345.pts-0.host"), ("TERM", "xterm-256color")])),
+            MultiplexerPassthrough::Screen
+        );
+        assert_eq!(
+            MultiplexerPassthrough::detect_with(lookup(&[("STY", "12345.pts-0.host"), ("TERM", "tmux-256color")])),
+            MultiplexerPassthrough::Screen,
+            "active STY session marker must take precedence over TERM=tmux-256color"
+        );
+        assert_eq!(
+            MultiplexerPassthrough::detect_with(lookup(&[("TERM", "tmux-256color")])),
+            MultiplexerPassthrough::Direct,
+            "bare TERM=tmux-256color without TMUX/TMUX_PANE (e.g. over SSH) must emit raw OSC 52"
+        );
+        assert_eq!(
+            MultiplexerPassthrough::detect_with(lookup(&[("TERM", "screen-256color")])),
+            MultiplexerPassthrough::Direct,
+            "bare TERM=screen-256color without STY (e.g. SSH from local tmux) must emit raw OSC 52"
+        );
+        assert_eq!(
+            MultiplexerPassthrough::detect_with(lookup(&[("TMUX", "/tmp/tmux,1,0"), ("TERM", "screen-256color")])),
+            MultiplexerPassthrough::Tmux
+        );
+        assert_eq!(
+            MultiplexerPassthrough::detect_with(lookup(&[("TMUX_PANE", "%0"), ("TERM", "xterm-256color")])),
+            MultiplexerPassthrough::Tmux
+        );
+        assert_eq!(
+            MultiplexerPassthrough::detect_with(lookup(&[("TMUX", ""), ("STY", ""), ("TERM", "xterm-256color")])),
+            MultiplexerPassthrough::Direct
+        );
+
+        let osc = "\x1b]52;c;aGk=\x07";
+        assert_eq!(passthrough_for(osc, MultiplexerPassthrough::Direct), osc);
+        assert_eq!(passthrough_for(osc, MultiplexerPassthrough::Tmux), "\x1bPtmux;\x1b\x1b]52;c;aGk=\x07\x1b\\");
+        assert_eq!(passthrough_for(osc, MultiplexerPassthrough::Screen), "\x1bP\x1b]52;c;aGk=\x07\x1b\\");
     }
 }
