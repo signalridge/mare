@@ -1714,9 +1714,108 @@ async fn wire_switch_drops_old_wire_fields_and_keeps_plugin_and_config_keys() {
 }
 
 /// `wire_api` switch: exact plugin/config keys, common and overlay fields kept, the live config
-/// does not reintroduce the base wire's `custom_tag`, and a real Responses request still works.
+/// does not reintroduce the base wire's `custom_tag`, and a real built-in Responses request
+/// still works.
 #[tokio::test]
 async fn wire_api_switch_drops_old_wire_fields_and_keeps_plugin_and_config_keys() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let base = &server.base;
+        server.route("/swap-wire-api/responses", vec![Resp::sse(responses_text("swap-by-wire-api"))]);
+        write_user_plugin(
+            &env,
+            "swap-fixture",
+            &swap_fixture_plugin("swap-fixture", "swap-wire-api", Some(&format!("{base}/swap-wire-api"))),
+        );
+
+        let h = env
+            .host()
+            .user_plugins()
+            .config(json!({
+                "providers": {
+                    "swap-wire-api": {
+                        "wire_api": "responses",
+                        "headers": { "x-overlay": "keep" },
+                        "overlay_typo": true
+                    }
+                }
+            }))
+            .build_exposed()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let out: String = eval(
+            &h,
+            r#"
+            local m = assert(LLM:resolve("swap-wire-api/swap-model"))
+            local st = assert(require("llm.directory").status("swap-wire-api"))
+            local keys = {}
+            for _, p in ipairs(mare.plugins.status("swap-fixture").problems or {}) do
+              keys[#keys + 1] = tostring(p.key)
+            end
+            local checks = {}
+            C.cordis:get("bus"):emit("kernel/doctor", checks)
+            local fails = {}
+            for _, c in ipairs(checks) do
+              if c.ok == false and type(c.name) == "string" and c.name:find("^provider directory") then
+                fails[#fails + 1] = c.name
+              end
+            end
+            table.sort(keys)
+            table.sort(fails)
+            local pc = LLM:provider_config("swap-wire-api") or {}
+            return mare.json.encode({
+              wire = tostring(st.wire),
+              route = tostring(LLM:route_of(m)),
+              plugin_keys = keys,
+              doctor_fails = fails,
+              live_custom_tag = pc.custom_tag,
+              live_base_url = pc.base_url,
+              live_header = type(pc.headers) == "table" and pc.headers["x-overlay"] or nil,
+            })
+            "#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["wire"], "openai-responses", "the wire_api switch must move the entry to Responses");
+        assert_eq!(v["route"], "responses");
+        let keys: Vec<String> =
+            v["plugin_keys"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_owned()).collect();
+        assert_eq!(
+            keys,
+            vec!["provider-field:swap-wire-api:bogus_extra_field".to_string()],
+            "only the never-declared field must stay a plugin problem (no old-wire or config misattribution): {v}"
+        );
+        let fails: Vec<String> =
+            v["doctor_fails"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_owned()).collect();
+        assert_eq!(
+            fails,
+            vec!["provider directory (provider-field:swap-wire-api:overlay_typo)".to_string()],
+            "only the overlay key must stay a config doctor problem (no old-wire or plugin misattribution): {v}"
+        );
+        assert_eq!(v["live_custom_tag"], Value::Null, "live config must not reintroduce custom_tag: {v}");
+        assert_eq!(
+            v["live_base_url"],
+            format!("{base}/swap-wire-api"),
+            "live config must keep the common base_url: {v}"
+        );
+        assert_eq!(v["live_header"], "keep", "live config must keep overlay-provided headers: {v}");
+
+        let msg = ask(&h, "swap-wire-api/swap-model").await;
+        assert_eq!(text_of(&msg), "swap-by-wire-api");
+        assert_eq!(server.count("/swap-wire-api/responses"), 1);
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `wire_api` switch with an instrumented Responses wire: the target factory directly receives
+/// the filtered entry (no `custom_tag`, overlay headers kept), exact plugin/config keys stay,
+/// and the moved provider still serves a real request.
+#[tokio::test]
+async fn wire_api_switch_target_factory_receives_filtered_entry() {
     local(async {
         let env = TestEnv::new().await;
         let server = MockServer::start().await;
