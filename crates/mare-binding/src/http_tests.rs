@@ -49,7 +49,7 @@ fn retry_after_reads_ms_seconds_and_http_dates() {
     assert_eq!(retry_after_ms(&h("Retry-After", "2")), Some(2000));
     assert_eq!(retry_after_ms(&h("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT")), Some(0), "past date");
     let future = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(120);
-    let v = jiff::fmt::rfc2822::to_string(&future.to_zoned(jiff::tz::TimeZone::UTC)).unwrap();
+    let v = jiff::fmt::rfc2822::to_string(&future.to_zoned_datetime(jiff::tz::TimeZone::UTC)).unwrap();
     let ms = retry_after_ms(&h("retry-after", &v)).unwrap();
     assert!((110_000..=120_000).contains(&ms), "{ms}");
     assert_eq!(retry_after_ms(&h("retry-after", "soon")), None);

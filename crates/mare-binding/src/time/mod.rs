@@ -103,7 +103,7 @@ pub fn query(value: serde_json::Value) -> Result<serde_json::Value, String> {
         Query::Sample { instant_ms } => {
             let ms = instant_ms.unwrap_or_else(|| jiff::Timestamp::now().as_millisecond());
             let tz = jiff::tz::TimeZone::try_system().map_err(|e| format!("host time zone unavailable: {e}"))?;
-            let zoned = instant::timestamp(ms)?.to_zoned(tz.clone());
+            let zoned = instant::timestamp(ms)?.to_zoned_datetime(tz.clone());
             Ok(json!({"action":"sample", "instant_ms":ms,
                 "local_date":zoned.strftime("%Y-%m-%d").to_string(),
                 "timestamp":zoned.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string(),
@@ -130,7 +130,7 @@ pub fn query(value: serde_json::Value) -> Result<serde_json::Value, String> {
             Ok(json!({"action":"instant","instant_ms":ms,"iso":instant::iso(ms)?}))
         }
         Query::Format { instant_ms, timezone, format } => {
-            let ts = instant::timestamp(instant_ms)?.to_zoned(instant::zone(&timezone)?);
+            let ts = instant::timestamp(instant_ms)?.to_zoned_datetime(instant::zone(&timezone)?);
             let text = jiff::fmt::strtime::format(format.as_deref().unwrap_or("%Y-%m-%d %H:%M:%S %Z"), &ts)
                 .map_err(|e| e.to_string())?;
             Ok(json!({"action":"format","text":text,"timezone":timezone}))

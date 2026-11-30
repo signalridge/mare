@@ -87,7 +87,7 @@ async fn session_new(cwd: &Path, name: Option<String>) -> Result<i32> {
 fn format_updated_ms(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms)
         .ok()
-        .map(|ts| ts.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string())
+        .map(|ts| ts.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_else(|| "-".to_string())
 }
 

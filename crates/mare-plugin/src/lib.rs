@@ -1031,7 +1031,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
                 Some(ms) => jiff::Timestamp::from_millisecond(ms as i64).map_err(mare_shared::lua::rt_err)?,
                 None => jiff::Timestamp::now(),
             };
-            let z = ts.to_zoned(jiff::tz::TimeZone::system());
+            let z = ts.to_zoned_datetime(jiff::tz::TimeZone::system());
             Ok(z.strftime(fmt.as_deref().unwrap_or("%Y-%m-%d %H:%M:%S")).to_string())
         })?,
     )?;
