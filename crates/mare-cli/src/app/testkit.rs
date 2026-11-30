@@ -1,5 +1,12 @@
 use super::*;
 
+/// A controllable clipboard result for testkit-driven paste entries.
+#[derive(Clone, Debug)]
+pub enum ClipboardFixture {
+    Text(String),
+    Image { data: String },
+}
+
 pub struct Vt {
     app: App,
     ui: Arc<UiShared>,
@@ -505,6 +512,26 @@ impl Vt {
     /// Run a keymap action as its key would.
     pub fn action(&mut self, a: &str) {
         self.app.run_action(a);
+    }
+
+    /// Route both paste entries through a controlled clipboard reader.
+    pub fn set_clipboard_reader<F>(&mut self, reader: F)
+    where
+        F: Fn(bool) -> std::result::Result<Option<ClipboardFixture>, String> + Send + Sync + 'static,
+    {
+        self.app.set_clipboard_reader(move |read_text| {
+            reader(read_text).map(|fixture| {
+                fixture.map(|fixture| match fixture {
+                    ClipboardFixture::Text(text) => ClipboardPaste::Text(text),
+                    ClipboardFixture::Image { data } => ClipboardPaste::Image(mare_binding::image::Encoded {
+                        mime: "image/png",
+                        data,
+                        width: 1,
+                        height: 1,
+                    }),
+                })
+            })
+        });
     }
 }
 

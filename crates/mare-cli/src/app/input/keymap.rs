@@ -37,6 +37,11 @@ impl App {
         let (raw, masked) = self.keymap.chain_resolve(chain, key, state, printable);
         let candidates: Vec<(String, String)> = raw.into_iter().map(|(c, a)| (c.to_string(), a.to_string())).collect();
         for (ctx, action) in &candidates {
+            // Queue routing runs before the action: block a submit here so Enter cannot turn
+            // into `input/queue-remove` while a paste into the editor is still encoding.
+            if action == "editor.submit" && self.modal.is_none() && self.block_submit_while_pasting() {
+                return DispatchOutcome::Handled;
+            }
             if queue && self.route_queue_action(Some(action)) {
                 return DispatchOutcome::Handled;
             }
