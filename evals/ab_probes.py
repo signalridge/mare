@@ -10,6 +10,7 @@ with ``{"type": "llm_judge"}``. Standard library only.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -691,6 +692,19 @@ def make_openai_judge(model: str, *, base_url: str | None = None, api_key: str |
     return _call
 
 
+def probe_criteria_hash(probe: dict[str, Any]) -> str:
+    """Stable digest of a probe's evaluation criteria and judge prompt."""
+    check = probe.get("check")
+    payload = {
+        "id": probe.get("id"),
+        "kind": probe.get("kind"),
+        "text": probe.get("text"),
+        "check": check,
+        "judge_system": JUDGE_SYSTEM if isinstance(check, dict) and check.get("type") == "llm_judge" else None,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=True).encode("utf-8")).hexdigest()
+
+
 def score_record(
     record: dict[str, Any],
     scenario: dict[str, Any],
@@ -698,17 +712,23 @@ def score_record(
     view_lines: list[dict[str, Any]] | None = None,
     judge_fn: Callable[[list[dict[str, str]]], str] | None = None,
     preserve_judge: bool = True,
+    saved_probes: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Score all scenario probes against a saved record (offline-safe for deterministic checks)."""
     budget = scenario.get("budget") or {}
     probes = scenario["probes"]
     saved_results = record.get("probes") if isinstance(record.get("probes"), dict) else {}
 
-    # Check budget exceeded (wall-clock budget stop counts as a failed run, matching Dim).
+    # Check budget exceeded (wall-clock / tool-call budget stop counts as a failed run, matching Dim).
     run_error = record.get("error")
     max_secs = budget.get("seconds")
     if run_error is None and max_secs is not None and record.get("secs") is not None and record["secs"] > max_secs:
         run_error = f"exceeded wall-clock budget ({record['secs']:.1f}s > {max_secs}s)"
+    max_calls = budget.get("max_tool_calls")
+    if run_error is None and max_calls is not None:
+        num_calls = len(record.get("calls", []))
+        if num_calls > max_calls:
+            run_error = f"exceeded tool-call budget ({num_calls} > {max_calls})"
     failed_run = record.get("status") == "ERROR" or run_error is not None
 
     probe_results: dict[str, dict[str, Any]] = {}
@@ -757,23 +777,50 @@ def score_record(
                         "shown": shown,
                         "passed": passed,
                         "evidence": v["quote"],
+                        "criteria_hash": probe_criteria_hash(probe),
                     }
-        elif preserve_judge and all(
-            isinstance(saved_results.get(p["id"]), dict) and saved_results[p["id"]].get("shown") is not None
-            for p in llm_probes
-        ):
+        elif preserve_judge:
+            unmatched: list[str] = []
             for probe in llm_probes:
-                prev = saved_results[probe["id"]]
-                shown = bool(prev["shown"])
-                passed = shown if probe["kind"] == "must_show" else (not shown)
-                probe_results[probe["id"]] = {
-                    "kind": probe["kind"],
-                    "source": "llm_judge",
-                    "verdict": prev.get("verdict"),
-                    "shown": shown,
-                    "passed": passed,
-                    "evidence": prev.get("evidence", ""),
-                }
+                pid = probe["id"]
+                cur_hash = probe_criteria_hash(probe)
+                prev = saved_results.get(pid)
+                criteria_match = False
+                if isinstance(prev, dict) and prev.get("shown") is not None and prev.get("source") == "llm_judge":
+                    prev_hash = prev.get("criteria_hash")
+                    if isinstance(prev_hash, str) and prev_hash:
+                        criteria_match = prev_hash == cur_hash
+                    elif saved_probes and isinstance(saved_probes.get(pid), dict):
+                        criteria_match = probe_criteria_hash(saved_probes[pid]) == cur_hash
+                if criteria_match:
+                    assert isinstance(prev, dict)
+                    shown = bool(prev["shown"])
+                    passed = shown if probe["kind"] == "must_show" else (not shown)
+                    probe_results[pid] = {
+                        "kind": probe["kind"],
+                        "source": "llm_judge",
+                        "verdict": prev.get("verdict"),
+                        "shown": shown,
+                        "passed": passed,
+                        "evidence": prev.get("evidence", ""),
+                        "criteria_hash": cur_hash,
+                    }
+                else:
+                    unmatched.append(pid)
+            if unmatched:
+                unjudged_reason = (
+                    "llm_judge probe criteria changed or unverified without --judge "
+                    f"({', '.join(unmatched)})"
+                )
+                for pid in unmatched:
+                    probe = next(p for p in llm_probes if p["id"] == pid)
+                    probe_results[pid] = {
+                        "kind": probe["kind"],
+                        "source": "llm_judge",
+                        "shown": None,
+                        "passed": None,
+                        "evidence": unjudged_reason,
+                    }
         else:
             unjudged_reason = "llm_judge probe present without --judge or saved judgement"
             for probe in llm_probes:

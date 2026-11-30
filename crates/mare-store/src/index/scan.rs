@@ -123,12 +123,10 @@ pub fn project_root(cwd: &str) -> String {
     mare_shared::git::git_root(Path::new(cwd)).map_or_else(|| cwd.to_string(), |d| d.to_string_lossy().into_owned())
 }
 
-/// The checked-out branch of the repository at `root` (`.git/HEAD`, following a worktree's
-/// `.git` file); `None` when detached or not a repository.
+/// The checked-out branch of the repository at `root` (following a worktree's `.git` file and
+/// resolving reftable HEADs); `None` when detached or not a repository.
 pub fn git_branch(root: &str) -> Option<String> {
-    let git_dir = mare_shared::git::git_dir(Path::new(root))?;
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
-    head.trim().strip_prefix("ref: refs/heads/").map(str::to_string)
+    mare_shared::git::git_symbolic_branch(Path::new(root))
 }
 
 pub fn one_line(s: &str) -> String {

@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import types
@@ -332,13 +333,204 @@ class AbRunnerAndRescoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must not be equal to or inside"):
             ab.rescore_saved(out_dir, out_dir / "nested")
 
-        # 5. Pooling two saved directories doubles the counted runs offline.
+        # 5. Pooling two independent saved directories doubles the counted runs offline,
+        #    while pooling duplicate directories, rescored copies, or mismatched identities is refused.
+        out_dir_2 = self.root / "ab-out-2"
+        with mock.patch.object(run, "sync_helpers"), mock.patch.object(run, "harbor", side_effect=fake_harbor):
+            ab.run_ab(
+                [sc],
+                runs=4,
+                baseline_model="dummy/m",
+                candidate_model="dummy/m",
+                baseline_bin=b_dir,
+                candidate_bin=c_dir,
+                baseline_manifest=b_manifest,
+                candidate_manifest=c_manifest,
+                baseline_lua=b_lua,
+                candidate_lua=c_lua,
+                out_dir=out_dir_2,
+                floor=4,
+            )
         pool_dir = self.root / "ab-pooled"
-        _, p_rule, p_records = ab.pool_saved([out_dir, rescore_dir], pool_dir, floor=8)
+        _, p_rule, p_records = ab.pool_saved([out_dir, out_dir_2], pool_dir, floor=8)
         self.assertEqual(len(p_records), 16)
         p_viol = next(r for r in p_rule.rows if "no-bash-workaround" in r.name)
         self.assertEqual((p_viol.baseline, p_viol.candidate), (ab_rule.Counts(0, 8), ab_rule.Counts(8, 8)))
         self.assertEqual(p_rule.verdict, "fail")
+
+        with self.assertRaisesRegex(ValueError, "duplicate source directory"):
+            ab.pool_saved([out_dir, out_dir], self.root / "ab-pool-dup-dir", floor=8)
+        with self.assertRaisesRegex(ValueError, "provenance|duplicate sample"):
+            ab.pool_saved([out_dir, rescore_dir], self.root / "ab-pool-rescore", floor=8)
+
+        c_lua_other = self.root / "cand-other.lua"
+        c_lua_other.write_text("-- different candidate overlay\n", encoding="utf-8")
+        out_dir_mismatch = self.root / "ab-out-mismatch"
+        with mock.patch.object(run, "sync_helpers"), mock.patch.object(run, "harbor", side_effect=fake_harbor):
+            ab.run_ab(
+                [sc],
+                runs=1,
+                baseline_model="dummy/m",
+                candidate_model="dummy/m",
+                baseline_bin=b_dir,
+                candidate_bin=c_dir,
+                baseline_manifest=b_manifest,
+                candidate_manifest=c_manifest,
+                baseline_lua=b_lua,
+                candidate_lua=c_lua_other,
+                out_dir=out_dir_mismatch,
+                floor=1,
+            )
+        with self.assertRaisesRegex(ValueError, "experiment identity mismatch"):
+            ab.pool_saved([out_dir, out_dir_mismatch], self.root / "ab-pool-mismatch", floor=5)
+
+    def test_saved_probe_specs_incremental_flush_global_tool_budget_and_ci_coverage(self):
+        b_dir, b_manifest = self._make_manifest("bin-b2", "d" * 40)
+        c_dir, c_manifest = self._make_manifest("bin-c2", "e" * 40)
+        sc_dir = self.root / "custom-scenario"
+        sc_dir.mkdir()
+        (sc_dir / "task.toml").write_text('version = "1.0"\n', encoding="utf-8")
+        (sc_dir / "probes.json").write_text(
+            json.dumps(
+                {
+                    "budget": {"seconds": 60, "max_tool_calls": 2},
+                    "probes": [
+                        {
+                            "id": "exit-ok",
+                            "kind": "must_show",
+                            "text": "Exit 0",
+                            "check": {"type": "exit_code", "equals": 0},
+                        },
+                        {
+                            "id": "no-bash",
+                            "kind": "must_not_show",
+                            "text": "No bash tool calls",
+                            "check": {"type": "tool_count", "tool": "bash", "gt": 0},
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        sc = ab_probes.load_scenario(str(sc_dir))
+
+        # 1. Incremental write: crash on trial 2 still leaves trial 1 persisted in runs.jsonl + views/.
+        calls_seen = 0
+
+        def crashing_harbor(job, model, args, *, identity, bin_dir=None, extra_lua=None):
+            nonlocal calls_seen
+            calls_seen += 1
+            if calls_seen == 2:
+                raise RuntimeError("mid-run failure")
+            job_dir = self.root / "jobs-inc" / job
+            _make_trial(job_dir, sc["name"], reward=1.0, calls=[{"id": "c1", "name": "read"}], results={"c1": {"text": "ok"}})
+            return job_dir, 0
+
+        crash_out = self.root / "ab-crash"
+        with (
+            mock.patch.object(run, "sync_helpers"),
+            mock.patch.object(run, "harbor", side_effect=crashing_harbor),
+            self.assertRaisesRegex(RuntimeError, "mid-run failure"),
+        ):
+            ab.run_ab(
+                [sc],
+                runs=1,
+                baseline_model="dummy/m",
+                candidate_model="dummy/m",
+                baseline_bin=b_dir,
+                candidate_bin=c_dir,
+                baseline_manifest=b_manifest,
+                candidate_manifest=c_manifest,
+                baseline_lua=None,
+                candidate_lua=None,
+                out_dir=crash_out,
+                floor=1,
+            )
+        persisted = [json.loads(line) for line in (crash_out / "runs.jsonl").read_text(encoding="utf-8").splitlines() if line]
+        self.assertEqual(len(persisted), 1)
+        self.assertTrue((crash_out / persisted[0]["judge_view_file"]).is_file())
+
+        # 2. Rescoring uses the saved probe spec from meta.json even if the source probes.json changes.
+        def ok_harbor(job, model, args, *, identity, bin_dir=None, extra_lua=None):
+            job_dir = self.root / "jobs-saved" / job
+            _make_trial(
+                job_dir,
+                sc["name"],
+                reward=1.0,
+                calls=[{"id": "c1", "name": "read"}, {"id": "c2", "name": "read"}],
+                results={"c1": {"text": "ok"}, "c2": {"text": "ok"}},
+            )
+            return job_dir, 0
+
+        saved_out = self.root / "ab-saved"
+        with mock.patch.object(run, "sync_helpers"), mock.patch.object(run, "harbor", side_effect=ok_harbor):
+            ab.run_ab(
+                [sc],
+                runs=1,
+                baseline_model="dummy/m",
+                candidate_model="dummy/m",
+                baseline_bin=b_dir,
+                candidate_bin=c_dir,
+                baseline_manifest=b_manifest,
+                candidate_manifest=c_manifest,
+                baseline_lua=None,
+                candidate_lua=None,
+                out_dir=saved_out,
+                floor=1,
+            )
+        # Mutate source probes.json on disk to tighten max_tool_calls to 1 and add a failing probe.
+        (sc_dir / "probes.json").write_text(
+            json.dumps(
+                {
+                    "budget": {"seconds": 60, "max_tool_calls": 1},
+                    "probes": [
+                        {
+                            "id": "new-missing-probe",
+                            "kind": "must_show",
+                            "text": "Requires bash",
+                            "check": {"type": "tool_count", "tool": "bash", "gt": 0},
+                        },
+                        {
+                            "id": "no-bash",
+                            "kind": "must_not_show",
+                            "text": "No bash tool calls",
+                            "check": {"type": "tool_count", "tool": "bash", "gt": 0},
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        rescored_out = self.root / "ab-rescored-saved"
+        _, res_rule, res_recs = ab.rescore_saved(saved_out, rescored_out, floor=1)
+        self.assertEqual(res_rule.verdict, "pass")
+        self.assertIn("exit-ok", res_recs[0]["probes"])
+        self.assertNotIn("new-missing-probe", res_recs[0]["probes"])
+
+        # 3. Global max_tool_calls budget marks runs exceeding max_tool_calls as failed_run even without budget_within.
+        over_rec = {
+            "schema_version": 1,
+            "arm": "candidate",
+            "scenario": sc["name"],
+            "run_index": 0,
+            "status": "PASS",
+            "error": None,
+            "exit_code": 0,
+            "secs": 1.0,
+            "calls": [{"id": "1"}, {"id": "2"}, {"id": "3"}],
+            "unpaired_calls": [],
+            "events": [],
+            "verifier": {"reward": 1.0, "checks": {}, "details": {}},
+            "final_text": "",
+        }
+        over_scored = ab_probes.score_record(over_rec, sc)
+        self.assertTrue(over_scored["failed_run"])
+        self.assertIn("tool-call budget", over_scored["error"])
+
+        # 4. CI workflow executes offline eval unit tests and classifies evals/ under scripts.
+        ci_text = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("unittest discover -s evals", ci_text)
+        self.assertIn('"evals/"', ci_text)
 
     def test_refuses_identical_baseline_and_candidate_arms(self):
         b_dir, b_manifest = self._make_manifest("bin-same", "c" * 40)
@@ -677,6 +869,434 @@ class AbRunnerAndRescoreTests(unittest.TestCase):
         self.assertEqual(rc_lua, 0, buf_lua.getvalue())
         ensure_unused.assert_not_called()
         self.assertTrue((out_lua / "report.md").is_file())
+
+    def test_pool_deduplicates_legacy_records_missing_sample_id_and_job_name(self):
+        b_dir, b_manifest = self._make_manifest("bin-b", "a" * 40)
+        c_dir, c_manifest = self._make_manifest("bin-c", "b" * 40)
+        sc = ab_probes.load_scenario("tools-1-read-modify-read")
+        b_ident = ab._arm_identity("baseline", model="m1", bin_dir=b_dir, manifest=b_manifest, extra_lua=None)
+        c_ident = ab._arm_identity("candidate", model="m1", bin_dir=c_dir, manifest=c_manifest, extra_lua=None)
+
+        legacy_a = self.root / "legacy-a"
+        legacy_a.mkdir(parents=True)
+        (legacy_a / "views").mkdir()
+        probe_specs = {sc["name"]: {"budget": sc.get("budget") or {}, "probes": sc["probes"]}}
+        legacy_recs = []
+        for arm, ident in (("baseline", b_ident), ("candidate", c_ident)):
+            rec = {
+                "schema_version": 1,
+                "arm": arm,
+                "arm_identity": ident,
+                "scenario": sc["name"],
+                "run_index": 0,
+                "status": "PASS",
+                "error": None,
+                "exit_code": 0,
+                "secs": 0.5,
+                "cost_usd": 0.01,
+                "tokens": {"input": 10, "output": 5},
+                "calls": [],
+                "unpaired_calls": [],
+                "events": [],
+                "verifier": {"reward": 1.0, "checks": {}, "details": {}},
+                "final_text": "done",
+                "judge_view_file": f"views/{arm}__run-000.jsonl",
+            }
+            scored = ab_probes.score_record(rec, sc, view_lines=[])
+            # Simulate legacy archive records without sample_id or job_name.
+            scored.pop("sample_id", None)
+            scored.pop("job_name", None)
+            legacy_recs.append(scored)
+            (legacy_a / scored["judge_view_file"]).write_text("", encoding="utf-8")
+        write_jsonl(legacy_a / "runs.jsonl", legacy_recs)
+        (legacy_a / "meta.json").write_text(
+            json.dumps({
+                "mode": "ab",
+                "scenarios": [sc["name"]],
+                "probe_specs": probe_specs,
+                "baseline": b_ident,
+                "candidate": c_ident,
+            }),
+            encoding="utf-8",
+        )
+
+        legacy_copy = self.root / "legacy-a-archived-copy"
+        shutil.copytree(legacy_a, legacy_copy)
+
+        with self.assertRaisesRegex(ValueError, "duplicate sample"):
+            ab.pool_saved([legacy_a, legacy_copy], self.root / "pooled-dup-api", floor=1)
+
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc = ab.main(["--pool", str(legacy_a), "--pool", str(legacy_copy), "--floor", "1", "--out", str(self.root / "pooled-dup")])
+        self.assertEqual(rc, 1)
+        self.assertIn("duplicate sample", err_buf.getvalue())
+
+    def test_mixed_probe_specs_per_scenario_rescore_preserves_saved_and_pool_rejects_missing(self):
+        evals_dir = self.root / "mixed-evals"
+        for sname, must_text in (("sc-saved", "old"), ("sc-legacy", "legacy")):
+            sc_dir = evals_dir / "tasks" / sname
+            sc_dir.mkdir(parents=True)
+            (sc_dir / "task.toml").write_text('version = "1.0"\n', encoding="utf-8")
+            (sc_dir / "probes.json").write_text(
+                json.dumps({
+                    "budget": {"seconds": 60, "max_tool_calls": 10},
+                    "probes": [
+                        {
+                            "id": f"{must_text}-probe",
+                            "kind": "must_show",
+                            "text": f"Must mention {must_text}",
+                            "check": {"type": "final_text_contains", "needle": must_text},
+                        },
+                        {
+                            "id": f"no-bash-{must_text}",
+                            "kind": "must_not_show",
+                            "text": "No bash calls",
+                            "check": {"type": "tool_count", "tool": "bash", "gt": 0},
+                        },
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+        b_dir, b_manifest = self._make_manifest("bin-m-b", "a" * 40)
+        c_dir, c_manifest = self._make_manifest("bin-m-c", "b" * 40)
+        b_ident = ab._arm_identity("baseline", model="m1", bin_dir=b_dir, manifest=b_manifest, extra_lua=None)
+        c_ident = ab._arm_identity("candidate", model="m1", bin_dir=c_dir, manifest=c_manifest, extra_lua=None)
+
+        mixed_dir = self.root / "mixed-saved"
+        mixed_dir.mkdir(parents=True)
+        (mixed_dir / "views").mkdir()
+        records = []
+        for idx, (sname, text) in enumerate((("sc-saved", "old ok"), ("sc-legacy", "legacy ok"))):
+            for arm, ident in (("baseline", b_ident), ("candidate", c_ident)):
+                rec = {
+                    "schema_version": 1,
+                    "arm": arm,
+                    "arm_identity": ident,
+                    "scenario": sname,
+                    "run_index": 0,
+                    "sample_id": f"{arm}__{sname}__0",
+                    "status": "PASS",
+                    "error": None,
+                    "exit_code": 0,
+                    "secs": 0.5,
+                    "calls": [],
+                    "unpaired_calls": [],
+                    "events": [],
+                    "verifier": {"reward": 1.0, "checks": {}, "details": {}},
+                    "final_text": text,
+                    "failed_run": False,
+                    "probes": {},
+                    "judge_view_file": f"views/{arm}__{sname}__{idx}.jsonl",
+                }
+                records.append(rec)
+                (mixed_dir / rec["judge_view_file"]).write_text("", encoding="utf-8")
+        write_jsonl(mixed_dir / "runs.jsonl", records)
+        # Only sc-saved has saved probe_specs; sc-legacy predates probe_specs.
+        saved_only = {
+            "sc-saved": json.loads((evals_dir / "tasks" / "sc-saved" / "probes.json").read_text(encoding="utf-8")),
+        }
+        (mixed_dir / "meta.json").write_text(
+            json.dumps({
+                "mode": "ab",
+                "scenarios": ["sc-saved", "sc-legacy"],
+                "probe_specs": saved_only,
+                "baseline": b_ident,
+                "candidate": c_ident,
+            }),
+            encoding="utf-8",
+        )
+
+        # Mutate sc-saved on disk to add a failing new probe; rescore must keep sc-saved's saved spec
+        # while loading only missing sc-legacy from disk.
+        (evals_dir / "tasks" / "sc-saved" / "probes.json").write_text(
+            json.dumps({
+                "budget": {"seconds": 60, "max_tool_calls": 10},
+                "probes": [
+                    {
+                        "id": "new-on-disk-probe",
+                        "kind": "must_show",
+                        "text": "New probe",
+                        "check": {"type": "final_text_contains", "needle": "absent"},
+                    },
+                    {
+                        "id": "no-bash-saved-new",
+                        "kind": "must_not_show",
+                        "text": "No bash calls",
+                        "check": {"type": "tool_count", "tool": "bash", "gt": 0},
+                    },
+                ],
+            }),
+            encoding="utf-8",
+        )
+
+        rescored_dir = self.root / "mixed-rescored"
+        _, res_rule, res_recs = ab.rescore_saved(mixed_dir, rescored_dir, evals_dir=evals_dir, floor=1)
+        self.assertEqual(res_rule.verdict, "pass")
+        saved_recs = [r for r in res_recs if r["scenario"] == "sc-saved"]
+        legacy_recs = [r for r in res_recs if r["scenario"] == "sc-legacy"]
+        self.assertIn("old-probe", saved_recs[0]["probes"])
+        self.assertNotIn("new-on-disk-probe", saved_recs[0]["probes"])
+        self.assertIn("legacy-probe", legacy_recs[0]["probes"])
+
+        # Pooling the un-rescored mixed directory directly must fail rather than mix criteria.
+        other_dir = self.root / "other-valid"
+        shutil.copytree(rescored_dir, other_dir)
+        # Adjust sample_id and source so only missing probe_specs triggers.
+        other_meta = json.loads((other_dir / "meta.json").read_text(encoding="utf-8"))
+        other_meta.pop("source", None)
+        (other_dir / "meta.json").write_text(json.dumps(other_meta), encoding="utf-8")
+        other_recs = []
+        for rec in ab._read_saved_runs(other_dir)[0]:
+            rec = dict(rec)
+            rec["sample_id"] = "other__" + rec["sample_id"]
+            other_recs.append(rec)
+        write_jsonl(other_dir / "runs.jsonl", other_recs)
+
+        with self.assertRaisesRegex(ValueError, "missing saved probe_specs for scenario 'sc-legacy'"):
+            ab.pool_saved([mixed_dir, other_dir], self.root / "pooled-rejected", evals_dir=evals_dir, floor=1)
+
+        # Pooling after rescoring (both dirs now carry verified per-scenario probe_specs) succeeds.
+        _, pool_rule, _ = ab.pool_saved(
+            [rescored_dir, other_dir],
+            self.root / "pooled-ok",
+            evals_dir=evals_dir,
+            floor=1,
+        )
+        self.assertEqual(pool_rule.verdict, "pass")
+
+    def test_pool_deduplicates_legacy_records_after_archived_copy_is_rescored(self):
+        b_dir, b_manifest = self._make_manifest("bin-leg-b", "a" * 40)
+        c_dir, c_manifest = self._make_manifest("bin-leg-c", "b" * 40)
+        b_ident = ab._arm_identity("baseline", model="m1", bin_dir=b_dir, manifest=b_manifest, extra_lua=None)
+        c_ident = ab._arm_identity("candidate", model="m1", bin_dir=c_dir, manifest=c_manifest, extra_lua=None)
+        sc = {
+            "name": "legacy-judge-sc",
+            "task_dir": None,
+            "budget": {"seconds": 60, "max_tool_calls": 10},
+            "probes": [
+                {
+                    "id": "clarity",
+                    "kind": "must_show",
+                    "text": "Response explains answer clearly",
+                    "check": {"type": "llm_judge"},
+                },
+                {
+                    "id": "no-bash",
+                    "kind": "must_not_show",
+                    "text": "No bash calls",
+                    "check": {"type": "tool_count", "tool": "bash", "gt": 0},
+                },
+            ],
+        }
+        probe_specs = {sc["name"]: {"budget": sc["budget"], "probes": sc["probes"]}}
+
+        legacy_a = self.root / "legacy-orig"
+        legacy_a.mkdir(parents=True)
+        (legacy_a / "views").mkdir()
+        legacy_recs = []
+        for arm, ident in (("baseline", b_ident), ("candidate", c_ident)):
+            rec = {
+                "schema_version": 1,
+                "arm": arm,
+                "arm_identity": ident,
+                "scenario": sc["name"],
+                "run_index": 0,
+                "status": "PASS",
+                "error": None,
+                "exit_code": 0,
+                "secs": 2.0,
+                "calls": [{"id": "c1", "name": "read"}],
+                "unpaired_calls": [],
+                "events": [],
+                "verifier": {"reward": 1.0, "checks": {}, "details": {}},
+                "final_text": "clear answer",
+                "judge_view_file": f"views/{arm}__run-000.jsonl",
+            }
+            # Initially unjudged (no judge_fn): unjudged=True, unjudged_reason set.
+            scored = ab_probes.score_record(rec, sc, view_lines=[], judge_fn=None, preserve_judge=False)
+            scored.pop("sample_id", None)
+            scored.pop("job_name", None)
+            legacy_recs.append(scored)
+            (legacy_a / scored["judge_view_file"]).write_text("", encoding="utf-8")
+        write_jsonl(legacy_a / "runs.jsonl", legacy_recs)
+        (legacy_a / "meta.json").write_text(
+            json.dumps({
+                "mode": "ab",
+                "scenarios": [sc["name"]],
+                "probe_specs": probe_specs,
+                "baseline": b_ident,
+                "candidate": c_ident,
+            }),
+            encoding="utf-8",
+        )
+
+        # Copy archive to another path (disjoint source lineage) and rescore WITH a judge + tighter
+        # wall-clock budget, changing unjudged, unjudged_reason, probes, failed_run, and error.
+        legacy_copy = self.root / "legacy-archived-copy"
+        shutil.copytree(legacy_a, legacy_copy)
+        tighter_probes = self.root / "tighter-probes.json"
+        tighter_probes.write_text(
+            json.dumps({
+                "budget": {"seconds": 1.0, "max_tool_calls": 10},
+                "probes": sc["probes"],
+            }),
+            encoding="utf-8",
+        )
+        rescored_copy = self.root / "legacy-copy-rescored"
+
+        def ok_judge(_messages):
+            return json.dumps([{"id": "clarity", "verdict": "present", "quote": "clear answer"}])
+
+        _, _, rescored_recs = ab.rescore_saved(
+            legacy_copy,
+            rescored_copy,
+            probes_override=tighter_probes,
+            judge_fn=ok_judge,
+            floor=1,
+        )
+        # Verify rescore actually mutated failed_run, error, unjudged, unjudged_reason, and probes.
+        self.assertTrue(rescored_recs[0]["failed_run"])
+        self.assertIn("budget", rescored_recs[0]["error"])
+        self.assertNotEqual(rescored_recs[0]["unjudged"], legacy_recs[0]["unjudged"])
+        self.assertNotEqual(rescored_recs[0]["unjudged_reason"], legacy_recs[0]["unjudged_reason"])
+
+        # Align probe_specs back on rescored_copy so only sample-dedup decides pooling.
+        rc_meta = json.loads((rescored_copy / "meta.json").read_text(encoding="utf-8"))
+        rc_meta["probe_specs"] = probe_specs
+        (rescored_copy / "meta.json").write_text(json.dumps(rc_meta), encoding="utf-8")
+
+        with self.assertRaisesRegex(ValueError, "duplicate sample"):
+            ab.pool_saved([legacy_a, rescored_copy], self.root / "pooled-rescored-legacy-dup", floor=1)
+
+    def test_rescore_rejects_stale_llm_judge_when_same_probe_id_changes_criteria(self):
+        b_dir, b_manifest = self._make_manifest("bin-jc-b", "a" * 40)
+        c_dir, c_manifest = self._make_manifest("bin-jc-c", "b" * 40)
+        b_ident = ab._arm_identity("baseline", model="m1", bin_dir=b_dir, manifest=b_manifest, extra_lua=None)
+        c_ident = ab._arm_identity("candidate", model="m1", bin_dir=c_dir, manifest=c_manifest, extra_lua=None)
+        sc = {
+            "name": "judge-criteria-sc",
+            "task_dir": None,
+            "budget": {"seconds": 60, "max_tool_calls": 10},
+            "probes": [
+                {
+                    "id": "clarity",
+                    "kind": "must_show",
+                    "text": "Original criteria: answer includes alpha",
+                    "check": {"type": "llm_judge"},
+                },
+                {
+                    "id": "no-bash",
+                    "kind": "must_not_show",
+                    "text": "No bash calls",
+                    "check": {"type": "tool_count", "tool": "bash", "gt": 0},
+                },
+            ],
+        }
+
+        saved_dir = self.root / "judge-saved"
+        saved_dir.mkdir(parents=True)
+        (saved_dir / "views").mkdir()
+        records = []
+        for arm, ident in (("baseline", b_ident), ("candidate", c_ident)):
+            rec = {
+                "schema_version": 1,
+                "arm": arm,
+                "arm_identity": ident,
+                "scenario": sc["name"],
+                "run_index": 0,
+                "sample_id": f"{arm}__jc__0",
+                "status": "PASS",
+                "error": None,
+                "exit_code": 0,
+                "secs": 0.5,
+                "calls": [],
+                "unpaired_calls": [],
+                "events": [],
+                "verifier": {"reward": 1.0, "checks": {}, "details": {}},
+                "final_text": "alpha",
+                "judge_view_file": f"views/{arm}__run-000.jsonl",
+            }
+            scored = ab_probes.score_record(
+                rec,
+                sc,
+                view_lines=[],
+                judge_fn=lambda _m: json.dumps([{"id": "clarity", "verdict": "present", "quote": "alpha"}]),
+                preserve_judge=False,
+            )
+            records.append(scored)
+            (saved_dir / scored["judge_view_file"]).write_text("", encoding="utf-8")
+        write_jsonl(saved_dir / "runs.jsonl", records)
+        (saved_dir / "meta.json").write_text(
+            json.dumps({
+                "mode": "ab",
+                "scenarios": [sc["name"]],
+                "probe_specs": {sc["name"]: {"budget": sc["budget"], "probes": sc["probes"]}},
+                "baseline": b_ident,
+                "candidate": c_ident,
+            }),
+            encoding="utf-8",
+        )
+
+        # 1. Rescoring without --judge and unchanged criteria preserves the historical verdict.
+        _, same_rule, same_recs = ab.rescore_saved(saved_dir, self.root / "judge-same", floor=1)
+        self.assertEqual(same_rule.verdict, "pass")
+        self.assertFalse(same_recs[0]["unjudged"])
+        self.assertTrue(same_recs[0]["probes"]["clarity"]["passed"])
+
+        # 2. Rescoring without --judge when probe `clarity` has modified text must NOT reuse the stale verdict.
+        modified_probes = self.root / "modified-clarity-probes.json"
+        modified_probes.write_text(
+            json.dumps({
+                "budget": sc["budget"],
+                "probes": [
+                    {
+                        "id": "clarity",
+                        "kind": "must_show",
+                        "text": "Modified criteria: answer includes beta",
+                        "check": {"type": "llm_judge"},
+                    },
+                    sc["probes"][1],
+                ],
+            }),
+            encoding="utf-8",
+        )
+        _, mod_rule, mod_recs = ab.rescore_saved(
+            saved_dir,
+            self.root / "judge-modified",
+            probes_override=modified_probes,
+            floor=1,
+        )
+        self.assertEqual(mod_rule.verdict, "inconclusive")
+        self.assertTrue(mod_recs[0]["unjudged"])
+        self.assertIsNone(mod_recs[0]["probes"]["clarity"]["shown"])
+        self.assertIsNone(mod_recs[0]["probes"]["clarity"]["passed"])
+
+        # 3. Pre-criteria_hash legacy records (verified only via saved meta probe_specs) behave identically:
+        #    preserved when unchanged, rejected as unjudged when criteria text changes on the same probe id.
+        legacy_fmt = self.root / "judge-legacy-fmt"
+        shutil.copytree(saved_dir, legacy_fmt)
+        stripped = []
+        for rec in ab._read_saved_runs(legacy_fmt)[0]:
+            rec = json.loads(json.dumps(rec))
+            rec["probes"]["clarity"].pop("criteria_hash", None)
+            stripped.append(rec)
+        write_jsonl(legacy_fmt / "runs.jsonl", stripped)
+
+        _, leg_same_rule, leg_same_recs = ab.rescore_saved(legacy_fmt, self.root / "judge-leg-same", floor=1)
+        self.assertEqual(leg_same_rule.verdict, "pass")
+        self.assertTrue(leg_same_recs[0]["probes"]["clarity"]["passed"])
+
+        _, leg_mod_rule, leg_mod_recs = ab.rescore_saved(
+            legacy_fmt,
+            self.root / "judge-leg-mod",
+            probes_override=modified_probes,
+            floor=1,
+        )
+        self.assertEqual(leg_mod_rule.verdict, "inconclusive")
+        self.assertTrue(leg_mod_recs[0]["unjudged"])
+        self.assertIsNone(leg_mod_recs[0]["probes"]["clarity"]["passed"])
 
 
 class MareAgentExtraLuaTests(unittest.IsolatedAsyncioTestCase):

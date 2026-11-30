@@ -435,6 +435,13 @@ pub fn check_with(lua: &Lua, a: &Active, op: &str, target: &str) -> mlua::Result
     }
 }
 
+/// Record a sandbox denial observed after execution (for example from a confined child process
+/// stderr classification) and return the corresponding `"denied"` error.
+pub(crate) fn deny_observed(lua: &Lua, a: &Active, d: &crate::ossandbox::Denial, op: &str) -> mlua::Error {
+    record(lua, a, d, op);
+    denied_err(lua, a.policy.denial_marker(d))
+}
+
 /// Record a network refusal decided outside [`crate::ossandbox::Policy::check`] (the shared
 /// [`crate::netauth`] layer: a redirect hop, a name resolving to a private address) and return
 /// the error to raise — the same evidence trail as every other denial.

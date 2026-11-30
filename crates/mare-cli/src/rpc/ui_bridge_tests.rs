@@ -2513,11 +2513,29 @@ async fn commands_run_tree_completes_navigation_before_returning() {
         .await;
 }
 
+fn remaining_budget(deadline: tokio::time::Instant, stage: &str) -> Duration {
+    deadline
+        .checked_duration_since(tokio::time::Instant::now())
+        .filter(|d| !d.is_zero())
+        .unwrap_or_else(|| panic!("test deadline expired before {stage}"))
+}
+
+async fn read_reply_before(
+    cr: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+    id: i64,
+    deadline: tokio::time::Instant,
+) -> J {
+    tokio::time::timeout(remaining_budget(deadline, &format!("reply {id}")), read_reply(cr, id))
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for reply {id}"))
+}
+
 #[tokio::test]
 async fn rpc_send_editor_slash_command_preserves_resolved_attachments() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             let rt = rpc.manager.session(&sid).unwrap();
             let lua = rt.host.lua();
             let cmds = rt.host.service_table("commands").unwrap();
@@ -2558,7 +2576,7 @@ async fn rpc_send_editor_slash_command_preserves_resolved_attachments() {
                 }),
             )
             .await;
-            let rep = read_reply(&mut cr, 77).await;
+            let rep = read_reply_before(&mut cr, 77, deadline).await;
             assert!(rep.get("error").is_none(), "ui.send_editor slash command failed: {rep}");
 
             let received: String = lua.load("return mare.json.encode(_G.RPC_SLASH_RECEIVED)").eval().unwrap();
@@ -2575,7 +2593,7 @@ async fn rpc_send_editor_slash_command_preserves_resolved_attachments() {
             );
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2586,6 +2604,7 @@ async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             mare_shared::ui::install_hooks(mare_tui::hooks());
             let dir = tempfile::tempdir().unwrap();
             let prompts_dir = dir.path().join("prompts");
@@ -2634,7 +2653,7 @@ async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
                 }),
             )
             .await;
-            let init = read_reply(&mut cr, 1).await;
+            let init = read_reply_before(&mut cr, 1, deadline).await;
             assert!(init.get("error").is_none(), "{init}");
             let _guard = host_guard;
 
@@ -2649,7 +2668,7 @@ async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
                 }),
             )
             .await;
-            let attach_rep = read_reply(&mut cr, 70).await;
+            let attach_rep = read_reply_before(&mut cr, 70, deadline).await;
             assert!(attach_rep.get("error").is_none(), "ui.attach failed: {attach_rep}");
 
             // Refuse readiness (`not_sent = true`) so the slash prompt fails before admission.
@@ -2694,7 +2713,7 @@ async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
                 }),
             )
             .await;
-            let upd_rep = read_reply(&mut cr, 71).await;
+            let upd_rep = read_reply_before(&mut cr, 71, deadline).await;
             assert!(upd_rep.get("error").is_none(), "ui.update_editor failed: {upd_rep}");
 
             let send_and_wait_restore =
@@ -2721,7 +2740,7 @@ async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
             let mut send_rep: Option<J> = None;
             let mut restored_state: Option<J> = None;
             let mut seen_msgs: Vec<J> = Vec::new();
-            let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            let _ = tokio::time::timeout(remaining_budget(deadline, "case 1 restore"), async {
                 while send_rep.is_none() || restored_state.is_none() {
                     let msg = rpc_read(&mut cr).await;
                     if msg["id"] == id1 {
@@ -2784,7 +2803,7 @@ async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
             let mut send_rep2: Option<J> = None;
             let mut restored_state2: Option<J> = None;
             let mut seen_msgs2: Vec<J> = Vec::new();
-            let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            let _ = tokio::time::timeout(remaining_budget(deadline, "case 2 restore"), async {
                 while send_rep2.is_none() || restored_state2.is_none() {
                     let msg = rpc_read(&mut cr).await;
                     if msg["id"] == id2 {
@@ -2817,7 +2836,7 @@ async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
             assert_eq!(restored_state2["attachments"][0]["mime_type"], "image/png", "{restored_state2}");
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2828,6 +2847,7 @@ async fn rpc_send_editor_busy_slash_with_image_markers_queues_cleanly() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             mare_shared::ui::install_hooks(mare_tui::hooks());
             let dir = tempfile::tempdir().unwrap();
             let prompts_dir = dir.path().join("prompts");
@@ -2876,7 +2896,7 @@ async fn rpc_send_editor_busy_slash_with_image_markers_queues_cleanly() {
                 }),
             )
             .await;
-            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+            assert!(read_reply_before(&mut cr, 1, deadline).await.get("error").is_none());
             let _guard = host_guard;
 
             rpc_send(
@@ -2889,7 +2909,7 @@ async fn rpc_send_editor_busy_slash_with_image_markers_queues_cleanly() {
                 }),
             )
             .await;
-            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+            assert!(read_reply_before(&mut cr, 2, deadline).await.get("error").is_none());
 
             // Register a gated provider so Turn 1 stays busy while we submit a slash command with image markers.
             let llm = rt.host.service_table("llm").unwrap();
@@ -2947,10 +2967,13 @@ async fn rpc_send_editor_busy_slash_with_image_markers_queues_cleanly() {
                 .await
                 .unwrap();
 
+            let rem_ms = remaining_budget(deadline, "turn 1 stream").as_millis().max(1);
             let started: bool = rt
                 .host
                 .lua()
-                .load("return mare.task.timeout(5000, function() return _G.TEST_STARTED_RX:recv() end) == true")
+                .load(format!(
+                    "return mare.task.timeout({rem_ms}, function() return _G.TEST_STARTED_RX:recv() end) == true"
+                ))
                 .eval_async()
                 .await
                 .unwrap();
@@ -2981,7 +3004,7 @@ async fn rpc_send_editor_busy_slash_with_image_markers_queues_cleanly() {
                 }),
             )
             .await;
-            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+            assert!(read_reply_before(&mut cr, 3, deadline).await.get("error").is_none());
 
             rpc_send(
                 &mut cw,
@@ -2998,17 +3021,18 @@ async fn rpc_send_editor_busy_slash_with_image_markers_queues_cleanly() {
                 }),
             )
             .await;
-            let send_rep = read_reply(&mut cr, 4).await;
+            let send_rep = read_reply_before(&mut cr, 4, deadline).await;
             assert!(send_rep.get("error").is_none(), "busy RPC slash submit failed: {send_rep}");
             assert_eq!(send_rep["result"]["handled"], true, "{send_rep}");
 
             // Wait until the slash command lands in the durable follow-up queue (validates `image_markers` contract).
+            let rem_ms = remaining_budget(deadline, "queue landing").as_millis().max(1);
             let queued_json: String = rt
                 .host
                 .lua()
-                .load(
+                .load(format!(
                     r#"
-                    local deadline = mare.task.clock() + 5000
+                    local deadline = mare.task.clock() + {rem_ms}
                     while mare.task.clock() < deadline do
                         local q = TEST_AGENT:list_queue().data
                         if #q > 0 then
@@ -3017,8 +3041,8 @@ async fn rpc_send_editor_busy_slash_with_image_markers_queues_cleanly() {
                         mare.task.sleep(10)
                     end
                     return mare.json.encode(TEST_AGENT:list_queue().data)
-                    "#,
-                )
+                    "#
+                ))
                 .eval_async()
                 .await
                 .unwrap();
@@ -3037,19 +3061,20 @@ async fn rpc_send_editor_busy_slash_with_image_markers_queues_cleanly() {
             );
 
             // Release Turn 1 and verify the queued slash turn executes with expanded text + image.
+            let rem_ms = remaining_budget(deadline, "queued slash execution").as_millis().max(1);
             let captured_json: String = rt
                 .host
                 .lua()
-                .load(
+                .load(format!(
                     r#"
                     _G.TEST_RELEASE_TX:send(true)
                     assert(
-                        mare.task.timeout(5000, function() return _G.TEST_DONE2_RX:recv() end) == true,
+                        mare.task.timeout({rem_ms}, function() return _G.TEST_DONE2_RX:recv() end) == true,
                         "timed out waiting for queued slash turn to execute"
                     )
                     return mare.json.encode(_G.TEST_CAPTURED)
-                    "#,
-                )
+                    "#
+                ))
                 .eval_async()
                 .await
                 .unwrap();
@@ -3061,7 +3086,7 @@ async fn rpc_send_editor_busy_slash_with_image_markers_queues_cleanly() {
             );
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -3072,6 +3097,7 @@ async fn ui_set_editor_restored_attachment_ids_are_unique_per_submission() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_dir, _host_guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             let rt = rpc.manager.session(&sid).unwrap();
 
             rpc_send(
@@ -3084,7 +3110,7 @@ async fn ui_set_editor_restored_attachment_ids_are_unique_per_submission() {
                 }),
             )
             .await;
-            let attach_rep = read_reply(&mut cr, 70).await;
+            let attach_rep = read_reply_before(&mut cr, 70, deadline).await;
             assert!(attach_rep.get("error").is_none(), "ui.attach failed: {attach_rep}");
 
             rt.host
@@ -3129,7 +3155,7 @@ async fn ui_set_editor_restored_attachment_ids_are_unique_per_submission() {
             assert_eq!(restored_attachments[1].mime_type.as_deref(), Some("image/png"));
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -3140,6 +3166,7 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             mare_shared::ui::install_hooks(mare_tui::hooks());
             let dir = tempfile::tempdir().unwrap();
             let prompts_dir = dir.path().join("prompts");
@@ -3188,7 +3215,7 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
                 }),
             )
             .await;
-            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+            assert!(read_reply_before(&mut cr, 1, deadline).await.get("error").is_none());
             let _guard = host_guard;
 
             rpc_send(
@@ -3201,7 +3228,7 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
                 }),
             )
             .await;
-            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+            assert!(read_reply_before(&mut cr, 2, deadline).await.get("error").is_none());
 
             let policy = rt.host.service_table("policy").unwrap();
             let agent = rt.host.service_table("agent").unwrap();
@@ -3250,7 +3277,7 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
                 }),
             )
             .await;
-            assert!(read_reply(&mut cr, 10).await.get("error").is_none());
+            assert!(read_reply_before(&mut cr, 10, deadline).await.get("error").is_none());
 
             rpc_send(
                 &mut cw,
@@ -3267,14 +3294,15 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
                 }),
             )
             .await;
-            assert!(read_reply(&mut cr, 11).await.get("error").is_none());
+            assert!(read_reply_before(&mut cr, 11, deadline).await.get("error").is_none());
 
             // Wait for Turn 1 to finish settling cleanly.
+            let rem_ms = remaining_budget(deadline, "turn 1 completion").as_millis().max(1);
             rt.host
                 .lua()
-                .load(
+                .load(format!(
                     r#"
-                    local deadline = mare.task.clock() + 5000
+                    local deadline = mare.task.clock() + {rem_ms}
                     while mare.task.clock() < deadline do
                         if not TEST_AGENT:activity().busy and #TEST_AGENT:list_messages().data >= 2 then
                             break
@@ -3283,8 +3311,8 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
                     end
                     assert(#TEST_AGENT:list_messages().data >= 2, "turn 1 should have completed")
                     _G.DENY_READY = true
-                    "#,
-                )
+                    "#
+                ))
                 .eval_async::<()>()
                 .await
                 .unwrap();
@@ -3311,7 +3339,7 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
             let mut send_rep2: Option<J> = None;
             let mut restored_state: Option<J> = None;
             let mut seen: Vec<J> = Vec::new();
-            let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            let _ = tokio::time::timeout(remaining_budget(deadline, "submission 2 restore"), async {
                 while send_rep2.is_none() || restored_state.is_none() {
                     let msg = rpc_read(&mut cr).await;
                     if msg["id"] == 12 {
@@ -3345,7 +3373,7 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
             );
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;

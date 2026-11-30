@@ -1523,6 +1523,14 @@ async fn slash_skill_preserves_duplicate_pasted_images_to_provider() {
             })
             assert(llm:set_model("capture/m1"))
 
+            local deadline = mare.task.clock() + 5000
+            local function wait_for(cond, msg)
+                while not cond() do
+                    assert(mare.task.clock() < deadline, msg)
+                    mare.task.sleep(10)
+                end
+            end
+
             local img_a = mare.crypto.base64_encode("PNG-SAME")
             local img_b = mare.crypto.base64_encode("PNG-OTHER")
 
@@ -1534,8 +1542,7 @@ async fn slash_skill_preserves_duplicate_pasted_images_to_provider() {
                     { mime = "image/png", data = img_a },
                 },
             })
-            while #captured < 1 do mare.task.sleep(10) end
-            while A:activity().busy do mare.task.sleep(10) end
+            wait_for(function() return #captured >= 1 and not A:activity().busy end, "timed out waiting for turn 1")
 
             -- 2. RPC/bridge passes both `ev.content` and `ev.images` for two identical copies: must stay 2 (not 1 or 4).
             C.cordis:emit("input/submit", {
@@ -1550,8 +1557,7 @@ async fn slash_skill_preserves_duplicate_pasted_images_to_provider() {
                     { mime = "image/png", data = img_a },
                 },
             })
-            while #captured < 2 do mare.task.sleep(10) end
-            while A:activity().busy do mare.task.sleep(10) end
+            wait_for(function() return #captured >= 2 and not A:activity().busy end, "timed out waiting for turn 2")
 
             -- 3. Mixed: 1 copy in `ev.content`, 2 copies of A + 1 copy of B in `ev.images` -> exact order [A, A, B].
             C.cordis:emit("input/submit", {
@@ -1566,8 +1572,7 @@ async fn slash_skill_preserves_duplicate_pasted_images_to_provider() {
                     { mime = "image/png", data = img_b },
                 },
             })
-            while #captured < 3 do mare.task.sleep(10) end
-            while A:activity().busy do mare.task.sleep(10) end
+            wait_for(function() return #captured >= 3 and not A:activity().busy end, "timed out waiting for turn 3")
             return mare.json.encode({ captured = captured, img_a = img_a, img_b = img_b })
             "#,
         )
@@ -1642,6 +1647,12 @@ async fn slash_skill_restores_draft_and_images_when_unadmitted() {
                 restored_tx:send(true)
             end
 
+            local deadline = mare.task.clock() + 5000
+            local function recv_until(msg)
+                local rem = deadline - mare.task.clock()
+                assert(rem > 0 and mare.task.timeout(rem, function() return restored_rx:recv() end) == true, msg)
+            end
+
             local img_a = { mime = "image/png", data = mare.crypto.base64_encode("PNG-UNADMITTED") }
             local draft1 = "/skill:img-skill keep my draft [Image #1]"
             local markers1 = { { text = "[Image #1]", offset = #"/skill:img-skill keep my draft " } }
@@ -1660,11 +1671,11 @@ async fn slash_skill_restores_draft_and_images_when_unadmitted() {
                 images = { img_a },
                 image_markers = markers1,
             })
-            assert(
-                mare.task.timeout(5000, function() return restored_rx:recv() end) == true,
-                "timed out waiting for unadmitted slash draft restoration (not_sent)"
-            )
-            while A:activity().busy do mare.task.sleep(10) end
+            recv_until("timed out waiting for unadmitted slash draft restoration (not_sent)")
+            while A:activity().busy do
+                assert(mare.task.clock() < deadline, "timed out waiting for agent idle after unadmitted slash")
+                mare.task.sleep(10)
+            end
 
             -- Case 2: Synchronous rejection from agent:prompt (e.g. startup/busy failure).
             local orig_prompt = A.prompt
@@ -1678,10 +1689,7 @@ async fn slash_skill_restores_draft_and_images_when_unadmitted() {
                 images = { img_a },
                 image_markers = markers2,
             })
-            assert(
-                mare.task.timeout(5000, function() return restored_rx:recv() end) == true,
-                "timed out waiting for synchronous slash prompt failure draft restoration"
-            )
+            recv_until("timed out waiting for synchronous slash prompt failure draft restoration")
             A.prompt = orig_prompt
             mare.ui.set_editor = orig_set_editor
             return mare.json.encode({ restored = restored, expected_data = img_a.data })

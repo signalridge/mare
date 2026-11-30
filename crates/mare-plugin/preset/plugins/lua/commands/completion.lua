@@ -125,11 +125,41 @@ local function normalize_image(img)
 	return nil
 end
 
-local function image_key(b)
-	if type(b) == "table" and b.type == "image" and type(b.mime) == "string" and type(b.data) == "string" then
-		return b.mime .. "\0" .. b.data .. "\0" .. tostring(b.path or "")
+local function is_image_block(b)
+	return type(b) == "table" and b.type == "image" and type(b.mime) == "string" and type(b.data) == "string"
+end
+
+local function inc_image_count(counts, b)
+	if not is_image_block(b) then
+		return
 	end
-	return nil
+	local path_key = type(b.path) == "string" and b.path or false
+	local by_path = counts[b.mime]
+	if not by_path then
+		by_path = {}
+		counts[b.mime] = by_path
+	end
+	local by_data = by_path[path_key]
+	if not by_data then
+		by_data = {}
+		by_path[path_key] = by_data
+	end
+	by_data[b.data] = (by_data[b.data] or 0) + 1
+end
+
+local function take_image_match(counts, b)
+	if not is_image_block(b) then
+		return false
+	end
+	local path_key = type(b.path) == "string" and b.path or false
+	local by_path = counts[b.mime]
+	local by_data = by_path and by_path[path_key]
+	local n = by_data and by_data[b.data] or 0
+	if n > 0 then
+		by_data[b.data] = n - 1
+		return true
+	end
+	return false
 end
 
 function M.register(ctx, reg)
@@ -154,10 +184,7 @@ function M.register(ctx, reg)
 								end
 							else
 								content[#content + 1] = b
-								local k = image_key(b)
-								if k then
-									content_image_counts[k] = (content_image_counts[k] or 0) + 1
-								end
+								inc_image_count(content_image_counts, b)
 							end
 						end
 					end
@@ -167,13 +194,8 @@ function M.register(ctx, reg)
 				end
 				for _, img in ipairs(ev.images or {}) do
 					local norm = normalize_image(img)
-					if norm then
-						local k = image_key(norm)
-						if k and (content_image_counts[k] or 0) > 0 then
-							content_image_counts[k] = content_image_counts[k] - 1
-						else
-							content[#content + 1] = norm
-						end
+					if norm and not take_image_match(content_image_counts, norm) then
+						content[#content + 1] = norm
 					end
 				end
 				local handled, res = reg.run_local(text, {

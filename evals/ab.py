@@ -174,17 +174,24 @@ def _arm_identity(
     return ident
 
 
+def _canonical_arm_identity(ident: Any) -> dict[str, Any] | None:
+    if not isinstance(ident, dict) or not ident:
+        return None
+    extra = ident.get("extra_lua")
+    extra_key = None
+    if isinstance(extra, dict):
+        extra_key = {"sha256": extra.get("sha256"), "bytes": extra.get("bytes")}
+    return {
+        "model": ident.get("model"),
+        "version": ident.get("version"),
+        "commit": ident.get("commit"),
+        "binaries": dict(sorted((ident.get("binaries") or {}).items())),
+        "extra_lua": extra_key,
+    }
+
+
 def _arms_identical(baseline: dict[str, Any], candidate: dict[str, Any]) -> bool:
-    keys = ("model", "version", "commit", "binaries")
-    if any(baseline.get(k) != candidate.get(k) for k in keys):
-        return False
-    b_lua = baseline.get("extra_lua")
-    c_lua = candidate.get("extra_lua")
-    if (b_lua is None) != (c_lua is None):
-        return False
-    if b_lua is not None and c_lua is not None:
-        return b_lua.get("sha256") == c_lua.get("sha256")
-    return True
+    return _canonical_arm_identity(baseline) == _canonical_arm_identity(candidate)
 
 
 def _load_arm_manifest(bin_dir: Path) -> dict[str, Any]:
@@ -446,6 +453,15 @@ def render_report(
     return "\n".join(lines)
 
 
+def _write_view_file(out_dir: Path, rel: str, view_lines: list[dict[str, Any]]) -> None:
+    target = out_dir / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in view_lines),
+        encoding="utf-8",
+    )
+
+
 def _write_outputs(
     out_dir: Path,
     records: list[dict[str, Any]],
@@ -457,12 +473,7 @@ def _write_outputs(
     views_dir = out_dir / "views"
     views_dir.mkdir(parents=True, exist_ok=True)
     for rel, view_lines in views.items():
-        target = out_dir / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in view_lines),
-            encoding="utf-8",
-        )
+        _write_view_file(out_dir, rel, view_lines)
     (out_dir / "runs.jsonl").write_text(
         "".join(json.dumps(rec, ensure_ascii=False) + "\n" for rec in records),
         encoding="utf-8",
@@ -476,6 +487,117 @@ def _ensure_not_inside(out_dir: Path, source_dir: Path) -> None:
     src_resolved = source_dir.resolve()
     if out_resolved == src_resolved or out_resolved.is_relative_to(src_resolved):
         raise ValueError(f"--out ({out_dir}) must not be equal to or inside source directory ({source_dir})")
+
+
+def _serialize_probe_specs(scenarios: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {
+        sc["name"]: {"budget": sc.get("budget") or {}, "probes": sc["probes"]}
+        for sc in scenarios
+    }
+
+
+def _read_saved_meta(source_dir: Path) -> dict[str, Any] | None:
+    meta_path = source_dir / "meta.json"
+    if not meta_path.is_file():
+        return None
+    loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise TypeError(f"invalid meta.json in {source_dir}")
+    return loaded
+
+
+def _scenarios_from_meta(
+    meta: dict[str, Any] | None,
+    scenario_names: list[str],
+    *,
+    evals_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    saved_specs = meta.get("probe_specs") if isinstance(meta, dict) else None
+    scenarios: list[dict[str, Any]] = []
+    for name in scenario_names:
+        if isinstance(saved_specs, dict) and name in saved_specs:
+            spec = ab_probes.validate_probe_spec(saved_specs[name], name)
+            scenarios.append(
+                {
+                    "name": name,
+                    "task_dir": None,
+                    "budget": spec["budget"],
+                    "probes": spec["probes"],
+                }
+            )
+        else:
+            scenarios.extend(_expand_scenarios([name], evals_dir=evals_dir))
+    return scenarios
+
+
+_IMMUTABLE_TRIAL_FIELDS = (
+    "schema_version",
+    "arm",
+    "scenario",
+    "run_index",
+    "model",
+    "arm_identity",
+    "status",
+    "exit_code",
+    "secs",
+    "cost_usd",
+    "tokens",
+    "calls",
+    "unpaired_calls",
+    "events",
+    "verifier",
+    "final_text",
+)
+
+
+def _legacy_sample_key(rec: dict[str, Any]) -> tuple[str, str, str]:
+    payload = {
+        k: (_canonical_arm_identity(rec[k]) if k == "arm_identity" else rec[k])
+        for k in _IMMUTABLE_TRIAL_FIELDS
+        if k in rec
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=True, default=str).encode("utf-8")
+    ).hexdigest()
+    return (str(rec["arm"]), str(rec["scenario"]), f"legacy:{digest}")
+
+
+def _extract_dir_identities(
+    src: Path,
+    meta: dict[str, Any] | None,
+    records: list[dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any] | None], dict[str, Any]]:
+    raw_by_arm: dict[str, Any] = {}
+    canon_by_arm: dict[str, dict[str, Any] | None] = {}
+    for arm in ("baseline", "candidate"):
+        meta_ident = meta.get(arm) if isinstance(meta, dict) else None
+        arm_recs = [r for r in records if r.get("arm") == arm]
+        rec_idents = [r.get("arm_identity") for r in arm_recs if isinstance(r.get("arm_identity"), dict)]
+        chosen_raw = meta_ident if isinstance(meta_ident, dict) and meta_ident else (rec_idents[0] if rec_idents else None)
+        canon = _canonical_arm_identity(chosen_raw)
+        if canon is None:
+            raise ValueError(f"missing {arm} experiment identity in {src}")
+        for r_ident in rec_idents:
+            if _canonical_arm_identity(r_ident) != canon:
+                raise ValueError(f"inconsistent {arm} arm_identity within {src}")
+        canon_by_arm[arm] = canon
+        raw_by_arm[arm] = chosen_raw
+    return canon_by_arm, raw_by_arm
+
+
+def _lineage_roots(src: Path, meta: dict[str, Any] | None) -> set[Path]:
+    roots: set[Path] = {src.resolve()}
+    if not isinstance(meta, dict):
+        return roots
+    single = meta.get("source")
+    if isinstance(single, str) and single:
+        roots.add(Path(single).resolve())
+    many = meta.get("sources")
+    if isinstance(many, list):
+        for item in many:
+            if isinstance(item, str) and item:
+                roots.add(Path(item).resolve())
+    return roots
 
 
 def _read_saved_runs(source_dir: Path) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
@@ -514,10 +636,37 @@ def rescore_saved(
 ) -> tuple[str, ab_rule.RuleResult, list[dict[str, Any]]]:
     """Offline re-score a saved A/B directory without running Harbor or the agent."""
     _ensure_not_inside(out_dir, source_dir)
+    saved_meta = _read_saved_meta(source_dir)
     saved_records, saved_views = _read_saved_runs(source_dir)
     scenario_names = list(dict.fromkeys(r["scenario"] for r in saved_records))
-    scenarios = _expand_scenarios(scenario_names, evals_dir=evals_dir, probes_override=probes_override)
+    if probes_override is not None:
+        if len(scenario_names) != 1:
+            raise ValueError("--probes override applies to a single scenario")
+        if not probes_override.is_file():
+            raise ValueError(f"probes file not found: {probes_override}")
+        spec = ab_probes.validate_probe_spec(
+            json.loads(probes_override.read_text(encoding="utf-8")),
+            scenario_names[0],
+        )
+        scenarios = [
+            {
+                "name": scenario_names[0],
+                "task_dir": None,
+                "budget": spec["budget"],
+                "probes": spec["probes"],
+            }
+        ]
+    else:
+        scenarios = _scenarios_from_meta(saved_meta, scenario_names, evals_dir=evals_dir)
     by_name = {sc["name"]: sc for sc in scenarios}
+    raw_saved_specs = saved_meta.get("probe_specs") if isinstance(saved_meta, dict) else None
+    saved_probes_by_scenario: dict[str, dict[str, dict[str, Any]]] = {}
+    if isinstance(raw_saved_specs, dict):
+        for sname, sspec in raw_saved_specs.items():
+            if isinstance(sspec, dict) and isinstance(sspec.get("probes"), list):
+                saved_probes_by_scenario[sname] = {
+                    p["id"]: p for p in sspec["probes"] if isinstance(p, dict) and isinstance(p.get("id"), str)
+                }
 
     rescored: list[dict[str, Any]] = []
     out_views: dict[str, list[dict[str, Any]]] = {}
@@ -531,6 +680,7 @@ def rescore_saved(
             view_lines=view_lines,
             judge_fn=judge_fn,
             preserve_judge=(judge_fn is None),
+            saved_probes=saved_probes_by_scenario.get(rec["scenario"]),
         )
         scored["judge_view_file"] = rel
         rescored.append(scored)
@@ -545,18 +695,25 @@ def rescore_saved(
         mode="rescore",
         source_note=str(source_dir),
     )
+    out_meta: dict[str, Any] = {
+        "mode": "rescore",
+        "source": str(source_dir),
+        "scenarios": scenario_names,
+        "probe_specs": _serialize_probe_specs(scenarios),
+        "verdict": rule_result.verdict,
+        "min_judged": min_judged,
+        "floor": floor,
+    }
+    if isinstance(saved_meta, dict):
+        for arm in ("baseline", "candidate"):
+            if arm in saved_meta:
+                out_meta[arm] = saved_meta[arm]
     _write_outputs(
         out_dir,
         rescored,
         out_views,
         report,
-        {
-            "mode": "rescore",
-            "source": str(source_dir),
-            "verdict": rule_result.verdict,
-            "min_judged": min_judged,
-            "floor": floor,
-        },
+        out_meta,
     )
     return report, rule_result, rescored
 
@@ -571,13 +728,73 @@ def pool_saved(
     """Pool multiple saved A/B run directories into one combined report offline."""
     if not source_dirs:
         raise ValueError("pool requires at least one source directory")
+    seen_dirs: set[Path] = set()
     for src in source_dirs:
         _ensure_not_inside(out_dir, src)
+        resolved = src.resolve()
+        if resolved in seen_dirs:
+            raise ValueError(f"duplicate source directory in pool: {src}")
+        seen_dirs.add(resolved)
+
     all_records: list[dict[str, Any]] = []
     all_views: dict[str, list[dict[str, Any]]] = {}
+    expected_identities: dict[str, dict[str, Any] | None] | None = None
+    merged_raw_identities: dict[str, Any] = {}
+    merged_probe_specs: dict[str, dict[str, Any]] = {}
+    seen_lineage: set[Path] = set()
+    seen_sample_ids: set[tuple[str, str, str]] = set()
+
     for idx, src in enumerate(source_dirs):
+        meta = _read_saved_meta(src)
         recs, views = _read_saved_runs(src)
+
+        lineage = _lineage_roots(src, meta)
+        overlap = seen_lineage & lineage
+        if overlap:
+            raise ValueError(
+                f"source directory {src} shares provenance with an earlier pooled directory: "
+                f"{', '.join(str(p) for p in sorted(overlap))}"
+            )
+        seen_lineage |= lineage
+
+        canon_idents, raw_idents = _extract_dir_identities(src, meta, recs)
+        if expected_identities is None:
+            expected_identities = canon_idents
+            merged_raw_identities = raw_idents
+        elif canon_idents != expected_identities:
+            raise ValueError(
+                f"experiment identity mismatch while pooling {src}: "
+                f"expected {expected_identities!r}, got {canon_idents!r}"
+            )
+
+        dir_scenarios = list(dict.fromkeys(str(r["scenario"]) for r in recs))
+        dir_specs = meta.get("probe_specs") if isinstance(meta, dict) else None
+        if not isinstance(dir_specs, dict):
+            raise ValueError(
+                f"missing saved probe_specs in {src}; scoring criteria cannot be verified for pooling "
+                "(re-score with --rescore first)"
+            )
+        for sname in dir_scenarios:
+            if sname not in dir_specs:
+                raise ValueError(
+                    f"missing saved probe_specs for scenario {sname!r} in {src}; "
+                    "scoring criteria cannot be verified for pooling (re-score with --rescore first)"
+                )
+        for sname, spec in dir_specs.items():
+            validated = ab_probes.validate_probe_spec(spec, sname)
+            if sname in merged_probe_specs and merged_probe_specs[sname] != validated:
+                raise ValueError(f"probe specification mismatch for scenario {sname!r} in {src}")
+            merged_probe_specs[sname] = validated
+
         for rec in recs:
+            sample_id = rec.get("sample_id") or rec.get("job_name")
+            if isinstance(sample_id, str) and sample_id:
+                skey = (str(rec["arm"]), str(rec["scenario"]), sample_id)
+            else:
+                skey = _legacy_sample_key(rec)
+            if skey in seen_sample_ids:
+                raise ValueError(f"duplicate sample {skey!r} while pooling {src}")
+            seen_sample_ids.add(skey)
             rel = rec.get("judge_view_file")
             pooled_rel = f"views/pool-{idx:02d}__{Path(rel).name}" if rel else None
             copy = dict(rec)
@@ -585,8 +802,13 @@ def pool_saved(
                 copy["judge_view_file"] = pooled_rel
                 all_views[pooled_rel] = views[rel]
             all_records.append(copy)
+
     scenario_names = list(dict.fromkeys(r["scenario"] for r in all_records))
-    scenarios = _expand_scenarios(scenario_names, evals_dir=evals_dir)
+    scenarios = _scenarios_from_meta(
+        {"probe_specs": merged_probe_specs} if merged_probe_specs else None,
+        scenario_names,
+        evals_dir=evals_dir,
+    )
     rule_result, min_judged = build_comparisons(all_records, scenarios, floor=floor)
     report = render_report(
         all_records,
@@ -596,18 +818,22 @@ def pool_saved(
         mode="pool",
         source_note=", ".join(str(s) for s in source_dirs),
     )
+    out_meta: dict[str, Any] = {
+        "mode": "pool",
+        "sources": [str(s) for s in source_dirs],
+        "scenarios": scenario_names,
+        "probe_specs": _serialize_probe_specs(scenarios),
+        "verdict": rule_result.verdict,
+        "min_judged": min_judged,
+        "floor": floor,
+        **merged_raw_identities,
+    }
     _write_outputs(
         out_dir,
         all_records,
         all_views,
         report,
-        {
-            "mode": "pool",
-            "sources": [str(s) for s in source_dirs],
-            "verdict": rule_result.verdict,
-            "min_judged": min_judged,
-            "floor": floor,
-        },
+        out_meta,
     )
     return report, rule_result, all_records
 
@@ -668,65 +894,74 @@ def run_ab(
 
     eval_run.sync_helpers()
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    records: list[dict[str, Any]] = []
-    views: dict[str, list[dict[str, Any]]] = {}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "views").mkdir(parents=True, exist_ok=True)
+    base_meta: dict[str, Any] = {
+        "mode": "ab",
+        "status": "running",
+        "runs": runs,
+        "scenarios": [sc["name"] for sc in scenarios],
+        "probe_specs": _serialize_probe_specs(scenarios),
+        "baseline": arm_cfg["baseline"]["identity"],
+        "candidate": arm_cfg["candidate"]["identity"],
+        "floor": floor,
+    }
+    (out_dir / "meta.json").write_text(json.dumps(base_meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    for run_index, sc, arm in interleaved_schedule(scenarios, runs):
-        cfg = arm_cfg[arm]
-        job_name = f"ab-{stamp}-r{run_index:03d}-{sc['name']}-{arm}"
-        job_dir, returncode = eval_run.harbor(
-            job_name,
-            cfg["model"],
-            ["-p", str(sc["task_dir"]), "-n", "1", "-k", "1"],
-            identity=cfg["manifest"],
-            bin_dir=cfg["bin_dir"],
-            extra_lua=cfg["extra_lua"],
-        )
-        folder = _find_trial_folder(job_dir, sc["name"])
-        err_override = None
-        if folder is None:
-            err_override = (
-                f"harbor exited with status {returncode}; missing trial"
-                if returncode != 0
-                else "missing trial folder"
+    records: list[dict[str, Any]] = []
+    runs_path = out_dir / "runs.jsonl"
+    with runs_path.open("w", encoding="utf-8") as runs_fh:
+        for run_index, sc, arm in interleaved_schedule(scenarios, runs):
+            cfg = arm_cfg[arm]
+            job_name = f"ab-{stamp}-r{run_index:03d}-{sc['name']}-{arm}"
+            job_dir, returncode = eval_run.harbor(
+                job_name,
+                cfg["model"],
+                ["-p", str(sc["task_dir"]), "-n", "1", "-k", "1"],
+                identity=cfg["manifest"],
+                bin_dir=cfg["bin_dir"],
+                extra_lua=cfg["extra_lua"],
             )
-        rec = ab_probes.build_run_record(
-            folder,
-            arm=arm,
-            scenario=sc["name"],
-            run_index=run_index,
-            model=cfg["model"],
-            arm_identity=cfg["identity"],
-            error_override=err_override,
-        )
-        if returncode != 0 and rec["status"] == "PASS":
-            rec["status"] = "ERROR"
-            rec["error"] = f"harbor exited with status {returncode}"
-        rel = f"views/{arm}__{sc['name']}__run-{run_index:03d}.jsonl"
-        view_lines = ab_probes.build_judge_view(rec)
-        scored = ab_probes.score_record(rec, sc, view_lines=view_lines, judge_fn=judge_fn, preserve_judge=False)
-        scored["judge_view_file"] = rel
-        records.append(scored)
-        views[rel] = view_lines
+            folder = _find_trial_folder(job_dir, sc["name"])
+            err_override = None
+            if folder is None:
+                err_override = (
+                    f"harbor exited with status {returncode}; missing trial"
+                    if returncode != 0
+                    else "missing trial folder"
+                )
+            rec = ab_probes.build_run_record(
+                folder,
+                arm=arm,
+                scenario=sc["name"],
+                run_index=run_index,
+                model=cfg["model"],
+                arm_identity=cfg["identity"],
+                error_override=err_override,
+            )
+            rec["sample_id"] = job_name
+            if returncode != 0 and rec["status"] == "PASS":
+                rec["status"] = "ERROR"
+                rec["error"] = f"harbor exited with status {returncode}"
+            rel = f"views/{arm}__{sc['name']}__run-{run_index:03d}.jsonl"
+            view_lines = ab_probes.build_judge_view(rec)
+            scored = ab_probes.score_record(rec, sc, view_lines=view_lines, judge_fn=judge_fn, preserve_judge=False)
+            scored["judge_view_file"] = rel
+            _write_view_file(out_dir, rel, view_lines)
+            runs_fh.write(json.dumps(scored, ensure_ascii=False) + "\n")
+            runs_fh.flush()
+            records.append(scored)
 
     rule_result, min_judged = build_comparisons(records, scenarios, floor=floor)
     report = render_report(records, scenarios, rule_result, min_judged, mode="ab")
-    _write_outputs(
-        out_dir,
-        records,
-        views,
-        report,
-        {
-            "mode": "ab",
-            "runs": runs,
-            "scenarios": [sc["name"] for sc in scenarios],
-            "baseline": arm_cfg["baseline"]["identity"],
-            "candidate": arm_cfg["candidate"]["identity"],
-            "verdict": rule_result.verdict,
-            "min_judged": min_judged,
-            "floor": floor,
-        },
-    )
+    final_meta = {
+        **base_meta,
+        "status": "completed",
+        "verdict": rule_result.verdict,
+        "min_judged": min_judged,
+    }
+    (out_dir / "meta.json").write_text(json.dumps(final_meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (out_dir / "report.md").write_text(report, encoding="utf-8")
     return report, rule_result, records
 
 

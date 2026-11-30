@@ -99,6 +99,26 @@ fn is_git_directory(gitdir: &Path, can_read: &mut impl FnMut(&Path) -> bool) -> 
     is_git_directory_inner(gitdir, can_read).is_some()
 }
 
+fn common_git_dir(gitdir: &Path, can_read: &mut impl FnMut(&Path) -> bool) -> Option<PathBuf> {
+    let common_file = gitdir.join("commondir");
+    if !can_read(&common_file) {
+        return None;
+    }
+    if common_file.exists() {
+        if !common_file.is_file() {
+            return None;
+        }
+        let bytes = read(&common_file, 1 << 20)?;
+        let name = trim_newlines(&bytes);
+        if name.is_empty() {
+            return None;
+        }
+        Some(gitdir.join(path(name)?))
+    } else {
+        Some(gitdir.to_path_buf())
+    }
+}
+
 fn is_git_directory_inner(gitdir: &Path, can_read: &mut impl FnMut(&Path) -> bool) -> Option<()> {
     let head = gitdir.join("HEAD");
     if !can_read(&head) {
@@ -121,23 +141,7 @@ fn is_git_directory_inner(gitdir: &Path, can_read: &mut impl FnMut(&Path) -> boo
     if !valid_head {
         return None;
     }
-    let common_file = gitdir.join("commondir");
-    if !can_read(&common_file) {
-        return None;
-    }
-    let common = if common_file.exists() {
-        if !common_file.is_file() {
-            return None;
-        }
-        let bytes = read(&common_file, 1 << 20)?;
-        let name = trim_newlines(&bytes);
-        if name.is_empty() {
-            return None;
-        }
-        gitdir.join(path(name)?)
-    } else {
-        gitdir.to_path_buf()
-    };
+    let common = common_git_dir(gitdir, can_read)?;
     let objects = common.join("objects");
     let refs = common.join("refs");
     (can_read(&objects) && objects.join(".").is_dir() && can_read(&refs) && refs.join(".").is_dir()).then_some(())
@@ -156,18 +160,59 @@ pub fn git_root(cwd: &Path) -> Option<PathBuf> {
     None
 }
 
+enum HeadState {
+    Branch(String),
+    Detached(String),
+}
+
+impl HeadState {
+    fn into_display(self) -> String {
+        match self {
+            Self::Branch(b) | Self::Detached(b) => b,
+        }
+    }
+}
+
 /// Synchronously read the current branch name (or 7-character detached HEAD commit prefix) for the
-/// nearest validated Git worktree containing `root`, without spawning `git` or consulting Git
-/// environment overrides.
+/// nearest validated Git worktree containing `root`, without consulting Git environment overrides.
+/// Uses pure filesystem reads for files-backend repos and falls back to a reftable-aware `git`
+/// query when `HEAD` is the reftable compatibility stub (`ref: refs/heads/.invalid`).
 pub fn git_branch(root: &Path) -> Option<String> {
     git_branch_checked(root, |_| true)
 }
 
+/// Synchronously read the current symbolic branch name for the nearest validated Git worktree
+/// containing `root`, returning `None` when detached or not a repository.
+pub fn git_symbolic_branch(root: &Path) -> Option<String> {
+    match resolve_head_state(root, |_| true, run_git_head_query)? {
+        HeadState::Branch(b) => Some(b),
+        HeadState::Detached(_) => None,
+    }
+}
+
 /// Like [`git_branch`], but check every path before accessing it (for sandboxed callers).
-pub fn git_branch_checked(root: &Path, mut can_read: impl FnMut(&Path) -> bool) -> Option<String> {
+pub fn git_branch_checked(root: &Path, can_read: impl FnMut(&Path) -> bool) -> Option<String> {
+    git_branch_checked_with_runner(root, can_read, run_git_head_query)
+}
+
+/// Like [`git_branch_checked`], using caller-supplied `run_git` for reftable HEAD queries so
+/// sandboxed callers can confine the `git` subprocess under the caller's read policy.
+pub fn git_branch_checked_with_runner(
+    root: &Path,
+    can_read: impl FnMut(&Path) -> bool,
+    run_git: impl FnMut(&Path, &[&str]) -> Option<String>,
+) -> Option<String> {
+    resolve_head_state(root, can_read, run_git).map(HeadState::into_display)
+}
+
+fn resolve_head_state(
+    root: &Path,
+    mut can_read: impl FnMut(&Path) -> bool,
+    mut run_git: impl FnMut(&Path, &[&str]) -> Option<String>,
+) -> Option<HeadState> {
     for dir in root.ancestors() {
         match marker_checked(dir, &mut can_read) {
-            Marker::Found(gitdir) => return read_head_branch(&gitdir, &mut can_read),
+            Marker::Found(gitdir) => return read_head_branch(&gitdir, &mut can_read, &mut run_git),
             Marker::Stop => return None,
             Marker::Skip => {}
         }
@@ -175,7 +220,105 @@ pub fn git_branch_checked(root: &Path, mut can_read: impl FnMut(&Path) -> bool) 
     None
 }
 
-fn read_head_branch(gitdir: &Path, can_read: &mut impl FnMut(&Path) -> bool) -> Option<String> {
+const REFTABLE_STUB_BRANCH: &str = ".invalid";
+
+/// Environment variables removed before invoking `git` on an explicit `--git-dir` so inherited
+/// repository or config overrides cannot hijack the query.
+pub const GIT_ENV_OVERRIDES: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+    "GIT_NAMESPACE",
+    "GIT_SUPER_PREFIX",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+];
+
+/// Run a read-only `git --no-optional-locks --git-dir <gitdir> <args...>` query without
+/// consulting inherited Git environment overrides.
+pub fn run_git_head_query(gitdir: &Path, args: &[&str]) -> Option<String> {
+    let mut cmd = std::process::Command::new("git");
+    for key in GIT_ENV_OVERRIDES {
+        cmd.env_remove(key);
+    }
+    let out = cmd.arg("--no-optional-locks").arg("--git-dir").arg(gitdir).args(args).output().ok()?;
+    parse_git_head_output(&out)
+}
+
+/// Extract the trimmed stdout of a successful `git` HEAD query (`symbolic-ref` / `rev-parse`).
+pub fn parse_git_head_output(out: &std::process::Output) -> Option<String> {
+    if !out.status.success() {
+        return None;
+    }
+    let text = std::str::from_utf8(&out.stdout).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn check_reftable_dir_readable(reftable_dir: &Path, can_read: &mut impl FnMut(&Path) -> bool) -> bool {
+    if !can_read(reftable_dir) || !can_read(&reftable_dir.join("tables.list")) {
+        return false;
+    }
+    if let Ok(entries) = std::fs::read_dir(reftable_dir) {
+        for entry in entries.flatten() {
+            if !can_read(&entry.path()) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn read_reftable_head(
+    gitdir: &Path,
+    can_read: &mut impl FnMut(&Path) -> bool,
+    run_git: &mut impl FnMut(&Path, &[&str]) -> Option<String>,
+) -> Option<HeadState> {
+    let common = common_git_dir(gitdir, can_read)?;
+    if !check_reftable_dir_readable(&gitdir.join("reftable"), can_read) {
+        return None;
+    }
+    if !can_read(&common.join("config")) {
+        return None;
+    }
+    let worktree_cfg = gitdir.join("config.worktree");
+    if worktree_cfg.exists() && !can_read(&worktree_cfg) {
+        return None;
+    }
+    if common != gitdir {
+        if !check_reftable_dir_readable(&common.join("reftable"), can_read) {
+            return None;
+        }
+        let wt_local_cfg = gitdir.join("config");
+        if wt_local_cfg.exists() && !can_read(&wt_local_cfg) {
+            return None;
+        }
+    }
+    if let Some(sym) = run_git(gitdir, &["symbolic-ref", "--quiet", "HEAD"]) {
+        let branch = sym.strip_prefix("refs/heads/")?.split_ascii_whitespace().next()?;
+        if !branch.is_empty() && branch != REFTABLE_STUB_BRANCH {
+            return Some(HeadState::Branch(branch.to_string()));
+        }
+        return None;
+    }
+    let oid = run_git(gitdir, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    if oid.len() >= 7 && oid.as_bytes()[..7].iter().all(u8::is_ascii_hexdigit) {
+        return Some(HeadState::Detached(oid[..7].to_string()));
+    }
+    None
+}
+
+fn read_head_branch(
+    gitdir: &Path,
+    can_read: &mut impl FnMut(&Path) -> bool,
+    run_git: &mut impl FnMut(&Path, &[&str]) -> Option<String>,
+) -> Option<HeadState> {
     let head = gitdir.join("HEAD");
     if !can_read(&head) {
         return None;
@@ -185,26 +328,34 @@ fn read_head_branch(gitdir: &Path, can_read: &mut impl FnMut(&Path) -> bool) -> 
         let target = std::fs::read_link(&head).ok()?;
         let text = target.to_string_lossy();
         let branch = text.strip_prefix("refs/heads/")?.split_ascii_whitespace().next()?;
-        return (!branch.is_empty()).then(|| branch.to_string());
+        if branch == REFTABLE_STUB_BRANCH {
+            return read_reftable_head(gitdir, can_read, run_git);
+        }
+        return (!branch.is_empty()).then(|| HeadState::Branch(branch.to_string()));
     }
     if !meta.is_file() {
         return None;
     }
     let mut content = Vec::new();
     std::fs::File::open(&head).ok()?.take(1024).read_to_end(&mut content).ok()?;
-    parse_head_content(&content)
+    match parse_head_content(&content) {
+        Some(HeadState::Branch(ref branch)) if branch == REFTABLE_STUB_BRANCH => {
+            read_reftable_head(gitdir, can_read, run_git)
+        }
+        other => other,
+    }
 }
 
-fn parse_head_content(bytes: &[u8]) -> Option<String> {
+fn parse_head_content(bytes: &[u8]) -> Option<HeadState> {
     let text = String::from_utf8_lossy(bytes);
     if let Some(rest) = text.strip_prefix("ref:") {
         let target = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
         let branch = target.strip_prefix("refs/heads/")?.split_ascii_whitespace().next()?;
-        return (!branch.is_empty()).then(|| branch.to_string());
+        return (!branch.is_empty()).then(|| HeadState::Branch(branch.to_string()));
     }
     let trimmed = text.trim();
     if trimmed.len() >= 7 && trimmed.as_bytes()[..7].iter().all(u8::is_ascii_hexdigit) {
-        return Some(trimmed[..7].to_string());
+        return Some(HeadState::Detached(trimmed[..7].to_string()));
     }
     None
 }
@@ -255,5 +406,61 @@ mod tests {
         std::fs::create_dir_all(git.join("refs")).unwrap();
         std::os::unix::fs::symlink("refs/heads/trunk", git.join("HEAD")).unwrap();
         assert_eq!(git_branch(dir.path()).as_deref(), Some("trunk"));
+    }
+
+    #[test]
+    fn reftable_resolves_symbolic_branch_detached_head_and_linked_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("rt");
+        let init = std::process::Command::new("git")
+            .args(["init", "-q", "--ref-format=reftable", "-b", "feat/reftable"])
+            .arg(&repo)
+            .output();
+        let Ok(init) = init else { return };
+        if !init.status.success() {
+            // Older git without --ref-format=reftable
+            return;
+        }
+        assert_eq!(git_branch(&repo).as_deref(), Some("feat/reftable"));
+        assert_eq!(git_branch_checked(&repo, |p| !p.to_string_lossy().contains("reftable")), None);
+
+        for args in [
+            vec!["config", "user.name", "Test"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["commit", "--allow-empty", "-q", "-m", "init"],
+        ] {
+            let out = std::process::Command::new("git").current_dir(&repo).args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        let oid = String::from_utf8(
+            std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(["rev-parse", "--verify", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let short_oid = oid.trim()[..7].to_string();
+
+        // Linked worktree on its own reftable branch
+        let wt = dir.path().join("wt");
+        let wt_out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["worktree", "add", "-q", "-b", "wt/branch"])
+            .arg(&wt)
+            .output()
+            .unwrap();
+        assert!(wt_out.status.success(), "{wt_out:?}");
+        assert_eq!(git_branch(&wt).as_deref(), Some("wt/branch"));
+
+        // Detached HEAD returns 7-char OID prefix
+        let det = std::process::Command::new("git")
+            .current_dir(&wt)
+            .args(["checkout", "-q", "--detach", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(det.status.success(), "{det:?}");
+        assert_eq!(git_branch(&wt).as_deref(), Some(short_oid.as_str()));
     }
 }

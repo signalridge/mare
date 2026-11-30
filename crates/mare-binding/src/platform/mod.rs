@@ -35,6 +35,7 @@ mod term;
 mod win;
 
 pub use notify::notify_native;
+pub(crate) use process::spawn_std;
 pub use process::{adopt_std, exit, isolate_std, signal_tree, spawn, tree_alive};
 #[cfg(target_os = "linux")]
 pub(crate) use session_tree::alive as session_alive;

@@ -45,6 +45,11 @@ impl Owner {
             g.remove(&pid);
         }
     }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
 }
 
 /// End every tree `lua` started that is still running. Not waited for: a root nobody reaped yet
@@ -297,6 +302,11 @@ pub(crate) fn spawn_std_registered(command: &mut std::process::Command) -> std::
         let pid = Some(child.id());
         Ok((child, pid))
     })
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn live_snapshot() -> Vec<u32> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().copied().collect()
 }
 
 fn track(pid: u32, live: bool) {

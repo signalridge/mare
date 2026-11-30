@@ -6,7 +6,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use mare_plugin::install::{InstallChannel, InstallInfo};
-use mare_plugin::update::{check_latest_release, resolve_api_url, stage_release, staging_dir};
+use mare_plugin::update::{check_latest_release, resolve_api_url, stage_release, staging_dir_for};
 use mare_shared::env::is_offline_env;
 use serde::Serialize;
 
@@ -207,7 +207,7 @@ async fn update_self(info: &InstallInfo, api_url: &str, yes: bool, json: bool) -
     }
 
     let exe = std::env::current_exe().context("resolving current_exe")?;
-    let staged = stage_release(&latest, api_url, &staging_dir(), &exe, ch).await?;
+    let staged = stage_release(&latest, api_url, &staging_dir_for(&exe), &exe, ch).await?;
     let msg = format!("Staged mare {} for next start (restart mare to activate).", staged.version);
     if !json {
         println!("{msg}");

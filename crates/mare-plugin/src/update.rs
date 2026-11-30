@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 pub use mare_binding::update::{
     LatestRelease, REEXEC_ENV, ReleaseAsset, ReleaseSource, ReleaseTarget, SelectedArchive, StagedUpdate, SwapApplied,
-    staging_dir,
+    staging_dir, staging_dir_for,
 };
 
 use crate::install::{InstallChannel, InstallInfo, RELEASE_API_URL, RELEASE_DOWNLOAD_BASE_URL};
@@ -101,12 +101,17 @@ pub fn apply_staged_update() -> Result<Option<SwapApplied>> {
     if std::env::var_os(REEXEC_ENV).is_some() {
         return Ok(None);
     }
-    let dir = staging_dir();
-    if !dir.join(mare_binding::update::STAGED_FILE_NAME).is_file() {
-        return Ok(None);
-    }
     let info = InstallInfo::detect_current();
     let exe = std::env::current_exe().context("resolving current_exe")?;
+    let slot = staging_dir_for(&exe);
+    let legacy = staging_dir();
+    let dir = if slot.join(mare_binding::update::STAGED_FILE_NAME).is_file() {
+        slot
+    } else if legacy.join(mare_binding::update::STAGED_FILE_NAME).is_file() {
+        legacy
+    } else {
+        return Ok(None);
+    };
     mare_binding::update::apply_staged_update_with(
         &dir,
         &exe,

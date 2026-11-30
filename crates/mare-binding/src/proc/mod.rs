@@ -24,7 +24,7 @@ use super::platform::{self, ProcessBackend, Signal};
 use mare_shared::lua::rt_err;
 
 pub use build::{LingeringProcess, RawProcess, spawn_confined};
-pub(crate) use build::{SpawnOpts, build, parse_opts};
+pub(crate) use build::{SpawnOpts, build, parse_opts, run_sandboxed_output_sync};
 pub use manager::{MAX_PROCS_PER_OWNER, active_lingering_tree_count, active_proc_count, last_spawned_pid};
 
 /// Grace between the polite stop and SIGKILL / ending the job.
@@ -62,21 +62,15 @@ pub(crate) async fn stop_tree(
 }
 
 /// A child whose protection monitor could not attach must not outlive an error return.
-pub(crate) fn attach_monitor(
+pub(crate) fn attach_monitor_with(
     monitor: Option<super::ossandbox::ProtectionMonitor>,
-    child: &mut Child,
+    pid: Option<u32>,
+    kill_and_reap: impl FnOnce(),
 ) -> mlua::Result<Option<super::ossandbox::ProtectionMonitor>> {
     let Some(monitor) = monitor else { return Ok(None) };
-    let pid = child.id();
     if let Err(e) = monitor.attach(pid) {
         platform::signal_tree(pid, Signal::Kill);
-        let _ = child.start_kill();
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                _ => std::thread::sleep(Duration::from_millis(10)),
-            }
-        }
+        kill_and_reap();
         while super::ossandbox::failed_spawn_tree_alive(pid) {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -84,6 +78,23 @@ pub(crate) fn attach_monitor(
         return Err(rt_err(e));
     }
     Ok(Some(monitor))
+}
+
+/// A child whose protection monitor could not attach must not outlive an error return.
+pub(crate) fn attach_monitor(
+    monitor: Option<super::ossandbox::ProtectionMonitor>,
+    child: &mut Child,
+) -> mlua::Result<Option<super::ossandbox::ProtectionMonitor>> {
+    let pid = child.id();
+    attach_monitor_with(monitor, pid, || {
+        let _ = child.start_kill();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    })
 }
 
 pub struct Process {

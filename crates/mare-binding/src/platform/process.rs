@@ -232,6 +232,27 @@ pub fn spawn(cmd: &mut tokio::process::Command) -> io::Result<tokio::process::Ch
     spawn_adopted(cmd)
 }
 
+/// Synchronous equivalent of [`spawn`] for `std::process::Command` callers isolated with
+/// [`isolate_std`], registering on Unix (`LIVE`) or adopting into the Windows Job Object.
+pub(crate) fn spawn_std(cmd: &mut std::process::Command) -> io::Result<std::process::Child> {
+    #[cfg(unix)]
+    {
+        crate::trees::spawn_std_registered(cmd)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut child = cmd.spawn()?;
+        if let Err(e) = adopt_std(&child) {
+            let pid = child.id();
+            let _ = <Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+        Ok(child)
+    }
+}
+
 #[cfg(not(unix))]
 fn spawn_adopted(cmd: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
     let child = cmd.spawn()?;

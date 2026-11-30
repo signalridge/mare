@@ -180,8 +180,17 @@ fn acquire_file_lock(
     let lock =
         mare_shared::private::open(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &lock_path)?;
     loop {
+        if deadline.checked_duration_since(now()).filter(|d| !d.is_zero()).is_none() {
+            return Err(lock_timeout_error(&lock_path));
+        }
         match lock.try_lock() {
-            Ok(()) => return Ok(lock),
+            Ok(()) => {
+                if deadline.checked_duration_since(now()).filter(|d| !d.is_zero()).is_none() {
+                    let _ = lock.unlock();
+                    return Err(lock_timeout_error(&lock_path));
+                }
+                return Ok(lock);
+            }
             Err(std::fs::TryLockError::WouldBlock) => {
                 #[cfg(test)]
                 if let Some(hook) = on_would_block {
@@ -210,6 +219,7 @@ struct QueuedOp {
     id: u64,
     fp: String,
     kind: OpKind,
+    deadline: Instant,
 }
 
 struct BatchState {
@@ -315,7 +325,7 @@ fn run_batched_op_inner(
         let mut st = batcher.state.lock().unwrap_or_else(|e| e.into_inner());
         let id = st.next_id;
         st.next_id = st.next_id.wrapping_add(1);
-        st.queue.push(QueuedOp { id, fp: fp.to_owned(), kind });
+        st.queue.push(QueuedOp { id, fp: fp.to_owned(), kind, deadline });
         loop {
             if let Some(res) = st.results.remove(&id) {
                 return res;
@@ -375,10 +385,35 @@ fn run_batched_op_inner(
         on_would_block,
     )?;
 
-    let batch = {
+    let (batch, leader_expired) = {
         let mut st = batcher.state.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut st.queue)
+        let check_now = now();
+        let mut batch = Vec::new();
+        let mut leader_expired = false;
+        let mut expired_any = false;
+        for op in std::mem::take(&mut st.queue) {
+            if op.deadline.checked_duration_since(check_now).filter(|d| !d.is_zero()).is_some() {
+                batch.push(op);
+            } else if op.id == my_id {
+                leader_expired = true;
+            } else {
+                st.results.insert(op.id, Err(lock_timeout_error(&lock_path)));
+                expired_any = true;
+            }
+        }
+        if expired_any {
+            batcher.cvar.notify_all();
+        }
+        (batch, leader_expired)
     };
+    if batch.is_empty() {
+        let _ = lock.unlock();
+        let mut st = batcher.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.leader_running = false;
+        guard.finished = true;
+        batcher.cvar.notify_all();
+        return Err(lock_timeout_error(&lock_path));
+    }
     guard.batch = Some(batch);
 
     let outcome = apply_batch_unlocked(p, guard.batch.as_deref().unwrap_or(&[]));
@@ -386,7 +421,7 @@ fn run_batched_op_inner(
 
     let batch = guard.batch.take().unwrap_or_default();
     let mut st = batcher.state.lock().unwrap_or_else(|e| e.into_inner());
-    let mut my_result = None;
+    let mut my_result = if leader_expired { Some(Err(lock_timeout_error(&lock_path))) } else { None };
     match outcome {
         Ok(results) => {
             for (op, res) in batch.iter().zip(results) {
@@ -1007,5 +1042,64 @@ mod tests {
         }
         evict(&mut s);
         assert_eq!(s.entries.len(), MAX_ENTRIES + 1);
+    }
+
+    #[test]
+    fn expired_op_does_not_acquire_uncontended_lock_or_commit_in_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("crash-guard.json");
+        let t0 = Instant::now();
+        let past = t0.checked_sub(Duration::from_secs(1)).unwrap_or(t0);
+        let uncontended_err = acquire_file_lock(&p, past, || t0 + Duration::from_secs(1), None).unwrap_err();
+        assert_eq!(uncontended_err.kind(), std::io::ErrorKind::TimedOut);
+
+        let lp = p.with_extension("lock");
+        let holder = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lp).unwrap();
+        holder.lock().unwrap();
+
+        let l_deadline = t0 + Duration::from_secs(10);
+        let f_deadline = t0 + Duration::from_secs(1);
+        let phase_clock = std::sync::atomic::AtomicU8::new(0);
+        let now = || match phase_clock.load(std::sync::atomic::Ordering::Acquire) {
+            0 => t0,
+            _ => t0 + Duration::from_secs(2), // past f_deadline, within l_deadline
+        };
+        let sync = (std::sync::Mutex::new((0usize, 0usize)), std::sync::Condvar::new());
+        let l_on_would_block = || {
+            let mut st = sync.0.lock().unwrap_or_else(|e| e.into_inner());
+            st.0 += 1;
+            sync.1.notify_all();
+            while st.1 == 0 {
+                st = sync.1.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+            phase_clock.store(1, std::sync::atomic::Ordering::Release);
+            holder.unlock().unwrap();
+        };
+        let f_on_wait = || {
+            let mut st = sync.0.lock().unwrap_or_else(|e| e.into_inner());
+            st.1 += 1;
+            sync.1.notify_all();
+        };
+
+        let (l_res, f_res) = std::thread::scope(|sc| {
+            let leader = sc.spawn(|| {
+                run_batched_op_inner(&p, "fp-leader", OpKind::Begin, l_deadline, now, None, Some(&l_on_would_block))
+            });
+            let mut st = sync.0.lock().unwrap_or_else(|e| e.into_inner());
+            while st.0 == 0 {
+                st = sync.1.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+            drop(st);
+            let follower = sc.spawn(|| {
+                run_batched_op_inner(&p, "fp-expired-follower", OpKind::Begin, f_deadline, now, Some(&f_on_wait), None)
+            });
+            (leader.join().unwrap(), follower.join().unwrap())
+        });
+
+        assert_eq!(l_res.unwrap().0, 0);
+        assert_eq!(f_res.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        let st = read_state(&p);
+        assert!(st.entries.contains_key("fp-leader"));
+        assert!(!st.entries.contains_key("fp-expired-follower"), "expired queued op must not commit");
     }
 }

@@ -401,9 +401,9 @@ fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<
         let new_ends: Vec<&'static str> = (0..new.len())
             .map(|k| {
                 if k < pre {
-                    pick(ends[*start + k])
+                    ends[*start + k]
                 } else if k >= new.len() - post {
-                    pick(ends[end - (new.len() - k)])
+                    ends[end - (new.len() - k)]
                 } else {
                     mid_end
                 }
@@ -415,12 +415,24 @@ fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<
         }
         lines.splice(*start..end, new.iter().cloned());
         ends.splice(*start..end, new_ends);
+        // Any non-final line touched by the hunk that became internal needs a separator.
+        let last_idx = ends.len().saturating_sub(1);
+        let fix_start = start.saturating_sub(1);
+        let fix_end = (*start + new.len()).min(last_idx);
+        for e in ends.get_mut(fix_start..fix_end).into_iter().flatten() {
+            if e.is_empty() {
+                *e = def;
+            }
+        }
     }
     let mut s = String::from(bom);
-    for (l, e) in lines.iter().zip(&ends) {
+    for (i, (l, e)) in lines.iter().zip(&ends).enumerate() {
         s.push_str(l);
-        // the file always ends with a line break
-        s.push_str(if e.is_empty() { def } else { e });
+        if i + 1 < lines.len() && e.is_empty() {
+            s.push_str(def);
+        } else {
+            s.push_str(e);
+        }
     }
     Ok(s)
 }
@@ -941,5 +953,23 @@ mod tests {
         let too_big = wrap("*** Update File: big.txt\n@@\n-0123456789\n+X");
         let err = compute_changes_with_max_bytes(&too_big, dir.path(), 40).unwrap_err().to_string();
         assert!(err.contains("(too_large)"), "{err}");
+    }
+
+    #[test]
+    fn preserves_unterminated_eof_when_other_lines_are_edited_lf_and_crlf() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("lf.txt"), "a\nb").unwrap();
+        fs::write(dir.path().join("crlf.txt"), "a\r\nb").unwrap();
+        fs::write(dir.path().join("three.txt"), "a\nb\nc").unwrap();
+
+        let p = wrap(
+            "*** Update File: lf.txt\n@@\n-a\n+A\n b\n\
+             *** Update File: crlf.txt\n@@\n-a\n+A\n b\n\
+             *** Update File: three.txt\n@@\n-a\n+A",
+        );
+        apply_patch(&p, dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("lf.txt")).unwrap(), "A\nb");
+        assert_eq!(fs::read_to_string(dir.path().join("crlf.txt")).unwrap(), "A\r\nb");
+        assert_eq!(fs::read_to_string(dir.path().join("three.txt")).unwrap(), "A\nb\nc");
     }
 }

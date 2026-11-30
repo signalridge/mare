@@ -161,6 +161,107 @@ async fn git_branch_reads_head_and_enforces_read_policy() {
     assert!(denied && error.contains("denied"), "{denied} {error}");
 }
 
+#[tokio::test]
+async fn git_branch_resolves_reftable_and_enforces_read_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("rt");
+    let init = std::process::Command::new("git")
+        .args(["init", "-q", "--ref-format=reftable", "-b", "feat/reftable"])
+        .arg(&ws)
+        .output();
+    let Ok(init) = init else { return };
+    if !init.status.success() {
+        return;
+    }
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    crate::proc::install(&lua, &mare, ws.to_string_lossy().into_owned()).unwrap();
+    super::install(&lua, &mare, ws.clone()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let (branch, denied, error): (Option<String>, bool, String) = lua
+        .load(
+            r#"
+            local branch = mare.fs.git_branch()
+            mare.proc.sandbox.set_current({ level = 'workspace-write', deny_read = { '.git/reftable' },
+                accept_partial = { 'fs_deny_read' } })
+            return branch, mare.exec.run({ tool = 'read' }, function()
+                local ok, err = pcall(mare.fs.git_branch)
+                return not ok, tostring(err)
+            end)
+        "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+    assert_eq!(branch.as_deref(), Some("feat/reftable"));
+    assert!(denied && error.contains("denied"), "{denied} {error}");
+}
+
+#[tokio::test]
+async fn git_branch_reftable_enforces_fine_grained_table_and_restrict_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("rt-fine");
+    let init = std::process::Command::new("git")
+        .args(["init", "-q", "--ref-format=reftable", "-b", "feat/fine"])
+        .arg(&ws)
+        .output();
+    let Ok(init) = init else { return };
+    if !init.status.success() {
+        let stderr = String::from_utf8_lossy(&init.stderr).to_ascii_lowercase();
+        if stderr.contains("unknown option")
+            || stderr.contains("invalid reference format")
+            || stderr.contains("reftable")
+        {
+            return;
+        }
+        panic!("git init --ref-format=reftable failed unexpectedly: {stderr}");
+    }
+
+    let table_file = std::fs::read_dir(ws.join(".git/reftable"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|n| n.ends_with(".ref"))
+        .expect("reftable repo should contain a .ref table file");
+    let deny_target = format!(".git/reftable/{table_file}");
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    mare.set("cwd", ws.to_string_lossy().as_ref()).unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    crate::proc::install(&lua, &mare, ws.to_string_lossy().into_owned()).unwrap();
+    super::install(&lua, &mare, ws.clone()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    // Also verify `restrict_read = true` works when the tool cwd is outside `readable` as long as `ws` is readable.
+    let script = format!(
+        r#"
+        mare.proc.sandbox.set_current({{ level = 'read-only', restrict_read = true, readable = {{ {ws:?} }} }})
+        local allowed_branch = mare.exec.run({{ tool = 'read', cwd = {other_cwd:?} }}, function()
+            return mare.fs.git_branch({ws:?})
+        end)
+        mare.proc.sandbox.set_current({{
+            level = 'workspace-write',
+            deny_read = {{ {deny_target:?} }},
+            accept_partial = {{ 'fs_deny_read' }},
+        }})
+        local ok, err = mare.exec.run({{ tool = 'read' }}, function()
+            return pcall(mare.fs.git_branch)
+        end)
+        return allowed_branch, not ok, tostring(err)
+        "#,
+        ws = ws.to_string_lossy(),
+        other_cwd = dir.path().to_string_lossy(),
+        deny_target = deny_target,
+    );
+    let (allowed_branch, denied, error): (Option<String>, bool, String) = lua.load(script).eval_async().await.unwrap();
+    assert_eq!(allowed_branch.as_deref(), Some("feat/fine"));
+    assert!(denied && error.contains("denied"), "{denied} {error}");
+}
+
 #[test]
 fn atomic_write_validates_boundary_and_propagates_directory_sync_failure() {
     use std::os::unix::fs::PermissionsExt;

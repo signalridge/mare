@@ -975,8 +975,14 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
             let out = match crate::update::check_latest_release(&url, env!("CARGO_PKG_VERSION")).await {
                 Ok(rel) if !rel.newer => serde_json::json!({ "ok": true, "up_to_date": true }),
                 Ok(rel) => {
-                    match crate::update::stage_release(&rel, &url, &crate::update::staging_dir(), &exe, info.channel)
-                        .await
+                    match crate::update::stage_release(
+                        &rel,
+                        &url,
+                        &crate::update::staging_dir_for(&exe),
+                        &exe,
+                        info.channel,
+                    )
+                    .await
                     {
                         Ok(staged) => serde_json::json!({ "ok": true, "staged": staged }),
                         Err(e) => serde_json::json!({ "ok": false, "error": format!("{e:#}") }),

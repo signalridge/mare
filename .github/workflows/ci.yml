@@ -130,7 +130,7 @@ jobs:
                       flags["deny"] = True
                       matched = True
                   if (
-                      path.startswith("scripts/")
+                      path.startswith(("scripts/", "evals/"))
                       or path in (
                           "release-please-config.json",
                           ".github/ci-tools.json",
@@ -144,7 +144,8 @@ jobs:
                       flags["scripts"] = True
                       matched = True
                   if (
-                      path.startswith(("docs/", "docs-site/", "evals/", "examples/", ".github/ISSUE_TEMPLATE/"))
+                      path.startswith(("docs/", "docs-site/", "examples/", ".github/ISSUE_TEMPLATE/"))
+                      or path == "evals/README.md"
                       or fnmatch.fnmatch(path, "README*.md")
                       or path in (
                           "CHANGELOG.md",
@@ -276,6 +277,7 @@ jobs:
       - run: python3 scripts/check_release_policy.py --self-test
       - run: python3 scripts/check_release_policy.py
       - run: python3 scripts/verify_release_archive.py --self-test
+      - run: python3 -m unittest discover -s evals -p 'test_*.py'
 
   deny:
     name: cargo-deny

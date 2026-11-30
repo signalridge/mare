@@ -214,24 +214,92 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 Some(p) => resolve(&c, &p),
                 None => c.clone(),
             };
-            let mut denied = None;
-            let branch = mare_shared::git::git_branch_checked(&path, |p| {
-                if denied.is_some() {
-                    return false;
-                }
-                let Some(p) = p.to_str() else {
-                    denied = Some(rt_err("sandbox: Git metadata path is not valid UTF-8"));
-                    return false;
-                };
-                match crate::exec_ctx::check(lua, "read", p) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        denied = Some(e);
-                        false
+            let active = crate::exec_ctx::active(lua)?;
+            let denied = std::cell::RefCell::new(None);
+            let branch = mare_shared::git::git_branch_checked_with_runner(
+                &path,
+                |p| {
+                    if denied.borrow().is_some() {
+                        return false;
                     }
-                }
-            });
-            if let Some(e) = denied {
+                    let Some(p) = p.to_str() else {
+                        *denied.borrow_mut() = Some(rt_err("sandbox: Git metadata path is not valid UTF-8"));
+                        return false;
+                    };
+                    let res = match active.as_ref() {
+                        Some(a) => crate::exec_ctx::check_with(lua, a, "read", p),
+                        None => Ok(()),
+                    };
+                    match res {
+                        Ok(()) => true,
+                        Err(e) => {
+                            *denied.borrow_mut() = Some(e);
+                            false
+                        }
+                    }
+                },
+                |gitdir, args| {
+                    if denied.borrow().is_some() {
+                        return None;
+                    }
+                    let Some(a) = active.as_ref() else {
+                        return mare_shared::git::run_git_head_query(gitdir, args);
+                    };
+                    let Some(gitdir_str) = gitdir.to_str() else {
+                        *denied.borrow_mut() = Some(rt_err("sandbox: Git metadata path is not valid UTF-8"));
+                        return None;
+                    };
+                    let spawn_cwd = if a.policy.restrict_read { gitdir } else { &a.cwd };
+                    let prepared = match crate::ossandbox::Prepared::from_policy_with_approver(
+                        a.policy.clone(),
+                        spawn_cwd,
+                        crate::netauth::approver(lua),
+                    ) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            *denied.borrow_mut() = Some(e);
+                            return None;
+                        }
+                    };
+                    let git_prog = which::which("git")
+                        .ok()
+                        .and_then(|p| dunce::canonicalize(p).ok())
+                        .filter(|p| a.policy.can_read(p))
+                        .and_then(|p| p.into_os_string().into_string().ok())
+                        .unwrap_or_else(|| "git".to_string());
+                    let mut full_args =
+                        vec!["--no-optional-locks".to_string(), "--git-dir".to_string(), gitdir_str.into()];
+                    full_args.extend(args.iter().map(|s| (*s).to_string()));
+                    let out = match crate::proc::run_sandboxed_output_sync(
+                        &git_prog,
+                        &full_args,
+                        spawn_cwd,
+                        mare_shared::git::GIT_ENV_OVERRIDES,
+                        Some(&prepared),
+                        Some(crate::trees::Owner::of(lua)),
+                    ) {
+                        Ok(out) => out,
+                        Err(e) => {
+                            *denied.borrow_mut() = Some(e);
+                            return None;
+                        }
+                    };
+                    if !out.status.success() {
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        if let Some(reason) = prepared.start_failure(out.status.code(), &stderr) {
+                            *denied.borrow_mut() = Some(rt_err(reason));
+                            return None;
+                        }
+                        if let Some(denial) = prepared.classify(&stderr) {
+                            *denied.borrow_mut() = Some(crate::exec_ctx::deny_observed(lua, a, &denial, "read"));
+                            return None;
+                        }
+                        return None;
+                    }
+                    mare_shared::git::parse_git_head_output(&out)
+                },
+            );
+            if let Some(e) = denied.into_inner() {
                 return Err(e);
             }
             Ok(branch)
