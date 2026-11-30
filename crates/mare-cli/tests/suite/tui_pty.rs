@@ -1521,7 +1521,9 @@ fn issue281_tmux_modify_other_keys_fallback_pty() {
 
     // Plain Enter submits normally.
     p.send(b"final\r");
-    p.wait_screen("plain Enter submits prompt", |s| s.contains("TMUX_ENTER_SUBMITTED"));
+    p.wait_screen("plain Enter submits prompt and turn settles", |s| {
+        s.contains("TMUX_ENTER_SUBMITTED") && s.contains("Ask mare anything")
+    });
 
     p.send(b"\x04");
     assert!(p.wait_exit(15), "timed out waiting for the PTY child to exit");
@@ -1576,7 +1578,9 @@ fn issue281_real_tmux_extended_keys_shift_enter_pty() {
     p.send(b"\x03");
     p.wait_screen("Ctrl+C in tmux clears draft", |s| !s.contains("tmux1") && !s.contains("tmx2"));
     p.send(b"go\r");
-    p.wait_screen("plain Enter in tmux submits", |s| s.contains("REAL_TMUX_SUBMITTED"));
+    p.wait_screen("plain Enter in tmux submits and turn settles", |s| {
+        s.contains("REAL_TMUX_SUBMITTED") && s.contains("Ask mare anything")
+    });
 
     p.send(b"\x04");
     assert!(p.wait_exit(15), "timed out waiting for tmux session to exit");
@@ -1646,7 +1650,9 @@ fn issue285_pty_unbracketed_paste_burst_tabs_and_newlines() {
     // Expire the 200ms burst window, then Enter submits the whole multiline draft.
     std::thread::sleep(Duration::from_millis(250)); // sleep-ok: expire the 200ms unbracketed paste burst window
     p.send(b"\r");
-    p.wait_screen("post-burst Enter submits draft", |s| s.contains("PTY_BURST_TAB_SUBMITTED"));
+    p.wait_screen("post-burst Enter submits draft and turn settles", |s| {
+        s.contains("PTY_BURST_TAB_SUBMITTED") && s.contains("Ask mare anything")
+    });
     let rendered = p.screen();
     assert!(rendered.contains("abcd    x"), "submitted draft must retain tab indentation:\n{rendered}");
 
