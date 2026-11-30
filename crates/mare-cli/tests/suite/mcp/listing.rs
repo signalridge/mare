@@ -563,10 +563,7 @@ async fn file_backed_json_readers_strip_single_utf8_bom_while_json_decode_stays_
         // dir, so a rule here proves the BOM is stripped at the real read boundary.
         std::fs::write(
             state_dir.join("permissions.json"),
-            format!(
-                "\u{FEFF}{}",
-                json!({ "version": 1, "rules": [{ "argv": ["bom-cmd"], "decision": "allow" }] })
-            ),
+            format!("\u{FEFF}{}", json!({ "version": 1, "rules": [{ "argv": ["bom-cmd"], "decision": "allow" }] })),
         )
         .unwrap();
 

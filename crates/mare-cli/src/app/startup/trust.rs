@@ -145,8 +145,7 @@ fn collect_resources(rr: &mare_shared::project::ResourceRoot, cwd: &std::path::P
             let Some(contents) = read_bounded_mcp_file(rel, root) else { continue };
             // PowerShell 5 `Out-File -Encoding utf8` prefixes a UTF-8 BOM; the MCP plugin
             // strips one at its read boundary, so the preview must parse the same text.
-            let Ok(value) =
-                serde_json::from_slice::<serde_json::Value>(mare_shared::strip_utf8_bom_bytes(&contents))
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(mare_shared::strip_utf8_bom_bytes(&contents))
             else {
                 continue;
             };
@@ -417,11 +416,7 @@ mod tests {
         .unwrap();
         let rr = mare_shared::project::resource_root(root);
         let resources = collect_resources(&rr, root);
-        let mcp = resources
-            .groups
-            .iter()
-            .find(|g| g.label == "MCP servers")
-            .expect("single-BOM .mare/mcp.json");
+        let mcp = resources.groups.iter().find(|g| g.label == "MCP servers").expect("single-BOM .mare/mcp.json");
         assert_eq!(mcp.items, vec!["mare_srv (mcp.example.com)"]);
 
         // Only one leading BOM is stripped: a double BOM stays invalid JSON and is skipped,
@@ -430,10 +425,7 @@ mod tests {
         let root = double.path();
         std::fs::write(
             root.join(".mcp.json"),
-            format!(
-                "\u{FEFF}\u{FEFF}{}",
-                serde_json::json!({ "mcpServers": { "bad_bom": { "command": "echo" } } })
-            ),
+            format!("\u{FEFF}\u{FEFF}{}", serde_json::json!({ "mcpServers": { "bad_bom": { "command": "echo" } } })),
         )
         .unwrap();
         let rr = mare_shared::project::resource_root(root);
