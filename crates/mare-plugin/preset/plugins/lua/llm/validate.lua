@@ -188,6 +188,8 @@ local DATA_PROVIDER_FIELDS = {
 	key_prefixes = "string_array",
 	replace = "boolean",
 }
+--- The wire-independent provider fields every data entry accepts.
+M.DATA_PROVIDER_FIELDS = DATA_PROVIDER_FIELDS
 
 local function is_array(t)
 	if type(t) ~= "table" then
