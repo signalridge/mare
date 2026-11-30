@@ -262,7 +262,7 @@ impl Inner {
     /// First connect (errors are the caller's to report).
     #[cfg(test)]
     pub(crate) async fn start(&self) -> Result<(), String> {
-        self.start_with_cancel(None).await.map_err(|e| e.to_runtime_message())
+        self.start_with_cancel(None).await.map_err(|e| e.to_string())
     }
 
     /// First connect (errors are the caller's to report), optionally aborting on `cancel`.
@@ -470,7 +470,7 @@ pub(crate) async fn call_tool(
     timeout: Duration,
     inner: &Inner,
     expected_generation: Option<u64>,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, McpError> {
     call_tool_with_progress(peer, name, args, timeout, inner, expected_generation, None).await
 }
 
@@ -482,7 +482,7 @@ pub(crate) async fn call_tool_with_progress(
     inner: &Inner,
     expected_generation: Option<u64>,
     on_progress: Option<mpsc::Sender<ProgressUpdate>>,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, McpError> {
     call_tool_with_before_submit(
         peer,
         name,
@@ -506,7 +506,7 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
     expected_generation: Option<u64>,
     on_progress: Option<mpsc::Sender<ProgressUpdate>>,
     before_submit: F,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, McpError> {
     let params = CallToolRequestParams::new(name.clone()).with_arguments(args);
     // rmcp registers a private progress watcher before awaiting queue capacity and does not
     // clean it if that future is dropped. Track progress ourselves with a bounded receiver.
@@ -532,8 +532,8 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
         peer.send_request_with_option(ClientRequest::CallToolRequest(CallToolRequest::new(params)), opts),
     )
     .await
-    .map_err(|_| format!("tools/call {name} could not be submitted within {}ms", timeout.as_millis()))?
-    .map_err(|e| inner.classify_service_error(&e).to_runtime_message())?;
+    .map_err(|_| McpError::Other(format!("tools/call {name} could not be submitted within {}ms", timeout.as_millis())))?
+    .map_err(|e| inner.classify_service_error(&e))?;
     drop(gate);
     let mut guard = CancelGuard { peer: Some(peer.clone()), id: handle.id.clone(), reason: "cancelled by the user" };
     let token = handle.progress_token.clone();
@@ -545,14 +545,14 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
     let res = loop {
         tokio::select! {
             biased;
-            result = &mut response => break result.map_err(|e| inner.classify_service_error(&e).to_runtime_message()),
+            result = &mut response => break result.map_err(|e| inner.classify_service_error(&e)),
             _ = clock.until(idle_deadline) => {
                 guard.reason = "tool request timed out";
-                return Err(format!("tools/call {name} timed out after {}ms", timeout.as_millis()));
+                return Err(McpError::Other(format!("tools/call {name} timed out after {}ms", timeout.as_millis())));
             }
             _ = clock.until(total_deadline) => {
                 guard.reason = "tool request exceeded its total timeout";
-                return Err(format!("tools/call {name} exceeded its total timeout after {}ms", timeout.saturating_mul(10).as_millis()));
+                return Err(McpError::Other(format!("tools/call {name} exceeded its total timeout after {}ms", timeout.saturating_mul(10).as_millis())));
             }
             event = progress.recv() => match event {
                 Ok(update) if update.token == token => {
@@ -586,10 +586,10 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
             _ = inner.progress_tracker.wait_before(&token, &barrier) => {}
             _ = clock.until(total_deadline) => {
                 guard.reason = "tool request exceeded its total timeout";
-                return Err(format!(
+                return Err(McpError::Other(format!(
                     "tools/call {name} exceeded its total timeout after {}ms",
                     timeout.saturating_mul(10).as_millis()
-                ));
+                )));
             }
             _ = inner.closed.cancelled() => {
                 guard.reason = "MCP client closed";
@@ -609,10 +609,10 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
                             }
                             _ = clock.until(total_deadline) => {
                                 guard.reason = "tool request exceeded its total timeout";
-                                return Err(format!(
+                                return Err(McpError::Other(format!(
                                     "tools/call {name} exceeded its total timeout after {}ms",
                                     timeout.saturating_mul(10).as_millis()
-                                ));
+                                )));
                             }
                             _ = inner.closed.cancelled() => {
                                 guard.reason = "MCP client closed";
@@ -631,7 +631,7 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
     }
     guard.peer = None;
     match res {
-        Ok(ServerResult::CallToolResult(r)) => serde_json::to_value(r).map_err(|e| e.to_string()),
+        Ok(ServerResult::CallToolResult(r)) => serde_json::to_value(r).map_err(|e| McpError::Other(e.to_string())),
         Ok(_) => Err("unexpected response to tools/call".into()),
         Err(e) => Err(e),
     }

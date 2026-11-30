@@ -251,12 +251,48 @@ async fn mcp_login_rejects_non_oauth_logout_nonexistent_and_ssh_paste_reconnects
     .await
 }
 
+async fn read_http_request(s: &mut tokio::net::TcpStream) -> (String, String) {
+    use tokio::io::AsyncReadExt;
+
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_len = 0usize;
+    while let Ok(n) = s.read(&mut tmp).await {
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if header_end.is_none()
+            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            header_end = Some(pos + 4);
+            let head = String::from_utf8_lossy(&buf[..pos]);
+            for line in head.lines() {
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+        }
+        if let Some(end) = header_end
+            && buf.len() >= end + content_len
+        {
+            break;
+        }
+    }
+    let req = String::from_utf8_lossy(&buf).into_owned();
+    let body = header_end.and_then(|e| req.get(e..)).unwrap_or("").to_string();
+    (req, body)
+}
+
 /// Regression (#277): when a stored refresh token is definitively rejected (`invalid_grant`),
 /// the rejected credentials are invalidated, the server transitions to `needs_login`, and
 /// `/mcp` exposes a Login action.
 #[tokio::test]
 async fn repro_277_mcp_rejected_refresh_token_transitions_to_needs_login_and_exposes_login_action() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     local(async {
         let env = TestEnv::new().await;
@@ -268,9 +304,7 @@ async fn repro_277_mcp_rejected_refresh_token_transitions_to_needs_login_and_exp
         let srv = tokio::spawn(async move {
             loop {
                 let Ok((mut s, _)) = listener.accept().await else { break };
-                let mut buf = vec![0u8; 8192];
-                let n = s.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let (req, _) = read_http_request(&mut s).await;
                 let first = req.lines().next().unwrap_or("");
                 let path = first.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("");
                 let meta_body = format!(
@@ -402,7 +436,7 @@ async fn repro_277_mcp_rejected_refresh_token_transitions_to_needs_login_and_exp
 async fn mcp_transient_refresh_throttling_keeps_credentials_backs_off_and_exposes_retry_and_login() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     local(async {
         let env = TestEnv::new().await;
@@ -419,38 +453,9 @@ async fn mcp_transient_refresh_throttling_keeps_credentials_backs_off_and_expose
         let srv = tokio::spawn(async move {
             loop {
                 let Ok((mut s, _)) = listener.accept().await else { break };
-                let mut buf = Vec::new();
-                let mut tmp = [0u8; 4096];
-                let mut header_end = None;
-                let mut content_len = 0usize;
-                while let Ok(n) = s.read(&mut tmp).await {
-                    if n == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
-                    if header_end.is_none()
-                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                    {
-                        header_end = Some(pos + 4);
-                        let head = String::from_utf8_lossy(&buf[..pos]);
-                        for line in head.lines() {
-                            if let Some((k, v)) = line.split_once(':')
-                                && k.trim().eq_ignore_ascii_case("content-length")
-                            {
-                                content_len = v.trim().parse().unwrap_or(0);
-                            }
-                        }
-                    }
-                    if let Some(end) = header_end
-                        && buf.len() >= end + content_len
-                    {
-                        break;
-                    }
-                }
-                let req = String::from_utf8_lossy(&buf).into_owned();
+                let (req, body_str) = read_http_request(&mut s).await;
                 let first = req.lines().next().unwrap_or("");
                 let path = first.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("");
-                let body_str = header_end.and_then(|e| req.get(e..)).unwrap_or("");
                 let meta_body = format!(
                     r#"{{"issuer":"{origin_srv}","authorization_endpoint":"{origin_srv}/authorize","token_endpoint":"{origin_srv}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
                 );
@@ -479,7 +484,7 @@ async fn mcp_transient_refresh_throttling_keeps_credentials_backs_off_and_expose
                     }
                     "/mcp" => {
                         if req.contains("Authorization: Bearer fresh-tok") || req.contains("authorization: Bearer fresh-tok") {
-                            let rpc: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+                            let rpc: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
                             let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
                             let id = rpc.get("id").cloned().unwrap_or(json!(1));
                             match method {
@@ -569,7 +574,7 @@ async fn mcp_transient_refresh_throttling_keeps_credentials_backs_off_and_expose
         let hits_after_initial = token_hits.load(Ordering::SeqCst);
         assert_eq!(hits_after_initial, 1, "throttled refresh must not hammer /token in tight retries");
 
-        let (state, creds_kept, panel_actions): (String, bool, String) = eval(
+        let (state, creds_kept, panel_actions, backoff_code, backoff_msg): (String, bool, String, String, String) = eval(
             &h,
             &format!(
                 r#"local st = ""
@@ -595,9 +600,16 @@ async fn mcp_transient_refresh_throttling_keeps_credentials_backs_off_and_expose
                      end
                    end
                    CM:run("/mcp")
-                   -- Trigger an implicit connect via list_tools({{connect = true}}): backoff must suppress /token.
+                   -- Advance clock +5000ms (past the 2s default backoff, still inside Retry-After: 30s)
+                   -- to verify loopback Retry-After actually propagated into backoff.
+                   local orig_clock = mare.task.clock
+                   mare.task.clock = function() return orig_clock() + 5000 end
                    M:list_tools({{ server = "throttle_srv", connect = true }})
-                   return st, has_creds, table.concat(actions, ",") "#,
+                   local rok, rerr = pcall(M.read_resource, M, "throttle_srv", "test://x")
+                   mare.task.clock = orig_clock
+                   local bcode = (not rok and type(rerr) == "table" and rerr.code) or ""
+                   local bmsg = (not rok and tostring(rerr)) or ""
+                   return st, has_creds, table.concat(actions, ","), bcode, bmsg "#,
                 mcp_url
             ),
         )
@@ -610,9 +622,29 @@ async fn mcp_transient_refresh_throttling_keeps_credentials_backs_off_and_expose
             "/mcp error panel for OAuth server must expose both Reconnect and Login, got: {panel_actions:?}"
         );
         assert_eq!(
+            backoff_code, "mcp.connect_failed",
+            "request during Retry-After backoff window must fail with contract-declared mcp.connect_failed (got {backoff_msg:?})"
+        );
+        assert_eq!(
             token_hits.load(Ordering::SeqCst),
             hits_after_initial,
-            "implicit reconnect during refresh backoff must not hit /token again"
+            "loopback Retry-After: 30 must suppress /token even after +5s (past 2s default backoff)"
+        );
+
+        // Advance clock past the 30s Retry-After window (+31s): implicit reconnect now attempts /token once.
+        eval::<()>(
+            &h,
+            r#"local orig_clock = mare.task.clock
+               mare.task.clock = function() return orig_clock() + 31000 end
+               M:list_tools({ server = "throttle_srv", connect = true })
+               mare.task.clock = orig_clock"#,
+        )
+        .await;
+        let hits_after_expiry = token_hits.load(Ordering::SeqCst);
+        assert_eq!(
+            hits_after_expiry,
+            hits_after_initial + 1,
+            "once 30s Retry-After window expires, implicit reconnect should retry /token once"
         );
 
         // Once the server recovers, explicit `/mcp reconnect` clears backoff and connects immediately.
@@ -624,7 +656,704 @@ async fn mcp_transient_refresh_throttling_keeps_credentials_backs_off_and_expose
         )
         .await;
         assert_eq!(recovered_state, "connected", "explicit reconnect must clear backoff and recover");
-        assert_eq!(token_hits.load(Ordering::SeqCst), hits_after_initial + 1);
+        assert_eq!(token_hits.load(Ordering::SeqCst), hits_after_expiry + 1);
+
+        srv.abort();
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#277): when an OAuth MCP server is already connected and a subsequent tool call
+/// triggers token refresh throttling (HTTP 429 with `Retry-After`), the client disconnects,
+/// server state transitions to `error`, credentials remain on disk, and repeated tool calls or
+/// implicit reconnects during the backoff window trigger zero extra `/token` requests.
+#[tokio::test]
+async fn mcp_connected_service_respects_refresh_backoff_after_runtime_429() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt;
+
+    local(async {
+        let env = TestEnv::new().await;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = format!("http://127.0.0.1:{port}");
+        let mcp_url = format!("{origin}/mcp");
+        let origin_srv = origin.clone();
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let token_hits_srv = token_hits.clone();
+        let expire_tok1 = Arc::new(AtomicBool::new(false));
+        let expire_tok1_srv = expire_tok1.clone();
+        let recover = Arc::new(AtomicBool::new(false));
+        let recover_srv = recover.clone();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else { break };
+                let (req, body_str) = read_http_request(&mut s).await;
+                let first = req.lines().next().unwrap_or("");
+                let method_http = first.split_whitespace().next().unwrap_or("");
+                let path = first.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("");
+                let meta_body = format!(
+                    r#"{{"issuer":"{origin_srv}","authorization_endpoint":"{origin_srv}/authorize","token_endpoint":"{origin_srv}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+                );
+                let has_tok1 = req.contains("Bearer tok-1");
+                let has_tok2 = req.contains("Bearer tok-2");
+                let authed = has_tok2 || (has_tok1 && !expire_tok1_srv.load(Ordering::SeqCst));
+                let (status, headers, body) = match path {
+                    "/.well-known/oauth-authorization-server" => (
+                        "200 OK",
+                        "Content-Type: application/json\r\n".to_string(),
+                        meta_body,
+                    ),
+                    "/token" => {
+                        token_hits_srv.fetch_add(1, Ordering::SeqCst);
+                        if recover_srv.load(Ordering::SeqCst) {
+                            (
+                                "200 OK",
+                                "Content-Type: application/json\r\n".to_string(),
+                                r#"{"access_token":"tok-2","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-2"}"#
+                                    .to_string(),
+                            )
+                        } else {
+                            (
+                                "429 Too Many Requests",
+                                "Content-Type: application/json\r\nRetry-After: 30\r\n".to_string(),
+                                r#"{"error":"temporarily_unavailable","error_description":"rate limited"}"#.to_string(),
+                            )
+                        }
+                    }
+                    "/mcp" if !authed => (
+                        "401 Unauthorized",
+                        "WWW-Authenticate: Bearer realm=\"mcp\"\r\n".to_string(),
+                        String::new(),
+                    ),
+                    "/mcp" if method_http == "GET" => ("405 Method Not Allowed", String::new(), String::new()),
+                    "/mcp" => {
+                        let rpc: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
+                        let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                        let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                        match method {
+                            "initialize" => (
+                                "200 OK",
+                                "Content-Type: application/json\r\nMCP-Session-Id: sess-conn\r\n".to_string(),
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "protocolVersion": "2025-03-26",
+                                        "capabilities": { "tools": {} },
+                                        "serverInfo": { "name": "mock-conn", "version": "1.0" }
+                                    }
+                                })
+                                .to_string(),
+                            ),
+                            "notifications/initialized" => ("202 Accepted", String::new(), String::new()),
+                            "tools/list" => (
+                                "200 OK",
+                                "Content-Type: application/json\r\n".to_string(),
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "tools": [{
+                                            "name": "ping",
+                                            "description": "ping tool",
+                                            "inputSchema": { "type": "object", "properties": {} }
+                                        }]
+                                    }
+                                })
+                                .to_string(),
+                            ),
+                            "tools/call" => (
+                                "200 OK",
+                                "Content-Type: application/json\r\n".to_string(),
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": { "content": [{ "type": "text", "text": "pong" }], "isError": false }
+                                })
+                                .to_string(),
+                            ),
+                            _ => ("202 Accepted", String::new(), String::new()),
+                        }
+                    }
+                    _ => ("404 Not Found", String::new(), String::new()),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let cred_path = mare_binding::mcp::oauth_file("conn_srv", &mcp_url);
+        std::fs::create_dir_all(cred_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cred_path,
+            serde_json::json!({
+                "client_id": "test-client",
+                "token_response": {
+                    "access_token": "tok-1",
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "refresh_token": "rt-1"
+                },
+                "granted_scopes": [],
+                "token_received_at": now
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let cfg = servers(json!({
+            "conn_srv": { "url": mcp_url, "oauth": { "client_id": "test-client" }, "tier": "direct" }
+        }));
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "M", h.service_table("mcp").unwrap());
+        global(&h, "T", h.service_table("tools").unwrap());
+
+        wait_until(15, "conn_srv connects and registers ping", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"local ok = false
+                       for _, s in ipairs(M:list_servers().data) do
+                         if s.name == "conn_srv" and s.state == "connected" then ok = true end
+                       end
+                       return ok and T:get("mcp__conn_srv__ping") ~= nil"#,
+                )
+                .await
+            }
+        })
+        .await;
+
+        // 1. Initial tool call succeeds while connected.
+        let first_res: String = eval(
+            &h,
+            r#"local r = T:get("mcp__conn_srv__ping").execute({})
+               assert(not r.is_error, mare.json.encode(r.content))
+               return mare.json.encode(r.content)"#,
+        )
+        .await;
+        assert!(first_res.contains("pong"), "expected pong, got: {first_res:?}");
+        assert_eq!(token_hits.load(Ordering::SeqCst), 0);
+
+        // 2. Expire tok-1 and throttle /token (429 + Retry-After: 30).
+        expire_tok1.store(true, Ordering::SeqCst);
+        let (first_fail_err, state_after_429, creds_kept, second_fail_err): (bool, String, bool, bool) = eval(
+            &h,
+            &format!(
+                r#"local r1 = T:get("mcp__conn_srv__ping").execute({{}})
+                   local st = ""
+                   for _, s in ipairs(M:list_servers().data) do
+                     if s.name == "conn_srv" then st = s.state end
+                   end
+                   local has_creds = mare.mcp.has_credentials("conn_srv", {:?})
+                   -- Advance clock +5000ms (past 2s default, inside 30s Retry-After) and invoke tool
+                   -- and implicit list_tools reconnect again: zero extra /token hits may occur.
+                   local orig_clock = mare.task.clock
+                   mare.task.clock = function() return orig_clock() + 5000 end
+                   local r2 = T:get("mcp__conn_srv__ping").execute({{}})
+                   M:list_tools({{ server = "conn_srv", connect = true }})
+                   mare.task.clock = orig_clock
+                   return r1.is_error == true, st, has_creds, r2.is_error == true"#,
+                mcp_url
+            ),
+        )
+        .await;
+
+        assert!(first_fail_err, "tool call hitting 429 refresh must fail");
+        assert_eq!(state_after_429, "error", "connected server hitting 429 refresh must transition to error");
+        assert!(creds_kept, "429 refresh throttling must keep credentials on disk");
+        assert!(second_fail_err, "tool call during refresh backoff must fail without refreshing");
+        assert_eq!(
+            token_hits.load(Ordering::SeqCst),
+            1,
+            "connected service must perform zero extra /token requests during backoff window"
+        );
+
+        // 3. Explicit reconnect clears backoff and recovers once /token succeeds.
+        recover.store(true, Ordering::SeqCst);
+        let (recovered_state, recovered_out): (String, String) = eval(
+            &h,
+            r#"local res = M:reconnect("conn_srv")
+               local r = T:get("mcp__conn_srv__ping").execute({})
+               assert(not r.is_error, mare.json.encode(r.content))
+               return res.state, mare.json.encode(r.content)"#,
+        )
+        .await;
+        assert_eq!(recovered_state, "connected");
+        assert!(recovered_out.contains("pong"), "expected pong after recovery, got: {recovered_out:?}");
+        assert_eq!(token_hits.load(Ordering::SeqCst), 2);
+
+        srv.abort();
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#277): typed OAuth refresh errors (`mcp.refresh_transient` with `retry_after_ms`
+/// and `mcp.auth_required` with `refresh_rejected`) propagate cleanly across the Rust->Lua
+/// boundary for `get_prompt`, `read_resource`, and `list_changed` refreshes (`watch`).
+#[tokio::test]
+async fn mcp_typed_refresh_errors_propagate_for_resources_prompts_and_list_changed_refresh() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt;
+    use tokio::sync::Notify;
+
+    local(async {
+        let env = TestEnv::new().await;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = format!("http://127.0.0.1:{port}");
+        let mcp_url = format!("{origin}/mcp");
+        let origin_srv = origin.clone();
+
+        // token_mode: 0 = 200 OK (issues next tok-N), 1 = 429 Retry-After: 30, 2 = 400 invalid_grant
+        let token_mode = Arc::new(AtomicU8::new(0));
+        let token_mode_srv = token_mode.clone();
+        // active_tok: which token number ("tok-<N>") is currently accepted by /mcp; 0 rejects all
+        let active_tok = Arc::new(AtomicUsize::new(1));
+        let active_tok_srv = active_tok.clone();
+        let next_tok_num = Arc::new(AtomicUsize::new(2));
+        let next_tok_num_srv = next_tok_num.clone();
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let token_hits_srv = token_hits.clone();
+        let sse_ready = Arc::new(AtomicUsize::new(0));
+        let sse_ready_srv = sse_ready.clone();
+        let send_list_changed = Arc::new(Notify::new());
+        let send_list_changed_srv = send_list_changed.clone();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else { break };
+                let origin_conn = origin_srv.clone();
+                let token_mode = token_mode_srv.clone();
+                let active_tok = active_tok_srv.clone();
+                let next_tok_num = next_tok_num_srv.clone();
+                let token_hits = token_hits_srv.clone();
+                let sse_ready = sse_ready_srv.clone();
+                let send_list_changed = send_list_changed_srv.clone();
+                tokio::spawn(async move {
+                    let (req, body_str) = read_http_request(&mut s).await;
+                    let first = req.lines().next().unwrap_or("");
+                    let method_http = first.split_whitespace().next().unwrap_or("");
+                    let path = first.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("");
+                    let meta_body = format!(
+                        r#"{{"issuer":"{origin_conn}","authorization_endpoint":"{origin_conn}/authorize","token_endpoint":"{origin_conn}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+                    );
+                    let cur_tok = active_tok.load(Ordering::SeqCst);
+                    let authed = cur_tok > 0 && req.contains(&format!("Bearer tok-{cur_tok}"));
+
+                    if path == "/mcp" && method_http == "GET" && authed {
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                        if s.write_all(head.as_bytes()).await.is_ok() {
+                            let _ = s.flush().await;
+                            sse_ready.fetch_add(1, Ordering::SeqCst);
+                            send_list_changed.notified().await;
+                            let ev = "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\r\n\r\n";
+                            let _ = s.write_all(ev.as_bytes()).await;
+                            let _ = s.flush().await;
+                            // Hold stream briefly so client processes the SSE frame before EOF.
+                            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        }
+                        return;
+                    }
+
+                    let (status, headers, body) = match path {
+                        "/.well-known/oauth-authorization-server" => (
+                            "200 OK",
+                            "Content-Type: application/json\r\n".to_string(),
+                            meta_body,
+                        ),
+                        "/token" => {
+                            token_hits.fetch_add(1, Ordering::SeqCst);
+                            match token_mode.load(Ordering::SeqCst) {
+                                0 => {
+                                    let n = next_tok_num.fetch_add(1, Ordering::SeqCst);
+                                    active_tok.store(n, Ordering::SeqCst);
+                                    (
+                                        "200 OK",
+                                        "Content-Type: application/json\r\n".to_string(),
+                                        format!(
+                                            r#"{{"access_token":"tok-{n}","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-{n}"}}"#
+                                        ),
+                                    )
+                                }
+                                1 => (
+                                    "429 Too Many Requests",
+                                    "Content-Type: application/json\r\nRetry-After: 30\r\n".to_string(),
+                                    r#"{"error":"temporarily_unavailable","error_description":"rate limited"}"#
+                                        .to_string(),
+                                ),
+                                _ => (
+                                    "400 Bad Request",
+                                    "Content-Type: application/json\r\n".to_string(),
+                                    r#"{"error":"invalid_grant","error_description":"refresh token revoked"}"#
+                                        .to_string(),
+                                ),
+                            }
+                        }
+                        "/mcp" if !authed => (
+                            "401 Unauthorized",
+                            "WWW-Authenticate: Bearer realm=\"mcp\"\r\n".to_string(),
+                            String::new(),
+                        ),
+                        "/mcp" => {
+                            let rpc: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
+                            let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                            let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                            match method {
+                                "initialize" => (
+                                    "200 OK",
+                                    "Content-Type: application/json\r\nMCP-Session-Id: sess-typed\r\n".to_string(),
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "protocolVersion": "2025-03-26",
+                                            "capabilities": {
+                                                "tools": { "listChanged": true },
+                                                "resources": {},
+                                                "prompts": {}
+                                            },
+                                            "serverInfo": { "name": "mock-typed", "version": "1.0" }
+                                        }
+                                    })
+                                    .to_string(),
+                                ),
+                                "notifications/initialized" => ("202 Accepted", String::new(), String::new()),
+                                "tools/list" => (
+                                    "200 OK",
+                                    "Content-Type: application/json\r\n".to_string(),
+                                    json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [] } }).to_string(),
+                                ),
+                                "resources/list" => (
+                                    "200 OK",
+                                    "Content-Type: application/json\r\n".to_string(),
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": { "resources": [{ "uri": "test://doc", "name": "doc" }] }
+                                    })
+                                    .to_string(),
+                                ),
+                                "resources/templates/list" => (
+                                    "200 OK",
+                                    "Content-Type: application/json\r\n".to_string(),
+                                    json!({ "jsonrpc": "2.0", "id": id, "result": { "resourceTemplates": [] } })
+                                        .to_string(),
+                                ),
+                                "resources/read" => (
+                                    "200 OK",
+                                    "Content-Type: application/json\r\n".to_string(),
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": { "contents": [{ "uri": "test://doc", "text": "hello-resource" }] }
+                                    })
+                                    .to_string(),
+                                ),
+                                "prompts/list" => (
+                                    "200 OK",
+                                    "Content-Type: application/json\r\n".to_string(),
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": { "prompts": [{ "name": "greet", "description": "greet prompt" }] }
+                                    })
+                                    .to_string(),
+                                ),
+                                "prompts/get" => (
+                                    "200 OK",
+                                    "Content-Type: application/json\r\n".to_string(),
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "description": "greet",
+                                            "messages": [{ "role": "user", "content": { "type": "text", "text": "hi-prompt" } }]
+                                        }
+                                    })
+                                    .to_string(),
+                                ),
+                                _ => ("202 Accepted", String::new(), String::new()),
+                            }
+                        }
+                        _ => ("404 Not Found", String::new(), String::new()),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let write_creds = |tok_num: usize| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            let cred_path = mare_binding::mcp::oauth_file("typed_srv", &mcp_url);
+            std::fs::create_dir_all(cred_path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &cred_path,
+                serde_json::json!({
+                    "client_id": "test-client",
+                    "token_response": {
+                        "access_token": format!("tok-{tok_num}"),
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "refresh_token": format!("rt-{tok_num}")
+                    },
+                    "granted_scopes": [],
+                    "token_received_at": now
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        write_creds(1);
+
+        let cfg = servers(json!({
+            "typed_srv": { "url": mcp_url, "oauth": { "client_id": "test-client" }, "tier": "direct" }
+        }));
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "M", h.service_table("mcp").unwrap());
+
+        wait_until(15, "typed_srv connects", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"for _, s in ipairs(M:list_servers().data) do
+                         if s.name == "typed_srv" and s.state == "connected" then return true end
+                       end
+                       return false"#,
+                )
+                .await
+            }
+        })
+        .await;
+
+        // Path A: get_prompt succeeds first, then hits 429 (Retry-After: 30) -> unified error
+        // handling enters `error` with 30s Retry-After backoff (not 2s default), keeps credentials,
+        // raises contract-declared `mcp.request_failed`, and suppresses subsequent calls.
+        let ok_prompt: String = eval(
+            &h,
+            r#"local r = M:get_prompt("typed_srv", "greet")
+               return r.messages[1].content.text"#,
+        )
+        .await;
+        assert_eq!(ok_prompt, "hi-prompt");
+
+        active_tok.store(0, Ordering::SeqCst);
+        token_mode.store(1, Ordering::SeqCst);
+        let (p_code, p_msg, state_a, creds_a, second_code): (String, String, String, bool, String) = eval(
+            &h,
+            &format!(
+                r#"local ok, err = pcall(M.get_prompt, M, "typed_srv", "greet")
+                   assert(not ok, "get_prompt should fail on 429 refresh")
+                   local st = ""
+                   for _, s in ipairs(M:list_servers().data) do
+                     if s.name == "typed_srv" then st = s.state end
+                   end
+                   local has_creds = mare.mcp.has_credentials("typed_srv", {:?})
+                   local orig_clock = mare.task.clock
+                   mare.task.clock = function() return orig_clock() + 5000 end
+                   local ok2, err2 = pcall(M.read_resource, M, "typed_srv", "test://doc")
+                   mare.task.clock = orig_clock
+                   assert(not ok2, "read_resource during backoff should fail")
+                   return (type(err) == "table" and err.code) or "",
+                          tostring(err),
+                          st,
+                          has_creds,
+                          (type(err2) == "table" and err2.code) or "" "#,
+                mcp_url
+            ),
+        )
+        .await;
+        assert_eq!(p_code, "mcp.request_failed", "get_prompt must return contract-declared mcp.request_failed, got {p_msg:?}");
+        assert!(
+            p_msg.contains("mcp.refresh_transient"),
+            "get_prompt error message should reflect typed mcp.refresh_transient, got: {p_msg:?}"
+        );
+        assert_eq!(state_a, "error");
+        assert!(creds_a, "429 must keep credentials on disk");
+        assert_eq!(second_code, "mcp.connect_failed");
+        assert_eq!(token_hits.load(Ordering::SeqCst), 1, "30s Retry-After backoff must suppress extra /token hits past +5s");
+
+        // Path B: reconnect, read_resource succeeds, then hits `invalid_grant` -> unified error
+        // handling clears credentials, transitions to `needs_login`, and raises `mcp.request_failed`.
+        token_mode.store(0, Ordering::SeqCst);
+        let ok_res: String = eval(
+            &h,
+            r#"local rc = M:reconnect("typed_srv")
+               assert(rc.state == "connected", tostring(rc.state))
+               local r = M:read_resource("typed_srv", "test://doc")
+               return r.contents[1].text"#,
+        )
+        .await;
+        assert_eq!(ok_res, "hello-resource");
+
+        active_tok.store(0, Ordering::SeqCst);
+        token_mode.store(2, Ordering::SeqCst);
+        let (r_code, r_msg, state_b, creds_b): (String, String, String, bool) = eval(
+            &h,
+            &format!(
+                r#"local ok, err = pcall(M.read_resource, M, "typed_srv", "test://doc")
+                   assert(not ok, "read_resource should fail on invalid_grant refresh")
+                   local st = ""
+                   for _, s in ipairs(M:list_servers().data) do
+                     if s.name == "typed_srv" then st = s.state end
+                   end
+                   local has_creds = mare.mcp.has_credentials("typed_srv", {:?})
+                   return (type(err) == "table" and err.code) or "",
+                          tostring(err),
+                          st,
+                          has_creds"#,
+                mcp_url
+            ),
+        )
+        .await;
+        assert_eq!(r_code, "mcp.request_failed", "read_resource must return contract-declared mcp.request_failed, got {r_msg:?}");
+        assert!(
+            r_msg.contains("mcp.auth_required"),
+            "read_resource error message should reflect typed mcp.auth_required, got: {r_msg:?}"
+        );
+        assert_eq!(state_b, "needs_login");
+        assert!(!creds_b, "invalid_grant on read_resource must remove credentials from disk");
+
+        // Direct Rust->Lua boundary check: `client:read_resource`, `client:get_prompt`, and
+        // `client:refresh` emit structured `mare.Error` tables (`code` + `data.retry_after_ms` /
+        // `data.refresh_rejected`).
+        active_tok.store(6, Ordering::SeqCst);
+        write_creds(6);
+        eval::<()>(
+            &h,
+            &format!(
+                r#"_G._raw_c = mare.mcp.connect({{ name = "typed_srv", url = {:?}, oauth = {{ key = "typed_srv", client_id = "test-client" }} }})"#,
+                mcp_url
+            ),
+        )
+        .await;
+        active_tok.store(0, Ordering::SeqCst);
+        token_mode.store(1, Ordering::SeqCst);
+        let (c_prompt_code, c_prompt_retry, c_refresh_code, c_refresh_retry): (String, u64, String, u64) = eval(
+            &h,
+            r#"local ok1, e1 = pcall(_G._raw_c.get_prompt, _G._raw_c, "greet", {})
+               assert(not ok1)
+               local ok2, e2 = pcall(_G._raw_c.refresh, _G._raw_c)
+               assert(not ok2)
+               return (type(e1) == "table" and e1.code) or "",
+                      (type(e1) == "table" and type(e1.data) == "table" and e1.data.retry_after_ms) or 0,
+                      (type(e2) == "table" and e2.code) or "",
+                      (type(e2) == "table" and type(e2.data) == "table" and e2.data.retry_after_ms) or 0"#,
+        )
+        .await;
+        assert_eq!(c_prompt_code, "mcp.refresh_transient");
+        assert_eq!(c_prompt_retry, 30_000, "client:get_prompt must preserve loopback Retry-After: 30");
+        assert_eq!(c_refresh_code, "mcp.refresh_transient");
+        assert_eq!(c_refresh_retry, 30_000, "client:refresh must preserve loopback Retry-After: 30");
+
+        token_mode.store(2, Ordering::SeqCst);
+        let (c_res_code, c_res_rejected): (String, bool) = eval(
+            &h,
+            r#"local ok, e = pcall(_G._raw_c.read_resource, _G._raw_c, "test://doc")
+               assert(not ok)
+               pcall(_G._raw_c.close, _G._raw_c)
+               _G._raw_c = nil
+               return (type(e) == "table" and e.code) or "",
+                      (type(e) == "table" and type(e.data) == "table" and e.data.refresh_rejected == true) or false"#,
+        )
+        .await;
+        assert_eq!(c_res_code, "mcp.auth_required");
+        assert!(c_res_rejected, "client:read_resource invalid_grant must carry refresh_rejected=true");
+
+        // Path C1: list_changed refresh (`watch`) hitting 429 transitions to `error` + backoff.
+        let sse_before = sse_ready.load(Ordering::SeqCst);
+        active_tok.store(10, Ordering::SeqCst);
+        write_creds(10);
+        let rc_c1: String = eval(&h, r#"return M:reconnect("typed_srv").state"#).await;
+        assert_eq!(rc_c1, "connected");
+        wait_until(10, "GET /mcp SSE stream established for list_changed (429)", || {
+            let sse_ready = sse_ready.clone();
+            async move { sse_ready.load(Ordering::SeqCst) > sse_before }
+        })
+        .await;
+
+        let hits_before_c1 = token_hits.load(Ordering::SeqCst);
+        active_tok.store(0, Ordering::SeqCst);
+        token_mode.store(1, Ordering::SeqCst);
+        send_list_changed.notify_waiters();
+        wait_until(15, "list_changed refresh 429 transitions server to error", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"for _, s in ipairs(M:list_servers().data) do
+                         if s.name == "typed_srv" and s.state == "error" then return true end
+                       end
+                       return false"#,
+                )
+                .await
+            }
+        })
+        .await;
+        let hits_after_c1 = token_hits.load(Ordering::SeqCst);
+        assert!(hits_after_c1 > hits_before_c1, "list_changed refresh should attempt /token");
+        eval::<()>(
+            &h,
+            r#"local orig_clock = mare.task.clock
+               mare.task.clock = function() return orig_clock() + 5000 end
+               M:list_tools({ server = "typed_srv", connect = true })
+               mare.task.clock = orig_clock"#,
+        )
+        .await;
+        assert_eq!(
+            token_hits.load(Ordering::SeqCst),
+            hits_after_c1,
+            "list_changed 429 must establish 30s backoff blocking subsequent implicit reconnects"
+        );
+
+        // Path C2: list_changed refresh (`watch`) hitting `invalid_grant` transitions to `needs_login`.
+        let sse_before_2 = sse_ready.load(Ordering::SeqCst);
+        active_tok.store(20, Ordering::SeqCst);
+        write_creds(20);
+        let rc_c2: String = eval(&h, r#"return M:reconnect("typed_srv").state"#).await;
+        assert_eq!(rc_c2, "connected");
+        wait_until(10, "GET /mcp SSE stream established for list_changed (invalid_grant)", || {
+            let sse_ready = sse_ready.clone();
+            async move { sse_ready.load(Ordering::SeqCst) > sse_before_2 }
+        })
+        .await;
+
+        active_tok.store(0, Ordering::SeqCst);
+        token_mode.store(2, Ordering::SeqCst);
+        send_list_changed.notify_waiters();
+        wait_until(15, "list_changed refresh invalid_grant transitions server to needs_login", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"for _, s in ipairs(M:list_servers().data) do
+                         if s.name == "typed_srv" and s.state == "needs_login" then return true end
+                       end
+                       return false"#,
+                )
+                .await
+            }
+        })
+        .await;
+        let creds_c2: bool = eval(&h, &format!(r#"return mare.mcp.has_credentials("typed_srv", {:?})"#, mcp_url)).await;
+        assert!(!creds_c2, "list_changed invalid_grant must invalidate stored credentials");
 
         srv.abort();
         h.shutdown().await;

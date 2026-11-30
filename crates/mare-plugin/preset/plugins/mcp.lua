@@ -275,7 +275,11 @@ return {
 						then
 							if e.client then
 								local ok_st, st = pcall(e.client.status, e.client)
-								if (not ok_st or st ~= "connected") and type(e.client.reconnect) == "function" then
+								if
+									(not ok_st or st ~= "connected")
+									and type(e.client.reconnect) == "function"
+									and not D.connection.in_refresh_backoff(e)
+								then
 									e.connecting = true
 									local _reconn <close> = require("mare_lib").guard(function()
 										e.connecting = false
@@ -293,7 +297,10 @@ return {
 										D.connection.disconnect(e)
 									end
 								end
-							elseif e.state == "disconnected" or e.state == "error" or e.state == "idle" then
+							elseif
+								(e.state == "disconnected" or e.state == "error" or e.state == "idle")
+								and not D.connection.in_refresh_backoff(e)
+							then
 								pcall(mare.ui.working, "Connecting MCP: " .. n)
 								D.connection.connect(n, true, nil, nil, cancel)
 							end

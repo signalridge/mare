@@ -52,16 +52,9 @@ impl McpError {
         }
     }
 
-    /// Format as a single redacted string for UserData error paths that return `mlua::Error`.
-    pub(crate) fn to_runtime_message(&self) -> String {
-        match self {
-            Self::Other(m) => redact_str(m),
-            Self::AuthRequired { message, .. } => redact_str(message),
-            Self::RefreshTransient { message, retry_after_ms: Some(ms) } => {
-                redact_str(&format!("{message} (retry_after_ms={ms})"))
-            }
-            Self::RefreshTransient { message, retry_after_ms: None } => redact_str(message),
-        }
+    #[cfg(test)]
+    pub(crate) fn contains(&self, pat: &str) -> bool {
+        self.message().contains(pat)
     }
 }
 
@@ -77,9 +70,15 @@ impl From<String> for McpError {
     }
 }
 
+impl From<&str> for McpError {
+    fn from(s: &str) -> Self {
+        Self::Other(s.to_string())
+    }
+}
+
 impl From<McpError> for String {
     fn from(e: McpError) -> Self {
-        e.to_runtime_message()
+        redact_str(e.message())
     }
 }
 
@@ -855,9 +854,10 @@ pub(super) async fn connect_http_with_guard(
                 message: format!("not logged in to this MCP server — run `/mcp login {}`", spec.name),
                 refresh_rejected: false,
             };
-            let (mut m, observer) = super::oauth::auth_manager_with_observer(&url, &key, opts.ca_bundle.as_deref())
-                .await
-                .map_err(McpError::Other)?;
+            let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+            if crate::http::offline_guard_active() {
+                crate::http::check_offline_proxy_for_url_with(&url, None, &env).map_err(McpError::Other)?;
+            }
             if !super::oauth::FileCredentialStore(super::oauth::oauth_file(&key, &url))
                 .load_present()
                 .await
@@ -865,15 +865,8 @@ pub(super) async fn connect_http_with_guard(
             {
                 return Err(not_logged_in());
             }
-            super::oauth::discover(
-                &mut m,
-                &url,
-                &opts,
-                &|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()),
-                false,
-            )
-            .await
-            .map_err(McpError::Other)?;
+            let (mut m, observer) =
+                super::oauth::connect_auth_manager(&url, &key, &opts, &env).await.map_err(McpError::Other)?;
             if !m.initialize_from_store().await.map_err(|e| McpError::Other(e.to_string()))? {
                 return Err(not_logged_in());
             }

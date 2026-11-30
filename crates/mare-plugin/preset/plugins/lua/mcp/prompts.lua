@@ -81,11 +81,17 @@ return function(D)
 							end
 							local args = prompt_args(cur, line)
 							local client = client_of(e.name)
-							local r = client:get_prompt(
+							local ok, r = pcall(
+								client.get_prompt,
+								client,
 								pname,
 								args,
 								{ timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms }
 							)
+							if not ok then
+								D.connection.handle_request_error(e, r, true)
+								error(r, 0)
+							end
 							local texts, images = {}, {}
 							local msgs = type(r.messages) == "table" and r.messages or {}
 							local show_role = #msgs > 1

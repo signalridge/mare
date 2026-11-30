@@ -1023,17 +1023,13 @@ async fn probe_challenge(
     Ok(same_origin_challenge.or(scope_only_challenge))
 }
 
-/// Resolve and check the authorization server metadata of `server_url`: the configured
-/// `auth_server_metadata_url`, otherwise discovery (RFC 9728 protected resource metadata, then
-/// RFC 8414 / OIDC at the server's origin). Endpoints rmcp synthesizes when the server publishes
-/// nothing are refused: current MCP revisions require metadata discovery.
-pub(crate) async fn discover(
-    m: &mut AuthorizationManager,
+async fn resolve_and_check_metadata(
+    m: &AuthorizationManager,
     server_url: &str,
     opts: &OAuthOpts,
     env: &dyn Fn(&str) -> Option<String>,
     register: bool,
-) -> Result<(), String> {
+) -> Result<AuthorizationMetadata, String> {
     let meta = if let Some(meta_url) = &opts.auth_server_metadata_url {
         fetch_metadata(meta_url, opts.ca_bundle.as_deref(), crate::http::offline_guard_active(), env).await?
     } else {
@@ -1051,6 +1047,32 @@ pub(crate) async fn discover(
     };
     check_metadata(&meta)?;
     check_metadata_addresses(server_url, &meta, env, register)?;
+    Ok(meta)
+}
+
+/// Extract the canonical RFC 8707 `resource` indicator resolved during discovery (local, zero
+/// network I/O) so a loopback runtime manager backed by [`OAuthHttpClients`] preserves the exact
+/// `resource` parameter discovered via PRM.
+async fn discovered_resource_url(disc: &mut AuthorizationManager, meta: &AuthorizationMetadata) -> Option<String> {
+    disc.set_metadata(meta.clone());
+    disc.configure_client_id("__mare_resource_probe").ok()?;
+    let auth_url = disc.get_authorization_url(&[]).await.ok()?;
+    let parsed = url::Url::parse(&auth_url).ok()?;
+    parsed.query_pairs().find(|(k, _)| k == "resource").map(|(_, v)| v.into_owned())
+}
+
+/// Resolve and check the authorization server metadata of `server_url`: the configured
+/// `auth_server_metadata_url`, otherwise discovery (RFC 9728 protected resource metadata, then
+/// RFC 8414 / OIDC at the server's origin). Endpoints rmcp synthesizes when the server publishes
+/// nothing are refused: current MCP revisions require metadata discovery.
+pub(crate) async fn discover(
+    m: &mut AuthorizationManager,
+    server_url: &str,
+    opts: &OAuthOpts,
+    env: &dyn Fn(&str) -> Option<String>,
+    register: bool,
+) -> Result<(), String> {
+    let meta = resolve_and_check_metadata(m, server_url, opts, env, register).await?;
     if is_loopback(server_url) {
         // The private-allowing manager's `with_client` client carries no per-request redirect
         // policy. Restore rmcp's split here: registration follows its redirects (address and hop
@@ -1186,23 +1208,52 @@ pub(crate) async fn auth_manager_with_ca(
     auth_manager_with_env(url, key, AuthManagerMode::Default, ca_bundle, &process_env).await
 }
 
-/// Like [`auth_manager_with_ca`], also returning the [`RefreshObserver`] attached to its
-/// credential store and OAuth HTTP client so connection errors can surface typed refresh outcomes.
-pub(crate) async fn auth_manager_with_observer(
-    url: &str,
+/// Resolve metadata and build the runtime `AuthorizationManager` + [`RefreshObserver`] for
+/// connecting to an OAuth MCP server. Both loopback and non-loopback connections route runtime
+/// token refreshes through [`OAuthHttpClients`] so `Retry-After` headers, CA roots, proxy/DNS
+/// address policy, and redirect rules apply identically.
+pub(crate) async fn connect_auth_manager(
+    server_url: &str,
     key: &str,
-    ca_bundle: Option<&str>,
+    opts: &OAuthOpts,
+    env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(AuthorizationManager, Arc<RefreshObserver>), String> {
+    if crate::http::offline_guard_active() {
+        crate::http::check_offline_url(server_url)?;
+        crate::http::check_offline_proxy_for_url_with(server_url, None, env)?;
+    }
+    let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
+    let allow_private = is_loopback(server_url);
     let observer = Arc::new(RefreshObserver::default());
-    let manager = auth_manager_with_env_and_observer(
-        url,
-        key,
-        AuthManagerMode::Default,
-        ca_bundle,
-        &process_env,
-        observer.clone(),
-    )
-    .await?;
+    let http =
+        Arc::new(OAuthHttpClients::build(&base, allow_private, opts.ca_bundle.as_deref(), env, observer.clone())?);
+    let (mut manager, meta) = if allow_private {
+        // Loopback discovery still runs through `new_allowing_private_addresses` so rmcp preserves
+        // declared candidate order (including private-IP authorization servers). Afterwards we
+        // transfer the validated metadata and canonical PRM `resource` to an adapter-backed
+        // manager so runtime refreshes flow through `OAuthHttpClients` (capturing `Retry-After`
+        // and applying the same SSRF/address/TLS/redirect policy).
+        let mut disc =
+            AuthorizationManager::new_allowing_private_addresses(server_url).await.map_err(|e| e.to_string())?;
+        disc.with_client(http.stop_client()).map_err(|e| e.to_string())?;
+        let meta = resolve_and_check_metadata(&disc, server_url, opts, env, false).await?;
+        let effective_resource =
+            discovered_resource_url(&mut disc, &meta).await.unwrap_or_else(|| server_url.to_string());
+        let manager = AuthorizationManager::new_with_oauth_http_client(&effective_resource, http)
+            .await
+            .map_err(|e| e.to_string())?;
+        (manager, meta)
+    } else {
+        let manager =
+            AuthorizationManager::new_with_oauth_http_client(server_url, http).await.map_err(|e| e.to_string())?;
+        let meta = resolve_and_check_metadata(&manager, server_url, opts, env, false).await?;
+        (manager, meta)
+    };
+    manager.set_metadata(meta);
+    manager.set_credential_store(ObservedCredentialStore {
+        inner: FileCredentialStore(oauth_file(key, server_url)),
+        observer: observer.clone(),
+    });
     Ok((manager, observer))
 }
 

@@ -7,11 +7,12 @@ return function(D)
 		D.approvals.approved, D.approvals.approve, D.approvals.enabled, D.approvals.set_enabled
 	local order, blocked = D.config.order, D.config.blocked
 	local eager, tool_tier = D.exposure.eager, D.exposure.tool_tier
-	local connect, client_of, unregister, fail, disconnect, clear_backoff =
+	local connect, client_of, unregister, fail, handle_request_error, disconnect, clear_backoff =
 		D.connection.connect,
 		D.connection.client_of,
 		D.connection.unregister,
 		D.connection.fail,
+		D.connection.handle_request_error,
 		D.connection.disconnect,
 		D.connection.clear_backoff
 	local after_approval = D.startup.after_approval
@@ -288,6 +289,7 @@ return function(D)
 		args[n + 1] = { timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms }
 		local ok, r = pcall(client[method], client, table.unpack(args, 1, n + 1))
 		if not ok then
+			handle_request_error(e, r, true)
 			require("mare_lib").fail("mcp.request_failed", tostring(r))
 		end
 		return r

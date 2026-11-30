@@ -54,7 +54,7 @@ async fn start_progress_test_call(
     inner: &Arc<Inner>,
     service: &Service,
     reader: &mut tokio::io::BufReader<tokio::io::DuplexStream>,
-) -> (tokio::task::JoinHandle<Result<serde_json::Value, String>>, serde_json::Value) {
+) -> (tokio::task::JoinHandle<Result<serde_json::Value, McpError>>, serde_json::Value) {
     use tokio::io::AsyncBufReadExt;
     let peer = service.peer().clone();
     let sender = inner.clone();

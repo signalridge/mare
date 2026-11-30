@@ -142,6 +142,7 @@ return function(D)
 				)
 			end)
 			if not ok then
+				D.connection.handle_request_error(servers[a.server], r, true)
 				return { content = ("MCP %s: %s"):format(tostring(a.server), tostring(r)), is_error = true }
 			end
 			local parts = mare.json.array()
