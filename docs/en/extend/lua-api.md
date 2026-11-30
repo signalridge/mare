@@ -111,7 +111,7 @@ Defined in `types/mare/services/changes.gen.lua`.
 | | |
 |---|---|
 | `ctx.changes:diffs()` | Each turn's before/after file contents and diff stats, oldest first. |
-| `ctx.changes:rewind(turn, opts)` | Restore workspace files to their snapshot before `turn`. |
+| `ctx.changes:rewind(turn, opts)` | Restore workspace files to their snapshot before `turn`. Files whose changes interleave with another turn are reported in `interleaved` and are not restored. |
 | `ctx.changes:turns()` | Recorded journal turns with modified files, oldest first. |
 
 ## ctx.commands
@@ -1248,7 +1248,7 @@ Defined in `types/mare/fs.lua`.
 | `mare.snapshot.mark_shell()` | Record that the active turn ran a shell command (whose file changes cannot be snapshotted). |
 | `mare.snapshot.turns()` |  |
 | `mare.snapshot.content(hash)` |  |
-| `mare.snapshot.restore(turn, opts)` | Restore files touched in `turn` or later to their content before it. Files changed outside mare since are `conflicts` (left alone unless `force`); links now are `refused`; trimmed backups are `missing`. |
+| `mare.snapshot.restore(turn, opts)` | Restore files touched in `turn` or later to their content before it. Files changed outside mare since are `conflicts` (left alone unless `force`); links now are `refused`; trimmed backups are `missing`; files whose changes interleave with another turn are `interleaved` and are never restored (even with `force`). |
 
 ## mare.spill
 
