@@ -1081,9 +1081,9 @@ async fn repro_271_preserves_billing_quota_and_generic_429() {
         )
         .await;
 
-        let ds_billing = stream(&h, "dashscope/qwen3-coder-plus").await;
-        assert_eq!(ds_billing["stop_reason"], "error", "{ds_billing}");
-        assert_eq!(ds_billing["error_kind"], "quota", "{ds_billing}");
+        let ds_account_quota = stream(&h, "dashscope/qwen3-coder-plus").await;
+        assert_eq!(ds_account_quota["stop_reason"], "error", "{ds_account_quota}");
+        assert_eq!(ds_account_quota["error_kind"], "quota", "{ds_account_quota}");
 
         let ds_free = stream(&h, "dashscope/qwen3-coder-plus").await;
         assert_eq!(ds_free["stop_reason"], "error", "{ds_free}");
