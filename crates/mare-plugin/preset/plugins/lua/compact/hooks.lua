@@ -180,6 +180,10 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 				end
 				local res_kind = not called and type(res) == "table" and type(res.data) == "table" and res.data.kind
 					or nil
+				local keep_cap = S.prepared and S.prepared.keep_length_cap
+				if S.prepared then
+					S.prepared.keep_length_cap = nil
+				end
 				if called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged") then
 					S.fail_backoff, S.retry_at, S.length_cap_key = nil, 0, nil
 					S.last_compacted = metrics.estimate(ctx.agent:messages()) + S.prepared.overhead
@@ -194,7 +198,9 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 				elseif res_kind == "length_suppressed" then
 					S.fail_backoff, S.retry_at = nil, 0
 				else
-					S.length_cap_key = nil
+					if not keep_cap then
+						S.length_cap_key = nil
+					end
 					S.fail_backoff =
 						math.min((S.fail_backoff or cfg.failure_backoff_ms / 2) * 2, cfg.failure_backoff_max_ms)
 					S.retry_at = mare.task.clock() + S.fail_backoff

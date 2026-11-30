@@ -217,10 +217,11 @@ return function(D)
 		}
 		if S.prepared then
 			S.prepared.length_suppressed = nil
+			S.prepared.keep_length_cap = nil
 		end
 		local version_before = S.version
 		local local_before = estimate(messages())
-		local did, summarized, errs, skips = false, false, {}, {}
+		local did, summarized, errs, skips, other_errs = false, false, {}, {}, 0
 		local NO_OP_REASONS = {
 			["no old tool output to prune"] = true,
 			["pruning would save too little"] = true,
@@ -267,6 +268,9 @@ return function(D)
 							skips[#skips + 1] = note
 						else
 							errs[#errs + 1] = note
+							if not (name == "local" and st.length_suppressed) then
+								other_errs = other_errs + 1
+							end
 						end
 					end
 					if my_token:is_cancelled() then
@@ -299,6 +303,7 @@ return function(D)
 				error(perr, 0)
 			end
 			errs[#errs + 1] = tostring(perr)
+			other_errs = other_errs + 1
 		end
 		local after = measure()
 		local local_after = estimate(messages())
@@ -417,6 +422,14 @@ return function(D)
 				completed_payload[k] = v
 			end
 		end
+		local local_suppressed_only = (st.length_suppressed == true)
+			and not success
+			and not cancelled
+			and other_errs == 0
+		if S.prepared then
+			S.prepared.length_suppressed = local_suppressed_only or nil
+			S.prepared.keep_length_cap = (st.length_suppressed == true and not success and not cancelled) or nil
+		end
 		ctx.bus:emit("compact/completed", completed_payload)
 		if item_turn_id then
 			local item_status = (cancelled and "cancelled") or (success and "completed") or "failed"
@@ -456,7 +469,7 @@ return function(D)
 			return nil,
 				err,
 				(cancelled and "cancelled")
-					or (st.length_suppressed and "length_suppressed")
+					or (local_suppressed_only and "length_suppressed")
 					or (st.length_capped and "length")
 					or nil
 		end

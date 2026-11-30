@@ -1039,9 +1039,6 @@ return function(D)
 			matched, first_cand = matches_length_cap(S.length_cap_key)
 			if matched then
 				st.length_suppressed = true
-				if S.prepared then
-					S.prepared.length_suppressed = true
-				end
 				return false, "summary skipped: input and cap unchanged"
 			end
 			S.length_cap_key = nil

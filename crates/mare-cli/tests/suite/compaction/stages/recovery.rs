@@ -1762,3 +1762,142 @@ async fn repro_262_suppressed_local_before_succeeding_prune_stage_emits_success_
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_262_remote_failure_with_local_dedup_reports_error_and_obeys_backoff() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = base + 15000;
+        let cfg = json!({
+            "models": {
+                "faux/echo": { "context_window": 128000, "max_output": 4096 }
+            },
+            "plugins": {
+                "compact": {
+                    "threshold_tokens": limit,
+                    "keep_recent_tokens": 1,
+                    "recent_user_tokens": 0,
+                    "summary_max_tokens": 256,
+                    "failure_backoff_ms": 30000,
+                    "failure_backoff_max_ms": 300000,
+                    "remote": true,
+                    "stages": ["remote", "local"]
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
+
+        let out_json: String = eval(
+            &h,
+            r###"
+            local now = 1000000
+            local orig_clock = mare.task.clock
+            mare.task.clock = function() return now end
+            local remote_calls, local_calls, ui_errors = 0, 0, {}
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function(msg, level)
+                if level == "error" then
+                    ui_errors[#ui_errors + 1] = { msg = tostring(msg), level = level }
+                end
+            end
+            L.supports_remote_compact = function() return true end
+            L.compact_remote = function()
+                remote_calls = remote_calls + 1
+                return nil, "REMOTE-SERVER-BOOM", "server"
+            end
+            L.complete = function()
+                local_calls = local_calls + 1
+                return { role = "assistant", stop_reason = "length", content = { { type = "text", text = "## Goal\npartial" } } }
+            end
+
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = string.rep("a ", 6000) } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("b ", 6000) } } },
+                { role = "user", content = { { type = "text", text = string.rep("c ", 12000) } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("d ", 6000) } } },
+                { role = "user", content = { { type = "text", text = string.rep("e ", 2000) } } },
+            })
+
+            -- Pass 1: remote fails ("server"), falls back to local -> local hits length and arms length_cap_key.
+            PREPARE_REQUEST()
+            local remote_after_1, local_after_1, errors_after_1 = remote_calls, local_calls, #ui_errors
+
+            -- Pass 2: remote fails again while local skips via length_cap_key dedup.
+            -- Real remote error must surface (UI notify + failure backoff), while local does not re-run.
+            now = now + 1
+            PREPARE_REQUEST()
+            local remote_after_2, local_after_2, errors_after_2 = remote_calls, local_calls, #ui_errors
+
+            -- Pass 3: 1ms before backoff expires (30000ms), retry_at must block compaction completely.
+            now = now + 29999
+            PREPARE_REQUEST()
+            local remote_after_3, local_after_3, errors_after_3 = remote_calls, local_calls, #ui_errors
+
+            -- Pass 4: backoff expires with cap and history unchanged -> remote retries, local STILL skips via preserved cap.
+            now = now + 1
+            PREPARE_REQUEST()
+            local remote_after_4, local_after_4, errors_after_4 = remote_calls, local_calls, #ui_errors
+
+            mare.task.clock = orig_clock
+            return mare.json.encode({
+                remote_after_1 = remote_after_1,
+                local_after_1 = local_after_1,
+                errors_after_1 = errors_after_1,
+                remote_after_2 = remote_after_2,
+                local_after_2 = local_after_2,
+                errors_after_2 = errors_after_2,
+                remote_after_3 = remote_after_3,
+                local_after_3 = local_after_3,
+                errors_after_3 = errors_after_3,
+                remote_after_4 = remote_after_4,
+                local_after_4 = local_after_4,
+                errors_after_4 = errors_after_4,
+                ui_errors = ui_errors,
+            })
+            "###,
+        )
+        .await;
+
+        let v: serde_json::Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(v["remote_after_1"], 1);
+        assert_eq!(v["local_after_1"], 1);
+
+        assert_eq!(v["remote_after_2"], 2, "remote must run on pass 2");
+        assert_eq!(v["local_after_2"], 1, "local summary must stay suppressed by length_cap_key");
+        assert_eq!(
+            v["errors_after_2"],
+            v["errors_after_1"].as_i64().unwrap() + 1,
+            "remote failure with suppressed local must emit UI error notification: {v}"
+        );
+        let err2 = &v["ui_errors"].as_array().unwrap()[v["errors_after_1"].as_u64().unwrap() as usize];
+        let msg2 = err2["msg"].as_str().unwrap();
+        assert!(
+            msg2.contains("Compaction failed") && msg2.contains("REMOTE-SERVER-BOOM"),
+            "notification must report remote failure, got: {msg2}"
+        );
+
+        assert_eq!(v["remote_after_3"], 2, "fail_backoff/retry_at must block pass 3 before expiry: {v}");
+        assert_eq!(v["local_after_3"], 1);
+        assert_eq!(v["errors_after_3"], v["errors_after_2"]);
+
+        assert_eq!(v["remote_after_4"], 3, "remote must retry once backoff expires: {v}");
+        assert_eq!(v["local_after_4"], 1, "preserved length_cap_key must still suppress local after backoff: {v}");
+        assert_eq!(
+            v["errors_after_4"],
+            v["errors_after_2"].as_i64().unwrap() + 1,
+            "remote failure after backoff must emit UI notification again: {v}"
+        );
+        let err4 = &v["ui_errors"].as_array().unwrap()[v["errors_after_2"].as_u64().unwrap() as usize];
+        let msg4 = err4["msg"].as_str().unwrap();
+        assert!(
+            msg4.contains("Compaction failed") && msg4.contains("REMOTE-SERVER-BOOM"),
+            "post-backoff notification must report remote failure, got: {msg4}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
