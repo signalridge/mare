@@ -478,7 +478,6 @@ async fn lock_waiter_released_during_agent_tree_drain_never_dispatches_oauth_ref
     .await
 }
 
-<<<<<<< HEAD
 #[cfg(unix)]
 #[tokio::test]
 async fn credential_lock_shared_across_symlink_alias_and_first_creation() {
@@ -624,7 +623,8 @@ async fn repro_402_shutdown_cancelled_lock_wait_refuses_prepare_even_when_budget
         );
         let h = codex_host(&mut env, &server).await;
         exec(&h, WRITE_LOGIN).await;
-        let lock_path = eval::<String>(&h, "return (mare.fs.realpath(mare.paths.auth) or mare.paths.auth)..'.lock'").await;
+        let lock_path =
+            eval::<String>(&h, "return (mare.fs.realpath(mare.paths.auth) or mare.paths.auth)..'.lock'").await;
         let contended = mare_shared::private::testing::watch_contended(std::path::Path::new(&lock_path));
         // Hold the auth lock so `LLM:prepare` waits in `mare.lock.file`, advance clock past
         // prepare's 5000ms retry budget before `app/shutdown` fires `D.drain_refreshes()` and
