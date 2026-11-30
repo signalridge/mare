@@ -67,10 +67,14 @@ LIST_HASHES = {
 }
 BINARIES = {"mare-linux-amd64": (62, "x86_64"), "mare-linux-arm64": (183, "aarch64")}
 
+def clean_git_env():
+    """Environment without inherited Git repo overrides that would point at the wrong checkout."""
+    return {k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
+
 def source_identity():
     """Identify clean runner and build sources; unverifiable archives must not be reused."""
     source = Path(os.environ.get("MARE_EVAL_SRC") or ROOT).resolve()
-    env = {k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
+    env = clean_git_env()
     revisions = []
     for tree in (ROOT, source):
         try:
@@ -162,7 +166,7 @@ def _docker_git_args(source: Path) -> tuple[list[str], list[str]]:
     safe_dirs = ["/src"]
     if not (source / ".git").is_file():
         return [], safe_dirs
-    env = {k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
+    env = clean_git_env()
     out = subprocess.run(
         ["git", "-C", str(source), "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
         env=env,

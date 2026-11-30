@@ -452,7 +452,7 @@ class AbRunnerAndRescoreTests(unittest.TestCase):
     def test_default_baseline_ref_and_identity_resolution(self):
         repo = self.root / "mini-repo"
         repo.mkdir()
-        git_env = {k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
+        git_env = run.clean_git_env()
         git_env.update(
             {
                 "GIT_AUTHOR_NAME": "Test",
@@ -494,7 +494,7 @@ class AbRunnerAndRescoreTests(unittest.TestCase):
     def test_ensure_baseline_binaries_linked_worktree_exposes_git_metadata_to_docker(self):
         repo = self.root / "baseline-repo"
         repo.mkdir()
-        clean_env = {k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
+        clean_env = run.clean_git_env()
 
         def git(*args: str) -> str:
             return subprocess.run(
