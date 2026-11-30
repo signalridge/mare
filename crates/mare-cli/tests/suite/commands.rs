@@ -1868,6 +1868,21 @@ async fn headless_rpc_commands_return_text_or_are_marked_tui_only() {
         assert_eq!(theme_set, "Theme: dark", "/theme <flavor> must return confirmation text");
         assert_eq!(theme_pref, "dark", "/theme dark must persist the selected preference");
 
+        let (bad_theme_code, pref_after_bad): (String, String) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(CM.run, CM, "/theme drak")
+            local code = (not ok and type(err) == "table") and tostring(err.code) or "ok"
+            return code, tostring(C.cordis:get("theme"):get().preference)
+            "#,
+        )
+        .await;
+        assert_eq!(
+            bad_theme_code, "commands.command_failed",
+            "invalid /theme flavor must fail with commands.command_failed over RPC"
+        );
+        assert_eq!(pref_after_bad, "dark", "failed /theme drak must leave active theme preference unchanged");
+
         for text_cmd in ["help", "config", "status", "memory", "model", "effort", "debug", "doctor", "theme"] {
             assert!(
                 avail_names.iter().any(|n| n == text_cmd),

@@ -4,12 +4,17 @@ return function(ctx, args)
 	if not theme then
 		local msg = "Theme service unavailable"
 		ui.notify(msg, "warning")
-		return msg
+		return false, msg
 	end
 	if args ~= "" then
 		local ok, err = pcall(theme.select, theme, args, { save = true })
-		local msg = ok and ("Theme: " .. args) or tostring(err)
-		ui.notify(msg, ok and "info" or "warning")
+		if not ok then
+			local msg = type(err) == "table" and err.message or tostring(err)
+			ui.notify(msg, "warning")
+			return false, msg
+		end
+		local msg = "Theme: " .. args
+		ui.notify(msg, "info")
 		return msg
 	end
 	local before = theme:get()
@@ -43,12 +48,17 @@ return function(ctx, args)
 	if not ok then
 		local msg = "Theme preview failed: " .. tostring(i)
 		ui.notify(msg, "warning")
-		return msg
+		return false, msg
 	end
 	if i then
 		local saved, err = pcall(theme.select, theme, names[i], { save = true })
-		local msg = saved and ("Theme: " .. names[i]) or tostring(err)
-		ui.notify(msg, saved and "info" or "warning")
+		if not saved then
+			local msg = type(err) == "table" and err.message or tostring(err)
+			ui.notify(msg, "warning")
+			return false, msg
+		end
+		local msg = "Theme: " .. names[i]
+		ui.notify(msg, "info")
 		return msg
 	end
 end
