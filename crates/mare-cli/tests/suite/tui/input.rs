@@ -2271,8 +2271,8 @@ async fn windows_altgr_global_bindings_precede_transcript_and_select_search_text
             mare.task.spawn(function()
                 local _, _, _, filter = mare.ui.select({
                     title = "Select AltGr",
-                    items = { { label = "plain-one" }, { label = "tag€-match" } },
-                    filter = "",
+                    items = { { label = "plain-one" }, { label = "tagq€-match" } },
+                    filter = "q",
                 })
                 PICKED_ALTGR_FILTER = filter
             end)
@@ -2291,7 +2291,8 @@ async fn windows_altgr_global_bindings_precede_transcript_and_select_search_text
         assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 2);
         t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
         t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
-        t.until("unbound composed text filters select", |s| s.contains("tag€-match") && !s.contains("plain-one")).await;
+        t.until("unbound composed text filters select", |s| s.contains("tagq€-match") && !s.contains("plain-one"))
+            .await;
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until_vt("select result has returned", |t| {
             futures_util::FutureExt::now_or_never(eval::<Option<String>>(&t.vt.host, "return PICKED_ALTGR_FILTER"))
@@ -2300,7 +2301,7 @@ async fn windows_altgr_global_bindings_precede_transcript_and_select_search_text
         })
         .await;
         let filter: String = eval(&t.vt.host, "return PICKED_ALTGR_FILTER").await;
-        assert_eq!(filter, "€", "Select must preserve unbound AltGr text and ignore Super+z");
+        assert_eq!(filter, "q€", "Select must preserve unbound AltGr text and ignore Super+z");
     })
     .await
 }
